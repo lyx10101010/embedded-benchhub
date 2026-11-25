@@ -1,0 +1,49 @@
+# CLAUDE.md
+
+Guidance for AI coding agents (and humans) working in this repository.
+
+## What this is
+
+**embedded-benchhub** (binary and MCP server name: `benchhub`) is an open-source Go program that runs on the PC next to the hardware and shares it between humans in a browser and AI agents over MCP. Serial consoles are implemented. J-Link probes and power switches are planned. Read `docs/design.md` before changing behaviour.
+
+## Language
+
+- **Everything in this repository is in English**: commit messages, code comments, identifiers, docs, issue and PR text, log and error messages.
+- The only exception is `README.zh-CN.md`, the Chinese translation of `README.md`. Keep the two READMEs in sync: when you change one, change the other in the same commit.
+
+## Commits
+
+- Conventional Commits: `type(scope): subject`, imperative mood, lower-case subject, no trailing period.
+  - Types: `feat`, `fix`, `docs`, `refactor`, `test`, `build`, `ci`, `chore`, `perf`.
+  - Scopes: `stream`, `hub` (targets and control), `serial`, `api`, `mcp`, `web`, `audit`, `config`, `cli`, `build`, `docs`. The scope may be omitted for repository-wide changes.
+- `feat` and `fix` commits must end the subject with the GitHub issue they belong to, for example `feat(mcp): add console_exec tool (#1)`. Put the number in the subject only, not again in the body.
+  - If no issue exists, create one first in `lyx10101010/embedded-benchhub` through the GitHub REST API, using the `GITHUB_TOKEN` environment variable. Never print the token.
+  - Other types may reference an issue when there is one.
+- Commit identity must be `Xiao Lin <lyx10101010@gmail.com>`, set in this repository's local git config. Check `git config user.email` before committing; never commit with another identity.
+- Do not push, and do not add or change remotes, unless the maintainer explicitly asks.
+
+## Code style
+
+- Go: `gofmt`, `go vet` clean. Every exported identifier has a doc comment that starts with its name. Comments explain why, not what.
+- Keep packages small and layered as in `docs/design.md`: `stream` knows nothing about control, `target` knows nothing about HTTP, transports (`api`, `mcpserver`) only translate.
+- Device-specific facts (baud rates, prompts, bootloader key sequences) belong in `examples/` configs and docs, never in code.
+- No internal or private information anywhere: company names, internal host names, IP addresses, MAC addresses, serial numbers, tokens. Tests use the simulated board in `internal/fakedev`.
+- The web UI has no build step. xterm.js is vendored by `scripts/update-web-vendor.sh`. Keep `internal/webui/static` plain HTML, CSS and JavaScript.
+
+## Build and test
+
+```sh
+make check      # gofmt check, go vet, go test -race ./...
+make build      # dist/benchhub
+make windows    # dist/benchhub-windows-amd64.exe
+make linux      # dist/benchhub-linux-{amd64,arm64}
+```
+
+- End-to-end tests (`internal/app`) drive a simulated board on a pseudo terminal, so they run on Linux and macOS only.
+- New behaviour needs a test. Bugs get a failing test first.
+- For manual runs, start `go run ./cmd/fakedev`, then point a config's `port` at the printed path and run `benchhub serve`.
+
+## Safety
+
+- `benchhub.yaml` holds secrets and is git-ignored. Never commit a real config or a session log (`logs/`).
+- The MCP tools give an agent a root shell on real hardware. Changes to control arbitration (`internal/target`) or authentication (`internal/auth`) need tests for the denial paths, not just the happy path.
