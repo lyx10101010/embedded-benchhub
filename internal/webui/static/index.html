@@ -88,6 +88,7 @@
             <button id="probe-go" type="button" class="btn small" title="Resume the CPU" hidden>Run</button>
             <button id="probe-erase" type="button" class="btn small danger" title="Erase the whole chip">Erase…</button>
           </div>
+          <button id="probe-memory" type="button" class="btn small" title="Read the target's memory without halting it">Memory…</button>
         </div>
       </div>
 
@@ -97,6 +98,7 @@
           <button id="focus-hint" type="button" class="focus-hint" hidden>
             Keys are not going to the terminal. Click here to type again.
           </button>
+          <div id="drop-hint" class="drop-hint" hidden>Drop the firmware to flash it (.hex, .elf, .bin or .srec)</div>
         </section>
         <aside id="activity" class="activity" aria-label="Activity">
           <div class="activity-head">Activity</div>
@@ -321,6 +323,25 @@
       </div>
       <footer><div class="spacer"></div><button type="button" class="btn primary" data-close>Done</button></footer>
     </div>
+  </dialog>
+
+  <!-- Read the target's memory through the J-Link -->
+  <dialog id="memory-dialog" class="dialog wide">
+    <form id="memory-form" method="dialog">
+      <header><h2>Memory</h2></header>
+      <div class="dialog-body">
+        <div class="grid2">
+          <label class="field"><span>Address</span>
+            <input id="m-address" value="0x20000000" autocomplete="off" spellcheck="false" required></label>
+          <label class="field"><span>Bytes</span>
+            <input id="m-length" type="number" min="1" max="65536" value="256" required></label>
+        </div>
+        <p class="hint">Reading does not halt the CPU, and anyone who can watch the device may read.</p>
+        <pre id="m-dump" class="dump" hidden></pre>
+        <p id="memory-error" class="form-error" hidden></p>
+      </div>
+      <footer><div class="spacer"></div><button type="button" class="btn" data-close>Close</button><button type="submit" class="btn primary">Read</button></footer>
+    </form>
   </dialog>
 
   <!-- Settings -->

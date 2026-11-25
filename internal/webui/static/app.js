@@ -178,6 +178,9 @@
   $("f-jspeed").onchange = () => ($("f-jspeed-custom").hidden = $("f-jspeed").value !== "custom");
   $("probe-flash").onclick = () => $("probe-file").click();
   $("probe-file").onchange = onFlashFile;
+  $("probe-memory").onclick = openMemory;
+  $("memory-form").addEventListener("submit", onReadMemory);
+  setupDrop();
   $("probe-reset").onclick = () => probeAction("reset", {}, "Reset");
   $("probe-halt").onclick = () => probeAction("halt", undefined, "Halted");
   $("probe-go").onclick = () => probeAction("go", undefined, "Running");
@@ -466,6 +469,7 @@
     }
     $("probe-halt").hidden = p.run === "halted";
     $("probe-go").hidden = p.run !== "halted";
+    $("probe-memory").disabled = p.state !== "ready";
   }
 
   function probePath(t) {
@@ -494,8 +498,62 @@
     const input = $("probe-file");
     const file = input.files[0];
     input.value = "";
+    if (file) await flashFile(file);
+  }
+
+  const FIRMWARE = /\.(hex|ihex|elf|axf|out|bin|srec|s19|s28|s37|mot)$/i;
+
+  // setupDrop lets people drop a firmware file on the terminal to flash it.
+  function setupDrop() {
+    // A file dropped anywhere else must not replace the page.
+    window.addEventListener("dragover", (e) => e.preventDefault());
+    window.addEventListener("drop", (e) => e.preventDefault());
+    const hint = $("drop-hint");
+    $("stage").addEventListener("dragover", (e) => {
+      const t = currentTarget();
+      const viewer = state.you && state.you.role === "viewer";
+      if (!t || !t.probe || viewer || !e.dataTransfer.types.includes("Files")) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+      hint.hidden = false;
+    });
+    hint.addEventListener("dragleave", () => (hint.hidden = true));
+    hint.addEventListener("drop", (e) => {
+      e.preventDefault();
+      hint.hidden = true;
+      const file = e.dataTransfer.files[0];
+      const t = currentTarget();
+      if (!file || !t || !t.probe) return;
+      if (!FIRMWARE.test(file.name)) return toast(`${file.name} is not a firmware file (.hex, .elf, .bin or .srec)`, "error");
+      if ($("probe-flash").disabled) return toast($("probe-flash").title, "error");
+      if (!confirm(`Flash ${file.name} to ${t.name}?`)) return;
+      flashFile(file);
+    });
+  }
+
+  function openMemory() {
+    $("memory-error").hidden = true;
+    $("memory-dialog").showModal();
+  }
+
+  async function onReadMemory(e) {
+    e.preventDefault();
     const t = currentTarget();
-    if (!file || !t || !t.probe) return;
+    if (!t || !t.probe) return;
+    $("memory-error").hidden = true;
+    const q = new URLSearchParams({ address: $("m-address").value.trim(), length: $("m-length").value });
+    try {
+      const r = await api("GET", `${probePath(t)}/memory?${q}`);
+      $("m-dump").textContent = r.dump;
+      $("m-dump").hidden = false;
+    } catch (err) {
+      formError("memory-error", err.message);
+    }
+  }
+
+  async function flashFile(file) {
+    const t = currentTarget();
+    if (!t || !t.probe) return;
     let address;
     if (/\.bin$/i.test(file.name)) {
       address = prompt(`${file.name} is a raw binary. Load address:`, "0x0");

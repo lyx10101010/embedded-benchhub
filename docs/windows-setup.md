@@ -38,7 +38,7 @@ On the **Add your first device** page, pick the COM port. Ports are listed with 
    - **Target chip** is the chip's J-Link name, for example `nRF54L10_M33`. Unsure of the exact name? Run `JLink.exe`, type `ExpDevList devices.txt`, then `q`, and search the file.
    - **Probe serial number** is printed on the probe; it is needed only when several J-Links are plugged in.
    - Choose **None** under **Connection** when the board has no serial console of its own.
-5. The bar under the header shows the probe: **Running**, **Halted**, or **Not connected** with the reason. **Flash…** programs a `.hex`, `.elf` or `.bin` and restarts the board; **Erase…** clears the chip.
+5. The bar under the header shows the probe: **Running**, **Halted**, or **Not connected** with the reason. **Flash…** programs a `.hex`, `.elf` or `.bin` and restarts the board; dropping the file on the terminal does the same. **Erase…** clears the chip. **Memory…** shows a hex dump of any address without halting the CPU; watch-only users can use it too.
 6. If the firmware uses SEGGER RTT, an `rtt` tab appears next to the serial console. If it stays silent, set the RTT control block address under **Advanced** (the address of `_SEGGER_RTT` in the firmware's map file).
 
 ## 4. Connect the AI agent and colleagues
