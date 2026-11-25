@@ -79,9 +79,11 @@ type ConsoleSpec struct {
 	Newline string
 	// Prompt is the default prompt pattern for Exec. It may be nil.
 	Prompt *regexp.Regexp
-	// Port and Baud describe the connection for status listings.
-	Port string
-	Baud int
+	// Driver, Port and Baud describe the connection for status listings.
+	// For SSH consoles Port is user@host:port.
+	Driver string
+	Port   string
+	Baud   int
 
 	// lastPrompt is the prompt that ended the previous Exec, guarded by the
 	// target's mutex. It tells Exec where output ends when a command's
@@ -92,8 +94,9 @@ type ConsoleSpec struct {
 // ConsoleInfo is a console's live status plus how it is connected.
 type ConsoleInfo struct {
 	stream.ConsoleStatus
-	Port string `json:"port,omitempty"`
-	Baud int    `json:"baud,omitempty"`
+	Driver string `json:"driver,omitempty"`
+	Port   string `json:"port,omitempty"`
+	Baud   int    `json:"baud,omitempty"`
 }
 
 // Target is one board and its resources.
@@ -374,7 +377,7 @@ func (t *Target) Status() Status {
 	st := Status{Name: t.Name, Description: t.Description, Control: t.Control()}
 	for _, n := range t.order {
 		spec := t.consoles[n]
-		st.Consoles = append(st.Consoles, ConsoleInfo{ConsoleStatus: spec.Console.Status(), Port: spec.Port, Baud: spec.Baud})
+		st.Consoles = append(st.Consoles, ConsoleInfo{ConsoleStatus: spec.Console.Status(), Driver: spec.Driver, Port: spec.Port, Baud: spec.Baud})
 	}
 	return st
 }

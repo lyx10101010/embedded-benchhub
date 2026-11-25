@@ -26,6 +26,7 @@ On the **Add your first device** page, pick the COM port. Ports are listed with 
 
 - The **Shell prompt** preset tells agents' `console_exec` when a command has finished. "Linux shell + U-Boot" covers OpenWrt and most U-Boot builds.
 - **Advanced** has data bits, parity, stop bits and the key sent for Enter.
+- A board that is on the network can be added with **SSH** instead of a serial port: its address, the user, and a password or a private key file on the bench PC. The board's host key is saved on the first connection; if the board is reinstalled, open the device and click **Forget** next to the key.
 - Change or delete a device later with the pencil button in the header.
 
 ## 4. Connect the AI agent and colleagues

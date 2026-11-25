@@ -45,6 +45,7 @@
     replaying: true,
     editing: null,
     settings: null,
+    hostKey: "",
     gen: 0,
     connecting: false,
   };
@@ -154,6 +155,11 @@
     }
   };
   $("connect-address").onchange = renderConnect;
+  document.querySelectorAll('input[name="driver"]').forEach((r) => (r.onchange = () => setDriver(currentDriver())));
+  $("f-hostkey-forget").onclick = () => {
+    state.hostKey = "";
+    $("f-hostkey-row").hidden = true;
+  };
 
   boot();
 
@@ -268,13 +274,19 @@
       b.setAttribute("aria-current", String(t.name === state.current));
       const dot = el("span", "dot" + (c.connected ? " ok" : ""));
       dot.title = c.connected ? "Port open" : c.last_error || "Port closed";
-      b.append(dot, el("span", "name", t.name), controlBadge(t.control), el("span", "sub", [c.port, c.baud].filter(Boolean).join(" · ")));
+      b.append(dot, el("span", "name", t.name), controlBadge(t.control), el("span", "sub", connectionText(c, false)));
       b.onclick = () => {
         select(t.name);
         $("app").classList.remove("nav-open");
       };
       list.appendChild(b);
     }
+  }
+
+  // connectionText describes how a console is reached.
+  function connectionText(c, long) {
+    if (c.driver === "ssh") return "ssh " + c.port;
+    return [c.port, c.baud && (long ? c.baud + " baud" : c.baud)].filter(Boolean).join(" · ");
   }
 
   function controlBadge(ctl) {
@@ -329,7 +341,7 @@
     }
     const c = t.consoles[0] || {};
     $("device-name").textContent = t.name;
-    $("device-meta").textContent = [c.port, c.baud && c.baud + " baud"].filter(Boolean).join(" · ");
+    $("device-meta").textContent = connectionText(c, true);
     setPort(c);
     setControl(t.control, true);
   }
@@ -414,10 +426,33 @@
     $("f-prompt").value = legacy ? PROMPTS[legacy] : c.prompt || "";
     const preset = legacy || Object.keys(PROMPTS).find((k) => PROMPTS[k] === c.prompt);
     $("f-prompt-preset").value = preset || (c.prompt ? "custom" : "none");
-    $("device-dialog").dataset.console = c.name || "uart0";
+    $("device-dialog").dataset.console = c.name || (c.driver === "ssh" ? "shell" : "uart0");
+    setDriver(c.driver || "serial");
+    $("f-address").value = c.address || "";
+    $("f-user").value = c.user || (c.driver === "ssh" ? "" : "root");
+    $("f-password").value = "";
+    $("f-password").placeholder = c.password_set ? "Saved — leave empty to keep it" : "";
+    $("f-keyfile").value = c.key_file || "";
+    state.hostKey = c.host_key || "";
+    $("f-hostkey").textContent = state.hostKey;
+    $("f-hostkey-row").hidden = !state.hostKey;
     $("device-dialog").showModal();
     await loadPorts(c.port);
     if (!name) $("f-name").select();
+  }
+
+  function currentDriver() {
+    return document.querySelector('input[name="driver"]:checked').value;
+  }
+
+  // setDriver shows the fields of one connection type.
+  function setDriver(d) {
+    document.querySelector(`input[name="driver"][value="${d}"]`).checked = true;
+    const ssh = d === "ssh";
+    $("serial-fields").hidden = ssh;
+    $("ssh-fields").hidden = !ssh;
+    $("baud-field").hidden = ssh;
+    $("serial-advanced").hidden = ssh;
   }
 
   function suggestName() {
@@ -459,27 +494,45 @@
 
   async function onSaveDevice(e) {
     e.preventDefault();
-    const sel = $("f-port-select").value;
-    const port = sel === "__other" ? $("f-port").value.trim() : sel;
-    const baud = $("f-baud-select").value === "custom" ? Number($("f-baud").value) : Number($("f-baud-select").value);
-    const body = {
-      name: $("f-name").value.trim(),
-      description: $("f-description").value.trim(),
-      consoles: [{
-        name: $("device-dialog").dataset.console || "uart0",
-        driver: "serial",
-        port,
-        baud,
+    const driver = currentDriver();
+    const common = {
+      name: $("device-dialog").dataset.console || (driver === "ssh" ? "shell" : "uart0"),
+      driver,
+      newline: $("f-newline").value,
+      prompt: $("f-prompt").value.trim(),
+    };
+    let con;
+    if (driver === "ssh") {
+      con = {
+        ...common,
+        address: $("f-address").value.trim(),
+        user: $("f-user").value.trim(),
+        password: $("f-password").value,
+        key_file: $("f-keyfile").value.trim(),
+        host_key: state.hostKey,
+      };
+    } else {
+      const sel = $("f-port-select").value;
+      con = {
+        ...common,
+        port: sel === "__other" ? $("f-port").value.trim() : sel,
+        baud: $("f-baud-select").value === "custom" ? Number($("f-baud").value) : Number($("f-baud-select").value),
         data_bits: Number($("f-databits").value),
         parity: $("f-parity").value,
         stop_bits: $("f-stopbits").value,
-        newline: $("f-newline").value,
-        prompt: $("f-prompt").value.trim(),
-      }],
-    };
+      };
+    }
+    const body = { name: $("f-name").value.trim(), description: $("f-description").value.trim(), consoles: [con] };
     if (!body.name) return formError("device-error", "Give the device a name.");
-    if (!port) return formError("device-error", "Choose or type a serial port.");
-    if (!(baud > 0)) return formError("device-error", "Enter a baud rate.");
+    if (driver === "ssh") {
+      if (!con.address) return formError("device-error", "Enter the board's address.");
+      if (!con.user) return formError("device-error", "Enter the user to log in as.");
+      const saved = $("f-password").placeholder !== "";
+      if (!con.password && !con.key_file && !saved) return formError("device-error", "Enter a password or a key file.");
+    } else {
+      if (!con.port) return formError("device-error", "Choose or type a serial port.");
+      if (!(con.baud > 0)) return formError("device-error", "Enter a baud rate.");
+    }
     try {
       const saved = state.editing
         ? await api("PUT", `/api/v1/admin/targets/${encodeURIComponent(state.editing)}`, body)

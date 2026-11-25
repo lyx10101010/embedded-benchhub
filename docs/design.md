@@ -15,7 +15,7 @@ A **target** is one board on the bench. A target owns **resources**:
 
 | Kind | Interface | Drivers |
 |---|---|---|
-| Console | `stream.Port` (read, write, optional break / DTR / RTS / baud) | serial (today) |
+| Console | `stream.Port` (read, write, optional break / DTR / RTS / baud) | serial; SSH (a shell on the board over the network, host key pinned on first use) |
 | Debug probe | planned `Probe` (flash, erase, reset, halt, read memory) | J-Link (planned) |
 | Power | planned `Power` (on, off, cycle) | USB relay (planned) |
 

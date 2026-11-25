@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,7 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/auth"
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
 	"github.com/lyx10101010/embedded-benchhub/internal/fakedev"
+	"github.com/lyx10101010/embedded-benchhub/internal/fakessh"
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
 
@@ -287,4 +289,62 @@ func waitConnected(t *testing.T, status func() target.Status) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+func TestSSHDeviceFromTheWebUI(t *testing.T) {
+	b := newEmptyBench(t)
+	srv, err := fakessh.Start("root", "board-pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	agent := b.json("GET", "/api/v1/admin/settings", "", nil, 200)["agent_token"].(string)
+
+	device := map[string]any{"name": "pi-01", "consoles": []map[string]any{{
+		"name": "shell", "driver": "ssh", "address": srv.Addr, "user": "root", "password": "board-pw",
+		"prompt": `(\S+@[^:\s]+:[^#$]*[#$] |[\w.-]+ # |=> )$`,
+	}}}
+	added := b.json("POST", "/api/v1/admin/targets", "", device, 201)
+	if strings.Contains(fmt.Sprint(added), "board-pw") {
+		t.Fatalf("password echoed back: %v", added)
+	}
+	tg, err := b.app.Registry.Get("pi-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitConnected(t, tg.Status)
+	if st := tg.Status(); st.Consoles[0].Driver != "ssh" || st.Consoles[0].Port != "root@"+srv.Addr {
+		t.Fatalf("status %+v", st.Consoles[0])
+	}
+
+	b.json("POST", "/api/v1/targets/pi-01/control/acquire", agent, nil, 200)
+	out := b.json("POST", "/api/v1/targets/pi-01/consoles/shell/exec", agent, map[string]any{"cmd": "uname -a"}, 200)
+	if !strings.Contains(out["output"].(string), "Linux sshdev") {
+		t.Fatalf("exec over ssh: %v", out)
+	}
+
+	// The host key was pinned on first use, and the password is never shown.
+	deadline := time.Now().Add(3 * time.Second)
+	for b.savedTargets()[0].Consoles[0].HostKey == "" {
+		if time.Now().After(deadline) {
+			t.Fatal("host key was not pinned")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got := b.savedTargets()[0].Consoles[0].HostKey; got != srv.Fingerprint {
+		t.Fatalf("pinned %q, server %q", got, srv.Fingerprint)
+	}
+	cfg := b.json("GET", "/api/v1/admin/targets/pi-01", "", nil, 200)
+	con := cfg["consoles"].([]any)[0].(map[string]any)
+	if con["password"] != nil || con["password_set"] != true {
+		t.Fatalf("device config leaks or loses the password: %v", con)
+	}
+
+	// Editing without retyping the password keeps it.
+	b.json("PUT", "/api/v1/admin/targets/pi-01", "", map[string]any{"name": "pi-01", "description": "edited", "consoles": []any{con}}, 200)
+	if saved := b.savedTargets()[0].Consoles[0]; saved.Password != "board-pw" || saved.HostKey != srv.Fingerprint {
+		t.Fatalf("edit lost the password or pin: %+v", saved)
+	}
+	tg, _ = b.app.Registry.Get("pi-01")
+	waitConnected(t, tg.Status)
 }

@@ -46,7 +46,7 @@ It is probably not for you if the agent already runs on the machine with the ser
    ```
 
 2. Run it. Double-click `benchhub-windows-amd64.exe` on Windows, or run `benchhub` on Linux or macOS. On first start it writes `benchhub.yaml` next to the program and opens your browser. On Windows, allow the firewall prompt for private networks.
-3. In the browser, pick your serial port under **Add your first device**, set the baud rate and click **Add device**. The console appears.
+3. In the browser, pick your serial port under **Add your first device**, set the baud rate and click **Add device**. The console appears. A board that is on the network can be added over **SSH** instead: address, user and password or key file.
 4. Click **Connect AI & people**, copy the `claude mcp add …` command and run it where your agent runs. The same dialog has a share link for colleagues and a watch-only link.
 
 The browser on the bench PC needs no login. There is no YAML to edit and no token to paste.
@@ -64,7 +64,7 @@ board UART ── USB adapter ── bench PC: benchhub (owns the port)
 
 - **One ring buffer, many readers.** Every byte from the board gets an offset. The browser, the agent and scripts each read from their own cursor, so nobody steals output from anyone else.
 - **Human-first control.** A board is free, held by a human, or held by an agent. Agents must acquire it, and get it only when it is free. Humans can take it at any time.
-- **Target → resources → drivers.** A board owns resources: consoles today, debug probes and power switches next. Control covers all of them at once.
+- **Target → resources → drivers.** A board owns resources: consoles (a serial port, or a shell over SSH) today, debug probes and power switches next. Control covers all of them at once.
 
 More in [docs/design.md](docs/design.md).
 

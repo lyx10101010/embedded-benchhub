@@ -75,7 +75,7 @@ type Console struct {
 	Name string `yaml:"name" json:"name"`
 	// Driver selects the implementation; only "serial" exists today.
 	Driver   string `yaml:"driver" json:"driver"`
-	Port     string `yaml:"port" json:"port"`
+	Port     string `yaml:"port,omitempty" json:"port,omitempty"`
 	Baud     int    `yaml:"baud,omitempty" json:"baud,omitempty"`
 	DataBits int    `yaml:"data_bits,omitempty" json:"data_bits,omitempty"`
 	Parity   string `yaml:"parity,omitempty" json:"parity,omitempty"`
@@ -87,7 +87,27 @@ type Console struct {
 	Prompt string `yaml:"prompt,omitempty" json:"prompt,omitempty"`
 	// BufferSize is the ring size in bytes (default 4 MiB).
 	BufferSize int `yaml:"buffer_size,omitempty" json:"buffer_size,omitempty"`
+
+	// SSH consoles (driver "ssh"): a shell on the board over the network.
+	// Address is host or host:port.
+	Address  string `yaml:"address,omitempty" json:"address,omitempty"`
+	User     string `yaml:"user,omitempty" json:"user,omitempty"`
+	Password string `yaml:"password,omitempty" json:"password,omitempty"`
+	// KeyFile is a private key file on the bench machine.
+	KeyFile string `yaml:"key_file,omitempty" json:"key_file,omitempty"`
+	// HostKey pins the board's SSH key ("SHA256:..."). benchhub fills it in
+	// on the first connection; clear it after reinstalling the board.
+	HostKey string `yaml:"host_key,omitempty" json:"host_key,omitempty"`
+	// PasswordSet tells the web UI a password is saved without revealing
+	// it. It is never stored.
+	PasswordSet bool `yaml:"-" json:"password_set,omitempty"`
 }
+
+// Console drivers.
+const (
+	DriverSerial = "serial"
+	DriverSSH    = "ssh"
+)
 
 // Load reads and validates a configuration file without changing it.
 func Load(path string) (*Config, error) {
@@ -250,17 +270,30 @@ func NormalizeTarget(t *Target) error {
 		}
 		names[con.Name] = true
 		if con.Driver == "" {
-			con.Driver = "serial"
+			con.Driver = DriverSerial
 		}
-		if con.Driver != "serial" {
+		con.PasswordSet = false
+		switch con.Driver {
+		case DriverSerial:
+			con.Port = strings.TrimSpace(con.Port)
+			if con.Port == "" {
+				return fmt.Errorf("target %q console %q: port is required", t.Name, con.Name)
+			}
+			if con.Baud < 0 || con.Baud > 20_000_000 {
+				return fmt.Errorf("target %q console %q: invalid baud rate %d", t.Name, con.Name, con.Baud)
+			}
+		case DriverSSH:
+			con.Address = strings.TrimSpace(con.Address)
+			con.User = strings.TrimSpace(con.User)
+			con.KeyFile = strings.TrimSpace(con.KeyFile)
+			if con.Address == "" || con.User == "" {
+				return fmt.Errorf("target %q console %q: SSH needs an address and a user", t.Name, con.Name)
+			}
+			if con.Password == "" && con.KeyFile == "" {
+				return fmt.Errorf("target %q console %q: SSH needs a password or a key file", t.Name, con.Name)
+			}
+		default:
 			return fmt.Errorf("target %q console %q: unknown driver %q", t.Name, con.Name, con.Driver)
-		}
-		con.Port = strings.TrimSpace(con.Port)
-		if con.Port == "" {
-			return fmt.Errorf("target %q console %q: port is required", t.Name, con.Name)
-		}
-		if con.Baud < 0 || con.Baud > 20_000_000 {
-			return fmt.Errorf("target %q console %q: invalid baud rate %d", t.Name, con.Name, con.Baud)
 		}
 		if con.Newline == "" {
 			con.Newline = `\r`

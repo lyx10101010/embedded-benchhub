@@ -24,6 +24,7 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/auth"
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/serial"
+	"github.com/lyx10101010/embedded-benchhub/internal/drivers/sshconsole"
 	"github.com/lyx10101010/embedded-benchhub/internal/mcpserver"
 	"github.com/lyx10101010/embedded-benchhub/internal/stream"
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
@@ -162,9 +163,29 @@ func (a *App) newConsole(targetName string, cc config.Console, lg *audit.Log, ev
 	fail := func(err error) (target.ConsoleSpec, error) {
 		return target.ConsoleSpec{}, fmt.Errorf("device %s console %s: %w", targetName, cc.Name, err)
 	}
-	open, err := serial.Opener(serial.Config{
-		Port: cc.Port, Baud: cc.Baud, DataBits: cc.DataBits, Parity: cc.Parity, StopBits: cc.StopBits,
-	})
+	var (
+		open      stream.Opener
+		err       error
+		where     = cc.Port
+		baud      = cc.Baud
+		logTarget = cc.Port
+	)
+	switch cc.Driver {
+	case config.DriverSSH:
+		consoleName := cc.Name
+		open, err = sshconsole.Opener(sshconsole.Config{
+			Address: cc.Address, User: cc.User, Password: cc.Password, KeyFile: cc.KeyFile, HostKey: cc.HostKey,
+			OnHostKey: func(fp string) { a.pinHostKey(targetName, consoleName, fp) },
+		})
+		where, baud, logTarget = cc.User+"@"+cc.Address, 0, cc.User+"@"+cc.Address
+	default:
+		open, err = serial.Opener(serial.Config{
+			Port: cc.Port, Baud: cc.Baud, DataBits: cc.DataBits, Parity: cc.Parity, StopBits: cc.StopBits,
+		})
+		if baud == 0 {
+			baud = 115200
+		}
+	}
 	if err != nil {
 		return fail(err)
 	}
@@ -196,23 +217,19 @@ func (a *App) newConsole(targetName string, cc config.Console, lg *audit.Log, ev
 			switch {
 			case st.Connected && !wasConnected:
 				events.Add(target.Event{Kind: "port", Console: name, Detail: "port opened"})
-				logger.Info("port opened", "device", targetName, "port", cc.Port)
+				logger.Info("port opened", "device", targetName, "port", logTarget)
 			case !st.Connected && wasConnected && st.LastError == "":
-				logger.Info("port closed", "device", targetName, "port", cc.Port)
+				logger.Info("port closed", "device", targetName, "port", logTarget)
 			case !st.Connected && wasConnected:
 				events.Add(target.Event{Kind: "port", Console: name, Detail: "port closed: " + st.LastError})
-				logger.Warn("port closed", "device", targetName, "port", cc.Port, "error", st.LastError)
+				logger.Warn("port closed", "device", targetName, "port", logTarget, "error", st.LastError)
 			case !st.Connected && st.LastError != "" && st.LastError != lastErr:
-				logger.Warn("port unavailable, retrying", "device", targetName, "port", cc.Port, "error", st.LastError)
+				logger.Warn("port unavailable, retrying", "device", targetName, "port", logTarget, "error", st.LastError)
 			}
 			wasConnected, lastErr = st.Connected, st.LastError
 		},
 	})
-	baud := cc.Baud
-	if baud == 0 {
-		baud = 115200
-	}
-	return target.ConsoleSpec{Console: c, Newline: string(newline), Prompt: prompt, Port: cc.Port, Baud: baud}, nil
+	return target.ConsoleSpec{Console: c, Newline: string(newline), Prompt: prompt, Driver: cc.Driver, Port: where, Baud: baud}, nil
 }
 
 // Start opens every console and runs the idle-release loop until ctx is
@@ -328,15 +345,81 @@ func (a *App) Close() {
 type errConfig struct{ error }
 
 // TargetConfig returns the saved configuration of a device.
+// Saved passwords are not returned; PasswordSet says one exists.
 func (a *App) TargetConfig(name string) (config.Target, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, t := range a.cfg.Targets {
 		if t.Name == name {
-			return t, nil
+			return masked(t), nil
 		}
 	}
 	return config.Target{}, fmt.Errorf("%w: unknown device %q", target.ErrUnknown, name)
+}
+
+// masked returns tc with passwords replaced by PasswordSet.
+func masked(tc config.Target) config.Target {
+	tc.Consoles = append([]config.Console(nil), tc.Consoles...)
+	for i := range tc.Consoles {
+		if tc.Consoles[i].Password != "" {
+			tc.Consoles[i].Password = ""
+			tc.Consoles[i].PasswordSet = true
+		}
+	}
+	return tc
+}
+
+// keepPasswords copies saved passwords into consoles of tc that were sent
+// without one, since the web UI never sees them.
+func (a *App) keepPasswords(name string, tc *config.Target) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, old := range a.cfg.Targets {
+		if old.Name != name {
+			continue
+		}
+		for i := range tc.Consoles {
+			c := &tc.Consoles[i]
+			if c.Password != "" || c.Driver != config.DriverSSH {
+				continue
+			}
+			for _, oc := range old.Consoles {
+				if oc.Name == c.Name && oc.Driver == config.DriverSSH {
+					c.Password = oc.Password
+				}
+			}
+		}
+	}
+}
+
+// pinHostKey saves the SSH host key learned on the first connection of a
+// console, so later connections require the same key.
+func (a *App) pinHostKey(targetName, consoleName, fingerprint string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	next := a.cfg.Clone()
+	changed := false
+	for i := range next.Targets {
+		if next.Targets[i].Name != targetName {
+			continue
+		}
+		for j := range next.Targets[i].Consoles {
+			c := &next.Targets[i].Consoles[j]
+			if c.Name == consoleName && c.Driver == config.DriverSSH && c.HostKey == "" {
+				c.HostKey = fingerprint
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return
+	}
+	if err := next.Save(); err != nil {
+		a.logger.Warn("could not save the SSH host key", "device", targetName, "error", err)
+		return
+	}
+	a.cfg = next
+	a.logger.Info("pinned SSH host key", "device", targetName, "fingerprint", fingerprint)
 }
 
 // AddTarget creates, saves and starts a device.
@@ -371,7 +454,7 @@ func (a *App) AddTarget(tc config.Target) (config.Target, error) {
 	}
 	a.startTarget(tc.Name)
 	a.logger.Info("device added", "device", tc.Name)
-	return tc, nil
+	return masked(tc), nil
 }
 
 // dropBuilt forgets a target that was built but never started.
@@ -389,6 +472,7 @@ func (a *App) dropBuilt(name string) {
 // UpdateTarget reconfigures a device, possibly renaming it. Its timeline
 // carries over; whoever held control loses it.
 func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error) {
+	a.keepPasswords(name, &tc)
 	if err := config.NormalizeTarget(&tc); err != nil {
 		return config.Target{}, errConfig{err}
 	}
@@ -452,7 +536,7 @@ func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error)
 	t.Events().Add(target.Event{Kind: "config", Detail: "device settings changed"})
 	a.startTarget(tc.Name)
 	a.logger.Info("device updated", "device", tc.Name)
-	return tc, nil
+	return masked(tc), nil
 }
 
 // RemoveTarget stops and deletes a device. Its session logs stay on disk.
