@@ -65,10 +65,11 @@ type Control struct {
 }
 
 type holder struct {
-	actor  Actor
-	since  time.Time
-	ctx    context.Context
-	cancel context.CancelCauseFunc
+	actor      Actor
+	since      time.Time
+	lastActive time.Time
+	ctx        context.Context
+	cancel     context.CancelCauseFunc
 }
 
 // ConsoleSpec is a console plus the settings needed to drive it.
@@ -132,6 +133,36 @@ func (t *Target) Close() {
 	close(t.done)
 }
 
+// touch records activity by a, so an active human is not released as idle.
+func (t *Target) touch(a Actor) {
+	t.mu.Lock()
+	if t.holder != nil && t.holder.actor == a {
+		t.holder.lastActive = time.Now()
+	}
+	t.mu.Unlock()
+}
+
+// ReleaseIdle releases control held by a human who has been inactive for at
+// least idle, so agents can work again. Agents are never released. It
+// reports whether control was released.
+func (t *Target) ReleaseIdle(idle time.Duration) bool {
+	if idle <= 0 {
+		return false
+	}
+	t.mu.Lock()
+	h := t.holder
+	if h == nil || h.actor.Role != RoleHuman || time.Since(h.lastActive) < idle {
+		t.mu.Unlock()
+		return false
+	}
+	t.holder = nil
+	t.mu.Unlock()
+	h.cancel(errors.New("control released after inactivity"))
+	t.events.Add(Event{Kind: "control", Actor: &h.actor,
+		Detail: fmt.Sprintf("released control after %s without activity", idle.Round(time.Second))})
+	return true
+}
+
 // SetTXHook registers f, which is called with every byte sequence written to
 // a console and who wrote it. The audit log uses it.
 func (t *Target) SetTXHook(f func(console string, a Actor, p []byte)) {
@@ -147,6 +178,7 @@ func (t *Target) writer(spec *ConsoleSpec, a Actor) func(p []byte) error {
 		if err := spec.Console.Write(p); err != nil {
 			return err
 		}
+		t.touch(a)
 		t.mu.Lock()
 		hook := t.txHook
 		t.mu.Unlock()
@@ -242,6 +274,7 @@ func (t *Target) Acquire(a Actor) (Control, error) {
 	h := t.holder
 	switch {
 	case h != nil && h.actor == a:
+		h.lastActive = time.Now()
 		c := t.controlLocked()
 		t.mu.Unlock()
 		return c, nil
@@ -256,7 +289,8 @@ func (t *Target) Acquire(a Actor) (Control, error) {
 		revoked = h
 	}
 	ctx, cancel := context.WithCancelCause(context.Background())
-	t.holder = &holder{actor: a, since: time.Now(), ctx: ctx, cancel: cancel}
+	now := time.Now()
+	t.holder = &holder{actor: a, since: now, lastActive: now, ctx: ctx, cancel: cancel}
 	c := t.controlLocked()
 	t.mu.Unlock()
 

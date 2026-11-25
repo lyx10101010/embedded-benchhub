@@ -246,6 +246,34 @@ func TestFirstStartAddUseEditRemoveDevice(t *testing.T) {
 	}
 }
 
+func TestIdleHumanControlIsReleasedForTheAgent(t *testing.T) {
+	b := newEmptyBench(t)
+	dev, err := fakedev.New(300 * time.Millisecond)
+	if err != nil {
+		t.Skipf("no pty: %v", err)
+	}
+	defer dev.Close()
+	b.json("POST", "/api/v1/admin/targets", "", map[string]any{"name": "b1", "consoles": []map[string]any{{"port": dev.Path}}}, 201)
+	b.json("PATCH", "/api/v1/admin/settings", "", map[string]any{"idle_release": "400ms"}, 200)
+	agent := b.json("GET", "/api/v1/admin/settings", "", nil, 200)["agent_token"].(string)
+
+	b.json("POST", "/api/v1/targets/b1/control/acquire", "", nil, 200) // the local human
+	if status, _ := b.call("POST", "/api/v1/targets/b1/control/acquire", agent, nil); status != 409 {
+		t.Fatalf("agent took control from an active human: %d", status)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		status, _ := b.call("POST", "/api/v1/targets/b1/control/acquire", agent, nil)
+		if status == 200 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("idle human control was never released")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 func waitConnected(t *testing.T, status func() target.Status) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)

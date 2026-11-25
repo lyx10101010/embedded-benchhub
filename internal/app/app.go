@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/api"
@@ -37,6 +38,8 @@ type App struct {
 	version string
 	logger  *slog.Logger
 	handler http.Handler
+	idle    atomic.Int64  // idle release in nanoseconds; 0 = never
+	idleSet chan struct{} // wakes the idle loop when the setting changes
 
 	mu       sync.Mutex
 	cfg      *config.Config
@@ -69,7 +72,8 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 	if logger == nil {
 		logger = slog.Default()
 	}
-	if _, err := cfg.IdleReleaseDuration(); err != nil {
+	idle, err := cfg.IdleReleaseDuration()
+	if err != nil {
 		return nil, err
 	}
 	a := &App{
@@ -80,7 +84,9 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 		consoles: make(map[string][]*stream.Console),
 		runners:  make(map[string]*runner),
 		Registry: target.NewRegistry(),
+		idleSet:  make(chan struct{}, 1),
 	}
+	a.idle.Store(int64(idle))
 	for _, tc := range cfg.Targets {
 		t, err := a.build(tc, nil, nil, nil)
 		if err != nil {
@@ -209,7 +215,8 @@ func (a *App) newConsole(targetName string, cc config.Console, lg *audit.Log, ev
 	return target.ConsoleSpec{Console: c, Newline: string(newline), Prompt: prompt, Port: cc.Port, Baud: baud}, nil
 }
 
-// Start opens every console; they stop when ctx is cancelled.
+// Start opens every console and runs the idle-release loop until ctx is
+// cancelled.
 func (a *App) Start(ctx context.Context) {
 	a.mu.Lock()
 	a.ctx = ctx
@@ -221,6 +228,7 @@ func (a *App) Start(ctx context.Context) {
 	for _, n := range names {
 		a.startTarget(n)
 	}
+	go a.idleLoop(ctx)
 }
 
 // startTarget runs the consoles of a target if the app has been started.
@@ -251,6 +259,29 @@ func (a *App) stopTarget(name string) {
 	a.mu.Unlock()
 	if r != nil {
 		r.stop()
+	}
+}
+
+func (a *App) idleLoop(ctx context.Context) {
+	for {
+		d := time.Duration(a.idle.Load())
+		// Check often enough to release within about half the idle time.
+		interval := 5 * time.Second
+		if d > 0 && d/2 < interval {
+			interval = max(d/2, 100*time.Millisecond)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-a.idleSet:
+			continue
+		case <-time.After(interval):
+		}
+		if d > 0 {
+			for _, t := range a.Registry.All() {
+				t.ReleaseIdle(d)
+			}
+		}
 	}
 }
 
@@ -575,13 +606,19 @@ func (a *App) UpdateSettings(u api.SettingsUpdate) (api.Settings, error) {
 		}
 		next.IdleRelease = v
 	}
-	if _, err := next.IdleReleaseDuration(); err != nil {
+	idle, err := next.IdleReleaseDuration()
+	if err != nil {
 		return api.Settings{}, errConfig{err}
 	}
 	if err := next.Save(); err != nil {
 		return api.Settings{}, fmt.Errorf("saving configuration: %w", err)
 	}
 	a.cfg = next
+	a.idle.Store(int64(idle))
+	select {
+	case a.idleSet <- struct{}{}:
+	default:
+	}
 	return a.settingsLocked(), nil
 }
 

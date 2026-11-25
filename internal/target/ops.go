@@ -84,6 +84,7 @@ func (t *Target) Break(ctx context.Context, a Actor, console string, d time.Dura
 	if err := spec.Console.Break(d); err != nil {
 		return err
 	}
+	t.touch(a)
 	t.events.Add(Event{Kind: "break", Console: spec.Console.Name(), Actor: &a, Detail: d.String()})
 	return nil
 }
@@ -102,6 +103,7 @@ func (t *Target) SetLines(ctx context.Context, a Actor, console string, dtr, rts
 	if err := spec.Console.SetLines(dtr, rts); err != nil {
 		return err
 	}
+	t.touch(a)
 	detail := ""
 	if dtr != nil {
 		detail += "dtr=" + strconv.FormatBool(*dtr) + " "

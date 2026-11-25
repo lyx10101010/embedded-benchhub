@@ -209,6 +209,49 @@ func TestPrintable(t *testing.T) {
 	}
 }
 
+func TestReleaseIdleOnlyFreesIdleHumans(t *testing.T) {
+	tg, _, _ := newTarget(t)
+	if _, err := tg.Acquire(alice); err != nil {
+		t.Fatal(err)
+	}
+	if tg.ReleaseIdle(time.Hour) {
+		t.Fatal("released a human who was just active")
+	}
+	time.Sleep(30 * time.Millisecond)
+	if tg.ReleaseIdle(0) {
+		t.Fatal("idle release 0 must mean never")
+	}
+	// Typing keeps control.
+	if err := tg.Write(context.Background(), alice, "", []byte("x"), WriteOptions{Quiet: true}); err != nil {
+		t.Fatal(err)
+	}
+	if tg.ReleaseIdle(20 * time.Millisecond) {
+		t.Fatal("released right after typing")
+	}
+	time.Sleep(30 * time.Millisecond)
+	if !tg.ReleaseIdle(20*time.Millisecond) || tg.Control().State != "free" {
+		t.Fatalf("idle human not released: %+v", tg.Control())
+	}
+	// The agent can now take over, and agents are never released for idling.
+	if _, err := tg.Acquire(claude); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if tg.ReleaseIdle(time.Millisecond) {
+		t.Fatal("an agent was released as idle")
+	}
+	evs, _ := tg.Events().Since(0)
+	found := false
+	for _, e := range evs {
+		if strings.Contains(e.Detail, "without activity") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("no timeline event for the idle release")
+	}
+}
+
 func TestCloseRevokesAndBlocks(t *testing.T) {
 	tg, _, _ := newTarget(t)
 	if _, err := tg.Acquire(claude); err != nil {
