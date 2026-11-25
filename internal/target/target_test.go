@@ -1,0 +1,209 @@
+package target
+
+import (
+	"context"
+	"errors"
+	"io"
+	"regexp"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/stream"
+)
+
+var (
+	alice  = Actor{Role: RoleHuman, Name: "alice"}
+	bob    = Actor{Role: RoleHuman, Name: "bob"}
+	claude = Actor{Role: RoleAgent, Name: "claude"}
+	other  = Actor{Role: RoleAgent, Name: "other"}
+	viewer = Actor{Role: RoleViewer, Name: "viewer"}
+)
+
+// loopPort echoes nothing and records writes.
+type loopPort struct {
+	mu  sync.Mutex
+	out []byte
+	r   *io.PipeReader
+}
+
+func (p *loopPort) Read(b []byte) (int, error) { return p.r.Read(b) }
+func (p *loopPort) Write(b []byte) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.out = append(p.out, b...)
+	return len(b), nil
+}
+func (p *loopPort) Close() error { return p.r.Close() }
+func (p *loopPort) written() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return string(p.out)
+}
+
+func newTarget(t *testing.T) (*Target, *loopPort, *io.PipeWriter) {
+	t.Helper()
+	pr, pw := io.Pipe()
+	port := &loopPort{r: pr}
+	opened := false
+	c := stream.NewConsole(stream.ConsoleOptions{Name: "uart0", Open: func() (stream.Port, error) {
+		if opened {
+			return nil, errors.New("already opened once")
+		}
+		opened = true
+		return port, nil
+	}})
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go c.Run(ctx)
+	deadline := time.Now().Add(time.Second)
+	for !c.Status().Connected && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	tg := New("board", "", []ConsoleSpec{{Console: c, Prompt: regexp.MustCompile(`MT7628 # $`)}}, NewEventLog(0))
+	return tg, port, pw
+}
+
+func TestControlRules(t *testing.T) {
+	tg, _, _ := newTarget(t)
+	if _, err := tg.Acquire(viewer); !errors.Is(err, ErrReadOnly) {
+		t.Fatalf("viewer acquire err = %v", err)
+	}
+	if _, err := tg.Acquire(claude); err != nil {
+		t.Fatal(err)
+	}
+	var held *HeldError
+	if _, err := tg.Acquire(other); !errors.As(err, &held) || held.Holder != claude {
+		t.Fatalf("second agent err = %v", err)
+	}
+	// A human always wins.
+	c, err := tg.Acquire(alice)
+	if err != nil || c.Holder == nil || *c.Holder != alice {
+		t.Fatalf("human acquire = %+v, %v", c, err)
+	}
+	if _, err := tg.Acquire(claude); !errors.As(err, &held) {
+		t.Fatalf("agent should not take from human, err = %v", err)
+	}
+	// Another human may take over from a human.
+	if _, err := tg.Acquire(bob); err != nil {
+		t.Fatal(err)
+	}
+	if c := tg.Release(alice); c.State != "human" {
+		t.Fatalf("release by non-holder changed state: %+v", c)
+	}
+	if c := tg.Release(bob); c.State != "free" {
+		t.Fatalf("state after release = %+v", c)
+	}
+}
+
+func TestAgentWriteRequiresControl(t *testing.T) {
+	tg, port, _ := newTarget(t)
+	ctx := context.Background()
+	if err := tg.Write(ctx, claude, "", []byte("x"), WriteOptions{}); !errors.Is(err, ErrNotHolder) {
+		t.Fatalf("err = %v, want ErrNotHolder", err)
+	}
+	if err := tg.Write(ctx, viewer, "", []byte("x"), WriteOptions{AutoAcquire: true}); !errors.Is(err, ErrReadOnly) {
+		t.Fatalf("viewer write err = %v", err)
+	}
+	if _, err := tg.Acquire(claude); err != nil {
+		t.Fatal(err)
+	}
+	if err := tg.Write(ctx, claude, "uart0", []byte("ls\r"), WriteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if port.written() != "ls\r" {
+		t.Fatalf("port got %q", port.written())
+	}
+	// Typing never takes control away from someone else...
+	var held *HeldError
+	if err := tg.Write(ctx, alice, "", []byte("q"), WriteOptions{AutoAcquire: true, Quiet: true}); !errors.As(err, &held) {
+		t.Fatalf("typing while the agent holds control: err = %v", err)
+	}
+	// ...but on a free target a human just starts typing.
+	tg.Release(claude)
+	if err := tg.Write(ctx, alice, "", []byte("q"), WriteOptions{AutoAcquire: true, Quiet: true}); err != nil {
+		t.Fatal(err)
+	}
+	if c := tg.Control(); c.Holder == nil || *c.Holder != alice {
+		t.Fatalf("control = %+v", c)
+	}
+	if err := tg.Write(ctx, claude, "", []byte("x"), WriteOptions{}); err == nil {
+		t.Fatal("agent wrote while a human held control")
+	}
+}
+
+func TestHumanTakeoverRevokesPendingAgentCall(t *testing.T) {
+	tg, _, _ := newTarget(t)
+	if _, err := tg.Acquire(claude); err != nil {
+		t.Fatal(err)
+	}
+	errc := make(chan error, 1)
+	go func() {
+		_, err := tg.ExpectSend(context.Background(), claude, "", 0, regexp.MustCompile(`never`), []byte("4"), 5*time.Second)
+		errc <- err
+	}()
+	time.Sleep(30 * time.Millisecond)
+	if _, err := tg.Acquire(alice); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-errc:
+		if !errors.Is(err, ErrRevoked) {
+			t.Fatalf("err = %v, want ErrRevoked", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("pending agent call was not revoked")
+	}
+}
+
+func TestExpectSendAndExecThroughTarget(t *testing.T) {
+	tg, port, feed := newTarget(t)
+	if _, err := tg.Acquire(claude); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		_, _ = feed.Write([]byte("Hit any key to stop autoboot: 2"))
+	}()
+	if _, err := tg.ExpectSend(context.Background(), claude, "", 0, regexp.MustCompile(`autoboot`), []byte("4"), time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if port.written() != "4" {
+		t.Fatalf("port got %q", port.written())
+	}
+
+	// The fake device answers the command after it is written.
+	go func() {
+		for i := 0; i < 100 && port.written() != "4printenv\r"; i++ {
+			time.Sleep(5 * time.Millisecond)
+		}
+		_, _ = feed.Write([]byte("printenv\r\nbootdelay=2\r\nMT7628 # "))
+	}()
+	res, err := tg.Exec(context.Background(), claude, "", "printenv", nil, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Output != "bootdelay=2" {
+		t.Fatalf("output = %q", res.Output)
+	}
+
+	evs, _ := tg.Events().Since(0)
+	kinds := map[string]bool{}
+	for _, e := range evs {
+		kinds[e.Kind] = true
+	}
+	for _, k := range []string{"control", "expect_send", "exec"} {
+		if !kinds[k] {
+			t.Errorf("missing %s event in %+v", k, evs)
+		}
+	}
+}
+
+func TestPrintable(t *testing.T) {
+	if got := Printable([]byte("ls\r\x03\\"), 0); got != `ls\r\x03\\` {
+		t.Fatalf("got %q", got)
+	}
+	if got := Printable([]byte("abcdef"), 3); got != "abc…" {
+		t.Fatalf("got %q", got)
+	}
+}
