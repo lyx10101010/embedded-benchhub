@@ -866,6 +866,7 @@
     $("s-port").value = st.port || "";
     $("s-ssh").checked = !!st.ssh;
     $("s-ssh-port").value = st.ssh_port || "";
+    $("s-ssh-keys").value = (st.ssh_authorized_keys || []).join("\n");
     syncSSHFields();
     $("s-ssh-error").textContent = st.ssh && st.ssh_error ? `The SSH server is not running: ${st.ssh_error}` : "";
     $("s-ssh-error").hidden = !$("s-ssh-error").textContent;
@@ -877,7 +878,7 @@
   }
 
   function syncSSHFields() {
-    $("s-ssh-port-field").hidden = !$("s-ssh").checked;
+    $("s-ssh-fields").hidden = !$("s-ssh").checked;
   }
 
   async function onSaveSettings(e) {
@@ -892,7 +893,10 @@
     const moving = before.port && port !== before.port;
     if (moving && !confirm(`Move the web page to port ${port}?\n\nAI agents and share links set up with port ${before.port} stop working. Set them up again from Connect AI & people.`)) return;
     const body = { idle_release: $("s-idle").value, port, ssh };
-    if (ssh) body.ssh_port = sshPort;
+    if (ssh) {
+      body.ssh_port = sshPort;
+      body.ssh_authorized_keys = $("s-ssh-keys").value.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+    }
     let st;
     try {
       st = await api("PATCH", "/api/v1/admin/settings", body);

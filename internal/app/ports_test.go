@@ -3,6 +3,8 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -279,5 +281,52 @@ func TestTakenSSHPortIsReportedAndRetried(t *testing.T) {
 	on := true
 	if st, err = a.UpdateSettings(api.SettingsUpdate{SSH: &on, SSHPort: &port}); err != nil || st.SSHError != "" || st.SSHPort != port {
 		t.Fatalf("retry: %+v %v", st, err)
+	}
+}
+
+func TestPublicKeysFromSettingsLogIn(t *testing.T) {
+	b := newServedBench(t, "127.0.0.1:0", "")
+	web := b.app.Settings().Port
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey()))) + " alice@laptop"
+
+	if code, _, body := b.admin(web, "PATCH", "/api/v1/admin/settings", map[string]any{"ssh_authorized_keys": []string{"ssh-rsa nonsense"}}); code != 400 || !strings.Contains(body, "key 1") {
+		t.Fatalf("bad key: %d %s", code, body)
+	}
+	sshPort := freePort(t)
+	code, st, body := b.admin(web, "PATCH", "/api/v1/admin/settings", map[string]any{
+		"ssh": true, "ssh_port": sshPort, "ssh_authorized_keys": []string{"", "# laptop", line},
+	})
+	if code != 200 || len(st.SSHKeys) != 1 || st.SSHKeys[0] != line {
+		t.Fatalf("keys: %d %s", code, body)
+	}
+	if got := b.saved().SSHAuthorizedKeys; len(got) != 1 || got[0] != line {
+		t.Fatalf("saved keys %q", got)
+	}
+	client, err := ssh.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", sshPort), &ssh.ClientConfig{
+		User: "nobody", Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("key login: %v", err)
+	}
+	_ = client.Close()
+
+	// Removing the key takes effect at once.
+	if code, _, body := b.admin(web, "PATCH", "/api/v1/admin/settings", map[string]any{"ssh_authorized_keys": []string{}}); code != 200 {
+		t.Fatalf("remove: %d %s", code, body)
+	}
+	if _, err := ssh.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", sshPort), &ssh.ClientConfig{
+		User: "nobody", Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second,
+	}); err == nil {
+		t.Fatal("a removed key still logs in")
 	}
 }

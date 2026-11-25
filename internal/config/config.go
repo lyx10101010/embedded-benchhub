@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/crypto/ssh"
 	"gopkg.in/yaml.v3"
 )
 
@@ -56,6 +57,10 @@ type Config struct {
 	// <device>@<bench-pc>"), for example "0.0.0.0:7322". Empty or "off"
 	// keeps the SSH server off, the default.
 	SSHListen string `yaml:"ssh_listen,omitempty"`
+	// SSHAuthorizedKeys are public keys, one authorized_keys line each
+	// ("ssh-ed25519 AAAA... alice@laptop"). Their owners log in over SSH
+	// without a token and have the share link's rights.
+	SSHAuthorizedKeys []string `yaml:"ssh_authorized_keys,omitempty"`
 	// SSHHostKey is the server's private host key file, created on first
 	// start; relative paths are resolved against the configuration file.
 	SSHHostKey string `yaml:"ssh_host_key,omitempty"`
@@ -266,6 +271,9 @@ func (c *Config) normalize() (bool, error) {
 	if err := c.CheckAddresses(); err != nil {
 		return false, err
 	}
+	if _, err := c.AuthorizedKeys(); err != nil {
+		return false, err
+	}
 	changed := c.ensureTokens()
 	seen := map[string]bool{}
 	secrets := map[string]bool{}
@@ -438,6 +446,30 @@ func (c *Config) SSHPort() int {
 	return DefaultSSHPort
 }
 
+// AuthorizedKey is a public key that may log in over SSH.
+type AuthorizedKey struct {
+	Key ssh.PublicKey
+	// Name is the key's comment, or its fingerprint when it has none.
+	Name string
+}
+
+// AuthorizedKeys parses SSHAuthorizedKeys.
+func (c *Config) AuthorizedKeys() ([]AuthorizedKey, error) {
+	var out []AuthorizedKey
+	for i, line := range c.SSHAuthorizedKeys {
+		key, comment, _, _, err := ssh.ParseAuthorizedKey([]byte(line))
+		if err != nil {
+			return nil, fmt.Errorf("ssh_authorized_keys: key %d is not an OpenSSH public key (paste the content of a .pub file, such as id_ed25519.pub)", i+1)
+		}
+		name := strings.Join(strings.Fields(comment), "_")
+		if name == "" {
+			name = ssh.FingerprintSHA256(key)[:15]
+		}
+		out = append(out, AuthorizedKey{Key: key, Name: name})
+	}
+	return out, nil
+}
+
 // CheckAddresses validates the web and SSH listen addresses.
 func (c *Config) CheckAddresses() error {
 	web, err := portOf("listen", c.Listen)
@@ -527,6 +559,7 @@ func (c *Config) RotateSecret(role string) error {
 func (c *Config) Clone() *Config {
 	out := *c
 	out.Tokens = append([]Token(nil), c.Tokens...)
+	out.SSHAuthorizedKeys = append([]string(nil), c.SSHAuthorizedKeys...)
 	out.Targets = make([]Target, len(c.Targets))
 	for i, t := range c.Targets {
 		t.Consoles = append([]Console(nil), t.Consoles...)

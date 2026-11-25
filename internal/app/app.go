@@ -19,6 +19,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/lyx10101010/embedded-benchhub/internal/api"
 	"github.com/lyx10101010/embedded-benchhub/internal/audit"
 	"github.com/lyx10101010/embedded-benchhub/internal/auth"
@@ -41,8 +43,9 @@ type App struct {
 	version string
 	logger  *slog.Logger
 	handler http.Handler
-	idle    atomic.Int64  // idle release in nanoseconds; 0 = never
-	idleSet chan struct{} // wakes the idle loop when the setting changes
+	idle    atomic.Int64                            // idle release in nanoseconds; 0 = never
+	idleSet chan struct{}                           // wakes the idle loop when the setting changes
+	sshKeys atomic.Pointer[map[string]target.Actor] // public key → owner
 
 	mu       sync.Mutex
 	cfg      *config.Config
@@ -93,6 +96,9 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 		idleSet:  make(chan struct{}, 1),
 	}
 	a.idle.Store(int64(idle))
+	if err := a.setSSHKeys(cfg); err != nil {
+		return nil, err
+	}
 	if a.uploads, err = uploads.New(cfg.ResolvedUploadDir()); err != nil {
 		return nil, fmt.Errorf("upload folder: %w", err)
 	}
@@ -647,6 +653,7 @@ func (a *App) settingsLocked() api.Settings {
 		SSH:         a.cfg.SSHAddress() != "",
 		SSHPort:     a.cfg.SSHPort(),
 	}
+	st.SSHKeys = append([]string{}, a.cfg.SSHAuthorizedKeys...)
 	if a.net.ssh != nil {
 		st.SSHPort = listenerPort(a.net.ssh.ln)
 	} else if st.SSH && a.net.sshErr != nil {
@@ -753,6 +760,17 @@ func (a *App) UpdateSettings(u api.SettingsUpdate) (api.Settings, error) {
 	if err != nil {
 		return api.Settings{}, errConfig{err}
 	}
+	if u.SSHKeys != nil {
+		next.SSHAuthorizedKeys = nil
+		for _, line := range *u.SSHKeys {
+			if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+				next.SSHAuthorizedKeys = append(next.SSHAuthorizedKeys, line)
+			}
+		}
+		if _, err := next.AuthorizedKeys(); err != nil {
+			return api.Settings{}, errConfig{err}
+		}
+	}
 	move, err := a.planPortsLocked(next, u)
 	if err != nil {
 		return api.Settings{}, err
@@ -762,6 +780,7 @@ func (a *App) UpdateSettings(u api.SettingsUpdate) (api.Settings, error) {
 		return api.Settings{}, fmt.Errorf("saving configuration: %w", err)
 	}
 	a.cfg = next
+	_ = a.setSSHKeys(next) // validated above
 	a.commitLocked(move)
 	a.idle.Store(int64(idle))
 	select {
@@ -769,6 +788,26 @@ func (a *App) UpdateSettings(u api.SettingsUpdate) (api.Settings, error) {
 	default:
 	}
 	return a.settingsLocked(), nil
+}
+
+// setSSHKeys installs the public keys that may log in over SSH.
+func (a *App) setSSHKeys(cfg *config.Config) error {
+	keys, err := cfg.AuthorizedKeys()
+	if err != nil {
+		return err
+	}
+	m := make(map[string]target.Actor, len(keys))
+	for _, k := range keys {
+		m[string(k.Key.Marshal())] = target.Actor{Role: target.RoleHuman, Name: k.Name}
+	}
+	a.sshKeys.Store(&m)
+	return nil
+}
+
+// sshKeyOwner tells who a public key belongs to.
+func (a *App) sshKeyOwner(key ssh.PublicKey) (target.Actor, bool) {
+	actor, ok := (*a.sshKeys.Load())[string(key.Marshal())]
+	return actor, ok
 }
 
 // RotateToken replaces the secret of a role.

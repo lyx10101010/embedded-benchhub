@@ -107,7 +107,7 @@ The web UI is embedded in the binary, so there is nothing to install. Devices ar
 
 ### Your own terminal over SSH
 
-Prefer PuTTY or `ssh`? Turn on SSH in **Settings** first (it is off until you do). Then `ssh -p 7322 <device>@<bench-pc>` attaches to a device's console. The password is the share link's token, or the watch-only token to only watch. The control rules are the browser's, and <kbd>Ctrl</kbd>+<kbd>]</kbd> opens a menu: take control, hand to AI, break, quit. The exact command is under **Connect AI & people**.
+Prefer PuTTY or `ssh`? Turn on SSH in **Settings** first (it is off until you do). Then `ssh -p 7322 <device>@<bench-pc>` attaches to a device's console. The password is the share link's token, or the watch-only token to only watch; public keys listed in **Settings** log in without one. The control rules are the browser's, and <kbd>Ctrl</kbd>+<kbd>]</kbd> opens a menu: take control, hand to AI, break, quit. The exact command is under **Connect AI & people**.
 
 ### Session log
 

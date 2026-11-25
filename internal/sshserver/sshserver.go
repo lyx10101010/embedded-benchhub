@@ -4,7 +4,7 @@
 //
 // The SSH password is an access token, so roles are the same as over HTTP:
 // the share-link token can type and take control, the watch-only token can
-// only watch. Ctrl-] opens a small menu (take control, hand to AI, break,
+// only watch. Listed public keys may log in instead of a password. Ctrl-] opens a small menu (take control, hand to AI, break,
 // quit).
 package sshserver
 
@@ -47,6 +47,9 @@ type Server struct {
 	HostKey  ssh.Signer
 	Logger   *slog.Logger
 	Version  string
+	// PublicKey, when set, lets people log in with a public key instead of
+	// a token. It returns who the key belongs to.
+	PublicKey func(ssh.PublicKey) (target.Actor, bool)
 }
 
 // LoadOrCreateHostKey reads an ed25519 host key from path, creating it with
@@ -75,15 +78,27 @@ func LoadOrCreateHostKey(path string) (ssh.Signer, error) {
 }
 
 func (s *Server) config() *ssh.ServerConfig {
+	perms := func(a target.Actor) *ssh.Permissions {
+		return &ssh.Permissions{Extensions: map[string]string{"role": string(a.Role), "name": a.Name}}
+	}
 	cfg := &ssh.ServerConfig{
 		PasswordCallback: func(c ssh.ConnMetadata, pw []byte) (*ssh.Permissions, error) {
 			actor, ok := s.Auth.Lookup(string(pw))
 			if !ok {
 				return nil, errors.New("invalid token")
 			}
-			return &ssh.Permissions{Extensions: map[string]string{"role": string(actor.Role), "name": actor.Name}}, nil
+			return perms(actor), nil
 		},
 		ServerVersion: "SSH-2.0-benchhub",
+	}
+	if s.PublicKey != nil {
+		cfg.PublicKeyCallback = func(c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			actor, ok := s.PublicKey(key)
+			if !ok {
+				return nil, errors.New("unknown public key")
+			}
+			return perms(actor), nil
+		}
 	}
 	cfg.AddHostKey(s.HostKey)
 	return cfg

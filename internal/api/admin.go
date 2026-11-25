@@ -53,6 +53,9 @@ type Settings struct {
 	// SSHError says why the SSH server is not running although it is on,
 	// for example a port another program uses.
 	SSHError string `json:"ssh_error,omitempty"`
+	// SSHKeys are the public keys that log in over SSH without a token,
+	// one authorized_keys line each.
+	SSHKeys []string `json:"ssh_authorized_keys"`
 	// IdleRelease is how long a human may hold control without activity,
 	// as a Go duration; "0s" means never.
 	IdleRelease string `json:"idle_release"`
@@ -82,6 +85,9 @@ type SettingsUpdate struct {
 	SSH *bool `json:"ssh,omitempty"`
 	// SSHPort moves the SSH server to another port.
 	SSHPort *int `json:"ssh_port,omitempty"`
+	// SSHKeys replaces the public keys that may log in over SSH. Blank
+	// lines and lines starting with # are dropped.
+	SSHKeys *[]string `json:"ssh_authorized_keys,omitempty"`
 }
 
 func (s *Server) adminRoutes(mux *http.ServeMux) {

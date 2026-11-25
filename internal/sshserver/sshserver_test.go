@@ -1,7 +1,10 @@
 package sshserver
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"io"
 	"net"
 	"path/filepath"
@@ -24,6 +27,21 @@ const (
 )
 
 var agent = target.Actor{Role: target.RoleAgent, Name: "claude"}
+
+// personKey is a key the server knows; strangerKey is one it does not.
+var personKey, strangerKey = newSigner(), newSigner()
+
+func newSigner() ssh.Signer {
+	_, k, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	s, err := ssh.NewSignerFromKey(k)
+	if err != nil {
+		panic(err)
+	}
+	return s
+}
 
 // shellPort is a fake device: it echoes keys and answers Enter with "ok".
 type shellPort struct {
@@ -94,7 +112,12 @@ func newBench(t *testing.T) *bench {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := &Server{Registry: target.NewRegistry(tg), Auth: a, HostKey: key}
+	srv := &Server{Registry: target.NewRegistry(tg), Auth: a, HostKey: key, PublicKey: func(k ssh.PublicKey) (target.Actor, bool) {
+		if bytes.Equal(k.Marshal(), personKey.PublicKey().Marshal()) {
+			return target.Actor{Role: target.RoleHuman, Name: "alice@laptop"}, true
+		}
+		return target.Actor{}, false
+	}}
 	go func() { _ = srv.Serve(ctx, ln) }()
 	for !con.Status().Connected {
 		time.Sleep(5 * time.Millisecond)
@@ -114,8 +137,13 @@ type term struct {
 
 func (b *bench) login(user, password string) (*term, error) {
 	b.t.Helper()
+	return b.loginWith(user, ssh.Password(password))
+}
+
+func (b *bench) loginWith(user string, method ssh.AuthMethod) (*term, error) {
+	b.t.Helper()
 	client, err := ssh.Dial("tcp", b.addr, &ssh.ClientConfig{
-		User: user, Auth: []ssh.AuthMethod{ssh.Password(password)},
+		User: user, Auth: []ssh.AuthMethod{method},
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second,
 	})
 	if err != nil {
@@ -275,5 +303,22 @@ func TestHostKeyIsKept(t *testing.T) {
 	}
 	if ssh.FingerprintSHA256(a.PublicKey()) != ssh.FingerprintSHA256(b.PublicKey()) {
 		t.Fatal("host key changed between starts")
+	}
+}
+
+func TestPublicKeyLogin(t *testing.T) {
+	b := newBench(t)
+	if _, err := b.loginWith("board", ssh.PublicKeys(strangerKey)); err == nil {
+		t.Fatal("an unknown public key logged in")
+	}
+	me, err := b.loginWith("board", ssh.PublicKeys(personKey))
+	if err != nil {
+		t.Fatalf("listed key refused: %v", err)
+	}
+	me.waitFor("Ctrl-] for the menu")
+	me.send("id\r")
+	me.waitFor("ok")
+	if c := b.tg.Control(); c.Holder == nil || *c.Holder != (target.Actor{Role: target.RoleHuman, Name: "alice@laptop"}) {
+		t.Fatalf("control after typing with a key: %+v", c)
 	}
 }

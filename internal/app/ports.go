@@ -152,7 +152,8 @@ func (a *App) serveSSHLocked() {
 	p := a.net.ssh
 	ctx, cancel := context.WithCancel(a.net.ctx)
 	p.cancel = cancel
-	srv := &sshserver.Server{Registry: a.Registry, Auth: a.Auth, HostKey: a.net.hostKey, Logger: a.logger, Version: a.version}
+	srv := &sshserver.Server{Registry: a.Registry, Auth: a.Auth, HostKey: a.net.hostKey, Logger: a.logger, Version: a.version,
+		PublicKey: a.sshKeyOwner}
 	go func() {
 		if err := srv.Serve(ctx, p.ln); err != nil {
 			a.logger.Warn("SSH server stopped", "error", err)

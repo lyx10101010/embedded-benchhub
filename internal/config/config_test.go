@@ -138,6 +138,7 @@ func TestValidation(t *testing.T) {
 		"bad listen":     "listen: 7300",
 		"bad ssh port":   "ssh_listen: 0.0.0.0:99999",
 		"same ports":     "listen: 0.0.0.0:7300\nssh_listen: 127.0.0.1:7300",
+		"bad ssh key":    "ssh_authorized_keys: [ssh-ed25519 notbase64 me]",
 	}
 	for name, body := range cases {
 		path := filepath.Join(t.TempDir(), "c.yaml")

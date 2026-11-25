@@ -204,7 +204,13 @@ input, select {
   background: var(--bg); color: var(--text);
   border: 1px solid var(--border-strong); border-radius: var(--radius-sm); font: inherit;
 }
-#f-prompt, #f-port, #token { font-family: var(--mono); font-size: 13px; }
+textarea {
+  width: 100%; min-height: 64px; padding: 8px 10px; resize: vertical;
+  background: var(--bg); color: var(--text);
+  border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+}
+#f-prompt, #f-port, #token, #s-ssh-keys { font-family: var(--mono); font-size: 13px; }
+#s-ssh-keys { font-size: 12px; white-space: pre; }
 .row { display: flex; gap: 6px; align-items: center; }
 .row.wrap { flex-wrap: wrap; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
