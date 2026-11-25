@@ -344,3 +344,54 @@ func waitFor(t *testing.T, cond func() bool) {
 	}
 	t.Fatal("condition not met in time")
 }
+
+// TestExecSplitsOutputRunIntoPrompt covers output without a trailing newline:
+// the prompt follows it on the same line and a loose prompt pattern would
+// otherwise claim the output as part of the prompt.
+func TestExecSplitsOutputRunIntoPrompt(t *testing.T) {
+	r := NewRing(1024)
+	prompt := "root@OpenWrt:~# "
+	r.Write([]byte("\r\n" + prompt))
+	write := func(p []byte) error {
+		// Echo the command, then print "abc" with no newline and the prompt.
+		r.Write([]byte(strings.TrimRight(string(p), "\r") + "\r\nabc" + prompt))
+		return nil
+	}
+	re := regexp.MustCompile(`(\S+@[^:\s]+:[^#$]*[#$] )$`)
+	res, err := Exec(context.Background(), r, "printf abc", "\r", re, write)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Output != "abc" || res.Prompt != prompt {
+		t.Fatalf("output %q prompt %q", res.Output, res.Prompt)
+	}
+	// After a cd the prompt changes; the pattern's own match is kept.
+	write = func(p []byte) error {
+		r.Write([]byte(strings.TrimRight(string(p), "\r") + "\r\nroot@OpenWrt:/tmp# "))
+		return nil
+	}
+	res, err = Exec(context.Background(), r, "cd /tmp", "\r", re, write)
+	if err != nil || res.Output != "" || res.Prompt != "root@OpenWrt:/tmp# " {
+		t.Fatalf("cd: output %q prompt %q err %v", res.Output, res.Prompt, err)
+	}
+}
+
+// TestExecWithLineAnchoredPrompt: a pattern that insists on the start of a
+// line still finishes when the output runs into the prompt, because the
+// prompt seen before the command is accepted at the end of the output.
+func TestExecWithLineAnchoredPrompt(t *testing.T) {
+	r := NewRing(1024)
+	prompt := "root@OpenWrt:~# "
+	r.Write([]byte("\r\n" + prompt))
+	write := func(p []byte) error {
+		r.Write([]byte(strings.TrimRight(string(p), "\r") + "\r\nabc" + prompt))
+		return nil
+	}
+	re := regexp.MustCompile(`(?m)^(\S+@[^:\s]+:[^#$]*[#$] )$`)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	res, err := Exec(ctx, r, "printf abc", "\r", re, write)
+	if err != nil || res.Output != "abc" || res.Prompt != prompt {
+		t.Fatalf("output %q prompt %q err %v", res.Output, res.Prompt, err)
+	}
+}

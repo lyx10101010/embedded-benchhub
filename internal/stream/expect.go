@@ -139,8 +139,13 @@ var newlineRE = regexp.MustCompile(`\n`)
 // Exec sends cmd followed by newline, skips the echoed command line, and
 // waits for prompt. It assumes the device echoes input, which shells and
 // bootloaders on serial consoles do.
+//
+// Write prompt patterns to match at the end of the output ("...# $"), not
+// at the start of a line: when a command's output has no trailing newline
+// the prompt follows it on the same line.
 func Exec(ctx context.Context, r *Ring, cmd, newline string, prompt *regexp.Regexp, write WriteFunc) (ExecResult, error) {
 	_, start := r.Bounds()
+	before := currentPrompt(r, start, prompt)
 	if err := write([]byte(cmd + newline)); err != nil {
 		return ExecResult{}, err
 	}
@@ -148,12 +153,41 @@ func Exec(ctx context.Context, r *Ring, cmd, newline string, prompt *regexp.Rege
 	if err != nil {
 		return ExecResult{Output: echo.Before, Truncated: echo.Truncated}, err
 	}
-	m, err := Expect(ctx, r, echo.End, prompt)
+	wait := prompt
+	if before != "" {
+		// Also accept the exact prompt seen before the command at the end
+		// of the output, which works even for line-anchored patterns.
+		if re, cerr := regexp.Compile(`(?:` + prompt.String() + `)|(?:` + regexp.QuoteMeta(before) + `\z)`); cerr == nil {
+			wait = re
+		}
+	}
+	m, err := Expect(ctx, r, echo.End, wait)
 	res := ExecResult{
-		Output:    strings.TrimRight(m.Before, " \t\n"),
+		Output:    m.Before,
 		Prompt:    m.Text,
 		Next:      m.End,
 		Truncated: m.Truncated,
 	}
+	// Output without a trailing newline runs into the next prompt
+	// ("abcroot@host:~# "), and a pattern such as \S+@ swallows it. The
+	// prompt shown before the command tells where the prompt really starts.
+	if err == nil && before != "" && len(m.Text) > len(before) && strings.HasSuffix(m.Text, before) {
+		res.Output += m.Text[:len(m.Text)-len(before)]
+		res.Prompt = before
+	}
+	res.Output = strings.TrimRight(res.Output, " \t\n")
 	return res, err
+}
+
+// currentPrompt returns the last line of output before offset end if the
+// prompt pattern covers all of it, that is, if the device is sitting at a
+// prompt. Otherwise it returns "".
+func currentPrompt(r *Ring, end int64, prompt *regexp.Regexp) string {
+	data, _, _ := r.ReadFrom(max(0, end-1024), int(min(end, 1024)))
+	text := StripANSI(data)
+	line := text[strings.LastIndexByte(text, '\n')+1:]
+	if loc := prompt.FindStringIndex(line); loc != nil && loc[0] == 0 && loc[1] == len(line) {
+		return line
+	}
+	return ""
 }

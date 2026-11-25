@@ -402,7 +402,7 @@ func WriteStarter(path, port string) error {
 	if port != "" {
 		c.Targets = append(c.Targets, Target{
 			Name:     "board-01",
-			Consoles: []Console{{Name: "uart0", Driver: "serial", Port: port, Baud: 115200, Newline: `\r`, Prompt: `(?m)^\S*[#$>] $`}},
+			Consoles: []Console{{Name: "uart0", Driver: "serial", Port: port, Baud: 115200, Newline: `\r`, Prompt: `\S*[#$>] $`}},
 		})
 	}
 	return c.Save()

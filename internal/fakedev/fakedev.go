@@ -217,6 +217,8 @@ func (d *Device) answer(mode, cmd string) bool {
 		reply.WriteString("U-Boot 1.1.3 (fake)\r\n")
 	case mode == "shell" && cmd == "uname -a":
 		reply.WriteString("Linux OpenWrt 5.4.238 #0 Tue Jan 1 00:00:00 2026 mips GNU/Linux\r\n")
+	case mode == "shell" && strings.HasPrefix(cmd, "printf "):
+		reply.WriteString(strings.TrimPrefix(cmd, "printf ")) // no newline, like printf
 	case mode == "shell" && strings.HasPrefix(cmd, "echo "):
 		reply.WriteString(strings.TrimPrefix(cmd, "echo ") + "\r\n")
 	case mode == "shell" && cmd == "seq":

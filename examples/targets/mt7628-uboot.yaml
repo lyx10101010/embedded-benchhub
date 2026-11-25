@@ -51,6 +51,7 @@ targets:
         port: COM5                # Windows; /dev/ttyUSB0 on Linux
         baud: 57600               # both U-Boot and the kernel use 57600 8N1
         newline: '\r'
-        # Matches the bootloader prompt and the OpenWrt shell prompt, so
-        # console_exec works in both.
-        prompt: '(?m)^(MT7628 # |root@[^:\s]+:[^#]*# )$'
+        # Matches the bootloader prompt and the OpenWrt shell prompt at the
+        # end of the output, so console_exec works in both, also after
+        # commands whose output does not end with a newline.
+        prompt: '(MT7628 # |root@[^:\s]+:[^#]*# )$'

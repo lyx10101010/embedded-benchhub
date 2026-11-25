@@ -15,11 +15,20 @@
   // control, and never while history is replayed.
   const REPORT = /^\x1b\[(?:\d+;\d+R|[?>][\d;]*c|\d*n|[IO])$/;
 
-  // Prompt presets for console_exec.
+  // Prompt presets for console_exec. They match the prompt at the very end
+  // of the output, not at the start of a line: a command whose output has no
+  // trailing newline (printf, cat of such a file) leaves the prompt mid-line.
   const PROMPTS = {
-    auto: String.raw`(?m)^(\S+@[^:\s]+:[^#$]*[#$] |[\w.-]+ # |=> )$`,
-    linux: String.raw`(?m)^\S+@[^:\s]+:[^#$]*[#$] $`,
-    uboot: String.raw`(?m)^([\w.-]+ # |=> )$`,
+    auto: String.raw`(\S+@[^:\s]+:[^#$]*[#$] |[\w.-]+ # |=> )$`,
+    linux: String.raw`\S+@[^:\s]+:[^#$]*[#$] $`,
+    uboot: String.raw`([\w.-]+ # |=> )$`,
+  };
+  // Line-anchored presets from earlier versions; editing such a device
+  // switches it to the current preset.
+  const LEGACY_PROMPTS = {
+    [String.raw`(?m)^(\S+@[^:\s]+:[^#$]*[#$] |[\w.-]+ # |=> )$`]: "auto",
+    [String.raw`(?m)^\S+@[^:\s]+:[^#$]*[#$] $`]: "linux",
+    [String.raw`(?m)^([\w.-]+ # |=> )$`]: "uboot",
   };
 
   const state = {
@@ -383,8 +392,9 @@
     $("f-parity").value = c.parity || "none";
     $("f-stopbits").value = c.stop_bits || "1";
     $("f-newline").value = c.newline || "\\r";
-    $("f-prompt").value = c.prompt || "";
-    const preset = Object.keys(PROMPTS).find((k) => PROMPTS[k] === c.prompt);
+    const legacy = LEGACY_PROMPTS[c.prompt];
+    $("f-prompt").value = legacy ? PROMPTS[legacy] : c.prompt || "";
+    const preset = legacy || Object.keys(PROMPTS).find((k) => PROMPTS[k] === c.prompt);
     $("f-prompt-preset").value = preset || (c.prompt ? "custom" : "none");
     $("device-dialog").dataset.console = c.name || "uart0";
     $("device-dialog").showModal();

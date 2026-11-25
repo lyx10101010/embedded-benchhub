@@ -413,3 +413,22 @@ func TestWriteReportsOffsetBeforeWrite(t *testing.T) {
 		t.Fatalf("expect from the write's offset missed the reply: %d %v", status, body)
 	}
 }
+
+// TestExecWhenOutputLacksNewline uses the web UI's default prompt preset,
+// which matches the prompt at the end of the output, so a command whose
+// output does not end with a newline still completes.
+func TestExecWhenOutputLacksNewline(t *testing.T) {
+	b := newBench(t)
+	b.dev.Start()
+	if status, body := b.rest("POST", "/api/v1/targets/board-01/consoles/uart0/expect", agentSecret,
+		map[string]any{"pattern": `root@OpenWrt:/# $`, "since": 0, "timeout_ms": 8000}); status != 200 {
+		t.Fatalf("shell never came up: %d %v", status, body)
+	}
+	b.rest("POST", "/api/v1/targets/board-01/control/acquire", agentSecret, nil)
+	status, body := b.rest("POST", "/api/v1/targets/board-01/consoles/uart0/exec", agentSecret, map[string]any{
+		"cmd": "printf abc", "prompt": `(\S+@[^:\s]+:[^#$]*[#$] |[\w.-]+ # |=> )$`, "timeout_ms": 3000,
+	})
+	if status != 200 || body["output"] != "abc" {
+		t.Fatalf("exec printf: %d %v", status, body)
+	}
+}
