@@ -419,9 +419,10 @@ func (a *App) TargetConfig(name string) (config.Target, error) {
 	return config.Target{}, fmt.Errorf("%w: unknown device %q", target.ErrUnknown, name)
 }
 
-// masked returns tc with passwords replaced by PasswordSet.
+// masked returns tc with passwords replaced by PasswordSet. Consoles is
+// never nil, so a probe-only device lists them as [] rather than null.
 func masked(tc config.Target) config.Target {
-	tc.Consoles = append([]config.Console(nil), tc.Consoles...)
+	tc.Consoles = append([]config.Console{}, tc.Consoles...)
 	for i := range tc.Consoles {
 		if tc.Consoles[i].Password != "" {
 			tc.Consoles[i].Password = ""

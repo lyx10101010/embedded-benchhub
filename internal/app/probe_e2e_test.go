@@ -72,7 +72,12 @@ func TestJLinkBoardFromTheWebUIToTheAgent(t *testing.T) {
 
 	device := map[string]any{"name": "nrf-01", "consoles": []any{},
 		"probe": map[string]any{"device": "nRF54L10_M33", "tools_dir": tools}}
-	b.json("POST", "/api/v1/admin/targets", "", device, 201)
+	if _, body := b.call("POST", "/api/v1/admin/targets", "", device); !strings.Contains(string(body), `"consoles":[]`) {
+		t.Fatalf("a device without consoles must list them as [] for the web UI: %s", body)
+	}
+	if _, body := b.call("GET", "/api/v1/admin/targets/nrf-01", "", nil); !strings.Contains(string(body), `"consoles":[]`) {
+		t.Fatalf("GET: consoles must be [], not null: %s", body)
+	}
 	saved := b.savedTargets()[0]
 	if saved.Probe == nil || saved.Probe.Driver != "jlink" || saved.Probe.Interface != "SWD" {
 		t.Fatalf("saved probe: %+v", saved.Probe)

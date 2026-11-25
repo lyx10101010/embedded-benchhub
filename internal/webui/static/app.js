@@ -580,6 +580,7 @@
         return toast(err.message, "error");
       }
     }
+    cfg.consoles ??= [];
     const c = cfg.consoles[0] || { name: "uart0", baud: 115200, newline: "\\r", prompt: PROMPTS.auto };
     state.extraConsoles = cfg.consoles.slice(1);
     $("f-name").value = cfg.name;
