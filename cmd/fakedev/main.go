@@ -7,7 +7,10 @@
 //     countdown, then a Linux shell); point a serial console at the printed
 //     path;
 //   - with -ssh, also an SSH login (user root, password "secret") on a
-//     localhost port; point an SSH console at the printed address.
+//     localhost port; point an SSH console at the printed address;
+//   - with -jlink DIR, a fake J-Link installation in DIR (links to this
+//     program, which then acts as the SEGGER tools); set a probe's J-Link
+//     software folder to DIR. Its flash image and log live in DIR too.
 package main
 
 import (
@@ -15,17 +18,35 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/fakedev"
+	"github.com/lyx10101010/embedded-benchhub/internal/fakejlink"
 	"github.com/lyx10101010/embedded-benchhub/internal/fakessh"
 )
 
 func main() {
+	if strings.HasPrefix(filepath.Base(os.Args[0]), "JLink") {
+		if os.Getenv(fakejlink.EnvState) == "" {
+			exe, _ := os.Executable()
+			_ = os.Setenv(fakejlink.EnvState, filepath.Dir(exe))
+		}
+		os.Exit(fakejlink.Main(os.Args))
+	}
 	countdown := flag.Duration("countdown", 2*time.Second, "autoboot countdown")
 	delay := flag.Duration("delay", 2*time.Second, "wait before powering on, so benchhub can open the port")
 	withSSH := flag.Bool("ssh", false, "also start an SSH login on localhost")
+	jlinkDir := flag.String("jlink", "", "create a fake J-Link installation in this folder")
 	flag.Parse()
+	if *jlinkDir != "" {
+		if err := fakeJLink(*jlinkDir); err != nil {
+			fmt.Fprintln(os.Stderr, "fakedev jlink:", err)
+			os.Exit(1)
+		}
+		fmt.Printf("J-Link software folder %s\n", *jlinkDir)
+	}
 	d, err := fakedev.New(*countdown)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "fakedev:", err)
@@ -47,4 +68,23 @@ func main() {
 	signal.Notify(sig, os.Interrupt)
 	<-sig
 	_ = d.Close()
+}
+
+// fakeJLink links the SEGGER tool names in dir to this program.
+func fakeJLink(dir string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	for _, name := range []string{"JLinkGDBServerCLExe", "JLinkExe"} {
+		link := filepath.Join(dir, name)
+		_ = os.Remove(link)
+		if err := os.Symlink(exe, link); err != nil {
+			return err
+		}
+	}
+	return nil
 }

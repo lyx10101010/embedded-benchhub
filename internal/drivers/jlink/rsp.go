@@ -1,0 +1,434 @@
+package jlink
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/hex"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// rsp is a minimal client for the GDB remote serial protocol, enough to
+// drive J-Link GDB Server: monitor commands, memory and registers.
+type rsp struct {
+	mu    sync.Mutex
+	conn  net.Conn
+	r     *bufio.Reader
+	noAck bool
+	regs  []Register // register layout from the target description
+}
+
+// Register is one CPU register as described by the target.
+type Register struct {
+	Name    string `json:"name"`
+	Num     int    `json:"-"`
+	Bits    int    `json:"bits"`
+	Value   uint64 `json:"value"`
+	Missing bool   `json:"-"`
+}
+
+// errUnsupported means the stub answered with an empty packet.
+var errUnsupported = errors.New("not supported by the GDB server")
+
+func dialRSP(addr string, timeout time.Duration) (*rsp, error) {
+	conn, err := net.DialTimeout("tcp", addr, timeout)
+	if err != nil {
+		return nil, err
+	}
+	c := &rsp{conn: conn, r: bufio.NewReader(conn)}
+	if err := c.handshake(); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+func (c *rsp) Close() error { return c.conn.Close() }
+
+func (c *rsp) handshake() error {
+	sup, err := c.request("qSupported:multiprocess-;swbreak+;hwbreak+;qRelocInsn-;xmlRegisters=arm")
+	if err != nil {
+		return fmt.Errorf("gdb handshake: %w", err)
+	}
+	if strings.Contains(sup, "QStartNoAckMode+") {
+		if r, err := c.request("QStartNoAckMode"); err == nil && r == "OK" {
+			c.noAck = true
+		}
+	}
+	// The stop reason; J-Link may halt the CPU when a debugger attaches.
+	if _, err := c.request("?"); err != nil {
+		return fmt.Errorf("gdb status: %w", err)
+	}
+	return nil
+}
+
+func checksum(b []byte) byte {
+	var s byte
+	for _, x := range b {
+		s += x
+	}
+	return s
+}
+
+// send writes one packet and waits for its acknowledgement.
+func (c *rsp) send(payload string) error {
+	pkt := fmt.Sprintf("$%s#%02x", payload, checksum([]byte(payload)))
+	for attempt := 0; attempt < 3; attempt++ {
+		_ = c.conn.SetDeadline(time.Now().Add(30 * time.Second))
+		if _, err := io.WriteString(c.conn, pkt); err != nil {
+			return err
+		}
+		if c.noAck {
+			return nil
+		}
+		for {
+			b, err := c.r.ReadByte()
+			if err != nil {
+				return err
+			}
+			if b == '+' {
+				return nil
+			}
+			if b == '-' {
+				break
+			}
+		}
+	}
+	return errors.New("gdb server rejected the packet")
+}
+
+// recv reads one packet, verifies it and expands run-length encoding.
+func (c *rsp) recv() (string, error) {
+	_ = c.conn.SetDeadline(time.Now().Add(60 * time.Second))
+	for {
+		b, err := c.r.ReadByte()
+		if err != nil {
+			return "", err
+		}
+		if b == '$' {
+			break
+		}
+	}
+	data, err := c.r.ReadBytes('#')
+	if err != nil {
+		return "", err
+	}
+	data = data[:len(data)-1]
+	sum := make([]byte, 2)
+	if _, err := io.ReadFull(c.r, sum); err != nil {
+		return "", err
+	}
+	want, _ := strconv.ParseUint(string(sum), 16, 8)
+	if !c.noAck {
+		if byte(want) != checksum(data) {
+			_, _ = c.conn.Write([]byte("-"))
+			return c.recv()
+		}
+		_, _ = c.conn.Write([]byte("+"))
+	}
+	return expandRLE(data), nil
+}
+
+// expandRLE decodes "x*n" runs: the character before '*' repeats n-29 more
+// times.
+func expandRLE(b []byte) string {
+	if bytes.IndexByte(b, '*') < 0 {
+		return string(b)
+	}
+	var out []byte
+	for i := 0; i < len(b); i++ {
+		if b[i] == '*' && i > 0 && i+1 < len(b) {
+			n := int(b[i+1]) - 29
+			last := out[len(out)-1]
+			for j := 0; j < n; j++ {
+				out = append(out, last)
+			}
+			i++
+			continue
+		}
+		out = append(out, b[i])
+	}
+	return string(out)
+}
+
+func (c *rsp) request(payload string) (string, error) {
+	if err := c.send(payload); err != nil {
+		return "", err
+	}
+	return c.recv()
+}
+
+func replyErr(r string) error {
+	if r == "" {
+		return errUnsupported
+	}
+	if len(r) == 3 && r[0] == 'E' {
+		return fmt.Errorf("gdb server error %s", r)
+	}
+	return nil
+}
+
+// Monitor runs a "monitor" command and returns its console output.
+func (c *rsp) Monitor(cmd string) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.send("qRcmd," + hex.EncodeToString([]byte(cmd))); err != nil {
+		return "", err
+	}
+	var out strings.Builder
+	for {
+		r, err := c.recv()
+		if err != nil {
+			return out.String(), err
+		}
+		switch {
+		case r == "OK":
+			return out.String(), nil
+		case len(r) > 1 && r[0] == 'O':
+			if b, err := hex.DecodeString(r[1:]); err == nil {
+				out.Write(b)
+			}
+		default:
+			if err := replyErr(r); err != nil {
+				return out.String(), fmt.Errorf("monitor %s: %w", cmd, err)
+			}
+			if b, err := hex.DecodeString(r); err == nil {
+				out.Write(b)
+			}
+			return out.String(), nil
+		}
+	}
+}
+
+// maxChunk bounds the size of one memory packet.
+const maxChunk = 1024
+
+// ReadMemory reads n bytes at addr.
+func (c *rsp) ReadMemory(addr uint64, n int) ([]byte, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]byte, 0, n)
+	for len(out) < n {
+		size := min(maxChunk, n-len(out))
+		r, err := c.request(fmt.Sprintf("m%x,%x", addr+uint64(len(out)), size))
+		if err != nil {
+			return out, err
+		}
+		if err := replyErr(r); err != nil {
+			return out, fmt.Errorf("read 0x%x: %w", addr+uint64(len(out)), err)
+		}
+		b, err := hex.DecodeString(r)
+		if err != nil || len(b) == 0 {
+			return out, fmt.Errorf("read 0x%x: bad reply", addr+uint64(len(out)))
+		}
+		out = append(out, b...)
+	}
+	return out[:n], nil
+}
+
+// WriteMemory writes data at addr.
+func (c *rsp) WriteMemory(addr uint64, data []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for off := 0; off < len(data); off += maxChunk {
+		chunk := data[off:min(off+maxChunk, len(data))]
+		r, err := c.request(fmt.Sprintf("M%x,%x:%s", addr+uint64(off), len(chunk), hex.EncodeToString(chunk)))
+		if err != nil {
+			return err
+		}
+		if r != "OK" {
+			if err := replyErr(r); err != nil {
+				return fmt.Errorf("write 0x%x: %w", addr+uint64(off), err)
+			}
+			return fmt.Errorf("write 0x%x: unexpected reply %q", addr+uint64(off), r)
+		}
+	}
+	return nil
+}
+
+// fallbackRegs is the GDB numbering of the ARMv7-M/ARMv8-M core registers,
+// used when the server does not describe the target.
+var fallbackRegs = func() []Register {
+	var r []Register
+	for i := 0; i <= 12; i++ {
+		r = append(r, Register{Name: fmt.Sprintf("r%d", i), Num: i, Bits: 32})
+	}
+	return append(r,
+		Register{Name: "sp", Num: 13, Bits: 32},
+		Register{Name: "lr", Num: 14, Bits: 32},
+		Register{Name: "pc", Num: 15, Bits: 32},
+		Register{Name: "xpsr", Num: 25, Bits: 32})
+}()
+
+// layout returns the register layout, reading the target description once.
+func (c *rsp) layout() []Register {
+	if c.regs != nil {
+		return c.regs
+	}
+	regs, err := c.targetRegisters("target.xml", map[string]bool{})
+	if err != nil || len(regs) == 0 {
+		c.regs = fallbackRegs
+	} else {
+		c.regs = regs
+	}
+	return c.regs
+}
+
+type xmlTarget struct {
+	Includes []struct {
+		Href string `xml:"href,attr"`
+	} `xml:"include"`
+	Features []xmlFeature `xml:"feature"`
+	Regs     []xmlReg     `xml:"reg"`
+}
+
+type xmlFeature struct {
+	Regs []xmlReg `xml:"reg"`
+}
+
+type xmlReg struct {
+	Name    string `xml:"name,attr"`
+	Bitsize int    `xml:"bitsize,attr"`
+	Regnum  string `xml:"regnum,attr"`
+}
+
+// targetRegisters reads an annex of the target description and the files
+// it includes, numbering registers the way GDB does.
+func (c *rsp) targetRegisters(annex string, seen map[string]bool) ([]Register, error) {
+	if seen[annex] {
+		return nil, nil
+	}
+	seen[annex] = true
+	var doc strings.Builder
+	for off := 0; ; {
+		r, err := c.request(fmt.Sprintf("qXfer:features:read:%s:%x,%x", annex, off, 0xfff))
+		if err != nil {
+			return nil, err
+		}
+		if err := replyErr(r); err != nil {
+			return nil, err
+		}
+		doc.WriteString(r[1:])
+		off += len(r) - 1
+		if r[0] == 'l' {
+			break
+		}
+		if r[0] != 'm' || len(r) == 1 {
+			return nil, errors.New("bad target description reply")
+		}
+	}
+	var t xmlTarget
+	if err := xml.Unmarshal([]byte(doc.String()), &t); err != nil {
+		// A bare <feature> document.
+		var f xmlFeature
+		if err2 := xml.Unmarshal([]byte(doc.String()), &f); err2 != nil {
+			return nil, err
+		}
+		t.Features = []xmlFeature{f}
+	}
+	var regs []Register
+	for _, inc := range t.Includes {
+		more, err := c.targetRegisters(inc.Href, seen)
+		if err != nil {
+			return nil, err
+		}
+		regs = append(regs, more...)
+	}
+	all := append([]xmlReg(nil), t.Regs...)
+	for _, f := range t.Features {
+		all = append(all, f.Regs...)
+	}
+	next := 0
+	if len(regs) > 0 {
+		next = regs[len(regs)-1].Num + 1
+	}
+	for _, x := range all {
+		num := next
+		if x.Regnum != "" {
+			if n, err := strconv.Atoi(x.Regnum); err == nil {
+				num = n
+			}
+		}
+		regs = append(regs, Register{Name: x.Name, Num: num, Bits: x.Bitsize})
+		next = num + 1
+	}
+	return regs, nil
+}
+
+// Registers reads every described register. The target must be halted.
+func (c *rsp) Registers() ([]Register, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	layout := c.layout()
+	out := make([]Register, 0, len(layout))
+	for _, reg := range layout {
+		r, err := c.request(fmt.Sprintf("p%x", reg.Num))
+		if err != nil {
+			return out, err
+		}
+		if replyErr(r) != nil || strings.Trim(r, "x") == "" {
+			continue // not available on this core
+		}
+		reg.Value = decodeLE(r)
+		out = append(out, reg)
+	}
+	if len(out) == 0 {
+		return nil, errors.New("no registers could be read; is the target halted?")
+	}
+	return out, nil
+}
+
+// WriteRegister sets a register by name. The target must be halted.
+func (c *rsp) WriteRegister(name string, value uint64) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, reg := range c.layout() {
+		if !strings.EqualFold(reg.Name, name) {
+			continue
+		}
+		bits := reg.Bits
+		if bits <= 0 {
+			bits = 32
+		}
+		r, err := c.request(fmt.Sprintf("P%x=%s", reg.Num, encodeLE(value, bits/8)))
+		if err != nil {
+			return err
+		}
+		if r != "OK" {
+			if err := replyErr(r); err != nil {
+				return fmt.Errorf("write register %s: %w", name, err)
+			}
+		}
+		return nil
+	}
+	return fmt.Errorf("unknown register %q", name)
+}
+
+func decodeLE(h string) uint64 {
+	b, _ := hex.DecodeString(h)
+	var v uint64
+	for i := len(b) - 1; i >= 0; i-- {
+		if i < 8 {
+			v = v<<8 | uint64(b[i])
+		}
+	}
+	return v
+}
+
+func encodeLE(v uint64, n int) string {
+	if n <= 0 {
+		n = 4
+	}
+	b := make([]byte, n)
+	for i := 0; i < n && i < 8; i++ {
+		b[i] = byte(v >> (8 * i))
+	}
+	return hex.EncodeToString(b)
+}

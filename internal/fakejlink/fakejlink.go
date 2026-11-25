@@ -1,0 +1,468 @@
+// Package fakejlink imitates the two SEGGER J-Link programs benchhub uses,
+// so the J-Link driver can be tested without a probe:
+//
+//   - J-Link GDB Server: a GDB remote-protocol stub with 1 MiB of flash at
+//     0x0, 256 KiB of RAM at 0x20000000 and Cortex-M registers, plus an RTT
+//     telnet port that prints a tick line every 200 ms while the CPU runs and
+//     echoes what it receives;
+//   - J-Link Commander: runs a command file (loadfile, erase, r, h, g, sleep,
+//     exit); loadfile and erase change a flash image file that the GDB
+//     server serves, so "flash, then read memory" round-trips.
+//
+// The flash image and a command log live in the directory named by the
+// environment variable BENCHHUB_FAKE_JLINK_STATE.
+package fakejlink
+
+import (
+	"bufio"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Environment variables.
+const (
+	// EnvMode makes a test binary act as a fake tool (any non-empty value).
+	EnvMode = "BENCHHUB_FAKE_JLINK"
+	// EnvState names the directory holding the flash image and log.
+	EnvState = "BENCHHUB_FAKE_JLINK_STATE"
+)
+
+const (
+	flashSize = 1 << 20
+	ramBase   = 0x20000000
+	ramSize   = 256 << 10
+)
+
+// Main dispatches on the program name: names containing "GDBServer" run the
+// GDB server, other names run the commander. It returns the exit code.
+func Main(args []string) int {
+	name := filepath.Base(args[0])
+	if strings.Contains(name, "GDBServer") {
+		return gdbServer(args[1:])
+	}
+	return commander(args[1:])
+}
+
+func stateDir() string {
+	if d := os.Getenv(EnvState); d != "" {
+		return d
+	}
+	return os.TempDir()
+}
+
+func imagePath() string { return filepath.Join(stateDir(), "flash.bin") }
+
+// LogPath is the file both fake tools append their actions to.
+func LogPath() string { return filepath.Join(stateDir(), "jlink.log") }
+
+func logf(format string, args ...any) {
+	f, err := os.OpenFile(LogPath(), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, format+"\n", args...)
+}
+
+func loadImage() []byte {
+	img, err := os.ReadFile(imagePath())
+	if err != nil || len(img) != flashSize {
+		img = make([]byte, flashSize)
+		for i := range img {
+			img[i] = 0xff
+		}
+	}
+	return img
+}
+
+// flags parses "-name value" pairs (case-insensitive names).
+func flags(args []string) map[string]string {
+	m := map[string]string{}
+	for i := 0; i < len(args); i++ {
+		if strings.HasPrefix(args[i], "-") {
+			key := strings.ToLower(strings.TrimLeft(args[i], "-"))
+			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				m[key] = args[i+1]
+				i++
+			} else {
+				m[key] = ""
+			}
+		}
+	}
+	return m
+}
+
+// ---- J-Link Commander ----------------------------------------------------
+
+func commander(args []string) int {
+	f := flags(args)
+	fmt.Println("SEGGER J-Link Commander V8.00 (fake)")
+	if f["device"] == "" {
+		fmt.Println("ERROR: no device given")
+		return 1
+	}
+	if f["device"] == "UNKNOWN_CHIP" {
+		fmt.Println("ERROR: Unknown device")
+		return 1
+	}
+	fmt.Printf("Device \"%s\" selected.\nConnecting to target via %s\nConnected to target\n", strings.ToUpper(f["device"]), f["if"])
+	script, err := os.ReadFile(f["commandfile"])
+	if err != nil {
+		fmt.Println("ERROR: cannot open command file")
+		return 1
+	}
+	img := loadImage()
+	for _, line := range strings.Split(string(script), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		cmd := strings.ToLower(fields[0])
+		fmt.Printf("J-Link>%s\n", line)
+		switch cmd {
+		case "r", "h", "g", "sleep", "connect":
+			logf("commander %s", line)
+		case "erase":
+			for i := range img {
+				img[i] = 0xff
+			}
+			logf("commander erase")
+			fmt.Println("Erasing device...\nErasing done.")
+		case "loadfile":
+			path := strings.Trim(strings.Join(fields[1:2], ""), "\"")
+			if len(fields) > 1 && strings.HasPrefix(fields[1], "\"") {
+				rest := strings.SplitN(line, "\"", 3)
+				path = rest[1]
+				fields = append([]string{"loadfile", path}, strings.Fields(rest[2])...)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				fmt.Printf("ERROR: Could not open file %s\n", path)
+				return 1
+			}
+			addr := uint64(0)
+			if strings.EqualFold(filepath.Ext(path), ".bin") && len(fields) > 2 {
+				addr, _ = strconv.ParseUint(strings.TrimPrefix(fields[2], "0x"), 16, 32)
+			}
+			if addr+uint64(len(data)) > flashSize {
+				fmt.Println("ERROR: data does not fit into flash")
+				return 1
+			}
+			copy(img[addr:], data)
+			logf("commander loadfile %s at 0x%x (%d bytes)", filepath.Base(path), addr, len(data))
+			fmt.Printf("Downloading file [%s]...\nO.K.\n", path)
+		case "exit", "q":
+			if err := os.WriteFile(imagePath(), img, 0o644); err != nil {
+				fmt.Println("ERROR:", err)
+				return 1
+			}
+			fmt.Println("Script processing completed.")
+			return 0
+		default:
+			fmt.Printf("ERROR: Unknown command %q\n", cmd)
+			return 1
+		}
+	}
+	_ = os.WriteFile(imagePath(), img, 0o644)
+	return 0
+}
+
+// ---- J-Link GDB Server -----------------------------------------------------
+
+type cpu struct {
+	mu      sync.Mutex
+	running bool
+	regs    [26]uint32
+	flash   []byte
+	ram     []byte
+	ticks   int
+}
+
+func gdbServer(args []string) int {
+	f := flags(args)
+	if f["device"] == "UNKNOWN_CHIP" {
+		fmt.Println("ERROR: Unknown device")
+		return 1
+	}
+	if f["device"] == "NO_TARGET" {
+		fmt.Println("Connecting to target...ERROR: Could not connect to target.")
+		return 1
+	}
+	c := &cpu{running: !hasFlag(f, "halt"), flash: loadImage(), ram: make([]byte, ramSize)}
+	for i := range c.regs {
+		c.regs[i] = uint32(i)
+	}
+	c.regs[15] = 0x1000
+	gdb, err := net.Listen("tcp", "127.0.0.1:"+f["port"])
+	if err != nil {
+		fmt.Println("ERROR: Failed to open listener port", err)
+		return 1
+	}
+	rtt, err := net.Listen("tcp", "127.0.0.1:"+f["rtttelnetport"])
+	if err != nil {
+		fmt.Println("ERROR: Failed to open RTT port", err)
+		return 1
+	}
+	usb := strings.TrimPrefix(strings.ToUpper(f["select"]), "USB=")
+	if f["localhostonly"] != "1" {
+		fmt.Println("ERROR: expected -LocalhostOnly 1")
+		return 1
+	}
+	logf("gdbserver start device=%s if=%s speed=%s usb=%s", f["device"], f["if"], f["speed"], usb)
+	fmt.Printf("SEGGER J-Link GDB Server V8.00 (fake)\nConnected to target\nWaiting for GDB connection...\n")
+	go func() {
+		for {
+			conn, err := rtt.Accept()
+			if err != nil {
+				return
+			}
+			go c.serveRTT(conn)
+		}
+	}()
+	go func() {
+		for {
+			conn, err := gdb.Accept()
+			if err != nil {
+				return
+			}
+			go c.serveGDB(conn)
+		}
+	}()
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt)
+	<-sig
+	return 0
+}
+
+func hasFlag(f map[string]string, name string) bool { _, ok := f[name]; return ok }
+
+func (c *cpu) serveRTT(conn net.Conn) {
+	defer conn.Close()
+	fmt.Fprintf(conn, "SEGGER J-Link V8.00 - Real time terminal output\r\nJ-Link (fake), SN=000000123\r\nProcess: JLinkGDBServerCL\r\n")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r := bufio.NewReader(conn)
+		for {
+			line, err := r.ReadString('\r')
+			if err != nil {
+				return
+			}
+			fmt.Fprintf(conn, "rtt echo: %s\n", strings.TrimSpace(line))
+		}
+	}()
+	t := time.NewTicker(200 * time.Millisecond)
+	defer t.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-t.C:
+			c.mu.Lock()
+			running := c.running
+			if running {
+				c.ticks++
+			}
+			n := c.ticks
+			c.mu.Unlock()
+			if running {
+				if _, err := fmt.Fprintf(conn, "app: tick %d\r\n", n); err != nil {
+					return
+				}
+			}
+		}
+	}
+}
+
+const targetXML = `<?xml version="1.0"?>
+<!DOCTYPE target SYSTEM "gdb-target.dtd">
+<target><architecture>arm</architecture><xi:include href="arm-m-profile.xml"/></target>`
+
+const profileXML = `<?xml version="1.0"?>
+<feature name="org.gnu.gdb.arm.m-profile">
+<reg name="r0" bitsize="32"/><reg name="r1" bitsize="32"/><reg name="r2" bitsize="32"/><reg name="r3" bitsize="32"/>
+<reg name="r4" bitsize="32"/><reg name="r5" bitsize="32"/><reg name="r6" bitsize="32"/><reg name="r7" bitsize="32"/>
+<reg name="r8" bitsize="32"/><reg name="r9" bitsize="32"/><reg name="r10" bitsize="32"/><reg name="r11" bitsize="32"/>
+<reg name="r12" bitsize="32"/><reg name="sp" bitsize="32" type="data_ptr"/><reg name="lr" bitsize="32"/>
+<reg name="pc" bitsize="32" type="code_ptr"/><reg name="xpsr" bitsize="32" regnum="25"/>
+</feature>`
+
+func (c *cpu) serveGDB(conn net.Conn) {
+	defer conn.Close()
+	r := bufio.NewReader(conn)
+	noAck := false
+	reply := func(s string) {
+		var sum byte
+		for i := 0; i < len(s); i++ {
+			sum += s[i]
+		}
+		fmt.Fprintf(conn, "$%s#%02x", s, sum)
+	}
+	for {
+		b, err := r.ReadByte()
+		if err != nil {
+			return
+		}
+		if b != '$' {
+			continue
+		}
+		data, err := r.ReadBytes('#')
+		if err != nil {
+			return
+		}
+		if _, err := io.ReadFull(r, make([]byte, 2)); err != nil {
+			return
+		}
+		if !noAck {
+			_, _ = conn.Write([]byte("+"))
+		}
+		pkt := string(data[:len(data)-1])
+		switch {
+		case strings.HasPrefix(pkt, "qSupported"):
+			reply("PacketSize=4000;qXfer:features:read+;QStartNoAckMode+")
+		case pkt == "QStartNoAckMode":
+			reply("OK")
+			noAck = true
+		case pkt == "?":
+			reply("S05")
+		case strings.HasPrefix(pkt, "qXfer:features:read:"):
+			parts := strings.Split(strings.TrimPrefix(pkt, "qXfer:features:read:"), ":")
+			doc := map[string]string{"target.xml": targetXML, "arm-m-profile.xml": profileXML}[parts[0]]
+			if doc == "" {
+				reply("E00")
+				continue
+			}
+			var off, n int
+			fmt.Sscanf(parts[1], "%x,%x", &off, &n)
+			if off >= len(doc) {
+				reply("l")
+				continue
+			}
+			end := min(off+n, len(doc))
+			prefix := "m"
+			if end == len(doc) {
+				prefix = "l"
+			}
+			reply(prefix + doc[off:end])
+		case strings.HasPrefix(pkt, "qRcmd,"):
+			cmdb, _ := hex.DecodeString(strings.TrimPrefix(pkt, "qRcmd,"))
+			reply(c.monitor(string(cmdb), reply))
+		case strings.HasPrefix(pkt, "m"):
+			var addr, n uint64
+			fmt.Sscanf(pkt[1:], "%x,%x", &addr, &n)
+			mem, ok := c.mem(addr, int(n))
+			if !ok {
+				reply("E01")
+				continue
+			}
+			reply(hex.EncodeToString(mem))
+		case strings.HasPrefix(pkt, "M"):
+			var addr, n uint64
+			head, body, _ := strings.Cut(pkt[1:], ":")
+			fmt.Sscanf(head, "%x,%x", &addr, &n)
+			b, _ := hex.DecodeString(body)
+			if !c.write(addr, b) {
+				reply("E01")
+				continue
+			}
+			reply("OK")
+		case strings.HasPrefix(pkt, "p"):
+			n, _ := strconv.ParseUint(pkt[1:], 16, 32)
+			c.mu.Lock()
+			running := c.running
+			var v uint32
+			if n < uint64(len(c.regs)) {
+				v = c.regs[n]
+			}
+			c.mu.Unlock()
+			if running {
+				reply("E05") // registers need a halted CPU
+				continue
+			}
+			if (n > 15 && n != 25) || n >= uint64(len(c.regs)) {
+				reply("xxxxxxxx")
+				continue
+			}
+			reply(fmt.Sprintf("%02x%02x%02x%02x", byte(v), byte(v>>8), byte(v>>16), byte(v>>24)))
+		case strings.HasPrefix(pkt, "P"):
+			head, val, _ := strings.Cut(pkt[1:], "=")
+			n, _ := strconv.ParseUint(head, 16, 32)
+			b, _ := hex.DecodeString(val)
+			c.mu.Lock()
+			if c.running || n >= uint64(len(c.regs)) || len(b) < 4 {
+				c.mu.Unlock()
+				reply("E05")
+				continue
+			}
+			c.regs[n] = uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16 | uint32(b[3])<<24
+			c.mu.Unlock()
+			reply("OK")
+		case pkt == "k" || strings.HasPrefix(pkt, "D"):
+			reply("OK")
+			return
+		default:
+			reply("")
+		}
+	}
+}
+
+func (c *cpu) monitor(cmd string, reply func(string)) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := func(s string) { reply("O" + hex.EncodeToString([]byte(s))) }
+	switch strings.ToLower(strings.TrimSpace(cmd)) {
+	case "halt":
+		c.running = false
+		logf("gdbserver halt")
+		out("Halting target CPU...\n...Target halted (PC = 0x00001000)\n")
+	case "go":
+		c.running = true
+		logf("gdbserver go")
+	case "reset":
+		c.running = false
+		c.regs[15] = 0x1000
+		c.ticks = 0
+		logf("gdbserver reset")
+		out("Resetting target\n")
+	default:
+		if strings.HasPrefix(strings.ToLower(cmd), "exec ") {
+			logf("gdbserver exec %s", strings.TrimSpace(cmd[5:]))
+			return "OK"
+		}
+		return ""
+	}
+	return "OK"
+}
+
+func (c *cpu) mem(addr uint64, n int) ([]byte, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch {
+	case addr+uint64(n) <= flashSize:
+		return append([]byte(nil), c.flash[addr:addr+uint64(n)]...), true
+	case addr >= ramBase && addr+uint64(n) <= ramBase+ramSize:
+		o := addr - ramBase
+		return append([]byte(nil), c.ram[o:o+uint64(n)]...), true
+	}
+	return nil, false
+}
+
+func (c *cpu) write(addr uint64, b []byte) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if addr >= ramBase && addr+uint64(len(b)) <= ramBase+ramSize {
+		copy(c.ram[addr-ramBase:], b)
+		return true
+	}
+	return false // flash is written by the commander only
+}
