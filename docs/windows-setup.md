@@ -77,4 +77,5 @@ claude mcp add --transport http benchhub http://<windows-pc-ip>:7300/mcp \
 | "port closed" in the header, `Access is denied` in the log | Another program has the COM port open. |
 | The COM number changed after replugging | Windows assigned a new number; update `port` (USB serial matching is planned). |
 | Garbage characters | Wrong `baud`. |
+| Keys stop reaching the board after pressing Esc (for example vi will not quit); a "Keys are not going to the terminal" hint appears | A browser extension with Vim-style keys (Vimium, Vimium C, Surfingkeys, …) takes Esc and moves focus out of the terminal. Exclude the benchhub address in the extension, or use the **Esc** button in the toolbar. |
 | The agent cannot connect | Check `listen`, the firewall rule, and that the agent uses the `agent` secret. |

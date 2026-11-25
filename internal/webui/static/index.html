@@ -22,6 +22,8 @@
     <button id="take" type="button" class="btn primary">Take control</button>
     <button id="release" type="button" class="btn">Hand to AI</button>
     <button id="break" type="button" class="btn" title="Send a serial line break">Break</button>
+    <button id="key-esc" type="button" class="btn" title="Send Escape. Use it when a browser extension (Vimium, Surfingkeys, ...) takes the Esc key">Esc</button>
+    <button id="key-ctrlc" type="button" class="btn" title="Send Ctrl-C">Ctrl-C</button>
     <button id="toggle-timeline" type="button" class="btn ghost" title="Show or hide the activity timeline" aria-pressed="true">Timeline</button>
     <button id="logout" type="button" class="btn ghost" title="Forget the token on this browser">Sign out</button>
   </header>
@@ -34,6 +36,9 @@
   <main class="main">
     <section class="term-wrap" aria-label="Console">
       <div id="term"></div>
+      <button id="focus-hint" type="button" class="focus-hint" hidden>
+        Keys are not going to the terminal. Click here to type again.
+      </button>
     </section>
     <aside id="timeline-pane" class="timeline-pane" aria-label="Activity timeline">
       <h2>Activity</h2>

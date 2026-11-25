@@ -70,6 +70,23 @@
   $("banner-take").onclick = action({ type: "take" });
   $("release").onclick = action({ type: "release" });
   $("break").onclick = action({ type: "break", ms: 250 });
+  // Keyboard extensions such as Vimium take Esc (and move focus away) before
+  // the terminal sees it; these buttons send the keys regardless.
+  $("key-esc").onclick = () => typeKey("\x1b");
+  $("key-ctrlc").onclick = () => typeKey("\x03");
+
+  // Tell the user when keystrokes stop reaching the terminal, instead of
+  // letting the console look frozen.
+  term.textarea.addEventListener("focus", () => {
+    $("focus-hint").hidden = true;
+  });
+  term.textarea.addEventListener("blur", () => {
+    setTimeout(() => {
+      const lost = document.hasFocus() && document.activeElement !== term.textarea && !$("login").open;
+      $("focus-hint").hidden = !lost;
+    }, 50);
+  });
+  $("focus-hint").onclick = () => term.focus();
   $("toggle-timeline").onclick = () => {
     const pane = $("timeline-pane");
     pane.hidden = !pane.hidden;
@@ -252,6 +269,16 @@
     return !!h && !!state.you && h.name === state.you.name && h.role === state.you.role;
   }
 
+  // typeKey sends a key from a toolbar button as if it had been typed.
+  function typeKey(data) {
+    term.focus();
+    if (heldByOther()) {
+      showBanner(`${who(state.control.holder)} has control. Keystrokes are not sent.`, true);
+      return;
+    }
+    send({ type: "input", data });
+  }
+
   function heldByOther() {
     const h = state.control.holder;
     return !!h && !(state.you && h.name === state.you.name && h.role === state.you.role);
@@ -281,6 +308,8 @@
     $("release").disabled = viewer || !mine;
     $("release").textContent = state.you && state.you.role === "agent" ? "Release" : "Hand to AI";
     $("break").disabled = viewer;
+    $("key-esc").disabled = viewer;
+    $("key-ctrlc").disabled = viewer;
     if (heldByOther()) {
       showBanner(`${who(state.control.holder)} has control.`, state.you && state.you.role === "human");
     } else {

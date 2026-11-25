@@ -100,7 +100,17 @@ select, input {
 .banner[hidden] { display: none; }
 
 .main { flex: 1; display: flex; min-height: 0; }
-.term-wrap { flex: 1; min-width: 0; min-height: 0; overflow: hidden; padding: 8px; background: #0b0d10; }
+.term-wrap { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; padding: 8px; background: #0b0d10; }
+.focus-hint {
+  position: absolute; left: 50%; top: 16px; transform: translateX(-50%);
+  max-width: calc(100% - 32px);
+  padding: 8px 14px; border-radius: var(--radius);
+  background: color-mix(in srgb, var(--agent) 22%, var(--panel));
+  border: 1px solid color-mix(in srgb, var(--agent) 55%, var(--border));
+  color: var(--text); font: inherit; cursor: pointer;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, .45);
+}
+.focus-hint[hidden] { display: none; }
 #term { height: 100%; }
 
 .timeline-pane {

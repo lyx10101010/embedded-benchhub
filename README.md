@@ -101,7 +101,7 @@ Full reference: [docs/mcp-tools.md](docs/mcp-tools.md). Every tool also has a RE
 
 ### Browser terminal and timeline
 
-The web UI is embedded in the binary, so there is nothing to install. It shows the console, who holds control, and a timeline of every write, break, exec and control change, with agent actions highlighted.
+The web UI is embedded in the binary, so there is nothing to install. It shows the console, who holds control, and a timeline of every write, break, exec and control change, with agent actions highlighted. **Esc** and **Ctrl-C** buttons send those keys even when a browser extension such as Vimium intercepts them, and a hint appears whenever the terminal loses keyboard focus.
 
 ### Session log
 
