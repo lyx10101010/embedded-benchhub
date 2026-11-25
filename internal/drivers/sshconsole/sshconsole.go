@@ -61,9 +61,6 @@ func (c *Config) Normalize() error {
 	if c.User == "" {
 		return errors.New("ssh: user is required")
 	}
-	if c.Password == "" && c.KeyFile == "" {
-		return errors.New("ssh: give a password or a key file")
-	}
 	if c.Term == "" {
 		c.Term = "xterm"
 	}
@@ -154,7 +151,10 @@ func authMethods(cfg Config) ([]ssh.AuthMethod, error) {
 		}
 		methods = append(methods, ssh.PublicKeys(signer))
 	}
-	if cfg.Password != "" {
+	// With neither a password nor a key, log in the way a board without a
+	// password allows: the "none" method (tried first by the ssh package),
+	// then an empty password.
+	if cfg.Password != "" || cfg.KeyFile == "" {
 		pw := cfg.Password
 		methods = append(methods,
 			ssh.Password(pw),

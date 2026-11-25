@@ -748,7 +748,8 @@
       if (!con.address) return formError("device-error", "Enter the board's address.");
       if (!con.user) return formError("device-error", "Enter the user to log in as.");
       const saved = $("f-password").placeholder !== "";
-      if (!con.password && !con.key_file && !saved) return formError("device-error", "Enter a password or a key file.");
+      if (!con.password && !con.key_file && !saved &&
+          !confirm(`No password or key file is set. benchhub will log in as ${con.user} without one, which works only if the board allows it.\n\nSave anyway?`)) return;
     } else {
       if (!con.port) return formError("device-error", "Choose or type a serial port.");
       if (!(con.baud > 0)) return formError("device-error", "Enter a baud rate.");

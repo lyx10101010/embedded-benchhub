@@ -6,8 +6,9 @@
 //   - a serial board on a pseudo terminal (bootloader with an autoboot
 //     countdown, then a Linux shell); point a serial console at the printed
 //     path;
-//   - with -ssh, also an SSH login (user root, password "secret") on a
-//     localhost port; point an SSH console at the printed address;
+//   - with -ssh, also an SSH login (user root, password "secret", or the
+//     -ssh-password value; empty for none) on a localhost port; point an
+//     SSH console at the printed address;
 //   - with -jlink DIR, a fake J-Link installation in DIR (links to this
 //     program, which then acts as the SEGGER tools); set a probe's J-Link
 //     software folder to DIR. Its flash image and log live in DIR too.
@@ -38,6 +39,7 @@ func main() {
 	countdown := flag.Duration("countdown", 2*time.Second, "autoboot countdown")
 	delay := flag.Duration("delay", 2*time.Second, "wait before powering on, so benchhub can open the port")
 	withSSH := flag.Bool("ssh", false, "also start an SSH login on localhost")
+	sshPassword := flag.String("ssh-password", "secret", "root's password for -ssh; empty lets root in without one")
 	jlinkDir := flag.String("jlink", "", "create a fake J-Link installation in this folder")
 	flag.Parse()
 	if *jlinkDir != "" {
@@ -54,13 +56,17 @@ func main() {
 	}
 	fmt.Println(d.Path)
 	if *withSSH {
-		srv, err := fakessh.Start("root", "secret")
+		srv, err := fakessh.Start("root", *sshPassword)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "fakedev ssh:", err)
 			os.Exit(1)
 		}
 		defer srv.Close()
-		fmt.Printf("ssh %s user root password secret\n", srv.Addr)
+		if *sshPassword == "" {
+			fmt.Printf("ssh %s user root, no password\n", srv.Addr)
+		} else {
+			fmt.Printf("ssh %s user root password %s\n", srv.Addr, *sshPassword)
+		}
 	}
 	time.Sleep(*delay)
 	d.Start()

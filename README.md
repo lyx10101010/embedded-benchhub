@@ -46,7 +46,7 @@ It is probably not for you if the agent already runs on the machine with the ser
    ```
 
 2. Run it. Double-click `benchhub-windows-amd64.exe` on Windows, or run `benchhub` on Linux or macOS. On first start it writes `benchhub.yaml` next to the program and opens your browser. On Windows, allow the firewall prompt for private networks.
-3. In the browser, pick your serial port under **Add your first device**, set the baud rate and click **Add device**. The console appears. A board that is on the network can be added over **SSH** instead: address, user and password or key file. For a board with a SEGGER J-Link, tick **This board has a J-Link debug probe** and enter the chip, for example `nRF54L10_M33` (install the [J-Link software](https://www.segger.com/downloads/jlink/) first).
+3. In the browser, pick your serial port under **Add your first device**, set the baud rate and click **Add device**. The console appears. A board that is on the network can be added over **SSH** instead: address, user and password or key file (or neither, for a board without a password). For a board with a SEGGER J-Link, tick **This board has a J-Link debug probe** and enter the chip, for example `nRF54L10_M33` (install the [J-Link software](https://www.segger.com/downloads/jlink/) first).
 4. Click **Connect AI & people**, copy the `claude mcp add …` command and run it where your agent runs. The same dialog has a share link for colleagues and a watch-only link.
 
 The browser on the bench PC needs no login. There is no YAML to edit and no token to paste.

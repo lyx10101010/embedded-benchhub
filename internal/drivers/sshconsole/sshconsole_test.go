@@ -127,7 +127,7 @@ func TestWrongPasswordAndConfig(t *testing.T) {
 	if _, err := open(); err == nil {
 		t.Fatal("wrong password accepted")
 	}
-	for _, bad := range []Config{{User: "root", Password: "x"}, {Address: "h", Password: "x"}, {Address: "h", User: "root"}} {
+	for _, bad := range []Config{{User: "root", Password: "x"}, {Address: "h", Password: "x"}} {
 		if _, err := Opener(bad); err == nil {
 			t.Errorf("%+v: expected an error", bad)
 		}
@@ -135,5 +135,33 @@ func TestWrongPasswordAndConfig(t *testing.T) {
 	c := Config{Address: "10.0.0.1", User: "root", Password: "x"}
 	if err := c.Normalize(); err != nil || c.Address != "10.0.0.1:22" {
 		t.Fatalf("default port: %q %v", c.Address, err)
+	}
+}
+
+func TestBoardWithoutAPassword(t *testing.T) {
+	srv, err := fakessh.Start("root", "") // accepts an empty password, like dropbear with no root password
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	open, err := Opener(Config{Address: srv.Addr, User: "root", DialTimeout: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := open()
+	if err != nil {
+		t.Fatalf("login without a password: %v", err)
+	}
+	_ = p.Close()
+
+	// A board that does want a password still refuses.
+	locked, err := fakessh.Start("root", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer locked.Close()
+	open, _ = Opener(Config{Address: locked.Addr, User: "root", DialTimeout: 2 * time.Second})
+	if _, err := open(); err == nil {
+		t.Fatal("logged in to a board that wants a password")
 	}
 }

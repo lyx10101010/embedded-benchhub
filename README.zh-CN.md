@@ -46,7 +46,7 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
    ```
 
 2. 运行它。Windows 上双击 `benchhub-windows-amd64.exe`，Linux、macOS 上直接运行 `benchhub`。第一次启动会在程序旁边生成 `benchhub.yaml`，并自动打开浏览器。Windows 会弹出防火墙提示，允许专用网络即可。
-3. 在网页的 **Add your first device** 里选中串口、设好波特率，点 **Add device**，控制台就出来了。板子联网的话也可以选 **SSH**，填地址、用户，以及密码或密钥文件。板子接了 SEGGER J-Link 的，勾上 **This board has a J-Link debug probe**，填芯片名，比如 `nRF54L10_M33`（先装好 [J-Link 软件](https://www.segger.com/downloads/jlink/)）。
+3. 在网页的 **Add your first device** 里选中串口、设好波特率，点 **Add device**，控制台就出来了。板子联网的话也可以选 **SSH**，填地址、用户，以及密码或密钥文件（板子不要密码的话两个都可以不填）。板子接了 SEGGER J-Link 的，勾上 **This board has a J-Link debug probe**，填芯片名，比如 `nRF54L10_M33`（先装好 [J-Link 软件](https://www.segger.com/downloads/jlink/)）。
 4. 点 **Connect AI & people**，复制 `claude mcp add …` 命令，到 agent 所在的机器上运行。同一个对话框里还有给同事用的分享链接和只读链接。
 
 工作台电脑上的浏览器不用登录，也不用改 YAML、粘贴令牌。

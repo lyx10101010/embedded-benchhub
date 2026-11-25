@@ -370,9 +370,6 @@ func NormalizeTarget(t *Target) error {
 			if con.Address == "" || con.User == "" {
 				return fmt.Errorf("target %q console %q: SSH needs an address and a user", t.Name, con.Name)
 			}
-			if con.Password == "" && con.KeyFile == "" {
-				return fmt.Errorf("target %q console %q: SSH needs a password or a key file", t.Name, con.Name)
-			}
 		default:
 			return fmt.Errorf("target %q console %q: unknown driver %q", t.Name, con.Name, con.Driver)
 		}

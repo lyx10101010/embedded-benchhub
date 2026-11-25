@@ -108,6 +108,7 @@ func TestNormalizeTarget(t *testing.T) {
 		{Name: "ok", Consoles: []Console{{Port: "x", Driver: "jlink"}}},
 		{Name: "ok", Consoles: []Console{{Port: "x", Prompt: "("}}},
 		{Name: "ok", Consoles: []Console{{Port: "x", Baud: -1}}},
+		{Name: "ok", Consoles: []Console{{Driver: DriverSSH, Address: "10.0.0.1"}}},
 	}
 	for i, tc := range bad {
 		if err := NormalizeTarget(&tc); err == nil {
@@ -117,6 +118,11 @@ func TestNormalizeTarget(t *testing.T) {
 	good := Target{Name: " router-01 ", Consoles: []Console{{Port: " COM8 "}}}
 	if err := NormalizeTarget(&good); err != nil || good.Name != "router-01" || good.Consoles[0].Port != "COM8" || good.Consoles[0].Name != "console0" {
 		t.Fatalf("normalized %+v, %v", good, err)
+	}
+	// Some boards let root in without a password; the web UI warns instead.
+	open := Target{Name: "board", Consoles: []Console{{Driver: DriverSSH, Address: "10.0.0.1", User: "root"}}}
+	if err := NormalizeTarget(&open); err != nil {
+		t.Fatalf("SSH without a password: %v", err)
 	}
 }
 
