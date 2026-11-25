@@ -1,0 +1,158 @@
+// Package uploads keeps firmware files that agents and people upload for
+// flashing. Files are named by their content hash, so uploading the same
+// image twice stores it once, and only the most recent files are kept.
+package uploads
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// MaxSize caps one upload.
+const MaxSize = 64 << 20
+
+// keep is how many files are kept.
+const keep = 30
+
+// Extensions J-Link Commander can load.
+var allowed = map[string]bool{
+	".hex": true, ".ihex": true, ".elf": true, ".axf": true, ".out": true, ".bin": true,
+	".srec": true, ".s19": true, ".s28": true, ".s37": true, ".mot": true,
+}
+
+// File is a stored upload.
+type File struct {
+	ID       string    `json:"id"`
+	Name     string    `json:"name"`
+	Size     int64     `json:"size"`
+	SHA256   string    `json:"sha256"`
+	Uploaded time.Time `json:"uploaded"`
+	// Path is where the file lives on this machine.
+	Path string `json:"-"`
+}
+
+// Store is a directory of uploads.
+type Store struct {
+	dir string
+	mu  sync.Mutex
+}
+
+// New uses dir, creating it when needed.
+func New(dir string) (*Store, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	return &Store{dir: dir}, nil
+}
+
+// ErrNotFound means no upload has that id.
+var ErrNotFound = errors.New("no uploaded file with that id; upload it first")
+
+// CheckName validates a file name and returns its cleaned form.
+func CheckName(name string) (string, error) {
+	name = filepath.Base(strings.ReplaceAll(name, "\\", "/"))
+	ext := strings.ToLower(filepath.Ext(name))
+	if !allowed[ext] {
+		return "", fmt.Errorf("unsupported firmware file %q: use .hex, .elf, .bin or .srec", name)
+	}
+	clean := strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '-', r == '_':
+			return r
+		}
+		return '_'
+	}, name)
+	return clean, nil
+}
+
+// Save stores the content read from r under name.
+func (s *Store) Save(name string, r io.Reader) (File, error) {
+	clean, err := CheckName(name)
+	if err != nil {
+		return File{}, err
+	}
+	tmp, err := os.CreateTemp(s.dir, ".upload-*")
+	if err != nil {
+		return File{}, err
+	}
+	defer os.Remove(tmp.Name())
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(r, MaxSize+1))
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return File{}, err
+	}
+	if n > MaxSize {
+		return File{}, fmt.Errorf("file is larger than %d MiB", MaxSize>>20)
+	}
+	if n == 0 {
+		return File{}, errors.New("file is empty")
+	}
+	sum := hex.EncodeToString(h.Sum(nil))
+	id := sum[:16]
+	path := filepath.Join(s.dir, id+"__"+clean)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return File{}, err
+	}
+	now := time.Now()
+	_ = os.Chtimes(path, now, now)
+	s.pruneLocked()
+	return File{ID: id, Name: clean, Size: n, SHA256: sum, Uploaded: now, Path: path}, nil
+}
+
+// Get returns the upload with the given id.
+func (s *Store) Get(id string) (File, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(id) != 16 || strings.ContainsAny(id, "/\\.") {
+		return File{}, ErrNotFound
+	}
+	matches, _ := filepath.Glob(filepath.Join(s.dir, id+"__*"))
+	if len(matches) == 0 {
+		return File{}, ErrNotFound
+	}
+	st, err := os.Stat(matches[0])
+	if err != nil {
+		return File{}, ErrNotFound
+	}
+	name := strings.TrimPrefix(filepath.Base(matches[0]), id+"__")
+	return File{ID: id, Name: name, Size: st.Size(), Uploaded: st.ModTime(), Path: matches[0]}, nil
+}
+
+// pruneLocked deletes all but the newest files.
+func (s *Store) pruneLocked() {
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return
+	}
+	type f struct {
+		path string
+		mod  time.Time
+	}
+	var files []f
+	for _, e := range entries {
+		if e.IsDir() || !strings.Contains(e.Name(), "__") {
+			continue
+		}
+		if info, err := e.Info(); err == nil {
+			files = append(files, f{filepath.Join(s.dir, e.Name()), info.ModTime()})
+		}
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].mod.After(files[j].mod) })
+	for i := keep; i < len(files); i++ {
+		_ = os.Remove(files[i].path)
+	}
+}

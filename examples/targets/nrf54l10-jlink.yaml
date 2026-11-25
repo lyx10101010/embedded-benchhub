@@ -1,0 +1,20 @@
+# An nRF54L10 board with a SEGGER J-Link and a UART console. Copy the
+# target into benchhub.yaml (or add the device in the web UI instead).
+targets:
+  - name: nrf54-01
+    description: nRF54L10 board
+    consoles:
+      - name: uart0
+        driver: serial
+        port: COM9            # /dev/ttyACM0 on Linux
+        baud: 115200
+        prompt: '\S*:~\$ $'   # Zephyr shell, e.g. "uart:~$ "
+    probe:
+      driver: jlink
+      device: nRF54L10_M33    # the chip's name in J-Link's device list
+      interface: SWD
+      speed: 4000             # kHz
+      # serial: "001050012345"   # needed only with several J-Links attached
+      # rtt: false               # RTT channel 0 becomes a console named "rtt" by default
+      # rtt_address: "0x20000000"  # if the automatic search does not find RTT
+      # tools_dir: 'C:\Program Files\SEGGER\JLink_V842'

@@ -25,12 +25,14 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/audit"
 	"github.com/lyx10101010/embedded-benchhub/internal/auth"
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
+	"github.com/lyx10101010/embedded-benchhub/internal/drivers/jlink"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/serial"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/sshconsole"
 	"github.com/lyx10101010/embedded-benchhub/internal/mcpserver"
 	"github.com/lyx10101010/embedded-benchhub/internal/sshserver"
 	"github.com/lyx10101010/embedded-benchhub/internal/stream"
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
+	"github.com/lyx10101010/embedded-benchhub/internal/uploads"
 	"github.com/lyx10101010/embedded-benchhub/internal/webui"
 )
 
@@ -49,7 +51,9 @@ type App struct {
 	cfg      *config.Config
 	logs     map[string]*audit.Log
 	consoles map[string][]*stream.Console
+	probes   map[string]*jlink.Probe
 	runners  map[string]*runner
+	uploads  *uploads.Store
 	ctx      context.Context // set by Start
 	listen   net.Addr
 	sshAddr  net.Addr
@@ -68,7 +72,7 @@ func (r *runner) stop() {
 	go func() { r.wg.Wait(); close(done) }()
 	select {
 	case <-done:
-	case <-time.After(3 * time.Second):
+	case <-time.After(6 * time.Second):
 	}
 }
 
@@ -87,11 +91,15 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 		cfg:      cfg,
 		logs:     make(map[string]*audit.Log),
 		consoles: make(map[string][]*stream.Console),
+		probes:   make(map[string]*jlink.Probe),
 		runners:  make(map[string]*runner),
 		Registry: target.NewRegistry(),
 		idleSet:  make(chan struct{}, 1),
 	}
 	a.idle.Store(int64(idle))
+	if a.uploads, err = uploads.New(cfg.ResolvedUploadDir()); err != nil {
+		return nil, fmt.Errorf("upload folder: %w", err)
+	}
 	for _, tc := range cfg.Targets {
 		t, err := a.build(tc, nil, nil, nil)
 		if err != nil {
@@ -111,8 +119,9 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 		LogFor:    a.LogFor,
 		ListPorts: func() (any, error) { return serial.List() },
 		Manager:   a,
+		Uploads:   a.uploads,
 		MCP: mcpserver.Handler(mcpserver.Options{
-			Registry: a.Registry, Auth: a.Auth, LogFor: a.LogFor, Version: version,
+			Registry: a.Registry, Auth: a.Auth, LogFor: a.LogFor, Uploads: a.uploads, Version: version,
 		}),
 		Web:     webui.Handler(),
 		Version: version,
@@ -145,25 +154,50 @@ func (a *App) build(tc config.Target, events *target.EventLog, lg *audit.Log, ri
 	var (
 		specs    []target.ConsoleSpec
 		consoles []*stream.Console
+		probe    *jlink.Probe
 	)
 	for _, cc := range tc.Consoles {
-		spec, err := a.newConsole(tc.Name, cc, lg, events, rings[cc.Name])
+		spec, err := a.newConsole(tc.Name, cc, lg, events, rings[cc.Name], nil)
 		if err != nil {
 			return nil, err
 		}
 		specs = append(specs, spec)
 		consoles = append(consoles, spec.Console)
 	}
+	if tc.Probe != nil {
+		p, rtt, err := a.newProbe(tc)
+		if err != nil {
+			return nil, err
+		}
+		probe = p
+		if rtt != nil {
+			spec, err := a.newConsole(tc.Name, *rtt, lg, events, rings[rtt.Name], p)
+			if err != nil {
+				return nil, err
+			}
+			specs = append(specs, spec)
+			consoles = append(consoles, spec.Console)
+		}
+	}
 	t := target.New(tc.Name, tc.Description, specs, events)
+	if probe != nil {
+		t.SetProbe(jlinkProbe{probe})
+	}
 	lg.Attach(t)
 	a.mu.Lock()
 	a.logs[tc.Name] = lg
 	a.consoles[tc.Name] = consoles
+	if probe != nil {
+		a.probes[tc.Name] = probe
+	} else {
+		delete(a.probes, tc.Name)
+	}
 	a.mu.Unlock()
 	return t, nil
 }
 
-func (a *App) newConsole(targetName string, cc config.Console, lg *audit.Log, events *target.EventLog, ring *stream.Ring) (target.ConsoleSpec, error) {
+// newConsole creates a console; probe is set for a probe's RTT console.
+func (a *App) newConsole(targetName string, cc config.Console, lg *audit.Log, events *target.EventLog, ring *stream.Ring, probe *jlink.Probe) (target.ConsoleSpec, error) {
 	fail := func(err error) (target.ConsoleSpec, error) {
 		return target.ConsoleSpec{}, fmt.Errorf("device %s console %s: %w", targetName, cc.Name, err)
 	}
@@ -174,8 +208,12 @@ func (a *App) newConsole(targetName string, cc config.Console, lg *audit.Log, ev
 		baud      = cc.Baud
 		logTarget = cc.Port
 	)
-	switch cc.Driver {
-	case config.DriverSSH:
+	switch {
+	case probe != nil:
+		open = probe.RTTOpener()
+		where = "J-Link RTT (" + probe.Status().Device + ")"
+		baud, logTarget = 0, where
+	case cc.Driver == config.DriverSSH:
 		consoleName := cc.Name
 		open, err = sshconsole.Opener(sshconsole.Config{
 			Address: cc.Address, User: cc.User, Password: cc.Password, KeyFile: cc.KeyFile, HostKey: cc.HostKey,
@@ -261,6 +299,13 @@ func (a *App) startTarget(name string) {
 	}
 	ctx, cancel := context.WithCancel(a.ctx)
 	r := &runner{cancel: cancel}
+	if p := a.probes[name]; p != nil {
+		r.wg.Add(1)
+		go func() {
+			defer r.wg.Done()
+			p.Run(ctx)
+		}()
+	}
 	for _, c := range a.consoles[name] {
 		r.wg.Add(1)
 		go func(c *stream.Console) {
@@ -277,6 +322,7 @@ func (a *App) stopTarget(name string) {
 	r := a.runners[name]
 	delete(a.runners, name)
 	delete(a.consoles, name)
+	delete(a.probes, name)
 	a.mu.Unlock()
 	if r != nil {
 		r.stop()
@@ -479,6 +525,7 @@ func (a *App) dropBuilt(name string) {
 	lg := a.logs[name]
 	delete(a.logs, name)
 	delete(a.consoles, name)
+	delete(a.probes, name)
 	a.mu.Unlock()
 	if lg != nil {
 		_ = lg.Close()

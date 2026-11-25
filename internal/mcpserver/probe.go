@@ -1,0 +1,294 @@
+package mcpserver
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/api"
+	"github.com/lyx10101010/embedded-benchhub/internal/target"
+)
+
+// probeInstructions extend Instructions for boards with a debug probe.
+const probeInstructions = `
+
+Boards with a debug probe (list_targets shows "probe"):
+- The probe needs control like a console write; reading memory, registers
+  and probe_status does not.
+- To flash: either upload the file over HTTP first
+  (POST /api/v1/targets/<target>/probe/files?name=app.hex with your token,
+  body = file; it returns "id") and call probe_flash with file_id, or pass
+  small files directly as content_base64 + file_name. Use .hex or .elf;
+  a .bin needs "address". Flashing resets and starts the new firmware.
+- If the board has an "rtt" console, it is the firmware's RTT channel 0:
+  read and write it like any console.
+- probe_registers and probe_write_register need a halted CPU: call
+  probe_halt first and probe_go afterwards.
+- Addresses and values are strings like "0x20000000".`
+
+type probeIn struct {
+	Target string `json:"target,omitempty" jsonschema:"target name; may be omitted when there is only one target"`
+}
+
+func (t *tools) probeTarget(name string) (*target.Target, target.Probe, error) {
+	tg, err := t.opts.Registry.Get(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	p, err := tg.Probe()
+	if err != nil {
+		return nil, nil, err
+	}
+	return tg, p, nil
+}
+
+func (t *tools) registerProbe(s *mcp.Server) {
+	mcp.AddTool(s, &mcp.Tool{Name: "probe_status", Annotations: ro(),
+		Description: "Show the board's debug probe: connection state, whether the CPU runs or is halted, the last error."}, t.probeStatus)
+	mcp.AddTool(s, &mcp.Tool{Name: "probe_flash", Annotations: rw(),
+		Description: "Program firmware (.hex, .elf, .srec or .bin) through the debug probe, then reset and start it. Needs control. Give file_id from an HTTP upload, or content_base64 with file_name."}, t.probeFlash)
+	mcp.AddTool(s, &mcp.Tool{Name: "probe_erase", Annotations: rw(),
+		Description: "Erase the whole chip through the debug probe. Needs control."}, t.probeErase)
+	mcp.AddTool(s, &mcp.Tool{Name: "probe_reset", Annotations: rw(),
+		Description: "Reset the CPU through the debug probe; it runs again unless halt is true. Needs control."}, t.probeReset)
+	mcp.AddTool(s, &mcp.Tool{Name: "probe_halt", Annotations: rw(),
+		Description: "Halt the CPU. Needs control."}, t.probeHalt)
+	mcp.AddTool(s, &mcp.Tool{Name: "probe_go", Annotations: rw(),
+		Description: "Resume the halted CPU. Needs control."}, t.probeGo)
+	mcp.AddTool(s, &mcp.Tool{Name: "probe_read_memory", Annotations: ro(),
+		Description: "Read target memory (works while the CPU runs). Returns a hex dump."}, t.probeReadMemory)
+	mcp.AddTool(s, &mcp.Tool{Name: "probe_write_memory", Annotations: rw(),
+		Description: "Write bytes to RAM or peripheral registers. Flash is written with probe_flash. Needs control."}, t.probeWriteMemory)
+	mcp.AddTool(s, &mcp.Tool{Name: "probe_registers", Annotations: ro(),
+		Description: "Read the CPU registers. The CPU must be halted."}, t.probeRegisters)
+	mcp.AddTool(s, &mcp.Tool{Name: "probe_write_register", Annotations: rw(),
+		Description: "Set a CPU register (r0-r12, sp, lr, pc, xpsr, ...). The CPU must be halted. Needs control."}, t.probeWriteRegister)
+}
+
+func (t *tools) probeStatus(_ context.Context, _ *mcp.CallToolRequest, in probeIn) (*mcp.CallToolResult, any, error) {
+	_, p, err := t.probeTarget(in.Target)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	return text(asJSON(p.Status())), nil, nil
+}
+
+type flashIn struct {
+	probeIn
+	FileID        string `json:"file_id,omitempty" jsonschema:"id returned by the HTTP upload"`
+	ContentBase64 string `json:"content_base64,omitempty" jsonschema:"the firmware file, base64-encoded (for small files)"`
+	FileName      string `json:"file_name,omitempty" jsonschema:"file name with extension (.hex, .elf, .bin, .srec); required with content_base64"`
+	Address       string `json:"address,omitempty" jsonschema:"load address for a .bin file, like \"0x0\""`
+}
+
+func (t *tools) probeFlash(ctx context.Context, req *mcp.CallToolRequest, in flashIn) (*mcp.CallToolResult, any, error) {
+	a, err := actorFrom(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	tg, _, err := t.probeTarget(in.Target)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	if t.opts.Uploads == nil {
+		return nil, nil, errors.New("uploads are not available on this server")
+	}
+	var addr uint64
+	if in.Address != "" {
+		if addr, err = api.ParseAddr(in.Address); err != nil {
+			return nil, nil, toolErr(err, "")
+		}
+	}
+	id := in.FileID
+	switch {
+	case id != "" && in.ContentBase64 != "":
+		return nil, nil, errors.New("give either file_id or content_base64, not both")
+	case in.ContentBase64 != "":
+		if in.FileName == "" {
+			return nil, nil, errors.New("file_name is required with content_base64, for example app.hex")
+		}
+		data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(in.ContentBase64))
+		if err != nil {
+			return nil, nil, fmt.Errorf("content_base64 is not valid base64: %v", err)
+		}
+		f, err := t.opts.Uploads.Save(in.FileName, bytes.NewReader(data))
+		if err != nil {
+			return nil, nil, toolErr(err, "")
+		}
+		id = f.ID
+	case id == "":
+		return nil, nil, errors.New("give file_id (from the HTTP upload) or content_base64 with file_name")
+	}
+	f, err := t.opts.Uploads.Get(id)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	log, err := tg.ProbeFlash(ctx, a, f.Path, addr, f.Name)
+	if err != nil {
+		return nil, nil, toolErr(err, log)
+	}
+	return text(fmt.Sprintf("flashed %s (%d bytes, file_id %s); the CPU was reset and runs the new firmware\n--- J-Link output ---\n%s",
+		f.Name, f.Size, f.ID, tailLines(log, 30))), nil, nil
+}
+
+func (t *tools) probeErase(ctx context.Context, req *mcp.CallToolRequest, in probeIn) (*mcp.CallToolResult, any, error) {
+	a, err := actorFrom(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	tg, _, err := t.probeTarget(in.Target)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	log, err := tg.ProbeErase(ctx, a)
+	if err != nil {
+		return nil, nil, toolErr(err, log)
+	}
+	return text("chip erased\n--- J-Link output ---\n" + tailLines(log, 15)), nil, nil
+}
+
+type resetIn struct {
+	probeIn
+	Halt bool `json:"halt,omitempty" jsonschema:"leave the CPU halted at the reset vector"`
+}
+
+func (t *tools) probeReset(ctx context.Context, req *mcp.CallToolRequest, in resetIn) (*mcp.CallToolResult, any, error) {
+	return t.runControl(ctx, req, in.Target, func(tg *target.Target, a target.Actor) error {
+		return tg.ProbeReset(ctx, a, in.Halt)
+	})
+}
+
+func (t *tools) probeHalt(ctx context.Context, req *mcp.CallToolRequest, in probeIn) (*mcp.CallToolResult, any, error) {
+	return t.runControl(ctx, req, in.Target, func(tg *target.Target, a target.Actor) error {
+		return tg.ProbeHalt(ctx, a)
+	})
+}
+
+func (t *tools) probeGo(ctx context.Context, req *mcp.CallToolRequest, in probeIn) (*mcp.CallToolResult, any, error) {
+	return t.runControl(ctx, req, in.Target, func(tg *target.Target, a target.Actor) error {
+		return tg.ProbeGo(ctx, a)
+	})
+}
+
+func (t *tools) runControl(_ context.Context, req *mcp.CallToolRequest, name string, op func(*target.Target, target.Actor) error) (*mcp.CallToolResult, any, error) {
+	a, err := actorFrom(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	tg, p, err := t.probeTarget(name)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	if err := op(tg, a); err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	return text(asJSON(p.Status())), nil, nil
+}
+
+type readMemIn struct {
+	probeIn
+	Address string `json:"address" jsonschema:"start address, like \"0x20000000\""`
+	Length  int    `json:"length" jsonschema:"number of bytes (1 to 65536)"`
+}
+
+func (t *tools) probeReadMemory(ctx context.Context, _ *mcp.CallToolRequest, in readMemIn) (*mcp.CallToolResult, any, error) {
+	tg, _, err := t.probeTarget(in.Target)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	addr, err := api.ParseAddr(in.Address)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	b, err := tg.ProbeReadMemory(ctx, addr, in.Length)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	return text(api.HexDump(addr, b)), nil, nil
+}
+
+type writeMemIn struct {
+	probeIn
+	Address string `json:"address" jsonschema:"start address, like \"0x20000000\""`
+	Data    string `json:"data" jsonschema:"bytes in hex, in memory order, like \"efbeadde\""`
+}
+
+func (t *tools) probeWriteMemory(ctx context.Context, req *mcp.CallToolRequest, in writeMemIn) (*mcp.CallToolResult, any, error) {
+	a, err := actorFrom(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	tg, _, err := t.probeTarget(in.Target)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	addr, err := api.ParseAddr(in.Address)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	data, err := hex.DecodeString(strings.ReplaceAll(strings.TrimPrefix(in.Data, "0x"), " ", ""))
+	if err != nil {
+		return nil, nil, errors.New("data must be hex bytes, for example \"efbeadde\"")
+	}
+	if err := tg.ProbeWriteMemory(ctx, a, addr, data); err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	return text(fmt.Sprintf("wrote %d bytes at 0x%08x", len(data), addr)), nil, nil
+}
+
+func (t *tools) probeRegisters(ctx context.Context, _ *mcp.CallToolRequest, in probeIn) (*mcp.CallToolResult, any, error) {
+	tg, _, err := t.probeTarget(in.Target)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	regs, err := tg.ProbeRegisters(ctx)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	var sb strings.Builder
+	for _, r := range regs {
+		digits := max((r.Bits+3)/4, 1)
+		fmt.Fprintf(&sb, "%-8s 0x%0*x\n", r.Name, digits, r.Value)
+	}
+	return text(sb.String()), nil, nil
+}
+
+type writeRegIn struct {
+	probeIn
+	Name  string `json:"name" jsonschema:"register name, like r0, sp or pc"`
+	Value string `json:"value" jsonschema:"new value, like \"0x20001000\""`
+}
+
+func (t *tools) probeWriteRegister(ctx context.Context, req *mcp.CallToolRequest, in writeRegIn) (*mcp.CallToolResult, any, error) {
+	a, err := actorFrom(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	tg, _, err := t.probeTarget(in.Target)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	v, err := api.ParseAddr(in.Value)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	if err := tg.ProbeWriteRegister(ctx, a, in.Name, v); err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	return text(fmt.Sprintf("%s = 0x%x", strings.ToLower(in.Name), v)), nil, nil
+}
+
+// tailLines keeps the last n lines of tool output.
+func tailLines(s string, n int) string {
+	lines := strings.Split(strings.TrimRight(strings.ReplaceAll(s, "\r", ""), "\n"), "\n")
+	if len(lines) <= n {
+		return strings.Join(lines, "\n")
+	}
+	return fmt.Sprintf("... (%d lines omitted)\n%s", len(lines)-n, strings.Join(lines[len(lines)-n:], "\n"))
+}

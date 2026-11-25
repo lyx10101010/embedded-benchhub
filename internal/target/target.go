@@ -113,6 +113,7 @@ type Target struct {
 	txHook func(console string, a Actor, p []byte)
 	done   chan struct{}
 	closed bool
+	probe  Probe
 }
 
 // ErrRemoved is the cancellation cause seen by calls that were waiting on a
@@ -370,11 +371,16 @@ type Status struct {
 	Description string        `json:"description,omitempty"`
 	Control     Control       `json:"control"`
 	Consoles    []ConsoleInfo `json:"consoles"`
+	Probe       *ProbeStatus  `json:"probe,omitempty"`
 }
 
 // Status returns a snapshot of the target.
 func (t *Target) Status() Status {
-	st := Status{Name: t.Name, Description: t.Description, Control: t.Control()}
+	st := Status{Name: t.Name, Description: t.Description, Control: t.Control(), Consoles: []ConsoleInfo{}}
+	if p, err := t.Probe(); err == nil {
+		ps := p.Status()
+		st.Probe = &ps
+	}
 	for _, n := range t.order {
 		spec := t.consoles[n]
 		st.Consoles = append(st.Consoles, ConsoleInfo{ConsoleStatus: spec.Console.Status(), Driver: spec.Driver, Port: spec.Port, Baud: spec.Baud})

@@ -1,0 +1,67 @@
+package uploads
+
+import (
+	"errors"
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestSaveGetAndValidate(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := s.Save(`C:\build\zephyr app.hex`, strings.NewReader(":00000001FF\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Name != "zephyr_app.hex" || len(f.ID) != 16 || f.Size != 12 {
+		t.Fatalf("saved %+v", f)
+	}
+	got, err := s.Get(f.ID)
+	if err != nil || got.Path != f.Path || got.Name != f.Name {
+		t.Fatalf("get %+v %v", got, err)
+	}
+	if b, _ := os.ReadFile(got.Path); string(b) != ":00000001FF\n" {
+		t.Fatalf("content %q", b)
+	}
+	again, _ := s.Save("other-name.hex", strings.NewReader(":00000001FF\n"))
+	if again.ID != f.ID {
+		t.Fatal("same content got a different id")
+	}
+	for _, bad := range []string{"notes.txt", "fw", "../../etc/passwd"} {
+		if _, err := s.Save(bad, strings.NewReader("x")); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	if _, err := s.Save("empty.bin", strings.NewReader("")); err == nil {
+		t.Error("empty file accepted")
+	}
+	for _, id := range []string{"", "../x", "0123456789abcdef"} {
+		if _, err := s.Get(id); !errors.Is(err, ErrNotFound) {
+			t.Errorf("Get(%q) = %v", id, err)
+		}
+	}
+}
+
+func TestOnlyRecentFilesAreKept(t *testing.T) {
+	s, _ := New(t.TempDir())
+	var first File
+	for i := 0; i < keep+5; i++ {
+		f, err := s.Save("fw.bin", strings.NewReader(strings.Repeat("x", i+1)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			first = f
+		}
+	}
+	entries, _ := os.ReadDir(s.dir)
+	if len(entries) != keep {
+		t.Fatalf("%d files kept, want %d", len(entries), keep)
+	}
+	if _, err := s.Get(first.ID); err == nil {
+		t.Fatal("the oldest upload was not pruned")
+	}
+}

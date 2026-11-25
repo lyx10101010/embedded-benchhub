@@ -20,6 +20,7 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/auth"
 	"github.com/lyx10101010/embedded-benchhub/internal/stream"
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
+	"github.com/lyx10101010/embedded-benchhub/internal/uploads"
 )
 
 // Instructions are sent to the agent when it connects.
@@ -55,7 +56,9 @@ type Options struct {
 	Registry *target.Registry
 	Auth     *auth.Auth
 	// LogFor returns the session log of a target, or nil.
-	LogFor  func(target string) *audit.Log
+	LogFor func(target string) *audit.Log
+	// Uploads stores firmware for probe_flash; may be nil.
+	Uploads *uploads.Store
 	Version string
 }
 
@@ -78,7 +81,7 @@ func Handler(opts Options) http.Handler {
 // NewServer builds the MCP server with all tools registered.
 func NewServer(opts Options) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "benchhub", Version: opts.Version},
-		&mcp.ServerOptions{Instructions: Instructions})
+		&mcp.ServerOptions{Instructions: Instructions + probeInstructions})
 	t := &tools{opts: opts}
 	t.register(s)
 	return s
@@ -133,6 +136,7 @@ func rw() *mcp.ToolAnnotations {
 }
 
 func (t *tools) register(s *mcp.Server) {
+	t.registerProbe(s)
 	mcp.AddTool(s, &mcp.Tool{Name: "list_targets", Annotations: ro(),
 		Description: "List boards, their consoles (connected?, output offsets) and who controls each board."}, t.listTargets)
 	mcp.AddTool(s, &mcp.Tool{Name: "status", Annotations: ro(),

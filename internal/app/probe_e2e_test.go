@@ -1,0 +1,204 @@
+//go:build !windows
+
+package app
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/fakejlink"
+	"github.com/lyx10101010/embedded-benchhub/internal/target"
+)
+
+// TestMain lets this test binary stand in for the SEGGER programs.
+func TestMain(m *testing.M) {
+	if os.Getenv(fakejlink.EnvMode) != "" {
+		os.Exit(fakejlink.Main(os.Args))
+	}
+	os.Exit(m.Run())
+}
+
+// fakeJLink makes a folder that looks like a J-Link installation.
+func fakeJLink(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"JLinkGDBServerCLExe", "JLinkExe"}
+	if runtime.GOOS == "windows" {
+		names = []string{"JLinkGDBServerCL.exe", "JLink.exe"}
+	}
+	for _, n := range names {
+		if err := os.Symlink(exe, filepath.Join(dir, n)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv(fakejlink.EnvMode, "1")
+	t.Setenv(fakejlink.EnvState, t.TempDir())
+	return dir
+}
+
+func waitProbe(t *testing.T, tg *target.Target, state string) target.ProbeStatus {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		st := tg.Status().Probe
+		if st != nil && st.State == state {
+			return *st
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("probe never reached %q: %+v", state, st)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestJLinkBoardFromTheWebUIToTheAgent(t *testing.T) {
+	tools := fakeJLink(t)
+	b := newEmptyBench(t)
+	settings := b.json("GET", "/api/v1/admin/settings", "", nil, 200)
+	agent, viewer := settings["agent_token"].(string), settings["viewer_token"].(string)
+
+	device := map[string]any{"name": "nrf-01", "consoles": []any{},
+		"probe": map[string]any{"device": "nRF54L10_M33", "tools_dir": tools}}
+	b.json("POST", "/api/v1/admin/targets", "", device, 201)
+	saved := b.savedTargets()[0]
+	if saved.Probe == nil || saved.Probe.Driver != "jlink" || saved.Probe.Interface != "SWD" {
+		t.Fatalf("saved probe: %+v", saved.Probe)
+	}
+	tg, _ := b.app.Registry.Get("nrf-01")
+	st := waitProbe(t, tg, "ready")
+	if st.Run != "running" || st.Device != "nRF54L10_M33" {
+		t.Fatalf("probe status: %+v", st)
+	}
+	if cs := tg.Status().Consoles; len(cs) != 1 || cs[0].Name != "rtt" || cs[0].Driver != "rtt" {
+		t.Fatalf("RTT console missing: %+v", cs)
+	}
+
+	cs := (&bench{t: t, srv: b.srv, app: b.app}).mcp(agent)
+
+	// Reading needs no control; the RTT console carries the firmware's log.
+	out, isErr := call(t, cs, "console_read", map[string]any{"target": "nrf-01", "console": "rtt", "wait_ms": 3000})
+	if isErr || !strings.Contains(out, "app: tick") {
+		t.Fatalf("RTT read: %s", out)
+	}
+	if out, isErr := call(t, cs, "probe_halt", map[string]any{"target": "nrf-01"}); !isErr || !strings.Contains(out, "acquire") && !strings.Contains(out, "not_holder") {
+		t.Fatalf("halt without control: %v %s", isErr, out)
+	}
+
+	call(t, cs, "acquire_control", map[string]any{"target": "nrf-01"})
+	fw := base64.StdEncoding.EncodeToString([]byte("FIRMWARE-V1"))
+	out, isErr = call(t, cs, "probe_flash", map[string]any{"target": "nrf-01", "content_base64": fw, "file_name": "app.bin", "address": "0x2000"})
+	if isErr || !strings.Contains(out, "flashed app.bin") {
+		t.Fatalf("flash: %s", out)
+	}
+	out, isErr = call(t, cs, "probe_read_memory", map[string]any{"target": "nrf-01", "address": "0x2000", "length": 11})
+	if isErr || !strings.Contains(out, "|FIRMWARE-V1|") {
+		t.Fatalf("memory after flash: %s", out)
+	}
+	if out, isErr := call(t, cs, "probe_registers", map[string]any{"target": "nrf-01"}); !isErr || !strings.Contains(out, "target_running") {
+		t.Fatalf("registers while running: %s", out)
+	}
+	call(t, cs, "probe_halt", map[string]any{"target": "nrf-01"})
+	out, _ = call(t, cs, "probe_write_register", map[string]any{"target": "nrf-01", "name": "r3", "value": "0xcafe"})
+	if out != "r3 = 0xcafe" {
+		t.Fatalf("write register: %s", out)
+	}
+	out, isErr = call(t, cs, "probe_registers", map[string]any{"target": "nrf-01"})
+	if isErr || !strings.Contains(out, "r3       0x0000cafe") || !strings.Contains(out, "pc       0x00001000") {
+		t.Fatalf("registers: %s", out)
+	}
+	call(t, cs, "probe_write_memory", map[string]any{"target": "nrf-01", "address": "0x20000100", "data": "efbeadde"})
+	out, _ = call(t, cs, "probe_read_memory", map[string]any{"target": "nrf-01", "address": "0x20000100", "length": 4})
+	if !strings.Contains(out, "ef be ad de") {
+		t.Fatalf("RAM write: %s", out)
+	}
+	out, _ = call(t, cs, "probe_go", map[string]any{"target": "nrf-01"})
+	if !strings.Contains(out, `"run": "running"`) {
+		t.Fatalf("go: %s", out)
+	}
+
+	// Large images go over HTTP first, then flash by id.
+	upload := func(secret, name string, body []byte) (int, map[string]any) {
+		req, _ := http.NewRequest("POST", b.srv.URL+"/api/v1/targets/nrf-01/probe/files?name="+name, bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+secret)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		data, _ := io.ReadAll(resp.Body)
+		m := map[string]any{}
+		_ = json.Unmarshal(data, &m)
+		return resp.StatusCode, m
+	}
+	if status, _ := upload(viewer, "app.bin", []byte("x")); status != http.StatusForbidden {
+		t.Fatalf("viewer upload: %d", status)
+	}
+	status, f := upload(agent, "app2.bin", []byte("FIRMWARE-V2"))
+	if status != http.StatusCreated {
+		t.Fatalf("upload: %d %v", status, f)
+	}
+	flash := b.json("POST", "/api/v1/targets/nrf-01/probe/flash", agent, map[string]any{"file_id": f["id"], "address": "0x2000"}, 200)
+	if flash["ok"] != true {
+		t.Fatalf("REST flash: %v", flash)
+	}
+	mem := b.json("GET", "/api/v1/targets/nrf-01/probe/memory?address=0x2000&length=11", viewer, nil, 200)
+	if mem["hex"] != "4649524d574152452d5632" {
+		t.Fatalf("memory after REST flash: %v", mem)
+	}
+	b.json("POST", "/api/v1/targets/nrf-01/probe/erase", viewer, nil, 403)
+
+	// The timeline records what the agent did to the chip.
+	_, ev := b.call("GET", "/api/v1/targets/nrf-01/events", viewer, nil)
+	for _, want := range []string{"flashed app.bin", "flashed app2.bin", "halted the CPU", "set r3 = 0xcafe"} {
+		if !strings.Contains(string(ev), want) {
+			t.Errorf("timeline lacks %q: %s", want, ev)
+		}
+	}
+
+	// A human taking control back stops the agent's probe access too.
+	b.json("POST", "/api/v1/targets/nrf-01/control/acquire", "", nil, 200)
+	if out, isErr := call(t, cs, "probe_reset", map[string]any{"target": "nrf-01"}); !isErr || !strings.Contains(out, "held") {
+		t.Fatalf("reset while a human holds control: %s", out)
+	}
+
+	// Editing the device restarts the probe with the new settings.
+	b.json("PUT", "/api/v1/admin/targets/nrf-01", "", map[string]any{"name": "nrf-01", "consoles": []any{},
+		"probe": map[string]any{"device": "nRF54L10_M33", "tools_dir": tools, "speed": 2000, "rtt": false}}, 200)
+	tg, _ = b.app.Registry.Get("nrf-01")
+	waitProbe(t, tg, "ready")
+	if cs := tg.Status().Consoles; len(cs) != 0 {
+		t.Fatalf("RTT console still there after turning RTT off: %+v", cs)
+	}
+	log, _ := os.ReadFile(fakejlink.LogPath())
+	if !strings.Contains(string(log), "speed=2000") {
+		t.Fatalf("new speed not used: %s", log)
+	}
+}
+
+func TestProbeConfigValidation(t *testing.T) {
+	b := newEmptyBench(t)
+	for _, bad := range []map[string]any{
+		{"name": "x", "probe": map[string]any{"device": ""}},
+		{"name": "x", "probe": map[string]any{"device": "nRF54L10_M33", "interface": "SPI"}},
+		{"name": "x", "probe": map[string]any{"device": "nRF54L10_M33", "rtt_address": "here"}},
+		{"name": "x", "probe": map[string]any{"device": "nRF54L10_M33"},
+			"consoles": []any{map[string]any{"name": "rtt", "driver": "serial", "port": "COM1"}}},
+	} {
+		if status, body := b.call("POST", "/api/v1/admin/targets", "", bad); status != 400 {
+			t.Errorf("%v accepted: %d %s", bad, status, body)
+		}
+	}
+}

@@ -1,0 +1,237 @@
+package target
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// ProbeStatus is a snapshot of a debug probe.
+type ProbeStatus struct {
+	Driver    string `json:"driver"`
+	Device    string `json:"device"`
+	Interface string `json:"interface"`
+	Serial    string `json:"serial,omitempty"`
+	// State is starting, ready, busy or error.
+	State string `json:"state"`
+	// Run is the target CPU's state as far as benchhub knows: running,
+	// halted or unknown.
+	Run       string `json:"run"`
+	Busy      string `json:"busy,omitempty"`
+	LastError string `json:"last_error,omitempty"`
+}
+
+// Register is one CPU register.
+type Register struct {
+	Name  string `json:"name"`
+	Bits  int    `json:"bits"`
+	Value uint64 `json:"value"`
+}
+
+// Probe is a debug probe resource: run control, memory, registers and
+// flashing. Drivers implement it (see internal/drivers/jlink).
+type Probe interface {
+	Status() ProbeStatus
+	Halt(ctx context.Context) error
+	Go(ctx context.Context) error
+	Reset(ctx context.Context, halt bool) error
+	ReadMemory(ctx context.Context, addr uint64, n int) ([]byte, error)
+	WriteMemory(ctx context.Context, addr uint64, data []byte) error
+	Registers(ctx context.Context) ([]Register, error)
+	WriteRegister(ctx context.Context, name string, value uint64) error
+	// Flash programs a firmware file (addr is used for raw .bin files) and
+	// starts it; Erase erases the chip. Both return the tool's output.
+	Flash(ctx context.Context, file string, addr uint64) (string, error)
+	Erase(ctx context.Context) (string, error)
+}
+
+// Probe errors. Drivers wrap their errors with these so transports can
+// report them consistently.
+var (
+	// ErrNoProbe means the target has no debug probe.
+	ErrNoProbe = errors.New("this device has no debug probe")
+	// ErrProbeNotReady means the probe is not connected (yet).
+	ErrProbeNotReady = errors.New("the debug probe is not connected")
+	// ErrTargetRunning means the operation needs a halted CPU.
+	ErrTargetRunning = errors.New("the CPU is running; halt it first")
+)
+
+// MaxMemoryRead caps one memory read.
+const MaxMemoryRead = 64 << 10
+
+// SetProbe attaches a probe to the target.
+func (t *Target) SetProbe(p Probe) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.probe = p
+}
+
+// Probe returns the target's probe or ErrNoProbe.
+func (t *Target) Probe() (Probe, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.probe == nil {
+		return nil, ErrNoProbe
+	}
+	return t.probe, nil
+}
+
+// probeSession checks control like a console write: agents must hold
+// control, people take it on the fly when the target is free.
+func (t *Target) probeSession(ctx context.Context, a Actor) (Probe, context.Context, context.CancelFunc, error) {
+	p, err := t.Probe()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	sctx, done, err := t.Session(ctx, a, a.Role == RoleHuman)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	t.touch(a)
+	return p, sctx, done, nil
+}
+
+func (t *Target) probeEvent(a Actor, format string, args ...any) {
+	t.events.Add(Event{Kind: "probe", Actor: &a, Detail: fmt.Sprintf(format, args...)})
+}
+
+// ProbeHalt halts the CPU.
+func (t *Target) ProbeHalt(ctx context.Context, a Actor) error {
+	p, sctx, done, err := t.probeSession(ctx, a)
+	if err != nil {
+		return err
+	}
+	defer done()
+	if err := p.Halt(sctx); err != nil {
+		return err
+	}
+	t.probeEvent(a, "halted the CPU")
+	return nil
+}
+
+// ProbeGo resumes the CPU.
+func (t *Target) ProbeGo(ctx context.Context, a Actor) error {
+	p, sctx, done, err := t.probeSession(ctx, a)
+	if err != nil {
+		return err
+	}
+	defer done()
+	if err := p.Go(sctx); err != nil {
+		return err
+	}
+	t.probeEvent(a, "resumed the CPU")
+	return nil
+}
+
+// ProbeReset resets the CPU, leaving it halted if halt is set.
+func (t *Target) ProbeReset(ctx context.Context, a Actor, halt bool) error {
+	p, sctx, done, err := t.probeSession(ctx, a)
+	if err != nil {
+		return err
+	}
+	defer done()
+	if err := p.Reset(sctx, halt); err != nil {
+		return err
+	}
+	if halt {
+		t.probeEvent(a, "reset the CPU and halted it")
+	} else {
+		t.probeEvent(a, "reset the CPU")
+	}
+	return nil
+}
+
+// ProbeReadMemory reads memory. Anyone may read.
+func (t *Target) ProbeReadMemory(ctx context.Context, addr uint64, n int) ([]byte, error) {
+	p, err := t.Probe()
+	if err != nil {
+		return nil, err
+	}
+	if n <= 0 || n > MaxMemoryRead {
+		return nil, fmt.Errorf("length must be 1 to %d bytes", MaxMemoryRead)
+	}
+	return p.ReadMemory(ctx, addr, n)
+}
+
+// ProbeWriteMemory writes memory.
+func (t *Target) ProbeWriteMemory(ctx context.Context, a Actor, addr uint64, data []byte) error {
+	if len(data) == 0 || len(data) > MaxMemoryRead {
+		return fmt.Errorf("data must be 1 to %d bytes", MaxMemoryRead)
+	}
+	p, sctx, done, err := t.probeSession(ctx, a)
+	if err != nil {
+		return err
+	}
+	defer done()
+	if err := p.WriteMemory(sctx, addr, data); err != nil {
+		return err
+	}
+	t.probeEvent(a, "wrote %d bytes at 0x%08x", len(data), addr)
+	return nil
+}
+
+// ProbeRegisters reads the CPU registers (the CPU must be halted). Anyone
+// may read.
+func (t *Target) ProbeRegisters(ctx context.Context) ([]Register, error) {
+	p, err := t.Probe()
+	if err != nil {
+		return nil, err
+	}
+	return p.Registers(ctx)
+}
+
+// ProbeWriteRegister sets a CPU register (the CPU must be halted).
+func (t *Target) ProbeWriteRegister(ctx context.Context, a Actor, name string, value uint64) error {
+	p, sctx, done, err := t.probeSession(ctx, a)
+	if err != nil {
+		return err
+	}
+	defer done()
+	if err := p.WriteRegister(sctx, name, value); err != nil {
+		return err
+	}
+	t.probeEvent(a, "set %s = 0x%x", strings.ToLower(name), value)
+	return nil
+}
+
+// ProbeFlash programs a firmware file. label names it in the timeline. The
+// operation is not cancelled if control is taken back meanwhile: stopping a
+// flash halfway would leave the chip half-written.
+func (t *Target) ProbeFlash(ctx context.Context, a Actor, file string, addr uint64, label string) (string, error) {
+	p, _, done, err := t.probeSession(ctx, a)
+	if err != nil {
+		return "", err
+	}
+	defer done()
+	if label == "" {
+		label = filepath.Base(file)
+	}
+	t.probeEvent(a, "flashing %s", label)
+	start := time.Now()
+	out, err := p.Flash(context.WithoutCancel(ctx), file, addr)
+	if err != nil {
+		t.probeEvent(a, "flashing %s failed: %v", label, err)
+		return out, err
+	}
+	t.probeEvent(a, "flashed %s in %s", label, time.Since(start).Round(100*time.Millisecond))
+	return out, nil
+}
+
+// ProbeErase erases the chip.
+func (t *Target) ProbeErase(ctx context.Context, a Actor) (string, error) {
+	p, _, done, err := t.probeSession(ctx, a)
+	if err != nil {
+		return "", err
+	}
+	defer done()
+	out, err := p.Erase(context.WithoutCancel(ctx))
+	if err != nil {
+		t.probeEvent(a, "erase failed: %v", err)
+		return out, err
+	}
+	t.probeEvent(a, "erased the chip")
+	return out, nil
+}

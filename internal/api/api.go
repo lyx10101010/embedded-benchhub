@@ -14,6 +14,7 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/auth"
 	"github.com/lyx10101010/embedded-benchhub/internal/stream"
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
+	"github.com/lyx10101010/embedded-benchhub/internal/uploads"
 )
 
 // Server wires the HTTP handlers together.
@@ -27,6 +28,8 @@ type Server struct {
 	// Manager changes devices and settings for the local administrator. The
 	// admin API is disabled when it is nil.
 	Manager Manager
+	// Uploads stores firmware files for flashing; may be nil.
+	Uploads *uploads.Store
 	// MCP is mounted at /mcp when set. It does its own authentication.
 	MCP http.Handler
 	// Web serves the browser UI at / when set.
@@ -57,6 +60,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST "+c+"/break", s.breakLine)
 	api.HandleFunc("POST "+c+"/lines", s.lines)
 	api.HandleFunc("POST "+c+"/config", s.config)
+	s.probeRoutes(api)
 	if s.Manager != nil {
 		s.adminRoutes(api)
 	}
@@ -122,6 +126,18 @@ func Classify(err error) (int, ErrorBody) {
 	case errors.Is(err, stream.ErrUnsupported):
 		body.Code = "unsupported"
 		return http.StatusNotImplemented, body
+	case errors.Is(err, target.ErrNoProbe):
+		body.Code = "no_probe"
+		return http.StatusNotFound, body
+	case errors.Is(err, target.ErrProbeNotReady):
+		body.Code = "probe_not_ready"
+		return http.StatusServiceUnavailable, body
+	case errors.Is(err, target.ErrTargetRunning):
+		body.Code = "target_running"
+		return http.StatusConflict, body
+	case errors.Is(err, uploads.ErrNotFound):
+		body.Code = "not_found"
+		return http.StatusNotFound, body
 	case errors.Is(err, target.ErrRemoved):
 		body.Code = "removed"
 		return http.StatusConflict, body

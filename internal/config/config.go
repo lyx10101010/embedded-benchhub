@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -77,7 +78,41 @@ type Target struct {
 	Name        string    `yaml:"name" json:"name"`
 	Description string    `yaml:"description,omitempty" json:"description,omitempty"`
 	Consoles    []Console `yaml:"consoles" json:"consoles"`
+	// Probe is a debug probe attached to the board, if any.
+	Probe *Probe `yaml:"probe,omitempty" json:"probe,omitempty"`
 }
+
+// Probe is a debug probe. Only SEGGER J-Link exists today.
+type Probe struct {
+	Driver string `yaml:"driver" json:"driver"`
+	// Device is the J-Link device name, for example "nRF54L10_M33".
+	Device string `yaml:"device" json:"device"`
+	// Interface is SWD (default) or JTAG.
+	Interface string `yaml:"interface,omitempty" json:"interface,omitempty"`
+	// Speed is the interface speed in kHz (default 4000).
+	Speed int `yaml:"speed,omitempty" json:"speed,omitempty"`
+	// Serial is the probe's USB serial number, needed when several are
+	// attached.
+	Serial string `yaml:"serial,omitempty" json:"serial,omitempty"`
+	// RTT adds the firmware's RTT channel 0 as a console named "rtt"
+	// (default on).
+	RTT *bool `yaml:"rtt,omitempty" json:"rtt,omitempty"`
+	// RTTAddress pins the RTT control block address when the automatic
+	// search fails, for example "0x20000000".
+	RTTAddress string `yaml:"rtt_address,omitempty" json:"rtt_address,omitempty"`
+	// ToolsDir is the J-Link software folder; empty searches the usual
+	// install locations.
+	ToolsDir string `yaml:"tools_dir,omitempty" json:"tools_dir,omitempty"`
+}
+
+// ProbeJLink is the J-Link probe driver.
+const ProbeJLink = "jlink"
+
+// RTTConsole is the name of the console a probe's RTT channel becomes.
+const RTTConsole = "rtt"
+
+// RTTEnabled reports whether the probe's RTT console is on.
+func (p *Probe) RTTEnabled() bool { return p.RTT == nil || *p.RTT }
 
 // Console is one console resource of a target.
 type Console struct {
@@ -265,16 +300,53 @@ func NormalizeTarget(t *Target) error {
 	if !targetName.MatchString(t.Name) {
 		return fmt.Errorf("name %q: use 1-64 letters, digits, '.', '_' or '-', starting with a letter or digit", t.Name)
 	}
-	if len(t.Consoles) == 0 {
+	if len(t.Consoles) == 0 && t.Probe == nil {
 		return fmt.Errorf("target %q has no consoles", t.Name)
 	}
 	names := map[string]bool{}
+	if t.Probe != nil {
+		p := t.Probe
+		if p.Driver == "" {
+			p.Driver = ProbeJLink
+		}
+		if p.Driver != ProbeJLink {
+			return fmt.Errorf("target %q: unknown probe driver %q", t.Name, p.Driver)
+		}
+		p.Device = strings.TrimSpace(p.Device)
+		p.Serial = strings.TrimSpace(p.Serial)
+		p.ToolsDir = strings.TrimSpace(p.ToolsDir)
+		if p.Device == "" {
+			return fmt.Errorf("target %q: the J-Link device name is required, for example nRF54L10_M33", t.Name)
+		}
+		switch strings.ToUpper(p.Interface) {
+		case "", "SWD":
+			p.Interface = "SWD"
+		case "JTAG":
+			p.Interface = "JTAG"
+		default:
+			return fmt.Errorf("target %q: interface must be SWD or JTAG", t.Name)
+		}
+		if p.Speed < 0 || p.Speed > 100000 {
+			return fmt.Errorf("target %q: invalid speed %d kHz", t.Name, p.Speed)
+		}
+		if p.RTTAddress != "" {
+			if _, err := strconv.ParseUint(p.RTTAddress, 0, 64); err != nil {
+				return fmt.Errorf("target %q: RTT address %q is not a number", t.Name, p.RTTAddress)
+			}
+		}
+		if p.RTTEnabled() {
+			names[RTTConsole] = true
+		}
+	}
 	for j := range t.Consoles {
 		con := &t.Consoles[j]
 		if con.Name == "" {
 			con.Name = fmt.Sprintf("console%d", j)
 		}
 		if names[con.Name] {
+			if con.Name == RTTConsole && t.Probe != nil {
+				return fmt.Errorf("target %q: the console name %q is taken by the probe's RTT console", t.Name, con.Name)
+			}
 			return fmt.Errorf("target %q: duplicate console %q", t.Name, con.Name)
 		}
 		names[con.Name] = true
@@ -355,6 +427,15 @@ func (c *Config) ResolvedSSHHostKey() string {
 	return filepath.Join(filepath.Dir(c.Path), p)
 }
 
+// ResolvedUploadDir returns the folder for uploaded firmware: "uploads"
+// next to the configuration file.
+func (c *Config) ResolvedUploadDir() string {
+	if c.Path == "" {
+		return "uploads"
+	}
+	return filepath.Join(filepath.Dir(c.Path), "uploads")
+}
+
 // ResolvedLogDir returns LogDir, resolved against the configuration file's
 // directory when relative.
 func (c *Config) ResolvedLogDir() string {
@@ -397,6 +478,14 @@ func (c *Config) Clone() *Config {
 	out.Targets = make([]Target, len(c.Targets))
 	for i, t := range c.Targets {
 		t.Consoles = append([]Console(nil), t.Consoles...)
+		if t.Probe != nil {
+			p := *t.Probe
+			if p.RTT != nil {
+				v := *p.RTT
+				p.RTT = &v
+			}
+			t.Probe = &p
+		}
 		out.Targets[i] = t
 	}
 	return &out
