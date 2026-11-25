@@ -330,7 +330,7 @@ func TestBrowserWebSocket(t *testing.T) {
 		t.Fatal("ticket was accepted twice")
 	}
 
-	var gotHello, gotBoot bool
+	var gotHello, gotBoot, gotLive bool
 	var screen bytes.Buffer
 	read := func(until func() bool) {
 		for !until() {
@@ -344,12 +344,32 @@ func TestBrowserWebSocket(t *testing.T) {
 			}
 			var m map[string]any
 			_ = json.Unmarshal(data, &m)
-			if m["type"] == "hello" {
+			switch m["type"] {
+			case "hello":
 				gotHello = true
+			case "live":
+				gotLive = true
 			}
 		}
 	}
-	read(func() bool { gotBoot = strings.Contains(screen.String(), "root@OpenWrt"); return gotHello && gotBoot })
+	read(func() bool {
+		gotBoot = strings.Contains(screen.String(), "root@OpenWrt")
+		return gotHello && gotBoot && gotLive
+	})
+
+	// A terminal's automatic answer (here a cursor position report) is not
+	// typing: it must neither take control nor reach the device.
+	tg, _ := b.app.Registry.Get("board-01")
+	con, _ := tg.Console("")
+	txBefore := con.Status().TXBytes
+	report, _ := json.Marshal(map[string]string{"type": "input", "data": "\x1b[6;14R"})
+	if err := conn.Write(ctx, websocket.MessageText, report); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if c := tg.Control(); c.State != "free" || con.Status().TXBytes != txBefore {
+		t.Fatalf("terminal report took control or was sent: %+v tx %d→%d", c, txBefore, con.Status().TXBytes)
+	}
 
 	// A human typing on a free target takes control on the fly.
 	msg, _ := json.Marshal(map[string]string{"type": "input", "data": "echo hi\r"})
@@ -357,7 +377,6 @@ func TestBrowserWebSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	read(func() bool { return strings.Contains(screen.String(), "echo hi\r\nhi\r\n") })
-	tg, _ := b.app.Registry.Get("board-01")
 	if c := tg.Control(); c.Holder == nil || c.Holder.Name != "alice" {
 		t.Fatalf("control after typing: %+v", c)
 	}

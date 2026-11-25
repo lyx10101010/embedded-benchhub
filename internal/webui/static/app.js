@@ -20,6 +20,7 @@
     ws: null,
     retry: 0,
     closing: false,
+    replaying: true,
   };
 
   const term = new Terminal({
@@ -36,8 +37,17 @@
   fitSoon();
   window.addEventListener("resize", fitSoon);
 
+  // Replies the terminal emulator generates by itself (cursor position,
+  // device attributes, ...). They must only reach the device when we already
+  // hold control, and never while history is being replayed.
+  const REPORT = /^\x1b\[(?:\d+;\d+R|[?>][\d;]*c|\d*n|[IO])$/;
+
   term.onData((data) => {
     if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+    if (REPORT.test(data)) {
+      if (!state.replaying && holdsControl()) send({ type: "input", data });
+      return;
+    }
     if (state.you && state.you.role === "viewer") {
       showBanner("This token is read-only.", false);
       return;
@@ -50,10 +60,16 @@
     send({ type: "input", data });
   });
 
-  $("take").onclick = () => send({ type: "take" });
-  $("banner-take").onclick = () => send({ type: "take" });
-  $("release").onclick = () => send({ type: "release" });
-  $("break").onclick = () => send({ type: "break", ms: 250 });
+  // Buttons hand the keyboard back to the terminal, so typing goes on
+  // reaching the device after a click.
+  const action = (msg) => () => {
+    send(msg);
+    term.focus();
+  };
+  $("take").onclick = action({ type: "take" });
+  $("banner-take").onclick = action({ type: "take" });
+  $("release").onclick = action({ type: "release" });
+  $("break").onclick = action({ type: "break", ms: 250 });
   $("toggle-timeline").onclick = () => {
     const pane = $("timeline-pane");
     pane.hidden = !pane.hidden;
@@ -160,6 +176,7 @@
     const ws = new WebSocket(url);
     ws.binaryType = "arraybuffer";
     state.ws = ws;
+    state.replaying = true;
     term.reset();
     setConn("connecting…");
     ws.onopen = () => {
@@ -204,6 +221,13 @@
         setControl(m.control);
         setPort(m.status);
         break;
+      case "live":
+        // History is done. Writes are processed in order, so this callback
+        // runs after the replayed output has been parsed.
+        term.write("", () => {
+          state.replaying = false;
+        });
+        break;
       case "status":
         setPort(m.status);
         break;
@@ -222,6 +246,11 @@
   }
 
   // ---- UI state -----------------------------------------------------------
+
+  function holdsControl() {
+    const h = state.control.holder;
+    return !!h && !!state.you && h.name === state.you.name && h.role === state.you.role;
+  }
 
   function heldByOther() {
     const h = state.control.holder;
