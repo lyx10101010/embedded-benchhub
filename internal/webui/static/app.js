@@ -38,6 +38,9 @@
     admin: false,
     targets: [],
     current: null,
+    console: null, // console shown in the terminal; null = the first one
+    extraConsoles: [], // consoles of the edited device the dialog does not show
+    probeBusy: "",
     control: { state: "free" },
     ws: null,
     retry: 0,
@@ -116,8 +119,22 @@
     send(msg);
     term.focus();
   };
-  $("take").onclick = action({ type: "take" });
-  $("release").onclick = action({ type: "release" });
+  // Control changes go over the console stream; a device without a console
+  // (a probe without RTT) uses the REST API instead.
+  const controlAction = (type) => async () => {
+    if (state.ws) return action({ type })();
+    const t = currentTarget();
+    if (!t) return;
+    try {
+      const path = `/api/v1/targets/${encodeURIComponent(t.name)}/control/${type === "take" ? "acquire" : "release"}`;
+      setControl(await api("POST", path));
+      loadEvents(t.name);
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  };
+  $("take").onclick = controlAction("take");
+  $("release").onclick = controlAction("release");
   $("break").onclick = action({ type: "break", ms: 250 });
   $("key-esc").onclick = () => typeKey("\x1b");
   $("key-ctrlc").onclick = () => typeKey("\x03");
@@ -156,6 +173,19 @@
   };
   $("connect-address").onchange = renderConnect;
   document.querySelectorAll('input[name="driver"]').forEach((r) => (r.onchange = () => setDriver(currentDriver())));
+  $("f-probe").onchange = syncProbeFields;
+  $("f-jspeed").onchange = () => ($("f-jspeed-custom").hidden = $("f-jspeed").value !== "custom");
+  $("probe-flash").onclick = () => $("probe-file").click();
+  $("probe-file").onchange = onFlashFile;
+  $("probe-reset").onclick = () => probeAction("reset", {}, "Reset");
+  $("probe-halt").onclick = () => probeAction("halt", undefined, "Halted");
+  $("probe-go").onclick = () => probeAction("go", undefined, "Running");
+  $("probe-erase").onclick = () => {
+    const t = currentTarget();
+    if (t && confirm(`Erase the whole chip of ${t.name}? The firmware will be gone until you flash it again.`)) {
+      probeAction("erase", undefined, "Chip erased", "Erasing…");
+    }
+  };
   $("f-hostkey-forget").onclick = () => {
     state.hostKey = "";
     $("f-hostkey-row").hidden = true;
@@ -246,6 +276,8 @@
       return;
     }
     renderDeviceList();
+    const cur = currentTarget();
+    if (cur && !cur.consoles.length) loadEvents(cur.name);
     if (state.current && !state.targets.some((t) => t.name === state.current)) {
       select(state.targets[0]?.name);
     } else if (!state.current && state.targets.length && $("empty").hidden === false) {
@@ -267,14 +299,19 @@
       return;
     }
     for (const t of state.targets) {
-      const c = t.consoles[0] || {};
+      const c = t.consoles[0];
       const b = document.createElement("button");
       b.type = "button";
       b.className = "device";
       b.setAttribute("aria-current", String(t.name === state.current));
-      const dot = el("span", "dot" + (c.connected ? " ok" : ""));
-      dot.title = c.connected ? "Port open" : c.last_error || "Port closed";
-      b.append(dot, el("span", "name", t.name), controlBadge(t.control), el("span", "sub", connectionText(c, false)));
+      // A device's dot follows its first console, or its probe when it has
+      // no console.
+      const p = t.probe;
+      const ok = c ? c.connected : p && p.state === "ready";
+      const dot = el("span", "dot" + (ok ? " ok" : ""));
+      dot.title = c ? (c.connected ? "Port open" : c.last_error || "Port closed") : ok ? "J-Link connected" : (p && p.last_error) || "J-Link not connected";
+      const sub = [c && c.driver !== "rtt" && connectionText(c, false), p && "J-Link " + p.device].filter(Boolean).join(" · ");
+      b.append(dot, el("span", "name", t.name), controlBadge(t.control), el("span", "sub", sub));
       b.onclick = () => {
         select(t.name);
         $("app").classList.remove("nav-open");
@@ -286,6 +323,7 @@
   // connectionText describes how a console is reached.
   function connectionText(c, long) {
     if (c.driver === "ssh") return "ssh " + c.port;
+    if (c.driver === "rtt") return c.port;
     return [c.port, c.baud && (long ? c.baud + " baud" : c.baud)].filter(Boolean).join(" · ");
   }
 
@@ -314,6 +352,7 @@
     }
     const changed = name !== state.current;
     state.current = name;
+    if (changed) state.console = null;
     history.replaceState(null, "", "#" + encodeURIComponent(name));
     renderDeviceList();
     renderHeader();
@@ -339,11 +378,142 @@
       $("device-meta").textContent = "";
       return;
     }
-    const c = t.consoles[0] || {};
+    const c = currentConsole(t) || {};
     $("device-name").textContent = t.name;
     $("device-meta").textContent = connectionText(c, true);
-    setPort(c);
+    $("key-cluster").hidden = !t.consoles.length;
+    $("port-state").hidden = !t.consoles.length;
+    $("break").hidden = c.driver === "rtt";
+    if (t.consoles.length) setPort(c);
     setControl(t.control, true);
+    renderSubBar(t);
+  }
+
+  // currentConsole is the console shown in the terminal.
+  function currentConsole(t) {
+    if (!t) return null;
+    return t.consoles.find((c) => c.name === state.console) || t.consoles[0] || null;
+  }
+
+  // renderSubBar shows console tabs (when a device has several) and the
+  // debug probe's state and actions.
+  function renderSubBar(t) {
+    const tabs = $("console-tabs");
+    tabs.replaceChildren();
+    if (t.consoles.length > 1) {
+      const cur = currentConsole(t);
+      for (const c of t.consoles) {
+        const b = el("button", "", c.name);
+        b.type = "button";
+        b.setAttribute("role", "tab");
+        b.setAttribute("aria-selected", String(c === cur));
+        b.title = connectionText(c, true);
+        b.onclick = () => {
+          if (c === currentConsole(currentTarget())) return;
+          state.console = c.name;
+          renderHeader();
+          $("timeline").replaceChildren();
+          connect();
+          term.focus();
+        };
+        tabs.appendChild(b);
+      }
+    }
+    const p = t.probe;
+    $("probe-box").hidden = !p;
+    $("sub-bar").hidden = !p && t.consoles.length < 2;
+    if (p) renderProbe(t, p);
+    fitSoon();
+  }
+
+  function renderProbe(t, p) {
+    const label = $("probe-label");
+    label.replaceChildren("J-Link ", el("b", "", p.device));
+    label.title = [p.interface, p.serial && "S/N " + p.serial].filter(Boolean).join(" · ");
+    const pill = $("probe-state");
+    let text, cls, title = "";
+    if (state.probeBusy || p.busy) {
+      text = state.probeBusy || p.busy.charAt(0).toUpperCase() + p.busy.slice(1) + "…";
+      cls = "busy";
+    } else if (p.state === "ready") {
+      text = p.run === "halted" ? "Halted" : p.run === "running" ? "Running" : "Connected";
+      cls = p.run === "halted" ? "halted" : "ok";
+    } else if (p.state === "error") {
+      text = "Not connected";
+      cls = "bad";
+      title = p.last_error || "";
+    } else {
+      text = "Connecting…";
+      cls = "busy";
+    }
+    pill.className = "pill " + cls;
+    pill.textContent = text;
+    pill.title = title;
+    $("probe-error").hidden = p.state !== "error" || !p.last_error;
+    $("probe-error").textContent = p.last_error || "";
+    $("probe-error").title = p.last_error || "";
+    const viewer = state.you && state.you.role === "viewer";
+    $("probe-actions").hidden = !!viewer;
+    const blocked = heldByOther() ? `${who(state.control.holder)} has control` : "";
+    const ready = p.state === "ready" && !state.probeBusy && !p.busy;
+    for (const id of ["probe-flash", "probe-reset", "probe-halt", "probe-go", "probe-erase"]) {
+      const b = $(id);
+      b.disabled = !ready || !!blocked;
+      b.dataset.title ??= b.title;
+      b.title = blocked || (!ready ? "The J-Link is not ready" : b.dataset.title);
+    }
+    $("probe-halt").hidden = p.run === "halted";
+    $("probe-go").hidden = p.run !== "halted";
+  }
+
+  function probePath(t) {
+    return `/api/v1/targets/${encodeURIComponent(t.name)}/probe`;
+  }
+
+  // probeAction runs a probe operation. People take control on the fly when
+  // nobody holds it, as they do by typing.
+  async function probeAction(op, body, done, busy) {
+    const t = currentTarget();
+    if (!t || !t.probe) return;
+    state.probeBusy = busy || "Working…";
+    renderProbe(t, t.probe);
+    try {
+      await api("POST", `${probePath(t)}/${op}`, body);
+      toast(done);
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      state.probeBusy = "";
+      await refreshTargets();
+    }
+  }
+
+  async function onFlashFile() {
+    const input = $("probe-file");
+    const file = input.files[0];
+    input.value = "";
+    const t = currentTarget();
+    if (!file || !t || !t.probe) return;
+    let address;
+    if (/\.bin$/i.test(file.name)) {
+      address = prompt(`${file.name} is a raw binary. Load address:`, "0x0");
+      if (address === null) return;
+      address = address.trim();
+    }
+    state.probeBusy = "Uploading…";
+    renderProbe(t, t.probe);
+    try {
+      const up = await api("POST", `${probePath(t)}/files?name=${encodeURIComponent(file.name)}`, file);
+      state.probeBusy = "Flashing…";
+      renderProbe(t, t.probe);
+      await api("POST", `${probePath(t)}/flash`, { file_id: up.id, address });
+      toast(`Flashed ${file.name}`);
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      state.probeBusy = "";
+      await refreshTargets();
+    }
   }
 
   async function renderEmpty() {
@@ -410,7 +580,8 @@
         return toast(err.message, "error");
       }
     }
-    const c = cfg.consoles[0];
+    const c = cfg.consoles[0] || { name: "uart0", baud: 115200, newline: "\\r", prompt: PROMPTS.auto };
+    state.extraConsoles = cfg.consoles.slice(1);
     $("f-name").value = cfg.name;
     $("f-description").value = cfg.description || "";
     const baud = String(c.baud || 115200);
@@ -427,7 +598,21 @@
     const preset = legacy || Object.keys(PROMPTS).find((k) => PROMPTS[k] === c.prompt);
     $("f-prompt-preset").value = preset || (c.prompt ? "custom" : "none");
     $("device-dialog").dataset.console = c.name || (c.driver === "ssh" ? "shell" : "uart0");
-    setDriver(c.driver || "serial");
+    setDriver(cfg.consoles.length ? c.driver || "serial" : "none");
+    const p = cfg.probe;
+    $("f-probe").checked = !!p;
+    $("f-jdevice").value = p ? p.device : "";
+    $("f-jserial").value = (p && p.serial) || "";
+    $("f-jif").value = (p && p.interface) || "SWD";
+    const speed = String((p && p.speed) || 4000);
+    const knownSpeed = [...$("f-jspeed").options].some((o) => o.value === speed);
+    $("f-jspeed").value = knownSpeed ? speed : "custom";
+    $("f-jspeed-custom").value = knownSpeed ? "" : speed;
+    $("f-jspeed-custom").hidden = knownSpeed;
+    $("f-jrtt").checked = !p || p.rtt !== false;
+    $("f-jrttaddr").value = (p && p.rtt_address) || "";
+    $("f-jtools").value = (p && p.tools_dir) || "";
+    syncProbeFields();
     $("f-address").value = c.address || "";
     $("f-user").value = c.user || (c.driver === "ssh" ? "" : "root");
     $("f-password").value = "";
@@ -449,10 +634,24 @@
   function setDriver(d) {
     document.querySelector(`input[name="driver"][value="${d}"]`).checked = true;
     const ssh = d === "ssh";
-    $("serial-fields").hidden = ssh;
+    const none = d === "none";
+    $("serial-fields").hidden = ssh || none;
     $("ssh-fields").hidden = !ssh;
     $("baud-field").hidden = ssh;
-    $("serial-advanced").hidden = ssh;
+    $("serial-advanced").hidden = ssh || none;
+    $("console-grid").hidden = none;
+    $("console-advanced").hidden = none;
+    if (none && !$("f-probe").checked) {
+      $("f-probe").checked = true;
+      syncProbeFields();
+    }
+  }
+
+  function syncProbeFields() {
+    const on = $("f-probe").checked;
+    $("probe-fields").hidden = !on;
+    $("probe-advanced").hidden = !on;
+    if (on && !$("f-jdevice").value) $("f-jdevice").focus();
   }
 
   function suggestName() {
@@ -522,9 +721,30 @@
         stop_bits: $("f-stopbits").value,
       };
     }
-    const body = { name: $("f-name").value.trim(), description: $("f-description").value.trim(), consoles: [con] };
+    const body = {
+      name: $("f-name").value.trim(),
+      description: $("f-description").value.trim(),
+      consoles: driver === "none" ? [] : [con, ...state.extraConsoles],
+    };
+    if ($("f-probe").checked) {
+      const speed = $("f-jspeed").value === "custom" ? Number($("f-jspeed-custom").value) : Number($("f-jspeed").value);
+      body.probe = {
+        driver: "jlink",
+        device: $("f-jdevice").value.trim(),
+        interface: $("f-jif").value,
+        speed,
+        serial: $("f-jserial").value.trim(),
+        rtt: $("f-jrtt").checked,
+        rtt_address: $("f-jrttaddr").value.trim(),
+        tools_dir: $("f-jtools").value.trim(),
+      };
+      if (!body.probe.device) return formError("device-error", "Enter the target chip's J-Link name, for example nRF54L10_M33.");
+      if (!(speed > 0)) return formError("device-error", "Enter the J-Link speed in kHz.");
+    }
     if (!body.name) return formError("device-error", "Give the device a name.");
-    if (driver === "ssh") {
+    if (driver === "none") {
+      if (!body.probe) return formError("device-error", "Choose a connection, or tick the J-Link box.");
+    } else if (driver === "ssh") {
       if (!con.address) return formError("device-error", "Enter the board's address.");
       if (!con.user) return formError("device-error", "Enter the user to log in as.");
       const saved = $("f-password").placeholder !== "";
@@ -664,11 +884,17 @@
     disconnect();
     const gen = state.gen;
     const t = currentTarget();
-    if (!t || !t.consoles.length) return;
+    if (!t) return;
+    if (!t.consoles.length) {
+      term.reset();
+      term.write("\x1b[2mThis device has no console. Use the J-Link controls above.\x1b[0m\r\n");
+      loadEvents(t.name);
+      return;
+    }
     state.closing = false;
     state.connecting = true;
     const target = t.name;
-    const consoleName = t.consoles[0].name;
+    const consoleName = currentConsole(t).name;
     let ticket;
     try {
       ticket = (await api("POST", "/api/v1/ws-ticket")).ticket;
@@ -696,6 +922,20 @@
       state.ws = null;
       if (!state.closing) scheduleReconnect();
     };
+  }
+
+  // loadEvents shows a device's timeline from the REST API; devices without
+  // a console have no stream to deliver events.
+  async function loadEvents(name) {
+    let events = [];
+    try {
+      events = await api("GET", `/api/v1/targets/${encodeURIComponent(name)}/events`);
+    } catch (_) {
+      return;
+    }
+    if (name !== state.current) return;
+    $("timeline").replaceChildren();
+    for (const e of events || []) addEvent(e);
   }
 
   function disconnect() {
@@ -819,6 +1059,7 @@
       t.control = state.control;
       renderDeviceList();
     }
+    if (t && t.probe) renderProbe(t, t.probe);
   }
 
   function setPort(st) {
@@ -863,8 +1104,9 @@
     const headers = {};
     if (state.mode === "token") headers.Authorization = "Bearer " + state.token;
     else headers["X-Benchhub-Local"] = "1";
-    if (body !== undefined) headers["Content-Type"] = "application/json";
-    const res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    const raw = body instanceof Blob;
+    if (body !== undefined) headers["Content-Type"] = raw ? "application/octet-stream" : "application/json";
+    const res = await fetch(path, { method, headers, body: body === undefined || raw ? body : JSON.stringify(body) });
     let data = null;
     if (res.status !== 204) {
       try {

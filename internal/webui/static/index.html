@@ -73,6 +73,24 @@
         <span id="banner-text"></span>
       </div>
 
+      <div id="sub-bar" class="sub-bar" hidden>
+        <div id="console-tabs" class="console-tabs" role="tablist" aria-label="Consoles"></div>
+        <div class="spacer"></div>
+        <div id="probe-box" class="probe-box" hidden>
+          <span class="probe-label" id="probe-label">J-Link</span>
+          <span id="probe-state" class="pill"></span>
+          <span id="probe-error" class="probe-error" hidden></span>
+          <div class="cluster" id="probe-actions">
+            <button id="probe-flash" type="button" class="btn small primary" title="Program a .hex, .elf, .bin or .srec file, then reset and run it">Flash…</button>
+            <input id="probe-file" type="file" accept=".hex,.ihex,.elf,.axf,.out,.bin,.srec,.s19,.s28,.s37,.mot" hidden>
+            <button id="probe-reset" type="button" class="btn small" title="Reset the chip and run">Reset</button>
+            <button id="probe-halt" type="button" class="btn small" title="Halt the CPU">Halt</button>
+            <button id="probe-go" type="button" class="btn small" title="Resume the CPU" hidden>Run</button>
+            <button id="probe-erase" type="button" class="btn small danger" title="Erase the whole chip">Erase…</button>
+          </div>
+        </div>
+      </div>
+
       <div class="stage" id="stage" hidden>
         <section class="term-wrap" aria-label="Console">
           <div id="term"></div>
@@ -115,6 +133,7 @@
           <div class="segmented" role="radiogroup" aria-label="Connection">
             <label><input type="radio" name="driver" value="serial" checked> Serial port</label>
             <label><input type="radio" name="driver" value="ssh"> SSH (network)</label>
+            <label><input type="radio" name="driver" value="none"> None</label>
           </div>
         </div>
         <div id="serial-fields">
@@ -148,7 +167,7 @@
             <small>Saved on the first connection. Forget it after reinstalling the board.</small>
           </div>
         </div>
-        <div class="grid2">
+        <div class="grid2" id="console-grid">
           <label class="field" id="baud-field">
             <span>Baud rate</span>
             <select id="f-baud-select">
@@ -169,6 +188,33 @@
             </select>
           </label>
         </div>
+        <div class="field probe-toggle">
+          <label class="check"><input type="checkbox" id="f-probe"> <span>This board has a J-Link debug probe</span></label>
+        </div>
+        <div id="probe-fields" hidden>
+          <div class="grid2">
+            <label class="field"><span>Target chip</span>
+              <input id="f-jdevice" list="jlink-devices" autocomplete="off" spellcheck="false" placeholder="nRF54L10_M33">
+              <small>The chip's name in J-Link's device list.</small></label>
+            <label class="field"><span>Probe serial number</span>
+              <input id="f-jserial" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="Optional">
+              <small>Only needed with several J-Links attached.</small></label>
+          </div>
+          <div class="grid2">
+            <label class="field"><span>Interface</span>
+              <select id="f-jif"><option>SWD</option><option>JTAG</option></select></label>
+            <label class="field"><span>Speed</span>
+              <select id="f-jspeed"><option value="1000">1 MHz</option><option value="4000" selected>4 MHz</option><option value="8000">8 MHz</option><option value="12000">12 MHz</option><option value="custom">Other…</option></select>
+              <input id="f-jspeed-custom" type="number" min="1" inputmode="numeric" placeholder="kHz" hidden></label>
+          </div>
+          <label class="check"><input type="checkbox" id="f-jrtt" checked> <span>Show the firmware's RTT output as a console named <code>rtt</code></span></label>
+          <datalist id="jlink-devices">
+            <option value="nRF54L10_M33"><option value="nRF54L15_M33"><option value="nRF54L05_M33">
+            <option value="nRF5340_xxAA_APP"><option value="nRF52840_xxAA"><option value="nRF52833_xxAA"><option value="nRF52832_xxAA">
+            <option value="STM32F103C8"><option value="STM32F407VG"><option value="STM32L476RG"><option value="STM32H743ZI">
+            <option value="ESP32-C3"><option value="RP2040_M0_0"><option value="ATSAMD21G18">
+          </datalist>
+        </div>
         <details class="advanced">
           <summary>Advanced</summary>
           <div class="grid3" id="serial-advanced">
@@ -179,11 +225,23 @@
             <label class="field"><span>Stop bits</span>
               <select id="f-stopbits"><option>1</option><option>1.5</option><option>2</option></select></label>
           </div>
+          <div id="probe-advanced" hidden>
+            <div class="grid2">
+              <label class="field"><span>RTT control block address</span>
+                <input id="f-jrttaddr" autocomplete="off" spellcheck="false" placeholder="Found automatically">
+                <small>Set it only if RTT stays silent, e.g. 0x20000000.</small></label>
+              <label class="field"><span>J-Link software folder</span>
+                <input id="f-jtools" autocomplete="off" spellcheck="false" placeholder="Found automatically">
+                <small>For example C:\Program Files\SEGGER\JLink_V842.</small></label>
+            </div>
+          </div>
+          <div id="console-advanced">
           <label class="field"><span>Enter key sends</span>
             <select id="f-newline"><option value="\r">CR (\r) — most consoles</option><option value="\n">LF (\n)</option><option value="\r\n">CR LF (\r\n)</option></select></label>
           <label class="field"><span>Prompt pattern (regular expression)</span>
             <input id="f-prompt" autocomplete="off" spellcheck="false">
             <small>Used by agents' <code>console_exec</code> to tell when a command has finished.</small></label>
+          </div>
           <label class="field"><span>Description</span>
             <input id="f-description" maxlength="200" autocomplete="off"></label>
         </details>
