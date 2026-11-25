@@ -80,16 +80,33 @@
     send({ type: "input", data });
   });
 
-  // Tell the user when keys stop reaching the terminal (for example a
-  // Vim-style browser extension took Esc and moved the focus away).
-  term.textarea.addEventListener("focus", () => ($("focus-hint").hidden = true));
-  term.textarea.addEventListener("blur", () => {
-    setTimeout(() => {
-      const lost = document.hasFocus() && document.activeElement !== term.textarea &&
-        !document.querySelector("dialog[open]") && !$("stage").hidden;
-      $("focus-hint").hidden = !lost;
-    }, 60);
+  // Tell the user when their keys do not reach the terminal, for example
+  // because a Vim-style browser extension took Esc and moved the focus
+  // away. Only when they are evidently typing at the terminal: a key is
+  // pressed, the terminal does not have the focus, and the mouse is over
+  // the terminal or the terminal was the last thing they used. Clicking
+  // elsewhere on the page never shows it.
+  const termWrap = document.querySelector(".term-wrap");
+  let pointerOverTerm = false;
+  let typingAtTerm = false;
+  termWrap.addEventListener("pointerenter", () => (pointerOverTerm = true));
+  termWrap.addEventListener("pointerleave", () => (pointerOverTerm = false));
+  term.textarea.addEventListener("focus", () => {
+    typingAtTerm = true;
+    $("focus-hint").hidden = true;
   });
+  document.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("#focus-hint")) return;
+    $("focus-hint").hidden = true;
+    if (!termWrap.contains(e.target)) typingAtTerm = false;
+  }, true);
+  const IGNORED_KEYS = new Set(["Shift", "Control", "Alt", "Meta", "CapsLock", "Tab", "NumLock", "ScrollLock"]);
+  window.addEventListener("keydown", (e) => {
+    if (document.activeElement === term.textarea || IGNORED_KEYS.has(e.key)) return;
+    if ($("stage").hidden || document.querySelector("dialog[open]")) return;
+    if (e.target instanceof Element && e.target.closest("input, select, textarea, button, a, summary, dialog")) return;
+    if (pointerOverTerm || typingAtTerm) $("focus-hint").hidden = false;
+  }, true);
   $("focus-hint").onclick = () => term.focus();
 
   // ---- wiring -------------------------------------------------------------
@@ -295,6 +312,7 @@
       $("timeline").replaceChildren();
       connect();
     }
+    if (!document.querySelector("dialog[open]")) term.focus();
   }
 
   function renderHeader() {
