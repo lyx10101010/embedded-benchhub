@@ -32,6 +32,7 @@ type wsMessage struct {
 	Error   string                `json:"error,omitempty"`
 	Code    string                `json:"code,omitempty"`
 	Lost    int64                 `json:"lost,omitempty"`
+	Admin   bool                  `json:"admin,omitempty"`
 
 	// Client to server.
 	Data string `json:"data,omitempty"`
@@ -46,7 +47,8 @@ type wsMessage struct {
 // client sends {"type":"input","data":...}, {"type":"take"},
 // {"type":"release"} and {"type":"break","ms":...}.
 func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.Auth.RedeemTicket(r.URL.Query().Get("ticket"))
+	p, ok := s.Auth.RedeemTicket(r.URL.Query().Get("ticket"))
+	actor := p.Actor
 	if !ok {
 		http.Error(w, "invalid or expired ticket", http.StatusUnauthorized)
 		return
@@ -79,7 +81,7 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 
 	ctl := t.Control()
 	st := console.Status()
-	if send(wsMessage{Type: "hello", You: &actor, Control: &ctl, Status: &st}) != nil {
+	if send(wsMessage{Type: "hello", You: &actor, Admin: p.Admin, Control: &ctl, Status: &st}) != nil {
 		return
 	}
 
@@ -137,6 +139,12 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 		}
 		select {
 		case <-ctx.Done():
+			return
+		case <-t.Done():
+			// The device was removed or reconfigured; the browser reloads
+			// its device list and reconnects.
+			_ = send(wsMessage{Type: "reload"})
+			_ = conn.Close(websocket.StatusNormalClosure, "device changed")
 			return
 		case <-ringCh:
 		case <-evCh:

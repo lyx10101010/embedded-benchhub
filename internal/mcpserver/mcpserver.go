@@ -54,8 +54,9 @@ Control keys in console_write use C escapes: "\r" Enter, "\x03" Ctrl-C,
 type Options struct {
 	Registry *target.Registry
 	Auth     *auth.Auth
-	Logs     map[string]*audit.Log
-	Version  string
+	// LogFor returns the session log of a target, or nil.
+	LogFor  func(target string) *audit.Log
+	Version string
 }
 
 // Handler returns an authenticated streamable-HTTP MCP handler.
@@ -459,7 +460,10 @@ func (t *tools) getLog(_ context.Context, _ *mcp.CallToolRequest, in logIn) (*mc
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	l := t.opts.Logs[tg.Name]
+	var l *audit.Log
+	if t.opts.LogFor != nil {
+		l = t.opts.LogFor(tg.Name)
+	}
 	if l == nil {
 		return text("no session log for this target"), nil, nil
 	}

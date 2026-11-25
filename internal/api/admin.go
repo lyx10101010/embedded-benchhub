@@ -1,0 +1,134 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/auth"
+	"github.com/lyx10101010/embedded-benchhub/internal/config"
+)
+
+// Manager changes devices and settings at runtime. internal/app implements
+// it; every change is saved to the configuration file.
+type Manager interface {
+	// TargetConfig returns the saved configuration of a device.
+	TargetConfig(name string) (config.Target, error)
+	// AddTarget creates and starts a device.
+	AddTarget(t config.Target) (config.Target, error)
+	// UpdateTarget reconfigures a device; it may also rename it.
+	UpdateTarget(name string, t config.Target) (config.Target, error)
+	// RemoveTarget stops and deletes a device.
+	RemoveTarget(name string) error
+	// Settings describes how to reach this bench, including secrets.
+	Settings() Settings
+	// UpdateSettings changes settings that apply without a restart.
+	UpdateSettings(u SettingsUpdate) (Settings, error)
+	// RotateToken replaces the secret of a role ("human", "agent" or
+	// "viewer"), invalidating links and agent configurations that use it.
+	RotateToken(role string) (Settings, error)
+}
+
+// Settings is what the local administrator sees in the web UI.
+type Settings struct {
+	Version    string `json:"version"`
+	ConfigPath string `json:"config_path"`
+	Listen     string `json:"listen"`
+	// LocalOnly is true when benchhub only listens on loopback.
+	LocalOnly bool `json:"local_only"`
+	// Addresses are base URLs other machines can use, one per LAN address.
+	Addresses []Address `json:"addresses"`
+	// AgentToken is the bearer token for AI agents.
+	AgentToken string `json:"agent_token"`
+	// IdleRelease is how long a human may hold control without activity,
+	// as a Go duration; "0s" means never.
+	IdleRelease string `json:"idle_release"`
+}
+
+// Address is one way to reach this bench from the LAN.
+type Address struct {
+	// Base is the web UI URL, for example http://192.168.1.20:7300.
+	Base string `json:"base"`
+	// Interface names the network interface, when known.
+	Interface string `json:"interface,omitempty"`
+	// ShareURL opens the web UI with the human token.
+	ShareURL string `json:"share_url"`
+	// ViewerURL opens the web UI read-only.
+	ViewerURL string `json:"viewer_url"`
+	// MCPURL is the MCP endpoint for agents.
+	MCPURL string `json:"mcp_url"`
+}
+
+// SettingsUpdate is a partial settings change.
+type SettingsUpdate struct {
+	IdleRelease *string `json:"idle_release,omitempty"`
+}
+
+func (s *Server) adminRoutes(mux *http.ServeMux) {
+	admin := func(pattern string, h http.HandlerFunc) {
+		mux.Handle(pattern, auth.RequireAdmin(h))
+	}
+	admin("GET /api/v1/admin/settings", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, s.Manager.Settings())
+	})
+	admin("PATCH /api/v1/admin/settings", func(w http.ResponseWriter, r *http.Request) {
+		var u SettingsUpdate
+		if err := decode(r, &u); err != nil {
+			writeErr(w, err)
+			return
+		}
+		st, err := s.Manager.UpdateSettings(u)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, st)
+	})
+	admin("POST /api/v1/admin/tokens/{role}/rotate", func(w http.ResponseWriter, r *http.Request) {
+		st, err := s.Manager.RotateToken(r.PathValue("role"))
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, st)
+	})
+	admin("GET /api/v1/admin/targets/{target}", func(w http.ResponseWriter, r *http.Request) {
+		tc, err := s.Manager.TargetConfig(r.PathValue("target"))
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, tc)
+	})
+	admin("POST /api/v1/admin/targets", func(w http.ResponseWriter, r *http.Request) {
+		var tc config.Target
+		if err := decode(r, &tc); err != nil {
+			writeErr(w, err)
+			return
+		}
+		out, err := s.Manager.AddTarget(tc)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, out)
+	})
+	admin("PUT /api/v1/admin/targets/{target}", func(w http.ResponseWriter, r *http.Request) {
+		var tc config.Target
+		if err := decode(r, &tc); err != nil {
+			writeErr(w, err)
+			return
+		}
+		out, err := s.Manager.UpdateTarget(r.PathValue("target"), tc)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+	})
+	admin("DELETE /api/v1/admin/targets/{target}", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.Manager.RemoveTarget(r.PathValue("target")); err != nil {
+			writeErr(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+}

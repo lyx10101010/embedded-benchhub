@@ -1,0 +1,262 @@
+//go:build !windows
+
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/auth"
+	"github.com/lyx10101010/embedded-benchhub/internal/config"
+	"github.com/lyx10101010/embedded-benchhub/internal/fakedev"
+	"github.com/lyx10101010/embedded-benchhub/internal/target"
+)
+
+// emptyBench starts benchhub from a configuration file that does not exist
+// yet, as a first start would.
+type emptyBench struct {
+	t    *testing.T
+	app  *App
+	srv  *httptest.Server
+	path string
+}
+
+func newEmptyBench(t *testing.T) *emptyBench {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "benchhub.yaml")
+	cfg, created, err := config.LoadOrCreate(path)
+	if err != nil || !created {
+		t.Fatalf("first start: created=%v err=%v", created, err)
+	}
+	a, err := New(cfg, "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.Close)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	a.Start(ctx)
+	srv := httptest.NewServer(a.Handler())
+	t.Cleanup(srv.Close)
+	return &emptyBench{t: t, app: a, srv: srv, path: path}
+}
+
+// call sends a request as the local administrator (secret == "") or with a
+// bearer token.
+func (b *emptyBench) call(method, path, secret string, body any) (int, []byte) {
+	b.t.Helper()
+	var rd io.Reader
+	if body != nil {
+		j, _ := json.Marshal(body)
+		rd = bytes.NewReader(j)
+	}
+	req, _ := http.NewRequest(method, b.srv.URL+path, rd)
+	if secret == "" {
+		req.Header.Set(auth.LocalHeader, "1")
+	} else {
+		req.Header.Set("Authorization", "Bearer "+secret)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, data
+}
+
+func (b *emptyBench) json(method, path, secret string, body any, want int) map[string]any {
+	b.t.Helper()
+	status, data := b.call(method, path, secret, body)
+	if status != want {
+		b.t.Fatalf("%s %s: status %d, want %d: %s", method, path, status, want, data)
+	}
+	out := map[string]any{}
+	_ = json.Unmarshal(data, &out)
+	return out
+}
+
+func (b *emptyBench) savedTargets() []config.Target {
+	b.t.Helper()
+	c, err := config.Load(b.path)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return c.Targets
+}
+
+func TestFirstStartAddUseEditRemoveDevice(t *testing.T) {
+	b := newEmptyBench(t)
+	dev, err := fakedev.New(800 * time.Millisecond)
+	if err != nil {
+		t.Skipf("no pty: %v", err)
+	}
+	defer dev.Close()
+
+	// The local browser needs no token and is an administrator.
+	me := b.json("GET", "/api/v1/whoami", "", nil, 200)
+	if me["admin"] != true {
+		t.Fatalf("whoami %v", me)
+	}
+	st := b.json("GET", "/api/v1/admin/settings", "", nil, 200)
+	agentToken, _ := st["agent_token"].(string)
+	if !strings.HasPrefix(agentToken, "bh_") || st["idle_release"] != "10m0s" {
+		t.Fatalf("settings %v", st)
+	}
+
+	// Add a device from the web UI.
+	device := map[string]any{"name": "router-01", "consoles": []map[string]any{{
+		"name": "uart0", "port": dev.Path, "baud": 57600, "prompt": `(?m)^(root@\S+:\S*# |MT7628 # )$`,
+	}}}
+	b.json("POST", "/api/v1/admin/targets", "", device, 201)
+	if status, _ := b.call("POST", "/api/v1/admin/targets", "", device); status != 400 {
+		t.Fatalf("duplicate device accepted: %d", status)
+	}
+	if saved := b.savedTargets(); len(saved) != 1 || saved[0].Consoles[0].Port != dev.Path || saved[0].Consoles[0].Baud != 57600 {
+		t.Fatalf("saved %+v", saved)
+	}
+	tg, err := b.app.Registry.Get("router-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitConnected(t, tg.Status)
+	dev.Start()
+
+	// The agent uses it with the generated token.
+	b.json("POST", "/api/v1/targets/router-01/consoles/uart0/expect", agentToken,
+		map[string]any{"pattern": `root@OpenWrt:/# $`, "since": 0, "timeout_ms": 8000}, 200)
+	b.json("POST", "/api/v1/targets/router-01/control/acquire", agentToken, nil, 200)
+	out := b.json("POST", "/api/v1/targets/router-01/consoles/uart0/exec", agentToken, map[string]any{"cmd": "uname -a"}, 200)
+	if !strings.Contains(out["output"].(string), "Linux OpenWrt") {
+		t.Fatalf("exec %v", out)
+	}
+	list := b.call
+	_, raw := list("GET", "/api/v1/targets", agentToken, nil)
+	if !strings.Contains(string(raw), `"port":"`+dev.Path+`"`) || !strings.Contains(string(raw), `"baud":57600`) {
+		t.Fatalf("listing lacks port info: %s", raw)
+	}
+
+	// A browser watching the device is told to reload when it changes.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ticket := b.json("POST", "/api/v1/ws-ticket", "", nil, 200)["ticket"].(string)
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(b.srv.URL, "http")+"/ws/targets/router-01/consoles/uart0?ticket="+ticket, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	reload := make(chan bool, 1)
+	go func() {
+		for {
+			typ, data, err := conn.Read(ctx)
+			if err != nil {
+				reload <- false
+				return
+			}
+			if typ == websocket.MessageText && strings.Contains(string(data), `"type":"reload"`) {
+				reload <- true
+				return
+			}
+		}
+	}()
+
+	// Rename and change speed. The agent's control ends with the old device.
+	device["name"] = "router-02"
+	device["consoles"].([]map[string]any)[0]["baud"] = 115200
+	b.json("PUT", "/api/v1/admin/targets/router-01", "", device, 200)
+	if !<-reload {
+		t.Fatal("browser was not told to reload")
+	}
+	if saved := b.savedTargets(); len(saved) != 1 || saved[0].Name != "router-02" || saved[0].Consoles[0].Baud != 115200 {
+		t.Fatalf("saved after edit %+v", saved)
+	}
+	if status, _ := b.call("GET", "/api/v1/targets/router-01", agentToken, nil); status != 404 {
+		t.Fatalf("old name still answers: %d", status)
+	}
+	tg2, err := b.app.Registry.Get("router-02")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitConnected(t, tg2.Status)
+	if c := tg2.Control(); c.State != "free" {
+		t.Fatalf("control after edit %+v", c)
+	}
+	cfg := b.json("GET", "/api/v1/admin/targets/router-02", "", nil, 200)
+	if cfg["name"] != "router-02" {
+		t.Fatalf("device config %v", cfg)
+	}
+
+	// Only the local administrator may manage the bench.
+	shareToken := ""
+	if c, err := config.Load(b.path); err == nil {
+		shareToken = c.Secret(config.RoleHuman)
+	}
+	for _, secret := range []string{shareToken, agentToken} {
+		if status, _ := b.call("GET", "/api/v1/admin/settings", secret, nil); status != 403 {
+			t.Fatalf("admin settings with a token: %d", status)
+		}
+		if status, _ := b.call("DELETE", "/api/v1/admin/targets/router-02", secret, nil); status != 403 {
+			t.Fatalf("delete with a token: %d", status)
+		}
+	}
+	req, _ := http.NewRequest("GET", b.srv.URL+"/api/v1/admin/settings", nil)
+	if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != 401 {
+		t.Fatalf("local request without the header must be refused: %v", resp.StatusCode)
+	}
+
+	// Rotating the agent token locks out the old one at once.
+	st = b.json("POST", "/api/v1/admin/tokens/agent/rotate", "", nil, 200)
+	newToken := st["agent_token"].(string)
+	if newToken == agentToken {
+		t.Fatal("token not rotated")
+	}
+	if status, _ := b.call("GET", "/api/v1/targets", agentToken, nil); status != 401 {
+		t.Fatalf("old agent token still works: %d", status)
+	}
+	b.json("GET", "/api/v1/targets", newToken, nil, 200)
+
+	// Settings: plain numbers are minutes.
+	st = b.json("PATCH", "/api/v1/admin/settings", "", map[string]any{"idle_release": "3"}, 200)
+	if st["idle_release"] != "3m0s" {
+		t.Fatalf("idle release %v", st["idle_release"])
+	}
+	if status, _ := b.call("PATCH", "/api/v1/admin/settings", "", map[string]any{"idle_release": "soon"}); status != 400 {
+		t.Fatalf("bad idle release accepted: %d", status)
+	}
+
+	// Delete.
+	if status, _ := b.call("DELETE", "/api/v1/admin/targets/router-02", "", nil); status != 204 {
+		t.Fatalf("delete: %d", status)
+	}
+	if saved := b.savedTargets(); len(saved) != 0 {
+		t.Fatalf("saved after delete %+v", saved)
+	}
+	if all := b.app.Registry.All(); len(all) != 0 {
+		t.Fatalf("registry after delete has %d", len(all))
+	}
+}
+
+func waitConnected(t *testing.T, status func() target.Status) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		st := status()
+		if len(st.Consoles) > 0 && st.Consoles[0].Connected {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("console never connected: %+v", st)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

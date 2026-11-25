@@ -20,10 +20,13 @@ import (
 type Server struct {
 	Registry *target.Registry
 	Auth     *auth.Auth
-	// Logs holds the session log of each target, by target name.
-	Logs map[string]*audit.Log
+	// LogFor returns the session log of a target, or nil.
+	LogFor func(target string) *audit.Log
 	// ListPorts lists local serial ports; it may be nil.
 	ListPorts func() (any, error)
+	// Manager changes devices and settings for the local administrator. The
+	// admin API is disabled when it is nil.
+	Manager Manager
 	// MCP is mounted at /mcp when set. It does its own authentication.
 	MCP http.Handler
 	// Web serves the browser UI at / when set.
@@ -54,6 +57,9 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST "+c+"/break", s.breakLine)
 	api.HandleFunc("POST "+c+"/lines", s.lines)
 	api.HandleFunc("POST "+c+"/config", s.config)
+	if s.Manager != nil {
+		s.adminRoutes(api)
+	}
 
 	mux.Handle("/api/", s.Auth.Middleware(api))
 	// Browsers authenticate the WebSocket with a ticket, not a header.
@@ -116,6 +122,9 @@ func Classify(err error) (int, ErrorBody) {
 	case errors.Is(err, stream.ErrUnsupported):
 		body.Code = "unsupported"
 		return http.StatusNotImplemented, body
+	case errors.Is(err, target.ErrRemoved):
+		body.Code = "removed"
+		return http.StatusConflict, body
 	case errors.Is(err, errNotFound), errors.Is(err, target.ErrUnknown):
 		body.Code = "not_found"
 		return http.StatusNotFound, body
@@ -143,10 +152,12 @@ func writeErr(w http.ResponseWriter, err error) {
 	writeJSON(w, status, body)
 }
 
-func actor(r *http.Request) target.Actor {
-	a, _ := auth.ActorFrom(r.Context())
-	return a
+func principal(r *http.Request) auth.Principal {
+	p, _ := auth.From(r.Context())
+	return p
 }
+
+func actor(r *http.Request) target.Actor { return principal(r).Actor }
 
 func (s *Server) target(r *http.Request) (*target.Target, error) {
 	t, err := s.Registry.Get(r.PathValue("target"))
@@ -167,7 +178,8 @@ func decode(r *http.Request, v any) error {
 }
 
 func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"actor": actor(r), "version": s.Version})
+	p := principal(r)
+	writeJSON(w, http.StatusOK, map[string]any{"actor": p.Actor, "admin": p.Admin, "version": s.Version})
 }
 
 func (s *Server) ports(w http.ResponseWriter, _ *http.Request) {
@@ -184,7 +196,7 @@ func (s *Server) ports(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) wsTicket(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"ticket": s.Auth.IssueTicket(actor(r))})
+	writeJSON(w, http.StatusOK, map[string]string{"ticket": s.Auth.IssueTicket(principal(r))})
 }
 
 func (s *Server) listTargets(w http.ResponseWriter, _ *http.Request) {
@@ -247,7 +259,10 @@ func (s *Server) log(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	l := s.Logs[t.Name]
+	var l *audit.Log
+	if s.LogFor != nil {
+		l = s.LogFor(t.Name)
+	}
 	if l == nil {
 		writeJSON(w, http.StatusOK, []audit.Entry{})
 		return

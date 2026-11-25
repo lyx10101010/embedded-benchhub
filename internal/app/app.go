@@ -1,13 +1,22 @@
 // Package app assembles a running benchhub from a configuration: consoles,
-// targets, session logs, authentication and the HTTP handler.
+// targets, session logs, authentication and the HTTP handler. It also
+// implements api.Manager, so the web UI can add, change and remove devices
+// while the server runs; every change is saved to the configuration file.
 package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/api"
 	"github.com/lyx10101010/embedded-benchhub/internal/audit"
@@ -23,11 +32,36 @@ import (
 // App is a configured benchhub instance.
 type App struct {
 	Registry *target.Registry
-	Logs     map[string]*audit.Log
 	Auth     *auth.Auth
 
-	consoles []*stream.Console
-	handler  http.Handler
+	version string
+	logger  *slog.Logger
+	handler http.Handler
+
+	mu       sync.Mutex
+	cfg      *config.Config
+	logs     map[string]*audit.Log
+	consoles map[string][]*stream.Console
+	runners  map[string]*runner
+	ctx      context.Context // set by Start
+	listen   net.Addr
+}
+
+// runner stops the consoles of one target and waits for them to let go of
+// their ports, so a reconfigured device can reopen the same port at once.
+type runner struct {
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+}
+
+func (r *runner) stop() {
+	r.cancel()
+	done := make(chan struct{})
+	go func() { r.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+	}
 }
 
 // New builds an App. Consoles do not touch the hardware until Start.
@@ -35,44 +69,39 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 	if logger == nil {
 		logger = slog.Default()
 	}
-	a := &App{Logs: make(map[string]*audit.Log)}
-	var targets []*target.Target
+	if _, err := cfg.IdleReleaseDuration(); err != nil {
+		return nil, err
+	}
+	a := &App{
+		version:  version,
+		logger:   logger,
+		cfg:      cfg,
+		logs:     make(map[string]*audit.Log),
+		consoles: make(map[string][]*stream.Console),
+		runners:  make(map[string]*runner),
+		Registry: target.NewRegistry(),
+	}
 	for _, tc := range cfg.Targets {
-		lg, err := audit.Open(cfg.LogDir, tc.Name)
+		t, err := a.build(tc, nil, nil, nil)
 		if err != nil {
 			a.Close()
-			return nil, fmt.Errorf("session log for %s: %w", tc.Name, err)
+			return nil, err
 		}
-		a.Logs[tc.Name] = lg
-		events := target.NewEventLog(0)
-		var specs []target.ConsoleSpec
-		for _, cc := range tc.Consoles {
-			spec, err := a.newConsole(tc.Name, cc, lg, events, logger)
-			if err != nil {
-				a.Close()
-				return nil, err
-			}
-			specs = append(specs, spec)
+		if err := a.Registry.Add(t); err != nil {
+			a.Close()
+			return nil, err
 		}
-		t := target.New(tc.Name, tc.Description, specs, events)
-		lg.Attach(t)
-		targets = append(targets, t)
 	}
-	a.Registry = target.NewRegistry(targets...)
-
-	tokens := make([]auth.Token, 0, len(cfg.Tokens))
-	for _, t := range cfg.Tokens {
-		tokens = append(tokens, auth.Token{Name: t.Name, Role: target.Role(t.Role), Secret: t.Secret})
-	}
-	a.Auth = auth.New(tokens)
+	a.Auth = auth.New(tokensOf(cfg))
 
 	srv := &api.Server{
 		Registry:  a.Registry,
 		Auth:      a.Auth,
-		Logs:      a.Logs,
+		LogFor:    a.LogFor,
 		ListPorts: func() (any, error) { return serial.List() },
+		Manager:   a,
 		MCP: mcpserver.Handler(mcpserver.Options{
-			Registry: a.Registry, Auth: a.Auth, Logs: a.Logs, Version: version,
+			Registry: a.Registry, Auth: a.Auth, LogFor: a.LogFor, Version: version,
 		}),
 		Web:     webui.Handler(),
 		Version: version,
@@ -81,9 +110,51 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 	return a, nil
 }
 
-func (a *App) newConsole(targetName string, cc config.Console, lg *audit.Log, events *target.EventLog, logger *slog.Logger) (target.ConsoleSpec, error) {
+func tokensOf(cfg *config.Config) []auth.Token {
+	out := make([]auth.Token, 0, len(cfg.Tokens))
+	for _, t := range cfg.Tokens {
+		out = append(out, auth.Token{Name: t.Name, Role: target.Role(t.Role), Secret: t.Secret})
+	}
+	return out
+}
+
+// build creates a target and its consoles from configuration. events and lg
+// are reused when a device is reconfigured, so its timeline and session log
+// carry on; nil creates new ones. The consoles are not started.
+func (a *App) build(tc config.Target, events *target.EventLog, lg *audit.Log, rings map[string]*stream.Ring) (*target.Target, error) {
+	if lg == nil {
+		var err error
+		if lg, err = audit.Open(a.cfg.ResolvedLogDir(), tc.Name); err != nil {
+			return nil, fmt.Errorf("session log for %s: %w", tc.Name, err)
+		}
+	}
+	if events == nil {
+		events = target.NewEventLog(0)
+	}
+	var (
+		specs    []target.ConsoleSpec
+		consoles []*stream.Console
+	)
+	for _, cc := range tc.Consoles {
+		spec, err := a.newConsole(tc.Name, cc, lg, events, rings[cc.Name])
+		if err != nil {
+			return nil, err
+		}
+		specs = append(specs, spec)
+		consoles = append(consoles, spec.Console)
+	}
+	t := target.New(tc.Name, tc.Description, specs, events)
+	lg.Attach(t)
+	a.mu.Lock()
+	a.logs[tc.Name] = lg
+	a.consoles[tc.Name] = consoles
+	a.mu.Unlock()
+	return t, nil
+}
+
+func (a *App) newConsole(targetName string, cc config.Console, lg *audit.Log, events *target.EventLog, ring *stream.Ring) (target.ConsoleSpec, error) {
 	fail := func(err error) (target.ConsoleSpec, error) {
-		return target.ConsoleSpec{}, fmt.Errorf("target %s console %s: %w", targetName, cc.Name, err)
+		return target.ConsoleSpec{}, fmt.Errorf("device %s console %s: %w", targetName, cc.Name, err)
 	}
 	open, err := serial.Opener(serial.Config{
 		Port: cc.Port, Baud: cc.Baud, DataBits: cc.DataBits, Parity: cc.Parity, StopBits: cc.StopBits,
@@ -106,10 +177,12 @@ func (a *App) newConsole(targetName string, cc config.Console, lg *audit.Log, ev
 		wasConnected bool
 		lastErr      string
 	)
+	logger := a.logger
 	c := stream.NewConsole(stream.ConsoleOptions{
 		Name:       cc.Name,
 		Open:       open,
 		BufferSize: cc.BufferSize,
+		Ring:       ring,
 		OnRX:       lg.RX(cc.Name),
 		// OnState runs on the console's own goroutine, so the captured
 		// variables need no locking.
@@ -117,24 +190,67 @@ func (a *App) newConsole(targetName string, cc config.Console, lg *audit.Log, ev
 			switch {
 			case st.Connected && !wasConnected:
 				events.Add(target.Event{Kind: "port", Console: name, Detail: "port opened"})
-				logger.Info("port opened", "target", targetName, "console", name)
+				logger.Info("port opened", "device", targetName, "port", cc.Port)
+			case !st.Connected && wasConnected && st.LastError == "":
+				logger.Info("port closed", "device", targetName, "port", cc.Port)
 			case !st.Connected && wasConnected:
 				events.Add(target.Event{Kind: "port", Console: name, Detail: "port closed: " + st.LastError})
-				logger.Warn("port closed", "target", targetName, "console", name, "error", st.LastError)
+				logger.Warn("port closed", "device", targetName, "port", cc.Port, "error", st.LastError)
 			case !st.Connected && st.LastError != "" && st.LastError != lastErr:
-				logger.Warn("port unavailable, retrying", "target", targetName, "console", name, "error", st.LastError)
+				logger.Warn("port unavailable, retrying", "device", targetName, "port", cc.Port, "error", st.LastError)
 			}
 			wasConnected, lastErr = st.Connected, st.LastError
 		},
 	})
-	a.consoles = append(a.consoles, c)
-	return target.ConsoleSpec{Console: c, Newline: string(newline), Prompt: prompt}, nil
+	baud := cc.Baud
+	if baud == 0 {
+		baud = 115200
+	}
+	return target.ConsoleSpec{Console: c, Newline: string(newline), Prompt: prompt, Port: cc.Port, Baud: baud}, nil
 }
 
 // Start opens every console; they stop when ctx is cancelled.
 func (a *App) Start(ctx context.Context) {
-	for _, c := range a.consoles {
-		go c.Run(ctx)
+	a.mu.Lock()
+	a.ctx = ctx
+	names := make([]string, 0, len(a.consoles))
+	for n := range a.consoles {
+		names = append(names, n)
+	}
+	a.mu.Unlock()
+	for _, n := range names {
+		a.startTarget(n)
+	}
+}
+
+// startTarget runs the consoles of a target if the app has been started.
+func (a *App) startTarget(name string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.ctx == nil || a.runners[name] != nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(a.ctx)
+	r := &runner{cancel: cancel}
+	for _, c := range a.consoles[name] {
+		r.wg.Add(1)
+		go func(c *stream.Console) {
+			defer r.wg.Done()
+			c.Run(ctx)
+		}(c)
+	}
+	a.runners[name] = r
+}
+
+// stopTarget stops the consoles of a target and forgets them.
+func (a *App) stopTarget(name string) {
+	a.mu.Lock()
+	r := a.runners[name]
+	delete(a.runners, name)
+	delete(a.consoles, name)
+	a.mu.Unlock()
+	if r != nil {
+		r.stop()
 	}
 }
 
@@ -142,9 +258,350 @@ func (a *App) Start(ctx context.Context) {
 // MCP endpoints.
 func (a *App) Handler() http.Handler { return a.handler }
 
-// Close flushes and closes the session logs.
+// SetListenAddr records the address the server is listening on, so the web
+// UI can show the URLs other machines should use.
+func (a *App) SetListenAddr(addr net.Addr) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.listen = addr
+}
+
+// LogFor returns the session log of a target, or nil.
+func (a *App) LogFor(name string) *audit.Log {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.logs[name]
+}
+
+// Close stops all consoles and closes the session logs.
 func (a *App) Close() {
-	for _, l := range a.Logs {
+	a.mu.Lock()
+	names := make([]string, 0, len(a.runners))
+	for n := range a.runners {
+		names = append(names, n)
+	}
+	a.mu.Unlock()
+	for _, n := range names {
+		a.stopTarget(n)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, l := range a.logs {
 		_ = l.Close()
 	}
+}
+
+// ---- api.Manager ----------------------------------------------------------
+
+// errConfig marks problems with user input so the API reports them as 400s.
+type errConfig struct{ error }
+
+// TargetConfig returns the saved configuration of a device.
+func (a *App) TargetConfig(name string) (config.Target, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, t := range a.cfg.Targets {
+		if t.Name == name {
+			return t, nil
+		}
+	}
+	return config.Target{}, fmt.Errorf("%w: unknown device %q", target.ErrUnknown, name)
+}
+
+// AddTarget creates, saves and starts a device.
+func (a *App) AddTarget(tc config.Target) (config.Target, error) {
+	if err := config.NormalizeTarget(&tc); err != nil {
+		return config.Target{}, errConfig{err}
+	}
+	if _, err := a.Registry.Get(tc.Name); err == nil {
+		return config.Target{}, errConfig{fmt.Errorf("a device named %q already exists", tc.Name)}
+	}
+	t, err := a.build(tc, nil, nil, nil)
+	if err != nil {
+		return config.Target{}, errConfig{err}
+	}
+	if err := a.Registry.Add(t); err != nil {
+		a.dropBuilt(tc.Name)
+		return config.Target{}, errConfig{err}
+	}
+	a.mu.Lock()
+	next := a.cfg.Clone()
+	next.Targets = append(next.Targets, tc)
+	err = next.Save()
+	if err == nil {
+		a.cfg = next
+	}
+	a.mu.Unlock()
+	if err != nil {
+		_, _ = a.Registry.Remove(tc.Name)
+		t.Close()
+		a.dropBuilt(tc.Name)
+		return config.Target{}, fmt.Errorf("saving configuration: %w", err)
+	}
+	a.startTarget(tc.Name)
+	a.logger.Info("device added", "device", tc.Name)
+	return tc, nil
+}
+
+// dropBuilt forgets a target that was built but never started.
+func (a *App) dropBuilt(name string) {
+	a.mu.Lock()
+	lg := a.logs[name]
+	delete(a.logs, name)
+	delete(a.consoles, name)
+	a.mu.Unlock()
+	if lg != nil {
+		_ = lg.Close()
+	}
+}
+
+// UpdateTarget reconfigures a device, possibly renaming it. Its timeline
+// carries over; whoever held control loses it.
+func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error) {
+	if err := config.NormalizeTarget(&tc); err != nil {
+		return config.Target{}, errConfig{err}
+	}
+	old, err := a.Registry.Get(name)
+	if err != nil || name == "" {
+		return config.Target{}, fmt.Errorf("%w: unknown device %q", target.ErrUnknown, name)
+	}
+	if tc.Name != name {
+		if _, err := a.Registry.Get(tc.Name); err == nil {
+			return config.Target{}, errConfig{fmt.Errorf("a device named %q already exists", tc.Name)}
+		}
+	}
+	a.mu.Lock()
+	idx := -1
+	for i, t := range a.cfg.Targets {
+		if t.Name == name {
+			idx = i
+		}
+	}
+	next := a.cfg.Clone()
+	if idx >= 0 {
+		next.Targets[idx] = tc
+	}
+	err = next.Save()
+	if err == nil {
+		a.cfg = next
+	}
+	oldLog := a.logs[name]
+	a.mu.Unlock()
+	if err != nil {
+		return config.Target{}, fmt.Errorf("saving configuration: %w", err)
+	}
+
+	// Release the port before the new console opens it.
+	a.stopTarget(name)
+	old.Close()
+	reuse := oldLog
+	if tc.Name != name {
+		reuse = nil
+	}
+	// Keep each console's history when its name stays the same.
+	rings := map[string]*stream.Ring{}
+	for _, c := range old.Consoles() {
+		rings[c.Name()] = c.Ring()
+	}
+	t, err := a.build(tc, old.Events(), reuse, rings)
+	if err != nil {
+		return config.Target{}, err
+	}
+	if _, err := a.Registry.Replace(name, t); err != nil {
+		return config.Target{}, err
+	}
+	if tc.Name != name {
+		a.mu.Lock()
+		delete(a.logs, name)
+		a.mu.Unlock()
+		if oldLog != nil {
+			_ = oldLog.Close()
+		}
+	}
+	t.Events().Add(target.Event{Kind: "config", Detail: "device settings changed"})
+	a.startTarget(tc.Name)
+	a.logger.Info("device updated", "device", tc.Name)
+	return tc, nil
+}
+
+// RemoveTarget stops and deletes a device. Its session logs stay on disk.
+func (a *App) RemoveTarget(name string) error {
+	t, err := a.Registry.Get(name)
+	if err != nil || name == "" {
+		return fmt.Errorf("%w: unknown device %q", target.ErrUnknown, name)
+	}
+	a.mu.Lock()
+	next := a.cfg.Clone()
+	next.Targets = next.Targets[:0]
+	for _, tc := range a.cfg.Targets {
+		if tc.Name != name {
+			next.Targets = append(next.Targets, tc)
+		}
+	}
+	err = next.Save()
+	if err == nil {
+		a.cfg = next
+	}
+	a.mu.Unlock()
+	if err != nil {
+		return fmt.Errorf("saving configuration: %w", err)
+	}
+	_, _ = a.Registry.Remove(name)
+	a.stopTarget(name)
+	t.Close()
+	a.mu.Lock()
+	lg := a.logs[name]
+	delete(a.logs, name)
+	a.mu.Unlock()
+	if lg != nil {
+		_ = lg.Close()
+	}
+	a.logger.Info("device removed", "device", name)
+	return nil
+}
+
+// Settings describes how to reach this bench.
+func (a *App) Settings() api.Settings {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.settingsLocked()
+}
+
+func (a *App) settingsLocked() api.Settings {
+	idle, _ := a.cfg.IdleReleaseDuration()
+	st := api.Settings{
+		Version:     a.version,
+		ConfigPath:  a.cfg.Path,
+		Listen:      a.cfg.Listen,
+		AgentToken:  a.cfg.Secret(config.RoleAgent),
+		IdleRelease: idle.String(),
+		Addresses:   []api.Address{},
+	}
+	listen := a.cfg.Listen
+	if a.listen != nil {
+		listen = a.listen.String()
+	}
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return st
+	}
+	ip := net.ParseIP(host)
+	if host == "localhost" || (ip != nil && ip.IsLoopback()) {
+		st.LocalOnly = true
+		return st
+	}
+	add := func(addr, iface string) {
+		base := "http://" + net.JoinHostPort(addr, port)
+		st.Addresses = append(st.Addresses, api.Address{
+			Base:      base,
+			Interface: iface,
+			ShareURL:  base + "/#token=" + a.cfg.Secret(config.RoleHuman),
+			ViewerURL: base + "/#token=" + a.cfg.Secret(config.RoleViewer),
+			MCPURL:    base + "/mcp",
+		})
+	}
+	if ip != nil && !ip.IsUnspecified() {
+		add(host, "")
+		return st
+	}
+	for _, la := range lanAddresses() {
+		add(la.ip, la.iface)
+	}
+	return st
+}
+
+type lanAddr struct{ ip, iface string }
+
+// lanAddresses lists the IPv4 addresses other machines can probably reach,
+// private ranges first.
+func lanAddresses() []lanAddr {
+	var out []lanAddr
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	for _, ifc := range ifaces {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 || isVirtual(ifc.Name) {
+			continue
+		}
+		addrs, _ := ifc.Addrs()
+		for _, ad := range addrs {
+			ipn, ok := ad.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip4 := ipn.IP.To4()
+			if ip4 == nil || ip4.IsLinkLocalUnicast() {
+				continue
+			}
+			out = append(out, lanAddr{ip: ip4.String(), iface: ifc.Name})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return net.ParseIP(out[i].ip).IsPrivate() && !net.ParseIP(out[j].ip).IsPrivate()
+	})
+	return out
+}
+
+// virtualPrefixes name interfaces of containers and virtual machines, which
+// other computers on the LAN cannot reach.
+var virtualPrefixes = []string{
+	"docker", "br-", "veth", "virbr", "vmnet", "vboxnet", "lxc", "lxd", "cni", "flannel", "kube",
+	"vethernet", "vmware", "virtualbox", "hyper-v", "wsl",
+}
+
+func isVirtual(name string) bool {
+	n := strings.ToLower(name)
+	for _, p := range virtualPrefixes {
+		if strings.HasPrefix(n, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// UpdateSettings changes settings that apply without a restart.
+func (a *App) UpdateSettings(u api.SettingsUpdate) (api.Settings, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	next := a.cfg.Clone()
+	if u.IdleRelease != nil {
+		v := *u.IdleRelease
+		if m, err := strconv.Atoi(v); err == nil {
+			v = strconv.Itoa(m) + "m" // plain numbers are minutes
+			if m == 0 {
+				v = "0"
+			}
+		}
+		next.IdleRelease = v
+	}
+	if _, err := next.IdleReleaseDuration(); err != nil {
+		return api.Settings{}, errConfig{err}
+	}
+	if err := next.Save(); err != nil {
+		return api.Settings{}, fmt.Errorf("saving configuration: %w", err)
+	}
+	a.cfg = next
+	return a.settingsLocked(), nil
+}
+
+// RotateToken replaces the secret of a role.
+func (a *App) RotateToken(role string) (api.Settings, error) {
+	switch role {
+	case config.RoleHuman, config.RoleAgent, config.RoleViewer:
+	default:
+		return api.Settings{}, errConfig{errors.New("role must be human, agent or viewer")}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	next := a.cfg.Clone()
+	if err := next.RotateSecret(role); err != nil {
+		return api.Settings{}, errConfig{err}
+	}
+	if err := next.Save(); err != nil {
+		return api.Settings{}, fmt.Errorf("saving configuration: %w", err)
+	}
+	a.cfg = next
+	a.Auth.SetTokens(tokensOf(next))
+	return a.settingsLocked(), nil
 }

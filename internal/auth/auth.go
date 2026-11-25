@@ -1,6 +1,12 @@
-// Package auth maps bearer tokens to actors and hands out short-lived,
-// single-use tickets for WebSocket connections (browsers cannot set an
-// Authorization header on a WebSocket).
+// Package auth decides who is making a request.
+//
+// Three kinds of callers exist:
+//   - the local administrator: a browser on the machine benchhub runs on. It
+//     needs no token, so the program works out of the box;
+//   - token holders: people on the LAN (share link), AI agents and viewers,
+//     who send "Authorization: Bearer <secret>";
+//   - WebSocket clients, which trade either of the above for a short-lived,
+//     single-use ticket because browsers cannot set headers on WebSockets.
 package auth
 
 import (
@@ -8,13 +14,24 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
+
+// LocalHeader must be present on API requests from the local administrator.
+// Browsers only send custom headers cross-origin after a CORS preflight,
+// which benchhub never approves, so another website cannot make the user's
+// browser call the API on its behalf.
+const LocalHeader = "X-Benchhub-Local"
+
+// LocalName is the actor name of the local administrator.
+const LocalName = "local"
 
 // Token is a configured credential.
 type Token struct {
@@ -23,16 +40,22 @@ type Token struct {
 	Secret string
 }
 
+// Principal is an authenticated caller.
+type Principal struct {
+	target.Actor
+	// Admin callers may add devices, change settings and see secrets.
+	Admin bool `json:"admin"`
+}
+
 // Auth checks credentials.
 type Auth struct {
-	tokens []Token
-
-	mu      sync.Mutex
+	mu      sync.RWMutex
+	tokens  []Token
 	tickets map[string]ticket
 }
 
 type ticket struct {
-	actor   target.Actor
+	p       Principal
 	expires time.Time
 }
 
@@ -44,9 +67,18 @@ func New(tokens []Token) *Auth {
 	return &Auth{tokens: tokens, tickets: make(map[string]ticket)}
 }
 
+// SetTokens replaces the accepted tokens, for example after a rotation.
+func (a *Auth) SetTokens(tokens []Token) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.tokens = tokens
+}
+
 // Lookup returns the actor for a secret. It compares against every token in
 // constant time so timing does not reveal which prefix matched.
 func (a *Auth) Lookup(secret string) (target.Actor, bool) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
 	var (
 		found target.Actor
 		ok    bool
@@ -59,45 +91,109 @@ func (a *Auth) Lookup(secret string) (target.Actor, bool) {
 	return found, ok
 }
 
-// FromRequest authenticates a request by its bearer token.
-func (a *Auth) FromRequest(r *http.Request) (target.Actor, bool) {
-	h := r.Header.Get("Authorization")
-	secret, found := strings.CutPrefix(h, "Bearer ")
-	if !found {
-		return target.Actor{}, false
+// FromRequest authenticates a request: by bearer token if one is sent,
+// otherwise as the local administrator if the request qualifies.
+func (a *Auth) FromRequest(r *http.Request) (Principal, bool) {
+	if h := r.Header.Get("Authorization"); h != "" {
+		secret, found := strings.CutPrefix(h, "Bearer ")
+		if !found {
+			return Principal{}, false
+		}
+		actor, ok := a.Lookup(strings.TrimSpace(secret))
+		return Principal{Actor: actor}, ok
 	}
-	return a.Lookup(strings.TrimSpace(secret))
+	if r.Header.Get(LocalHeader) != "" && IsLocal(r) {
+		return LocalAdmin(), true
+	}
+	return Principal{}, false
+}
+
+// LocalAdmin is the principal of the browser on the bench machine.
+func LocalAdmin() Principal {
+	return Principal{Actor: target.Actor{Role: target.RoleHuman, Name: LocalName}, Admin: true}
+}
+
+// IsLocal reports whether r comes from this machine and was addressed to
+// this machine by a loopback name. Checking the Host header defeats DNS
+// rebinding, where a hostile site resolves its own name to 127.0.0.1; the
+// Origin check rejects requests started by pages from other origins.
+func IsLocal(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+		return false
+	}
+	if !isLoopbackName(r.Host) {
+		return false
+	}
+	if origin := r.Header.Get("Origin"); origin != "" {
+		u, err := url.Parse(origin)
+		if err != nil || u.Host != r.Host {
+			return false
+		}
+	}
+	return true
+}
+
+func isLoopbackName(hostport string) bool {
+	host := hostport
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 type ctxKey struct{}
 
-// WithActor stores the actor in ctx.
-func WithActor(ctx context.Context, actor target.Actor) context.Context {
-	return context.WithValue(ctx, ctxKey{}, actor)
+// WithPrincipal stores p in ctx.
+func WithPrincipal(ctx context.Context, p Principal) context.Context {
+	return context.WithValue(ctx, ctxKey{}, p)
 }
 
-// ActorFrom returns the actor stored by Middleware.
-func ActorFrom(ctx context.Context) (target.Actor, bool) {
-	a, ok := ctx.Value(ctxKey{}).(target.Actor)
-	return a, ok
+// From returns the principal stored by Middleware.
+func From(ctx context.Context) (Principal, bool) {
+	p, ok := ctx.Value(ctxKey{}).(Principal)
+	return p, ok
 }
 
-// Middleware rejects requests without a valid bearer token and stores the
-// actor in the request context.
+// Middleware rejects unauthenticated requests and stores the principal in
+// the request context.
 func (a *Auth) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		actor, ok := a.FromRequest(r)
+		p, ok := a.FromRequest(r)
 		if !ok {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="benchhub"`)
-			http.Error(w, `{"error":"missing or invalid bearer token"}`, http.StatusUnauthorized)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"missing or invalid access token","code":"unauthorized"}` + "\n"))
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(WithActor(r.Context(), actor)))
+		next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), p)))
 	})
 }
 
-// IssueTicket returns a single-use ticket for actor.
-func (a *Auth) IssueTicket(actor target.Actor) string {
+// RequireAdmin rejects callers that are not the local administrator.
+func RequireAdmin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p, _ := From(r.Context()); !p.Admin {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"only the browser on the bench machine can change devices and settings","code":"admin_only"}` + "\n"))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// IssueTicket returns a single-use ticket for p.
+func (a *Auth) IssueTicket(p Principal) string {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
 		panic(err)
@@ -111,21 +207,21 @@ func (a *Auth) IssueTicket(actor target.Actor) string {
 			delete(a.tickets, k)
 		}
 	}
-	a.tickets[id] = ticket{actor: actor, expires: now.Add(TicketTTL)}
+	a.tickets[id] = ticket{p: p, expires: now.Add(TicketTTL)}
 	return id
 }
 
-// RedeemTicket consumes a ticket and returns its actor.
-func (a *Auth) RedeemTicket(id string) (target.Actor, bool) {
+// RedeemTicket consumes a ticket and returns its principal.
+func (a *Auth) RedeemTicket(id string) (Principal, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	t, ok := a.tickets[id]
 	if !ok {
-		return target.Actor{}, false
+		return Principal{}, false
 	}
 	delete(a.tickets, id)
 	if time.Now().After(t.expires) {
-		return target.Actor{}, false
+		return Principal{}, false
 	}
-	return t.actor, true
+	return t.p, true
 }
