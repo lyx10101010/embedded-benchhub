@@ -107,7 +107,7 @@ The web UI is embedded in the binary, so there is nothing to install. Devices ar
 
 ### Your own terminal over SSH
 
-Prefer PuTTY or `ssh`? `ssh -p 7322 <device>@<bench-pc>` attaches to a device's console. The password is the share link's token, or the watch-only token to only watch. The control rules are the browser's, and <kbd>Ctrl</kbd>+<kbd>]</kbd> opens a menu: take control, hand to AI, break, quit. The exact command is under **Connect AI & people**.
+Prefer PuTTY or `ssh`? Turn on SSH in **Settings** first (it is off until you do). Then `ssh -p 7322 <device>@<bench-pc>` attaches to a device's console. The password is the share link's token, or the watch-only token to only watch. The control rules are the browser's, and <kbd>Ctrl</kbd>+<kbd>]</kbd> opens a menu: take control, hand to AI, break, quit. The exact command is under **Connect AI & people**.
 
 ### Session log
 
@@ -122,9 +122,9 @@ A serial console is usually a root shell. benchhub protects it like one:
   - people use the share link (role `human`) or the watch-only link (`viewer`);
   - agents use the agent token (`agent`).
   Only the bench PC can add devices, change settings or see the tokens. A token that leaks can be replaced with one click under **Connect AI & people**.
-- benchhub listens on your LAN (`0.0.0.0:7300`) so agents on other machines can reach it. Use `-listen 127.0.0.1:7300` to keep it on one machine.
+- benchhub listens on your LAN (`0.0.0.0:7300`) so agents on other machines can reach it. Use `-listen 127.0.0.1:7300` to keep it on one machine for a run. **Settings** changes the web port and turns the SSH server (port 7322) on or off; both apply at once. SSH is off until you turn it on.
 - **Never expose it to the internet.**
-- A person who stops typing for 10 minutes gives control back automatically, so an agent is not locked out forever. Change this in **Settings**.
+- A person who stops typing for 10 minutes gives control back automatically, so an agent is not locked out forever. Change this in **Settings**, from 1 minute to 1 hour, or never.
 
 ## Roadmap
 
