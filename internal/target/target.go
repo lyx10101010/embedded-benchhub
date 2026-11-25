@@ -78,6 +78,16 @@ type ConsoleSpec struct {
 	Newline string
 	// Prompt is the default prompt pattern for Exec. It may be nil.
 	Prompt *regexp.Regexp
+	// Port and Baud describe the connection for status listings.
+	Port string
+	Baud int
+}
+
+// ConsoleInfo is a console's live status plus how it is connected.
+type ConsoleInfo struct {
+	stream.ConsoleStatus
+	Port string `json:"port,omitempty"`
+	Baud int    `json:"baud,omitempty"`
 }
 
 // Target is one board and its resources.
@@ -92,6 +102,34 @@ type Target struct {
 	mu     sync.Mutex
 	holder *holder
 	txHook func(console string, a Actor, p []byte)
+	done   chan struct{}
+	closed bool
+}
+
+// ErrRemoved is the cancellation cause seen by calls that were waiting on a
+// target when it was removed or reconfigured.
+var ErrRemoved = errors.New("device was removed or reconfigured")
+
+// Done is closed when the target is removed or replaced. Long-lived clients
+// such as browser connections watch it.
+func (t *Target) Done() <-chan struct{} { return t.done }
+
+// Close ends the target: whoever holds control loses it (pending calls fail
+// with ErrRemoved) and Done is closed. Consoles are stopped by their owner.
+func (t *Target) Close() {
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return
+	}
+	t.closed = true
+	h := t.holder
+	t.holder = nil
+	t.mu.Unlock()
+	if h != nil {
+		h.cancel(ErrRemoved)
+	}
+	close(t.done)
 }
 
 // SetTXHook registers f, which is called with every byte sequence written to
@@ -129,6 +167,7 @@ func New(name, description string, consoles []ConsoleSpec, events *EventLog) *Ta
 		Description: description,
 		consoles:    make(map[string]*ConsoleSpec),
 		events:      events,
+		done:        make(chan struct{}),
 	}
 	for i := range consoles {
 		spec := consoles[i]
@@ -196,6 +235,10 @@ func (t *Target) Acquire(a Actor) (Control, error) {
 		return t.Control(), ErrReadOnly
 	}
 	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return Control{State: "free"}, ErrRemoved
+	}
 	h := t.holder
 	switch {
 	case h != nil && h.actor == a:
@@ -281,23 +324,26 @@ func (t *Target) Session(parent context.Context, a Actor, autoAcquire bool) (con
 
 // Status is a snapshot of a target for listings.
 type Status struct {
-	Name        string                 `json:"name"`
-	Description string                 `json:"description,omitempty"`
-	Control     Control                `json:"control"`
-	Consoles    []stream.ConsoleStatus `json:"consoles"`
+	Name        string        `json:"name"`
+	Description string        `json:"description,omitempty"`
+	Control     Control       `json:"control"`
+	Consoles    []ConsoleInfo `json:"consoles"`
 }
 
 // Status returns a snapshot of the target.
 func (t *Target) Status() Status {
 	st := Status{Name: t.Name, Description: t.Description, Control: t.Control()}
-	for _, c := range t.Consoles() {
-		st.Consoles = append(st.Consoles, c.Status())
+	for _, n := range t.order {
+		spec := t.consoles[n]
+		st.Consoles = append(st.Consoles, ConsoleInfo{ConsoleStatus: spec.Console.Status(), Port: spec.Port, Baud: spec.Baud})
 	}
 	return st
 }
 
-// Registry holds all targets served by one process.
+// Registry holds all targets served by one process. Targets can be added,
+// replaced and removed while it is in use.
 type Registry struct {
+	mu      sync.RWMutex
 	targets map[string]*Target
 	order   []string
 }
@@ -315,21 +361,25 @@ func NewRegistry(targets ...*Target) *Registry {
 // Get returns a target by name. An empty name selects the only target when
 // there is exactly one.
 func (r *Registry) Get(name string) (*Target, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	if name == "" {
 		if len(r.order) == 1 {
 			return r.targets[r.order[0]], nil
 		}
-		return nil, fmt.Errorf("%w: target name required; known targets: %v", ErrUnknown, r.Names())
+		return nil, fmt.Errorf("%w: target name required; known targets: %v", ErrUnknown, r.namesLocked())
 	}
 	t, ok := r.targets[name]
 	if !ok {
-		return nil, fmt.Errorf("%w: unknown target %q; known targets: %v", ErrUnknown, name, r.Names())
+		return nil, fmt.Errorf("%w: unknown target %q; known targets: %v", ErrUnknown, name, r.namesLocked())
 	}
 	return t, nil
 }
 
 // All returns the targets in configuration order.
 func (r *Registry) All() []*Target {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	out := make([]*Target, 0, len(r.order))
 	for _, n := range r.order {
 		out = append(out, r.targets[n])
@@ -339,7 +389,67 @@ func (r *Registry) All() []*Target {
 
 // Names returns the sorted target names.
 func (r *Registry) Names() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.namesLocked()
+}
+
+func (r *Registry) namesLocked() []string {
 	n := append([]string(nil), r.order...)
 	sort.Strings(n)
 	return n
+}
+
+// Add appends t. It fails if a target with the same name exists.
+func (r *Registry) Add(t *Target) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.targets[t.Name]; ok {
+		return fmt.Errorf("a device named %q already exists", t.Name)
+	}
+	r.targets[t.Name] = t
+	r.order = append(r.order, t.Name)
+	return nil
+}
+
+// Replace swaps the target called old for t, keeping its position, and
+// returns the old one. t may have a different name.
+func (r *Registry) Replace(old string, t *Target) (*Target, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	prev, ok := r.targets[old]
+	if !ok {
+		return nil, fmt.Errorf("%w: unknown target %q", ErrUnknown, old)
+	}
+	if t.Name != old {
+		if _, clash := r.targets[t.Name]; clash {
+			return nil, fmt.Errorf("a device named %q already exists", t.Name)
+		}
+	}
+	delete(r.targets, old)
+	r.targets[t.Name] = t
+	for i, n := range r.order {
+		if n == old {
+			r.order[i] = t.Name
+		}
+	}
+	return prev, nil
+}
+
+// Remove deletes the target called name and returns it.
+func (r *Registry) Remove(name string) (*Target, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t, ok := r.targets[name]
+	if !ok {
+		return nil, fmt.Errorf("%w: unknown target %q", ErrUnknown, name)
+	}
+	delete(r.targets, name)
+	for i, n := range r.order {
+		if n == name {
+			r.order = append(r.order[:i], r.order[i+1:]...)
+			break
+		}
+	}
+	return t, nil
 }

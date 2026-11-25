@@ -55,6 +55,9 @@ type ConsoleOptions struct {
 	OnRX func(p []byte)
 	// OnState, if set, is called after the port opens or closes.
 	OnState func(st ConsoleStatus)
+	// Ring, if set, is used instead of a new buffer, so a console that is
+	// reconfigured keeps its history and offsets.
+	Ring *Ring
 }
 
 // ConsoleStatus is a snapshot of a console.
@@ -87,7 +90,11 @@ func NewConsole(opts ConsoleOptions) *Console {
 	if opts.RetryInterval <= 0 {
 		opts.RetryInterval = time.Second
 	}
-	return &Console{opts: opts, ring: NewRing(opts.BufferSize)}
+	ring := opts.Ring
+	if ring == nil {
+		ring = NewRing(opts.BufferSize)
+	}
+	return &Console{opts: opts, ring: ring}
 }
 
 // Name returns the console name.

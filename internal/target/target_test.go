@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"regexp"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -205,5 +206,68 @@ func TestPrintable(t *testing.T) {
 	}
 	if got := Printable([]byte("abcdef"), 3); got != "abc…" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestCloseRevokesAndBlocks(t *testing.T) {
+	tg, _, _ := newTarget(t)
+	if _, err := tg.Acquire(claude); err != nil {
+		t.Fatal(err)
+	}
+	errc := make(chan error, 1)
+	go func() {
+		_, err := tg.ExpectSend(context.Background(), claude, "", 0, regexp.MustCompile(`never`), []byte("x"), 5*time.Second)
+		errc <- err
+	}()
+	time.Sleep(30 * time.Millisecond)
+	tg.Close()
+	tg.Close() // idempotent
+	if err := <-errc; !errors.Is(err, ErrRemoved) {
+		t.Fatalf("pending call err = %v", err)
+	}
+	select {
+	case <-tg.Done():
+	default:
+		t.Fatal("Done not closed")
+	}
+	if _, err := tg.Acquire(alice); !errors.Is(err, ErrRemoved) {
+		t.Fatalf("acquire after close: %v", err)
+	}
+}
+
+func TestRegistryChanges(t *testing.T) {
+	a := New("a", "", nil, nil)
+	b := New("b", "", nil, nil)
+	r := NewRegistry(a)
+	if err := r.Add(b); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Add(New("a", "", nil, nil)); err == nil {
+		t.Fatal("duplicate name accepted")
+	}
+	if _, err := r.Get(""); err == nil {
+		t.Fatal("empty name must be ambiguous with two targets")
+	}
+	c := New("c", "", nil, nil)
+	if prev, err := r.Replace("a", c); err != nil || prev != a {
+		t.Fatalf("replace: %v", err)
+	}
+	if _, err := r.Replace("b", New("c", "", nil, nil)); err == nil {
+		t.Fatal("replace onto an existing name accepted")
+	}
+	if got := r.Names(); strings.Join(got, ",") != "b,c" {
+		t.Fatalf("names %v", got)
+	}
+	if all := r.All(); all[0] != c || all[1] != b {
+		t.Fatal("replace did not keep the position")
+	}
+	if _, err := r.Remove("b"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.Get(""); err != nil || got != c {
+		t.Fatalf("single target lookup: %v", err)
+	}
+	if _, err := r.Remove("b"); !errors.Is(err, ErrUnknown) {
+		t.Fatalf("remove twice: %v", err)
 	}
 }
