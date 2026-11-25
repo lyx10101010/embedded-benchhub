@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -63,6 +64,9 @@ type Status struct {
 	Run       string `json:"run"`
 	Busy      string `json:"busy,omitempty"`
 	LastError string `json:"last_error,omitempty"`
+	// Software is the J-Link software in use, for example
+	// "J-Link V8.58, C:\Program Files\SEGGER\JLink_V858".
+	Software string `json:"software,omitempty"`
 }
 
 // Errors returned by probe operations.
@@ -86,6 +90,7 @@ type Probe struct {
 	run     string
 	busy    string
 	lastErr string
+	sw      string // see Status.Software
 	client  *rsp
 	paused  bool
 	idle    chan struct{} // closed while no server is running
@@ -141,7 +146,7 @@ func (p *Probe) Status() Status {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return Status{Driver: "jlink", Device: p.cfg.Device, Interface: p.cfg.Interface, Serial: p.cfg.Serial,
-		State: p.state, Run: p.run, Busy: p.busy, LastError: p.lastErr}
+		State: p.state, Run: p.run, Busy: p.busy, LastError: p.lastErr, Software: p.sw}
 }
 
 func (p *Probe) logInfo(msg string, args ...any) {
@@ -241,8 +246,12 @@ func (p *Probe) serveOnce(ctx context.Context) error {
 	}
 
 	client, err := p.connect(ctx, exited, func() error { return waitErr }, out)
+	sw := p.noteSoftware(tools, out.String())
 	if err != nil {
 		stopServer()
+		if unknownDevice(out.String()) {
+			return p.unknownDeviceErr(sw)
+		}
 		return err
 	}
 	if p.cfg.RTTAddress != "" {
@@ -539,6 +548,9 @@ func (p *Probe) commander(ctx context.Context, what string, script []string, aft
 	resumeErr := p.resume(ctx)
 	log := out.String()
 	if runErr != nil {
+		if unknownDevice(log) {
+			return log, p.unknownDeviceErr(p.Status().Software)
+		}
 		return log, fmt.Errorf("%s failed (%v): %s", what, runErr, lastLines(log, 4))
 	}
 	if resumeErr != nil {
@@ -610,6 +622,37 @@ func (r *rttPort) Read(b []byte) (int, error) {
 }
 
 // tail keeps the last bytes written to it.
+// serverVersionRE finds the version in the GDB Server's banner, such as
+// "SEGGER J-Link GDB Server V8.58 Command Line Version".
+var serverVersionRE = regexp.MustCompile(`J-Link GDB Server (V\d+\.\d+[a-z]?)`)
+
+// noteSoftware records which J-Link software the server came from and
+// returns it as Status.Software shows it.
+func (p *Probe) noteSoftware(t Tools, output string) string {
+	sw := t.Dir()
+	if m := serverVersionRE.FindStringSubmatch(output); m != nil {
+		sw = "J-Link " + m[1] + ", " + sw
+	}
+	p.mu.Lock()
+	p.sw = sw
+	p.mu.Unlock()
+	return sw
+}
+
+var unknownDeviceRE = regexp.MustCompile(`(?i)unknown device|device .{0,80}is unknown`)
+
+// unknownDevice tells whether the SEGGER output says the device name is not
+// in its device list, which usually means the J-Link software is too old.
+func unknownDevice(output string) bool { return unknownDeviceRE.MatchString(output) }
+
+func (p *Probe) unknownDeviceErr(sw string) error {
+	if sw == "" {
+		sw = "the J-Link software"
+	}
+	return fmt.Errorf("%s does not know the device %q: install the latest J-Link software from segger.com, or check the name in J-Link Commander's device list",
+		sw, p.cfg.Device)
+}
+
 type tail struct {
 	mu  sync.Mutex
 	max int
@@ -624,6 +667,12 @@ func (t *tail) Write(p []byte) (int, error) {
 		t.buf = t.buf[len(t.buf)-t.max:]
 	}
 	return len(p), nil
+}
+
+func (t *tail) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return string(t.buf)
 }
 
 func (t *tail) lastLines(n int) string {

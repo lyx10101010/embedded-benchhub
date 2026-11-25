@@ -22,6 +22,8 @@ type ProbeStatus struct {
 	Run       string `json:"run"`
 	Busy      string `json:"busy,omitempty"`
 	LastError string `json:"last_error,omitempty"`
+	// Software is the J-Link software in use: its version and folder.
+	Software string `json:"software,omitempty"`
 }
 
 // Register is one CPU register.

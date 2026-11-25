@@ -76,7 +76,7 @@ func waitState(t *testing.T, p *Probe, state string) Status {
 func TestProbeRunControlMemoryAndRegisters(t *testing.T) {
 	p, ctx := startProbe(t, "nRF54L10_M33")
 	st := waitState(t, p, StateReady)
-	if st.Run != RunRunning || st.Device != "nRF54L10_M33" {
+	if st.Run != RunRunning || st.Device != "nRF54L10_M33" || !strings.HasPrefix(st.Software, "J-Link V8.00, ") {
 		t.Fatalf("status after start: %+v", st)
 	}
 	log, _ := os.ReadFile(fakejlink.LogPath())
@@ -208,8 +208,11 @@ func TestProbeErrors(t *testing.T) {
 	if err := p.Halt(context.Background()); !errors.Is(err, ErrNotReady) {
 		t.Fatalf("halt without a connection: %v", err)
 	}
-	if _, err := FindTools(t.TempDir()); !errors.Is(err, ErrNoTools) {
-		t.Fatalf("FindTools on an empty folder: %v", err)
+	// An old J-Link that lacks the chip says so, and names its version.
+	old, _ := startProbe(t, "UNKNOWN_CHIP")
+	st = waitState(t, old, StateError)
+	if !strings.Contains(st.LastError, `J-Link V8.00`) || !strings.Contains(st.LastError, `does not know the device "UNKNOWN_CHIP"`) {
+		t.Fatalf("unknown device: %+v", st)
 	}
 	if _, err := New(Config{}); err == nil {
 		t.Fatal("a probe without a device name was accepted")

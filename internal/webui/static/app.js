@@ -429,7 +429,7 @@
   function renderProbe(t, p) {
     const label = $("probe-label");
     label.replaceChildren("J-Link ", el("b", "", p.device));
-    label.title = [p.interface, p.serial && "S/N " + p.serial].filter(Boolean).join(" · ");
+    label.title = [p.interface, p.serial && "S/N " + p.serial, p.software].filter(Boolean).join(" · ");
     const pill = $("probe-state");
     let text, cls, title = "";
     if (state.probeBusy || p.busy) {

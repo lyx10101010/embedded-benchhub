@@ -190,6 +190,7 @@ type cpu struct {
 
 func gdbServer(args []string) int {
 	f := flags(args)
+	fmt.Println("SEGGER J-Link GDB Server V8.00 Command Line Version (fake)")
 	if f["device"] == "UNKNOWN_CHIP" {
 		fmt.Println("ERROR: Unknown device")
 		return 1
@@ -219,7 +220,7 @@ func gdbServer(args []string) int {
 		return 1
 	}
 	logf("gdbserver start device=%s if=%s speed=%s usb=%s", f["device"], f["if"], f["speed"], usb)
-	fmt.Printf("SEGGER J-Link GDB Server V8.00 (fake)\nConnected to target\nWaiting for GDB connection...\n")
+	fmt.Printf("Connected to target\nWaiting for GDB connection...\n")
 	go func() {
 		for {
 			conn, err := rtt.Accept()

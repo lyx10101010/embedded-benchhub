@@ -31,7 +31,7 @@ On the **Add your first device** page, pick the COM port. Ports are listed with 
 
 ### Boards with a J-Link
 
-1. Install the [J-Link Software and Documentation Pack](https://www.segger.com/downloads/jlink/) from SEGGER (V8 or newer is recommended for nRF54L chips). benchhub finds it in `C:\Program Files\SEGGER\JLink_V…`.
+1. Install the latest [J-Link Software and Documentation Pack](https://www.segger.com/downloads/jlink/) from SEGGER. Older versions do not know newer chips; for the nRF54L10 and nRF54L05, Nordic suggests V8.58 or later. benchhub uses the newest version in `C:\Program Files\SEGGER\JLink_V…` (or in the folder the installer registered); hover the J-Link label in the bar under the header to see which one.
 2. Close J-Flash, Ozone, nRF Connect and other programs that use the J-Link: a probe serves one program at a time.
 3. Add the device (or edit an existing one) and tick **This board has a J-Link debug probe**.
    - **Target chip** is the chip's J-Link name, for example `nRF54L10_M33`. Unsure of the exact name? Run `JLink.exe`, type `ExpDevList devices.txt`, then `q`, and search the file.
@@ -77,6 +77,7 @@ If the PC has several network adapters, choose the address the other machines ca
 | Keys stop reaching the board after pressing Esc (for example vi will not quit); a "Keys are not going to the terminal" hint appears | A browser extension with Vim-style keys (Vimium, Vimium C, Surfingkeys, …) takes Esc and moves focus out of the terminal. Exclude the benchhub address in the extension, or use the **Esc** button in the header. |
 | The agent cannot connect | Check the firewall prompt was allowed for the network the agent is on, that the address in **Connect AI & people** is reachable from the agent's machine, and that the agent uses the current token. |
 | `cannot listen on 0.0.0.0:7300` | benchhub is already running, or another program uses port 7300 (`-listen 0.0.0.0:7400`). |
-| J-Link **Not connected**: "SEGGER J-Link software not found" | Install it, or set **J-Link software folder** under **Advanced**. |
+| J-Link **Not connected**: "SEGGER J-Link software not found in …" | Install it, or set **J-Link software folder** under **Advanced** (the `JLink_V…` folder, or the `SEGGER` folder above it). |
+| J-Link **Not connected**: "J-Link V… does not know the device" | That J-Link is older than the chip, or the chip name is wrong. Install the latest J-Link software; benchhub switches to the newest installed version on its own. |
 | J-Link **Not connected**: "Could not connect to target" | The board is off, the SWD cable is loose, or the chip name is wrong. For nRF chips with access port protection, recover them once with `nrfutil device recover` (this erases them). |
 | J-Link **Not connected** right after another tool was used | That tool still holds the probe; close it. benchhub reconnects within a few seconds. |
