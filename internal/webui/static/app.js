@@ -159,6 +159,7 @@
   $("device-form").addEventListener("submit", onSaveDevice);
   $("device-delete").onclick = onDeleteDevice;
   $("settings-form").addEventListener("submit", onSaveSettings);
+  $("s-ssh").onchange = syncSSHFields;
   $("f-port-select").onchange = syncPortInput;
   $("f-port-refresh").onclick = () => loadPorts($("f-port-select").value);
   $("f-baud-select").onchange = () => ($("f-baud").hidden = $("f-baud-select").value !== "custom");
@@ -824,8 +825,13 @@
     );
     $("share-url").textContent = a.share_url;
     $("viewer-url").textContent = a.viewer_url;
-    $("ssh-block").hidden = !st.ssh_port;
-    if (st.ssh_port) {
+    const sshUp = st.ssh && !st.ssh_error;
+    $("ssh-block").hidden = !sshUp;
+    $("ssh-off").hidden = sshUp;
+    $("ssh-off-text").textContent = st.ssh
+      ? `The SSH server is not running: ${st.ssh_error}. Choose another port in Settings.`
+      : "SSH is off. To let people use PuTTY or ssh, turn it on in Settings.";
+    if (sshUp) {
       const host = new URL(a.base).hostname;
       const device = state.current || state.targets[0]?.name || "DEVICE";
       $("ssh-command").textContent = `ssh -p ${st.ssh_port} ${device}@${host}`;
@@ -852,10 +858,17 @@
     } catch (err) {
       return toast(err.message, "error");
     }
+    state.settings = st;
     const minutes = Math.round(durationSeconds(st.idle_release) / 60);
     const sel = $("s-idle");
     if (![...sel.options].some((o) => o.value === String(minutes))) sel.appendChild(new Option(`${minutes} minutes`, String(minutes)));
     sel.value = String(minutes);
+    $("s-port").value = st.port || "";
+    $("s-ssh").checked = !!st.ssh;
+    $("s-ssh-port").value = st.ssh_port || "";
+    syncSSHFields();
+    $("s-ssh-error").textContent = st.ssh && st.ssh_error ? `The SSH server is not running: ${st.ssh_error}` : "";
+    $("s-ssh-error").hidden = !$("s-ssh-error").textContent;
     $("s-listen").textContent = st.listen;
     $("s-config").textContent = st.config_path;
     $("s-version").textContent = st.version;
@@ -863,15 +876,38 @@
     $("settings-dialog").showModal();
   }
 
+  function syncSSHFields() {
+    $("s-ssh-port-field").hidden = !$("s-ssh").checked;
+  }
+
   async function onSaveSettings(e) {
     e.preventDefault();
+    const before = state.settings || {};
+    const port = Number($("s-port").value);
+    const sshPort = Number($("s-ssh-port").value);
+    const ssh = $("s-ssh").checked;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return formError("settings-error", "Enter a web page port from 1 to 65535.");
+    if (ssh && (!Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535)) return formError("settings-error", "Enter an SSH port from 1 to 65535.");
+    if (ssh && sshPort === port) return formError("settings-error", "The SSH port must differ from the web page port.");
+    const moving = before.port && port !== before.port;
+    if (moving && !confirm(`Move the web page to port ${port}?\n\nAI agents and share links set up with port ${before.port} stop working. Set them up again from Connect AI & people.`)) return;
+    const body = { idle_release: $("s-idle").value, port, ssh };
+    if (ssh) body.ssh_port = sshPort;
+    let st;
     try {
-      await api("PATCH", "/api/v1/admin/settings", { idle_release: $("s-idle").value });
-      $("settings-dialog").close();
-      toast("Settings saved");
+      st = await api("PATCH", "/api/v1/admin/settings", body);
     } catch (err) {
-      formError("settings-error", err.message);
+      return formError("settings-error", err.message);
     }
+    state.settings = st;
+    if (moving) {
+      // The old port closes; continue on the new one.
+      location.replace(`${location.protocol}//${location.hostname}:${st.port}/${location.hash}`);
+      return;
+    }
+    if (st.ssh && st.ssh_error) return formError("settings-error", `Saved, but the SSH server is not running: ${st.ssh_error}`);
+    $("settings-dialog").close();
+    toast("Settings saved");
   }
 
   function durationSeconds(s) {

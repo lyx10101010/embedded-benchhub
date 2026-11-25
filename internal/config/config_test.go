@@ -135,6 +135,9 @@ func TestValidation(t *testing.T) {
 		"unknown field":  "targets: [{name: a, consoles: [{port: x, speed: 9}]}]",
 		"dup secret":     "tokens: [{name: a, role: agent, secret: 0123456789abcdef}, {name: b, role: human, secret: 0123456789abcdef}]",
 		"bad idle":       "idle_release: soon",
+		"bad listen":     "listen: 7300",
+		"bad ssh port":   "ssh_listen: 0.0.0.0:99999",
+		"same ports":     "listen: 0.0.0.0:7300\nssh_listen: 127.0.0.1:7300",
 	}
 	for name, body := range cases {
 		path := filepath.Join(t.TempDir(), "c.yaml")
@@ -155,6 +158,24 @@ func TestValidation(t *testing.T) {
 	c := &Config{IdleRelease: "90s"}
 	if d, err := c.IdleReleaseDuration(); err != nil || d != 90*time.Second {
 		t.Fatalf("90s → %v %v", d, err)
+	}
+}
+
+func TestSSHIsOffUntilTurnedOn(t *testing.T) {
+	for in, want := range map[string]string{"": "", "off": "", "0": "", "0.0.0.0:2222": "0.0.0.0:2222"} {
+		c := &Config{SSHListen: in}
+		if got := c.SSHAddress(); got != want {
+			t.Errorf("ssh_listen %q: address %q, want %q", in, got, want)
+		}
+	}
+	if p := (&Config{}).SSHPort(); p != DefaultSSHPort {
+		t.Fatalf("port of an SSH server that is off = %d", p)
+	}
+	if p := (&Config{SSHListen: ":2222"}).SSHPort(); p != 2222 {
+		t.Fatalf("port = %d", p)
+	}
+	if Default().SSHAddress() != "" {
+		t.Fatal("a new configuration turns SSH on")
 	}
 }
 

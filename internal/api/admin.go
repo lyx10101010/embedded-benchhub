@@ -31,7 +31,10 @@ type Manager interface {
 type Settings struct {
 	Version    string `json:"version"`
 	ConfigPath string `json:"config_path"`
-	Listen     string `json:"listen"`
+	// Listen is the address of the web page, REST and MCP.
+	Listen string `json:"listen"`
+	// Port is the port of Listen.
+	Port int `json:"port"`
 	// LocalOnly is true when benchhub only listens on loopback.
 	LocalOnly bool `json:"local_only"`
 	// Addresses are base URLs other machines can use, one per LAN address.
@@ -43,8 +46,13 @@ type Settings struct {
 	ShareToken string `json:"share_token"`
 	// ViewerToken is the watch-only token (also an SSH password).
 	ViewerToken string `json:"viewer_token"`
-	// SSHPort is the port of the SSH server, 0 when it is off.
-	SSHPort int `json:"ssh_port,omitempty"`
+	// SSH tells whether the SSH server for people's own terminals is on.
+	SSH bool `json:"ssh"`
+	// SSHPort is the port the SSH server listens on, or would use when on.
+	SSHPort int `json:"ssh_port"`
+	// SSHError says why the SSH server is not running although it is on,
+	// for example a port another program uses.
+	SSHError string `json:"ssh_error,omitempty"`
 	// IdleRelease is how long a human may hold control without activity,
 	// as a Go duration; "0s" means never.
 	IdleRelease string `json:"idle_release"`
@@ -66,7 +74,14 @@ type Address struct {
 
 // SettingsUpdate is a partial settings change.
 type SettingsUpdate struct {
+	// IdleRelease is a Go duration, or a number of minutes; "0" is never.
 	IdleRelease *string `json:"idle_release,omitempty"`
+	// Port moves the web page, REST and MCP to another port at once.
+	Port *int `json:"port,omitempty"`
+	// SSH turns the SSH server on or off; turning it off ends its sessions.
+	SSH *bool `json:"ssh,omitempty"`
+	// SSHPort moves the SSH server to another port.
+	SSHPort *int `json:"ssh_port,omitempty"`
 }
 
 func (s *Server) adminRoutes(mux *http.ServeMux) {

@@ -1,0 +1,283 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/api"
+	"github.com/lyx10101010/embedded-benchhub/internal/auth"
+	"github.com/lyx10101010/embedded-benchhub/internal/config"
+)
+
+// servedBench runs benchhub on real ports, as main does.
+type servedBench struct {
+	t    *testing.T
+	app  *App
+	path string
+	done chan error
+}
+
+func newServedBench(t *testing.T, listen, override string) *servedBench {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "benchhub.yaml")
+	cfg, _, err := config.LoadOrCreate(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Listen = listen
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	a, err := New(cfg, "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.Close)
+	if err := a.Listen(override); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.Start(ctx)
+	b := &servedBench{t: t, app: a, path: path, done: make(chan error, 1)}
+	go func() { b.done <- a.Serve(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-b.done:
+		case <-time.After(5 * time.Second):
+			t.Error("Serve did not return")
+		}
+	})
+	return b
+}
+
+// admin calls the admin API on port as the local administrator, on a new
+// connection each time.
+func (b *servedBench) admin(port int, method, path string, body any) (int, api.Settings, string) {
+	b.t.Helper()
+	var rd io.Reader
+	if body != nil {
+		j, _ := json.Marshal(body)
+		rd = bytes.NewReader(j)
+	}
+	req, _ := http.NewRequest(method, fmt.Sprintf("http://127.0.0.1:%d%s", port, path), rd)
+	req.Header.Set(auth.LocalHeader, "1")
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 5 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, api.Settings{}, err.Error()
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(resp.Body)
+	var st api.Settings
+	_ = json.Unmarshal(data, &st)
+	return resp.StatusCode, st, string(data)
+}
+
+func (b *servedBench) saved() *config.Config {
+	b.t.Helper()
+	c, err := config.Load(b.path)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return c
+}
+
+func freePort(t *testing.T) int {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+func TestWebPortMovesWithoutARestart(t *testing.T) {
+	old := retireGrace
+	retireGrace = 100 * time.Millisecond
+	t.Cleanup(func() { retireGrace = old })
+
+	b := newServedBench(t, "127.0.0.1:0", "")
+	from := b.app.Settings().Port
+	// A connection opened before the move is closed after the grace time.
+	early, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", from))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer early.Close()
+
+	to := freePort(t)
+	code, st, body := b.admin(from, "PATCH", "/api/v1/admin/settings", map[string]any{"port": to})
+	if code != 200 || st.Port != to || st.Listen != fmt.Sprintf("127.0.0.1:%d", to) {
+		t.Fatalf("move: %d %s", code, body)
+	}
+	if code, _, _ := b.admin(to, "GET", "/api/v1/admin/settings", nil); code != 200 {
+		t.Fatalf("new port answers %d", code)
+	}
+	if code, _, msg := b.admin(from, "GET", "/api/v1/admin/settings", nil); code != 0 {
+		t.Fatalf("old port still answers: %d %s", code, msg)
+	}
+	_ = early.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := early.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("connection on the old port: %v, want EOF", err)
+	}
+	if got := b.saved().Listen; got != fmt.Sprintf("127.0.0.1:%d", to) {
+		t.Fatalf("saved listen %q", got)
+	}
+
+	// A port another program uses is refused and nothing changes.
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	taken := busy.Addr().(*net.TCPAddr).Port
+	code, _, body = b.admin(to, "PATCH", "/api/v1/admin/settings", map[string]any{"port": taken, "idle_release": "1"})
+	if code != 400 || !strings.Contains(body, fmt.Sprintf("cannot use port %d", taken)) {
+		t.Fatalf("taken port: %d %s", code, body)
+	}
+	if c := b.saved(); c.Listen != fmt.Sprintf("127.0.0.1:%d", to) || c.IdleRelease != "" {
+		t.Fatalf("a refused change was saved: %q %q", c.Listen, c.IdleRelease)
+	}
+	for _, p := range []int{0, 70000} {
+		if code, _, _ := b.admin(to, "PATCH", "/api/v1/admin/settings", map[string]any{"port": p}); code != 400 {
+			t.Fatalf("port %d accepted: %d", p, code)
+		}
+	}
+}
+
+func TestListenFlagIsNotSaved(t *testing.T) {
+	b := newServedBench(t, "0.0.0.0:7300", "127.0.0.1:0")
+	st := b.app.Settings()
+	if !strings.HasPrefix(st.Listen, "127.0.0.1:") || !st.LocalOnly {
+		t.Fatalf("settings %+v", st)
+	}
+	if code, _, body := b.admin(st.Port, "PATCH", "/api/v1/admin/settings", map[string]any{"idle_release": "2"}); code != 200 {
+		t.Fatalf("idle: %d %s", code, body)
+	}
+	if got := b.saved().Listen; got != "0.0.0.0:7300" {
+		t.Fatalf("the -listen address was saved: %q", got)
+	}
+	// Moving the port keeps the flag's host for this run and saves the port.
+	to := freePort(t)
+	code, st, body := b.admin(st.Port, "PATCH", "/api/v1/admin/settings", map[string]any{"port": to})
+	if code != 200 || st.Listen != fmt.Sprintf("127.0.0.1:%d", to) {
+		t.Fatalf("move: %d %s", code, body)
+	}
+	if got := b.saved().Listen; got != fmt.Sprintf("0.0.0.0:%d", to) {
+		t.Fatalf("saved %q", got)
+	}
+}
+
+func sshLogin(t *testing.T, port int, password string) (*ssh.Client, error) {
+	t.Helper()
+	return ssh.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port), &ssh.ClientConfig{
+		User:            "nobody",
+		Auth:            []ssh.AuthMethod{ssh.Password(password)},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		Timeout:         5 * time.Second,
+	})
+}
+
+func TestSSHIsTurnedOnMovedAndOffInSettings(t *testing.T) {
+	b := newServedBench(t, "127.0.0.1:0", "")
+	st := b.app.Settings()
+	web := st.Port
+	if st.SSH || st.SSHPort != config.DefaultSSHPort {
+		t.Fatalf("SSH on by default: %+v", st)
+	}
+	token := st.ShareToken
+
+	p1 := freePort(t)
+	code, st, body := b.admin(web, "PATCH", "/api/v1/admin/settings", map[string]any{"ssh": true, "ssh_port": p1})
+	if code != 200 || !st.SSH || st.SSHPort != p1 || st.SSHError != "" {
+		t.Fatalf("turn on: %d %s", code, body)
+	}
+	if got := b.saved().SSHListen; got != fmt.Sprintf("127.0.0.1:%d", p1) {
+		t.Fatalf("saved ssh_listen %q (SSH should listen where the web page does)", got)
+	}
+	c1, err := sshLogin(t, p1, token)
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	defer c1.Close()
+
+	p2 := freePort(t)
+	if code, st, body = b.admin(web, "PATCH", "/api/v1/admin/settings", map[string]any{"ssh_port": p2}); code != 200 || st.SSHPort != p2 {
+		t.Fatalf("move: %d %s", code, body)
+	}
+	if _, err := sshLogin(t, p1, token); err == nil {
+		t.Fatal("the old SSH port still accepts logins")
+	}
+	c2, err := sshLogin(t, p2, token)
+	if err != nil {
+		t.Fatalf("login on the new port: %v", err)
+	}
+	defer c2.Close()
+
+	if code, _, body := b.admin(web, "PATCH", "/api/v1/admin/settings", map[string]any{"ssh_port": web}); code != 400 || !strings.Contains(body, "web port") {
+		t.Fatalf("SSH on the web port: %d %s", code, body)
+	}
+
+	if code, st, body = b.admin(web, "PATCH", "/api/v1/admin/settings", map[string]any{"ssh": false}); code != 200 || st.SSH {
+		t.Fatalf("turn off: %d %s", code, body)
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- c2.Wait() }()
+	select {
+	case <-ended:
+	case <-time.After(3 * time.Second):
+		t.Fatal("an SSH session survived turning SSH off")
+	}
+	if _, err := sshLogin(t, p2, token); err == nil {
+		t.Fatal("SSH still accepts logins after it was turned off")
+	}
+	if got := b.saved().SSHListen; got != "" {
+		t.Fatalf("saved ssh_listen %q after turning SSH off", got)
+	}
+}
+
+func TestTakenSSHPortIsReportedAndRetried(t *testing.T) {
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := busy.Addr().(*net.TCPAddr).Port
+
+	path := filepath.Join(t.TempDir(), "benchhub.yaml")
+	cfg, _, err := config.LoadOrCreate(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Listen, cfg.SSHListen = "127.0.0.1:0", fmt.Sprintf("127.0.0.1:%d", port)
+	a, err := New(cfg, "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.Close)
+	if err := a.Listen(""); err != nil {
+		t.Fatalf("a taken SSH port stopped benchhub: %v", err)
+	}
+	st := a.Settings()
+	if !st.SSH || !strings.Contains(st.SSHError, "cannot listen") {
+		t.Fatalf("settings %+v", st)
+	}
+	// Saving the same settings again tries the port again.
+	_ = busy.Close()
+	on := true
+	if st, err = a.UpdateSettings(api.SettingsUpdate{SSH: &on, SSHPort: &port}); err != nil || st.SSHError != "" || st.SSHPort != port {
+		t.Fatalf("retry: %+v %v", st, err)
+	}
+}

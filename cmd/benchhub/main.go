@@ -12,20 +12,16 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
-	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"text/tabwriter"
-	"time"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/app"
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/serial"
-	"github.com/lyx10101010/embedded-benchhub/internal/sshserver"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -144,9 +140,6 @@ func runServe(args []string) error {
 	if err != nil {
 		return err
 	}
-	if *listen != "" {
-		cfg.Listen = *listen
-	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -158,34 +151,14 @@ func runServe(args []string) error {
 	}
 	defer a.Close()
 
-	ln, err := net.Listen("tcp", cfg.Listen)
-	if err != nil {
-		return fmt.Errorf("cannot listen on %s: %w (is benchhub already running?)", cfg.Listen, err)
+	// -listen applies to this run only; it is not saved.
+	if err := a.Listen(*listen); err != nil {
+		return err
 	}
-	a.SetListenAddr(ln.Addr())
 	a.Start(ctx)
 
-	var sshLn net.Listener
-	if addr := cfg.SSHAddress(); addr != "" {
-		key, err := sshserver.LoadOrCreateHostKey(cfg.ResolvedSSHHostKey())
-		if err != nil {
-			return fmt.Errorf("ssh host key: %w", err)
-		}
-		if sshLn, err = net.Listen("tcp", addr); err != nil {
-			logger.Warn("SSH server disabled", "listen", addr, "error", err)
-		} else {
-			a.SetSSHAddr(sshLn.Addr())
-			go func() {
-				if err := a.SSHServer(key).Serve(ctx, sshLn); err != nil {
-					logger.Warn("SSH server stopped", "error", err)
-				}
-			}()
-		}
-	}
-	httpSrv := &http.Server{Handler: a.Handler(), ReadHeaderTimeout: 10 * time.Second}
-
-	_, port, _ := net.SplitHostPort(ln.Addr().String())
-	local := "http://localhost:" + port + "/"
+	st := a.Settings()
+	local := fmt.Sprintf("http://localhost:%d/", st.Port)
 	fmt.Printf("benchhub %s\n", version)
 	if created {
 		fmt.Printf("  created %s\n", cfg.Path)
@@ -193,33 +166,24 @@ func runServe(args []string) error {
 		fmt.Printf("  config  %s\n", cfg.Path)
 	}
 	fmt.Printf("  open    %s   (this machine, no token needed)\n", local)
-	if st := a.Settings(); len(st.Addresses) > 0 {
-		for i, ad := range st.Addresses {
-			if i == 3 {
-				fmt.Printf("          and %d more addresses (see Connect AI & people in the web UI)\n", len(st.Addresses)-3)
-				break
-			}
-			fmt.Printf("  LAN     %s/\n", ad.Base)
+	for i, ad := range st.Addresses {
+		if i == 3 {
+			fmt.Printf("          and %d more addresses (see Connect AI & people in the web UI)\n", len(st.Addresses)-3)
+			break
 		}
+		fmt.Printf("  LAN     %s/\n", ad.Base)
 	}
-	if sshLn != nil {
-		_, sshPort, _ := net.SplitHostPort(sshLn.Addr().String())
-		fmt.Printf("  ssh     ssh -p %s <device>@<this machine>   (password: share-link token)\n", sshPort)
+	switch {
+	case !st.SSH:
+		fmt.Println("  ssh     off (turn it on in Settings)")
+	case st.SSHError != "":
+		fmt.Printf("  ssh     not started: %s (choose another port in Settings)\n", st.SSHError)
+	default:
+		fmt.Printf("  ssh     ssh -p %d <device>@<this machine>   (password: share-link token)\n", st.SSHPort)
 	}
 	fmt.Println("Press Ctrl+C to stop.")
 	if !*noBrowser {
 		openBrowser(local)
 	}
-
-	errc := make(chan error, 1)
-	go func() { errc <- httpSrv.Serve(ln) }()
-	select {
-	case err := <-errc:
-		return err
-	case <-ctx.Done():
-	}
-	logger.Info("shutting down")
-	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	return httpSrv.Shutdown(sctx)
+	return a.Serve(ctx)
 }

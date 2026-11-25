@@ -19,8 +19,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"golang.org/x/crypto/ssh"
-
 	"github.com/lyx10101010/embedded-benchhub/internal/api"
 	"github.com/lyx10101010/embedded-benchhub/internal/audit"
 	"github.com/lyx10101010/embedded-benchhub/internal/auth"
@@ -29,7 +27,6 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/serial"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/sshconsole"
 	"github.com/lyx10101010/embedded-benchhub/internal/mcpserver"
-	"github.com/lyx10101010/embedded-benchhub/internal/sshserver"
 	"github.com/lyx10101010/embedded-benchhub/internal/stream"
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 	"github.com/lyx10101010/embedded-benchhub/internal/uploads"
@@ -55,8 +52,7 @@ type App struct {
 	runners  map[string]*runner
 	uploads  *uploads.Store
 	ctx      context.Context // set by Start
-	listen   net.Addr
-	sshAddr  net.Addr
+	net      ports
 }
 
 // runner stops the consoles of one target and waits for them to let go of
@@ -356,26 +352,6 @@ func (a *App) idleLoop(ctx context.Context) {
 // MCP endpoints.
 func (a *App) Handler() http.Handler { return a.handler }
 
-// SetListenAddr records the address the server is listening on, so the web
-// UI can show the URLs other machines should use.
-func (a *App) SetListenAddr(addr net.Addr) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.listen = addr
-}
-
-// SetSSHAddr records the address of the SSH server, for the web UI.
-func (a *App) SetSSHAddr(addr net.Addr) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.sshAddr = addr
-}
-
-// SSHServer returns an SSH server for this app's consoles.
-func (a *App) SSHServer(hostKey ssh.Signer) *sshserver.Server {
-	return &sshserver.Server{Registry: a.Registry, Auth: a.Auth, HostKey: hostKey, Logger: a.logger, Version: a.version}
-}
-
 // LogFor returns the session log of a target, or nil.
 func (a *App) LogFor(name string) *audit.Log {
 	a.mu.Lock()
@@ -383,9 +359,16 @@ func (a *App) LogFor(name string) *audit.Log {
 	return a.logs[name]
 }
 
-// Close stops all consoles and closes the session logs.
+// Close stops all consoles, closes the session logs and, when Serve is not
+// running, the ports opened by Listen.
 func (a *App) Close() {
 	a.mu.Lock()
+	if a.net.srv == nil {
+		if a.net.web != nil {
+			_ = a.net.web.Listener.Close()
+		}
+		a.stopSSHLocked()
+	}
 	names := make([]string, 0, len(a.runners))
 	for n := range a.runners {
 		names = append(names, n)
@@ -648,29 +631,32 @@ func (a *App) Settings() api.Settings {
 
 func (a *App) settingsLocked() api.Settings {
 	idle, _ := a.cfg.IdleReleaseDuration()
+	listen := a.webAddrLocked()
+	if a.net.web != nil {
+		listen = a.net.web.Addr().String()
+	}
 	st := api.Settings{
 		Version:     a.version,
 		ConfigPath:  a.cfg.Path,
-		Listen:      a.cfg.Listen,
+		Listen:      listen,
 		AgentToken:  a.cfg.Secret(config.RoleAgent),
 		ShareToken:  a.cfg.Secret(config.RoleHuman),
 		ViewerToken: a.cfg.Secret(config.RoleViewer),
 		IdleRelease: idle.String(),
 		Addresses:   []api.Address{},
+		SSH:         a.cfg.SSHAddress() != "",
+		SSHPort:     a.cfg.SSHPort(),
 	}
-	if a.sshAddr != nil {
-		if tcp, ok := a.sshAddr.(*net.TCPAddr); ok {
-			st.SSHPort = tcp.Port
-		}
-	}
-	listen := a.cfg.Listen
-	if a.listen != nil {
-		listen = a.listen.String()
+	if a.net.ssh != nil {
+		st.SSHPort = listenerPort(a.net.ssh.ln)
+	} else if st.SSH && a.net.sshErr != nil {
+		st.SSHError = a.net.sshErr.Error()
 	}
 	host, port, err := net.SplitHostPort(listen)
 	if err != nil {
 		return st
 	}
+	st.Port, _ = strconv.Atoi(port)
 	ip := net.ParseIP(host)
 	if host == "localhost" || (ip != nil && ip.IsLoopback()) {
 		st.LocalOnly = true
@@ -746,7 +732,9 @@ func isVirtual(name string) bool {
 	return false
 }
 
-// UpdateSettings changes settings that apply without a restart.
+// UpdateSettings changes settings; all of them apply without a restart. A
+// new web or SSH port is opened before anything is saved, so a port that is
+// taken changes nothing.
 func (a *App) UpdateSettings(u api.SettingsUpdate) (api.Settings, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -765,10 +753,16 @@ func (a *App) UpdateSettings(u api.SettingsUpdate) (api.Settings, error) {
 	if err != nil {
 		return api.Settings{}, errConfig{err}
 	}
+	move, err := a.planPortsLocked(next, u)
+	if err != nil {
+		return api.Settings{}, err
+	}
 	if err := next.Save(); err != nil {
+		move.abort()
 		return api.Settings{}, fmt.Errorf("saving configuration: %w", err)
 	}
 	a.cfg = next
+	a.commitLocked(move)
 	a.idle.Store(int64(idle))
 	select {
 	case a.idleSet <- struct{}{}:

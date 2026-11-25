@@ -117,6 +117,8 @@ func (s *Server) handleConn(ctx context.Context, c net.Conn, cfg *ssh.ServerConf
 	}
 	_ = c.SetDeadline(time.Time{})
 	defer conn.Close()
+	// Stopping the server (SSH turned off in Settings) ends the session.
+	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
 	go ssh.DiscardRequests(reqs)
 	actor := target.Actor{Role: target.Role(conn.Permissions.Extensions["role"]), Name: conn.Permissions.Extensions["name"]}
 	if s.Logger != nil {

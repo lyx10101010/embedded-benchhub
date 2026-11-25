@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,8 +27,9 @@ import (
 // not come from the machine itself must carry an access token.
 const DefaultListen = "0.0.0.0:7300"
 
-// DefaultSSHListen is where the SSH server listens unless configured.
-const DefaultSSHListen = "0.0.0.0:7322"
+// DefaultSSHPort is the SSH server's port when it is turned on without
+// one. The SSH server is off until it is turned on.
+const DefaultSSHPort = 7322
 
 // DefaultIdleRelease is how long a human may hold control without typing
 // before it is released for agents.
@@ -51,7 +53,8 @@ type Config struct {
 	// activity, for example "10m". "0" turns it off; empty means the default.
 	IdleRelease string `yaml:"idle_release,omitempty"`
 	// SSHListen is where people's own terminals connect ("ssh -p 7322
-	// <device>@<bench-pc>"). Empty means DefaultSSHListen; "off" disables it.
+	// <device>@<bench-pc>"), for example "0.0.0.0:7322". Empty or "off"
+	// keeps the SSH server off, the default.
 	SSHListen string `yaml:"ssh_listen,omitempty"`
 	// SSHHostKey is the server's private host key file, created on first
 	// start; relative paths are resolved against the configuration file.
@@ -260,6 +263,9 @@ func (c *Config) normalize() (bool, error) {
 	if _, err := c.IdleReleaseDuration(); err != nil {
 		return false, err
 	}
+	if err := c.CheckAddresses(); err != nil {
+		return false, err
+	}
 	changed := c.ensureTokens()
 	seen := map[string]bool{}
 	secrets := map[string]bool{}
@@ -418,12 +424,46 @@ func (c *Config) IdleReleaseDuration() (time.Duration, error) {
 // SSHAddress returns the SSH listen address, or "" when SSH is off.
 func (c *Config) SSHAddress() string {
 	switch strings.TrimSpace(c.SSHListen) {
-	case "":
-		return DefaultSSHListen
-	case "off", "none", "0":
+	case "", "off", "none", "0":
 		return ""
 	}
 	return c.SSHListen
+}
+
+// SSHPort returns the SSH server's port, or DefaultSSHPort when it is off.
+func (c *Config) SSHPort() int {
+	if p, err := portOf("ssh_listen", c.SSHAddress()); err == nil && c.SSHAddress() != "" {
+		return p
+	}
+	return DefaultSSHPort
+}
+
+// CheckAddresses validates the web and SSH listen addresses.
+func (c *Config) CheckAddresses() error {
+	web, err := portOf("listen", c.Listen)
+	if err != nil {
+		return err
+	}
+	if addr := c.SSHAddress(); addr != "" {
+		ssh, err := portOf("ssh_listen", addr)
+		if err != nil {
+			return err
+		}
+		if ssh != 0 && ssh == web {
+			return fmt.Errorf("ssh_listen: port %d is already the web port; choose another", ssh)
+		}
+	}
+	return nil
+}
+
+// portOf returns the port of a host:port address. Port 0 picks a free port.
+func portOf(key, addr string) (int, error) {
+	if _, p, err := net.SplitHostPort(addr); err == nil {
+		if n, err := strconv.Atoi(p); err == nil && n >= 0 && n <= 65535 {
+			return n, nil
+		}
+	}
+	return 0, fmt.Errorf("%s %q: use host:port, for example 0.0.0.0:7300", key, addr)
 }
 
 // ResolvedSSHHostKey returns the host key path, resolved against the
