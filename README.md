@@ -37,27 +37,21 @@ It is probably not for you if the agent already runs on the machine with the ser
 
 ## Quick start
 
-```sh
-git clone https://github.com/lyx10101010/embedded-benchhub.git
-cd embedded-benchhub
-make build                    # or: make windows → dist/benchhub-windows-amd64.exe
+1. Get the binary for the PC your board's serial adapter is plugged into. For now, build it from source:
 
-dist/benchhub ports           # list serial ports
-dist/benchhub init -port /dev/ttyUSB0
-# edit benchhub.yaml: baud, prompt, and listen: 0.0.0.0:7300 to share on the LAN
-dist/benchhub serve
-```
+   ```sh
+   git clone https://github.com/lyx10101010/embedded-benchhub.git
+   cd embedded-benchhub
+   make windows      # dist/benchhub-windows-amd64.exe   (or: make build, make linux)
+   ```
 
-Open `http://localhost:7300/` and paste the `human` secret from `benchhub.yaml`. Connect your agent with the `agent` secret:
+2. Run it. Double-click `benchhub-windows-amd64.exe` on Windows, or run `benchhub` on Linux or macOS. On first start it writes `benchhub.yaml` next to the program and opens your browser. On Windows, allow the firewall prompt for private networks.
+3. In the browser, pick your serial port under **Add your first device**, set the baud rate and click **Add device**. The console appears.
+4. Click **Connect AI & people**, copy the `claude mcp add …` command and run it where your agent runs. The same dialog has a share link for colleagues and a watch-only link.
 
-```sh
-claude mcp add --transport http benchhub http://<bench-pc>:7300/mcp \
-  --header "Authorization: Bearer <agent secret>"
-```
+The browser on the bench PC needs no login. There is no YAML to edit and no token to paste.
 
-No hardware at hand? On Linux or macOS, `go run ./cmd/fakedev` simulates a board with a bootloader countdown and a shell on a pseudo terminal, and prints the port to put in the config.
-
-On Windows, see the [setup guide](docs/windows-setup.md) (firewall, COM ports).
+No hardware at hand? On Linux or macOS, `go run ./cmd/fakedev` simulates a board (a bootloader countdown, then a shell) on a pseudo terminal and prints its path. Add a device with that path as the port.
 
 ## How it fits together
 
@@ -101,7 +95,7 @@ Full reference: [docs/mcp-tools.md](docs/mcp-tools.md). Every tool also has a RE
 
 ### Browser terminal and timeline
 
-The web UI is embedded in the binary, so there is nothing to install. It shows the console, who holds control, and a timeline of every write, break, exec and control change, with agent actions highlighted. **Esc** and **Ctrl-C** buttons send those keys even when a browser extension such as Vimium intercepts them, and a hint appears whenever the terminal loses keyboard focus.
+The web UI is embedded in the binary, so there is nothing to install. Devices are added, edited and removed there, with the serial ports on the PC listed for you; changes are saved to `benchhub.yaml`. It shows the console, who holds control, and a timeline of every write, break, exec and control change, with agent actions highlighted. **Esc** and **Ctrl-C** buttons send those keys even when a browser extension such as Vimium intercepts them, and a hint appears whenever the terminal loses keyboard focus.
 
 ### Session log
 
@@ -109,12 +103,16 @@ Everything received, everything sent (with who sent it) and every control change
 
 ## Security
 
-A serial console is usually a root shell. Treat benchhub like one:
+A serial console is usually a root shell. benchhub protects it like one:
 
-- every request needs a bearer token. Tokens have roles: `human`, `agent` and read-only `viewer`;
-- `benchhub init` generates random secrets into a config file created with mode 0600;
-- it listens on `127.0.0.1` by default. Opening it to the LAN is your choice;
-- never expose it to the internet.
+- **The bench PC itself** needs no token. Only requests from that machine count, addressed to `localhost`, sent by benchhub's own page. A website you happen to visit cannot use it.
+- **Everyone else needs a token**, generated on first start:
+  - people use the share link (role `human`) or the watch-only link (`viewer`);
+  - agents use the agent token (`agent`).
+  Only the bench PC can add devices, change settings or see the tokens. A token that leaks can be replaced with one click under **Connect AI & people**.
+- benchhub listens on your LAN (`0.0.0.0:7300`) so agents on other machines can reach it. Use `-listen 127.0.0.1:7300` to keep it on one machine.
+- **Never expose it to the internet.**
+- A person who stops typing for 10 minutes gives control back automatically, so an agent is not locked out forever. Change this in **Settings**.
 
 ## Roadmap
 

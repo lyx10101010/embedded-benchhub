@@ -37,27 +37,21 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
 
 ## 快速开始
 
-```sh
-git clone https://github.com/lyx10101010/embedded-benchhub.git
-cd embedded-benchhub
-make build                    # 或者 make windows → dist/benchhub-windows-amd64.exe
+1. 在插着串口线的那台电脑上准备好程序。目前需要从源码编译：
 
-dist/benchhub ports           # 列出串口
-dist/benchhub init -port /dev/ttyUSB0
-# 编辑 benchhub.yaml：波特率、提示符；要在局域网共享就设 listen: 0.0.0.0:7300
-dist/benchhub serve
-```
+   ```sh
+   git clone https://github.com/lyx10101010/embedded-benchhub.git
+   cd embedded-benchhub
+   make windows      # dist/benchhub-windows-amd64.exe（或 make build、make linux）
+   ```
 
-浏览器打开 `http://localhost:7300/`，粘贴 `benchhub.yaml` 里 `human` 的 secret。agent 用 `agent` 的 secret 接入：
+2. 运行它。Windows 上双击 `benchhub-windows-amd64.exe`，Linux、macOS 上直接运行 `benchhub`。第一次启动会在程序旁边生成 `benchhub.yaml`，并自动打开浏览器。Windows 会弹出防火墙提示，允许专用网络即可。
+3. 在网页的 **Add your first device** 里选中串口、设好波特率，点 **Add device**，控制台就出来了。
+4. 点 **Connect AI & people**，复制 `claude mcp add …` 命令，到 agent 所在的机器上运行。同一个对话框里还有给同事用的分享链接和只读链接。
 
-```sh
-claude mcp add --transport http benchhub http://<工作台电脑>:7300/mcp \
-  --header "Authorization: Bearer <agent secret>"
-```
+工作台电脑上的浏览器不用登录，也不用改 YAML、粘贴令牌。
 
-手边没有硬件？在 Linux 或 macOS 上运行 `go run ./cmd/fakedev`。它在伪终端上模拟一块板子：先是带倒计时的 bootloader，然后进 shell。它会打印出串口路径，填进配置即可。
-
-Windows 上的防火墙、COM 口等问题见[部署指南](docs/windows-setup.md)。
+手边没有硬件？在 Linux 或 macOS 上运行 `go run ./cmd/fakedev`。它会在伪终端上模拟一块板子：先是 bootloader 倒计时，然后进 shell，并打印出伪终端的路径。添加设备时把这个路径填作串口即可。
 
 ## 整体结构
 
@@ -101,7 +95,7 @@ Windows 上的防火墙、COM 口等问题见[部署指南](docs/windows-setup.m
 
 ### 网页终端和时间线
 
-网页打包在可执行文件里，不用另外安装。页面上有控制台、当前控制者，以及一条时间线：每次写入、Break、exec、控制权变化都在上面，agent 的操作会高亮。浏览器装了 Vimium 这类会拦按键的扩展时，可以用工具栏上的 **Esc**、**Ctrl-C** 按钮发送这两个键；终端一旦失去键盘焦点，页面上会出现提示。
+网页打包在可执行文件里，不用另外安装。设备的添加、修改、删除都在网页上完成，电脑上有哪些串口会直接列出来，改动保存到 `benchhub.yaml`。页面上有控制台、当前控制者，以及一条时间线：每次写入、Break、exec、控制权变化都在上面，agent 的操作会高亮。浏览器装了 Vimium 这类会拦按键的扩展时，可以用工具栏上的 **Esc**、**Ctrl-C** 按钮发送这两个键；终端一旦失去键盘焦点，页面上会出现提示。
 
 ### 会话日志
 
@@ -109,12 +103,16 @@ Windows 上的防火墙、COM 口等问题见[部署指南](docs/windows-setup.m
 
 ## 安全
 
-串口控制台通常就是 root shell，请按这个级别对待：
+串口控制台通常就是 root shell，benchhub 按这个级别保护它：
 
-- 每个请求都要带 Bearer 令牌。令牌分三种角色：`human`、`agent`，以及只读的 `viewer`；
-- `benchhub init` 生成随机 secret，配置文件以 0600 权限创建；
-- 默认只监听 `127.0.0.1`，要不要开放到局域网由你决定；
-- 不要暴露到公网。
+- **工作台电脑本机**不需要令牌。只认三个条件都满足的请求：来自本机、访问地址是 `localhost`、由 benchhub 自己的页面发出。你顺手打开的其它网站借用不了这个权限。
+- **其他所有人都要令牌**，令牌在第一次启动时自动生成：
+  - 人用分享链接（角色 `human`）或只读链接（`viewer`）；
+  - agent 用 agent 令牌（`agent`）。
+  只有工作台电脑能添加设备、改设置、查看令牌。令牌泄露了，在 **Connect AI & people** 里点一下就能换新。
+- 默认监听局域网（`0.0.0.0:7300`），这样其它机器上的 agent 才连得上。只想本机用，加参数 `-listen 127.0.0.1:7300`。
+- **不要暴露到公网。**
+- 人连续 10 分钟没有敲键，控制权会自动交出来，agent 不会被一直挡在外面。时间可以在 **Settings** 里改。
 
 ## 路线图
 

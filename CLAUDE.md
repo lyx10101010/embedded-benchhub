@@ -27,6 +27,7 @@ Guidance for AI coding agents (and humans) working in this repository.
 - Go: `gofmt`, `go vet` clean. Every exported identifier has a doc comment that starts with its name. Comments explain why, not what.
 - Keep packages small and layered as in `docs/design.md`: `stream` knows nothing about control, `target` knows nothing about HTTP, transports (`api`, `mcpserver`) only translate.
 - Device-specific facts (baud rates, prompts, bootloader key sequences) belong in `examples/` configs and docs, never in code.
+- The browser on the bench machine is the administrator without a token (`internal/auth.IsLocal`). Keep all three checks (loopback peer, loopback `Host`, `X-Benchhub-Local` header): they stop other machines, DNS rebinding and cross-site requests respectively.
 - No internal or private information anywhere: company names, internal host names, IP addresses, MAC addresses, serial numbers, tokens. Tests use the simulated board in `internal/fakedev`.
 - The web UI has no build step. xterm.js is vendored by `scripts/update-web-vendor.sh`. Keep `internal/webui/static` plain HTML, CSS and JavaScript.
 
@@ -41,7 +42,7 @@ make linux      # dist/benchhub-linux-{amd64,arm64}
 
 - End-to-end tests (`internal/app`) drive a simulated board on a pseudo terminal, so they run on Linux and macOS only.
 - New behaviour needs a test. Bugs get a failing test first.
-- For manual runs, start `go run ./cmd/fakedev`, then point a config's `port` at the printed path and run `benchhub serve`.
+- For manual runs, start `go run ./cmd/fakedev`, then `go run ./cmd/benchhub -config /tmp/bh/benchhub.yaml -no-browser`. Open http://localhost:7300/ and add a device with the printed pseudo-terminal path as its port. The first start creates the config.
 
 ## Safety
 

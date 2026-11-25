@@ -1,6 +1,6 @@
 # Running benchhub on a Windows bench PC
 
-This guide covers the most common setup: the board's serial adapter is plugged into a Windows PC, and the AI agent runs on another machine on the same LAN.
+The common setup: the board's USB-serial adapter is plugged into a Windows PC, and the AI agent runs on another machine on the same network.
 
 ## 1. Get the binary
 
@@ -10,72 +10,56 @@ Build it on any machine with Go 1.25 or newer:
 make windows        # → dist/benchhub-windows-amd64.exe
 ```
 
-Copy the `.exe` to a folder on the Windows PC, for example `C:\benchhub\`.
+Copy the `.exe` into a folder of its own on the Windows PC, for example `C:\benchhub\`. benchhub keeps its configuration (`benchhub.yaml`) and session logs (`logs\`) next to it.
 
-## 2. Find the port
+## 2. Start it
 
-Close any terminal program (PuTTY, SecureCRT, MobaXterm) that has the port open: a COM port can only be opened by one program. Then run:
+Close any terminal program (PuTTY, SecureCRT, MobaXterm) that has the board's COM port open: a COM port can be opened by only one program.
 
-```powershell
-cd C:\benchhub
-.\benchhub-windows-amd64.exe ports
-```
+Double-click `benchhub-windows-amd64.exe`. A console window shows the addresses, and the browser opens `http://localhost:7300/`.
 
-```text
-PORT  USB   VID:PID    SERIAL    PRODUCT
-COM5  true  10c4:ea60  0001      CP2102 USB to UART Bridge Controller
-```
+The first time, Windows Defender Firewall asks whether benchhub may communicate on networks. Allow **private networks** so agents on other machines can connect. Never forward the port to the internet.
 
-## 3. Create the configuration
+## 3. Add the board
 
-```powershell
-.\benchhub-windows-amd64.exe init -port COM5
-```
+On the **Add your first device** page, pick the COM port. Ports are listed with their USB product names, for example `COM8 — CP2102 USB to UART Bridge Controller`. Set the baud rate and click **Add device**.
 
-This writes `benchhub.yaml` with three fresh tokens (human, agent, viewer). Edit it:
+- The **Shell prompt** preset tells agents' `console_exec` when a command has finished. "Linux shell + U-Boot" covers OpenWrt and most U-Boot builds.
+- **Advanced** has data bits, parity, stop bits and the key sent for Enter.
+- Change or delete a device later with the pencil button in the header.
 
-- `listen: 0.0.0.0:7300` to accept connections from the LAN;
-- `baud`, and a `prompt` that matches your board's shell (see `examples/targets/`).
+## 4. Connect the AI agent and colleagues
 
-Keep the file private: the secrets give full control of the board.
+Click **Connect AI & people** in the sidebar.
 
-## 4. Allow the port in the firewall
+- Copy the `claude mcp add …` command and run it on the computer where Claude Code runs. Other MCP clients can use the JSON snippet.
+- Send the share link to colleagues who should be able to type. Send the watch-only link to those who should only watch.
+- If a link or the agent token leaks, make a new one in the same dialog. The old one stops working at once.
 
-In an administrator PowerShell:
+If the PC has several network adapters, choose the address the other machines can reach.
 
-```powershell
-New-NetFirewallRule -DisplayName "benchhub" -Direction Inbound -Protocol TCP -LocalPort 7300 -Action Allow -Profile Private
-```
+## 5. Working together
 
-Restrict it to the private profile, and if you can, to the agent machine's address (`-RemoteAddress`). Never forward this port to the internet.
+- The control pill in the header shows who holds the board: you, a colleague, or the AI agent.
+- **Hand to AI** releases control so the agent can acquire it. **Take control** takes it back at any time; any call the agent is waiting on fails with `revoked`.
+- While someone else holds the board, your keys are not sent and a banner says who has it.
+- If you stop typing for 10 minutes, control is released automatically. Change or turn this off in **Settings**.
+- The activity panel on the right lists every action, with agent actions highlighted.
 
-## 5. Start it
+## Running without a window
 
-```powershell
-.\benchhub-windows-amd64.exe serve
-```
+`benchhub-windows-amd64.exe -no-browser` skips opening the browser. Other options:
 
-Open `http://localhost:7300/` in a browser and paste the `human` secret. On the agent machine, register the MCP endpoint with the `agent` secret:
-
-```sh
-claude mcp add --transport http benchhub http://<windows-pc-ip>:7300/mcp \
-  --header "Authorization: Bearer <agent secret>"
-```
-
-## 6. Working together
-
-- The control chip in the header shows who holds the board.
-- When the agent holds it, your keystrokes are not sent. Click **Take back** to take control; the agent's pending call fails with `revoked`.
-- **Hand to AI** releases your control so the agent can acquire it.
-- The timeline on the right lists every action, with agent actions highlighted.
-- Session logs are in `logs\<target>\<date>.jsonl` next to the config.
+- `-listen 127.0.0.1:7300` keeps benchhub on this PC only;
+- `-config D:\bench\benchhub.yaml` uses another configuration file.
 
 ## Troubleshooting
 
 | Symptom | Cause |
 |---|---|
-| "port closed" in the header, `Access is denied` in the log | Another program has the COM port open. |
-| The COM number changed after replugging | Windows assigned a new number; update `port` (USB serial matching is planned). |
-| Garbage characters | Wrong `baud`. |
-| Keys stop reaching the board after pressing Esc (for example vi will not quit); a "Keys are not going to the terminal" hint appears | A browser extension with Vim-style keys (Vimium, Vimium C, Surfingkeys, …) takes Esc and moves focus out of the terminal. Exclude the benchhub address in the extension, or use the **Esc** button in the toolbar. |
-| The agent cannot connect | Check `listen`, the firewall rule, and that the agent uses the `agent` secret. |
+| "Port closed" in the header, `Access is denied` in the console window | Another program has the COM port open. |
+| The COM number changed after replugging | Windows assigned a new number; edit the device (USB serial matching is planned). |
+| Garbage characters | Wrong baud rate. |
+| Keys stop reaching the board after pressing Esc (for example vi will not quit); a "Keys are not going to the terminal" hint appears | A browser extension with Vim-style keys (Vimium, Vimium C, Surfingkeys, …) takes Esc and moves focus out of the terminal. Exclude the benchhub address in the extension, or use the **Esc** button in the header. |
+| The agent cannot connect | Check the firewall prompt was allowed for the network the agent is on, that the address in **Connect AI & people** is reachable from the agent's machine, and that the agent uses the current token. |
+| `cannot listen on 0.0.0.0:7300` | benchhub is already running, or another program uses port 7300 (`-listen 0.0.0.0:7400`). |
