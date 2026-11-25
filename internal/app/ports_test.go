@@ -276,7 +276,15 @@ func TestTakenSSHPortIsReportedAndRetried(t *testing.T) {
 	if !st.SSH || !strings.Contains(st.SSHError, "cannot listen") {
 		t.Fatalf("settings %+v", st)
 	}
-	// Saving the same settings again tries the port again.
+	// Other changes do not depend on the SSH port.
+	idle := "3"
+	if _, err := a.UpdateSettings(api.SettingsUpdate{IdleRelease: &idle}); err != nil {
+		t.Fatalf("idle change refused while the SSH port is taken: %v", err)
+	}
+	// Saving the SSH settings again tries the port again.
+	if _, err := a.UpdateSettings(api.SettingsUpdate{SSHPort: &port}); err == nil {
+		t.Fatal("no error while the SSH port is still taken")
+	}
 	_ = busy.Close()
 	on := true
 	if st, err = a.UpdateSettings(api.SettingsUpdate{SSH: &on, SSHPort: &port}); err != nil || st.SSHError != "" || st.SSHPort != port {

@@ -257,8 +257,10 @@ func (a *App) planPortsLocked(next *config.Config, u api.SettingsUpdate) (*portM
 		}
 		m.web = track(ln)
 	}
+	// Saving the SSH settings again also retries a port that was taken.
 	addr := next.SSHAddress()
-	if addr != a.cfg.SSHAddress() || (addr != "" && a.net.ssh == nil) {
+	retry := (u.SSH != nil || u.SSHPort != nil) && addr != "" && a.net.ssh == nil
+	if addr != a.cfg.SSHAddress() || retry {
 		m.ssh = true
 		if addr != "" {
 			ln, err := a.listenSSHLocked(addr)
