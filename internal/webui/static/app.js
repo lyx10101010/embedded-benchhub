@@ -1,46 +1,58 @@
-// benchhub browser terminal.
+// benchhub web UI.
 //
-// Flow: read the token (localStorage), list targets over REST, get a
-// single-use WebSocket ticket, then stream the selected console. Console
-// output arrives as binary frames; control changes, timeline events and
-// errors arrive as JSON text frames.
+// The browser on the bench machine is the administrator and needs no token
+// (requests carry X-Benchhub-Local). Others join with a share link that puts
+// a token in the URL fragment. Console output streams over a WebSocket as
+// binary frames; control changes and timeline events arrive as JSON.
 (function () {
   "use strict";
 
   const TOKEN_KEY = "benchhub.token";
   const $ = (id) => document.getElementById(id);
 
+  // Replies the terminal emulator generates on its own (cursor position,
+  // device attributes, ...). They only reach the device while we hold
+  // control, and never while history is replayed.
+  const REPORT = /^\x1b\[(?:\d+;\d+R|[?>][\d;]*c|\d*n|[IO])$/;
+
+  // Prompt presets for console_exec.
+  const PROMPTS = {
+    auto: String.raw`(?m)^(\S+@[^:\s]+:[^#$]*[#$] |[\w.-]+ # |=> )$`,
+    linux: String.raw`(?m)^\S+@[^:\s]+:[^#$]*[#$] $`,
+    uboot: String.raw`(?m)^([\w.-]+ # |=> )$`,
+  };
+
   const state = {
-    token: loadToken(),
-    targets: [],
-    target: null,
-    console: null,
+    mode: "local", // "local" (bench machine) or "token"
+    token: "",
     you: null,
+    admin: false,
+    targets: [],
+    current: null,
     control: { state: "free" },
     ws: null,
     retry: 0,
     closing: false,
     replaying: true,
+    editing: null,
+    settings: null,
+    gen: 0,
+    connecting: false,
   };
+
+  // ---- terminal -------------------------------------------------------------
 
   const term = new Terminal({
     cursorBlink: true,
-    convertEol: false,
     scrollback: 10000,
-    fontFamily: 'ui-monospace, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace',
+    fontFamily: 'ui-monospace, "Cascadia Mono", "SF Mono", Consolas, "DejaVu Sans Mono", monospace',
     fontSize: 14,
-    theme: { background: "#0b0d10" },
+    theme: { background: "#0a0c0f", foreground: "#e7eaf0", cursor: "#5b8cff", selectionBackground: "#2a3a5e" },
   });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
   term.open($("term"));
-  fitSoon();
   window.addEventListener("resize", fitSoon);
-
-  // Replies the terminal emulator generates by itself (cursor position,
-  // device attributes, ...). They must only reach the device when we already
-  // hold control, and never while history is being replayed.
-  const REPORT = /^\x1b\[(?:\d+;\d+R|[?>][\d;]*c|\d*n|[IO])$/;
 
   term.onData((data) => {
     if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
@@ -49,181 +61,565 @@
       return;
     }
     if (state.you && state.you.role === "viewer") {
-      showBanner("This token is read-only.", false);
+      showBanner("You are watching. This link cannot type.");
       return;
     }
     if (heldByOther()) {
-      // Typing never takes control by accident; taking over is a deliberate click.
-      showBanner(`${who(state.control.holder)} has control. Keystrokes are not sent.`, true);
+      showBanner(`${who(state.control.holder)} has control. Your keys are not sent — use Take control.`);
       return;
     }
     send({ type: "input", data });
   });
 
-  // Buttons hand the keyboard back to the terminal, so typing goes on
-  // reaching the device after a click.
+  // Tell the user when keys stop reaching the terminal (for example a
+  // Vim-style browser extension took Esc and moved the focus away).
+  term.textarea.addEventListener("focus", () => ($("focus-hint").hidden = true));
+  term.textarea.addEventListener("blur", () => {
+    setTimeout(() => {
+      const lost = document.hasFocus() && document.activeElement !== term.textarea &&
+        !document.querySelector("dialog[open]") && !$("stage").hidden;
+      $("focus-hint").hidden = !lost;
+    }, 60);
+  });
+  $("focus-hint").onclick = () => term.focus();
+
+  // ---- wiring -------------------------------------------------------------
+
   const action = (msg) => () => {
     send(msg);
     term.focus();
   };
   $("take").onclick = action({ type: "take" });
-  $("banner-take").onclick = action({ type: "take" });
   $("release").onclick = action({ type: "release" });
   $("break").onclick = action({ type: "break", ms: 250 });
-  // Keyboard extensions such as Vimium take Esc (and move focus away) before
-  // the terminal sees it; these buttons send the keys regardless.
   $("key-esc").onclick = () => typeKey("\x1b");
   $("key-ctrlc").onclick = () => typeKey("\x03");
-
-  // Tell the user when keystrokes stop reaching the terminal, instead of
-  // letting the console look frozen.
-  term.textarea.addEventListener("focus", () => {
-    $("focus-hint").hidden = true;
-  });
-  term.textarea.addEventListener("blur", () => {
-    setTimeout(() => {
-      const lost = document.hasFocus() && document.activeElement !== term.textarea && !$("login").open;
-      $("focus-hint").hidden = !lost;
-    }, 50);
-  });
-  $("focus-hint").onclick = () => term.focus();
-  $("toggle-timeline").onclick = () => {
-    const pane = $("timeline-pane");
+  $("toggle-activity").onclick = () => {
+    const pane = $("activity");
     pane.hidden = !pane.hidden;
-    $("toggle-timeline").setAttribute("aria-pressed", String(!pane.hidden));
+    $("toggle-activity").setAttribute("aria-pressed", String(!pane.hidden));
     fitSoon();
   };
-  $("logout").onclick = () => {
-    saveToken("");
-    state.token = "";
-    disconnect();
-    askToken();
-  };
-  $("target").onchange = (e) => selectTarget(e.target.value);
-  $("login-form").addEventListener("submit", (e) => {
-    e.preventDefault();
-    const tok = $("token").value.trim();
-    if (!tok) return;
-    state.token = tok;
-    start(true);
-  });
-
-  if (state.token) start(false);
-  else askToken();
-
-  // ---- startup ------------------------------------------------------------
-
-  async function start(fromLogin) {
-    try {
-      const me = await api("GET", "/api/v1/whoami");
-      state.you = me.actor;
-      state.targets = await api("GET", "/api/v1/targets");
-    } catch (err) {
-      if (err.status === 401) {
-        saveToken("");
-        askToken(fromLogin ? "That token was not accepted." : "");
-        return;
-      }
-      askToken("Cannot reach benchhub: " + err.message);
-      return;
+  $("toggle-sidebar").onclick = () => $("app").classList.toggle("nav-open");
+  $("scrim").onclick = () => $("app").classList.remove("nav-open");
+  $("add-device").onclick = () => openDeviceDialog(null);
+  $("empty-manual").onclick = () => openDeviceDialog(null);
+  $("empty-refresh").onclick = () => renderEmpty();
+  $("edit-device").onclick = () => openDeviceDialog(state.current);
+  $("open-connect").onclick = openConnect;
+  $("open-settings").onclick = openSettings;
+  document.querySelectorAll("[data-close]").forEach((b) => (b.onclick = () => b.closest("dialog").close()));
+  document.querySelectorAll("[data-copy]").forEach((b) => (b.onclick = () => copy($(b.dataset.copy).textContent, b)));
+  document.querySelectorAll("[data-rotate]").forEach((b) => (b.onclick = () => rotate(b.dataset.rotate)));
+  $("login-form").addEventListener("submit", onLogin);
+  $("device-form").addEventListener("submit", onSaveDevice);
+  $("device-delete").onclick = onDeleteDevice;
+  $("settings-form").addEventListener("submit", onSaveSettings);
+  $("f-port-select").onchange = syncPortInput;
+  $("f-port-refresh").onclick = () => loadPorts($("f-port-select").value);
+  $("f-baud-select").onchange = () => ($("f-baud").hidden = $("f-baud-select").value !== "custom");
+  $("f-prompt-preset").onchange = () => {
+    const p = $("f-prompt-preset").value;
+    if (PROMPTS[p]) $("f-prompt").value = PROMPTS[p];
+    if (p === "none") $("f-prompt").value = "";
+    if (p === "custom") {
+      $("device-form").querySelector("details").open = true;
+      $("f-prompt").focus();
     }
-    saveToken(state.token);
-    if ($("login").open) $("login").close();
-    $("you").textContent = `signed in as ${state.you.name} (${state.you.role})`;
-    renderTargets();
-    const [t, c] = decodeURIComponent(location.hash.slice(1)).split("/");
-    selectTarget(state.targets.some((x) => x.name === t) ? t : state.targets[0]?.name, c);
+  };
+  $("connect-address").onchange = renderConnect;
+
+  boot();
+
+  // ---- startup & auth -------------------------------------------------------
+
+  async function boot() {
+    const fromHash = new URLSearchParams(location.hash.slice(1)).get("token");
+    if (fromHash) {
+      saveToken(fromHash);
+      history.replaceState(null, "", location.pathname);
+    }
+    const stored = loadToken();
+    if (stored) {
+      state.mode = "token";
+      state.token = stored;
+      try {
+        return start(await api("GET", "/api/v1/whoami"));
+      } catch (err) {
+        if (err.status !== 401) return fatal(err);
+        saveToken("");
+      }
+    }
+    state.mode = "local";
+    state.token = "";
+    try {
+      start(await api("GET", "/api/v1/whoami"));
+    } catch (err) {
+      if (err.status === 401) askToken(stored ? "That link is no longer valid. Ask for a new one." : "");
+      else fatal(err);
+    }
+  }
+
+  function fatal(err) {
+    toast("Cannot reach benchhub: " + err.message, "error");
   }
 
   function askToken(message) {
     $("login-error").hidden = !message;
     $("login-error").textContent = message || "";
-    $("token").value = "";
     if (!$("login").open) $("login").showModal();
     $("token").focus();
   }
 
-  function renderTargets() {
-    const sel = $("target");
-    sel.replaceChildren(...state.targets.map((t) => new Option(t.name, t.name)));
+  async function onLogin(e) {
+    e.preventDefault();
+    let v = $("token").value.trim();
+    const m = v.match(/[#&?]token=([^&\s]+)/);
+    if (m) v = decodeURIComponent(m[1]);
+    if (!v) return;
+    state.mode = "token";
+    state.token = v;
+    try {
+      const me = await api("GET", "/api/v1/whoami");
+      saveToken(v);
+      $("login").close();
+      start(me);
+    } catch (err) {
+      askToken(err.status === 401 ? "That link or token was not accepted." : err.message);
+    }
   }
 
-  function selectTarget(name, consoleName) {
-    const t = state.targets.find((x) => x.name === name);
-    if (!t) return;
-    state.target = t.name;
-    $("target").value = t.name;
-    const tabs = $("consoles");
-    tabs.replaceChildren();
-    for (const c of t.consoles) {
+  async function start(me) {
+    state.you = me.actor;
+    state.admin = !!me.admin;
+    document.querySelectorAll(".admin-only").forEach((n) => (n.hidden = !state.admin));
+    $("whoami").textContent = state.admin
+      ? `This machine · ${me.version}`
+      : `Signed in as ${me.actor.name} (${me.actor.role})`;
+    await refreshTargets();
+    const wanted = decodeURIComponent(location.hash.slice(1));
+    select(state.targets.some((t) => t.name === wanted) ? wanted : state.targets[0]?.name);
+    setInterval(refreshTargets, 3000);
+  }
+
+  // ---- devices --------------------------------------------------------------
+
+  async function refreshTargets() {
+    try {
+      state.targets = await api("GET", "/api/v1/targets");
+    } catch (_) {
+      return;
+    }
+    renderDeviceList();
+    if (state.current && !state.targets.some((t) => t.name === state.current)) {
+      select(state.targets[0]?.name);
+    } else if (!state.current && state.targets.length && $("empty").hidden === false) {
+      select(state.targets[0].name);
+    } else {
+      renderHeader();
+    }
+  }
+
+  function currentTarget() {
+    return state.targets.find((t) => t.name === state.current);
+  }
+
+  function renderDeviceList() {
+    const list = $("device-list");
+    list.replaceChildren();
+    if (!state.targets.length) {
+      list.appendChild(el("div", "none", state.admin ? "No devices yet." : "No devices have been added."));
+      return;
+    }
+    for (const t of state.targets) {
+      const c = t.consoles[0] || {};
       const b = document.createElement("button");
       b.type = "button";
-      b.className = "tab";
-      b.role = "tab";
-      b.textContent = c.name;
-      b.onclick = () => selectConsole(c.name);
-      tabs.appendChild(b);
+      b.className = "device";
+      b.setAttribute("aria-current", String(t.name === state.current));
+      const dot = el("span", "dot" + (c.connected ? " ok" : ""));
+      dot.title = c.connected ? "Port open" : c.last_error || "Port closed";
+      b.append(dot, el("span", "name", t.name), controlBadge(t.control), el("span", "sub", [c.port, c.baud].filter(Boolean).join(" · ")));
+      b.onclick = () => {
+        select(t.name);
+        $("app").classList.remove("nav-open");
+      };
+      list.appendChild(b);
     }
-    const pick = t.consoles.some((c) => c.name === consoleName) ? consoleName : t.consoles[0]?.name;
-    $("timeline").replaceChildren();
-    selectConsole(pick);
   }
 
-  function selectConsole(name) {
-    state.console = name;
-    for (const b of $("consoles").children) b.setAttribute("aria-selected", String(b.textContent === name));
-    history.replaceState(null, "", "#" + encodeURIComponent(state.target + "/" + name));
-    connect();
+  function controlBadge(ctl) {
+    const b = el("span", "badge");
+    if (!ctl || ctl.state === "free" || !ctl.holder) {
+      b.textContent = "free";
+    } else if (isMe(ctl.holder)) {
+      b.textContent = "you";
+      b.classList.add(ctl.state);
+    } else {
+      b.textContent = ctl.state === "agent" ? "AI" : shortName(ctl.holder);
+      b.classList.add(ctl.state);
+    }
+    return b;
   }
 
-  // ---- WebSocket ----------------------------------------------------------
+  function select(name) {
+    if (!name) {
+      state.current = null;
+      disconnect();
+      history.replaceState(null, "", location.pathname);
+      renderDeviceList();
+      renderEmpty();
+      return;
+    }
+    const changed = name !== state.current;
+    state.current = name;
+    history.replaceState(null, "", "#" + encodeURIComponent(name));
+    renderDeviceList();
+    renderHeader();
+    $("empty").hidden = true;
+    $("stage").hidden = false;
+    fitSoon();
+    if (changed || (!state.ws && !state.connecting)) {
+      $("timeline").replaceChildren();
+      connect();
+    }
+  }
 
+  function renderHeader() {
+    const t = currentTarget();
+    const has = !!t;
+    $("control-cluster").hidden = !has;
+    $("key-cluster").hidden = !has;
+    $("view-cluster").hidden = !has;
+    $("port-state").hidden = !has;
+    if (!has) {
+      $("device-name").textContent = "benchhub";
+      $("device-meta").textContent = "";
+      return;
+    }
+    const c = t.consoles[0] || {};
+    $("device-name").textContent = t.name;
+    $("device-meta").textContent = [c.port, c.baud && c.baud + " baud"].filter(Boolean).join(" · ");
+    setPort(c);
+    setControl(t.control, true);
+  }
+
+  async function renderEmpty() {
+    $("stage").hidden = true;
+    $("empty").hidden = false;
+    $("banner").hidden = true;
+    $("focus-hint").hidden = true;
+    renderHeader();
+    if (!state.admin) {
+      $("empty-title").textContent = "No devices yet";
+      $("empty-text").textContent = "Devices are added from the browser on the bench machine.";
+      $("empty-ports").replaceChildren();
+      return;
+    }
+    $("empty-title").textContent = "Add your first device";
+    $("empty-text").textContent = "Pick the serial port your board is connected to.";
+    const box = $("empty-ports");
+    box.replaceChildren(el("div", "none", "Looking for serial ports…"));
+    let ports = [];
+    try {
+      ports = await api("GET", "/api/v1/ports");
+    } catch (_) {}
+    box.replaceChildren();
+    if (!ports.length) {
+      box.appendChild(el("div", "none", "No serial ports found. Plug in your USB-serial adapter and refresh, or add the port by name."));
+      return;
+    }
+    for (const p of ports) {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "port-card";
+      card.append(el("span", "pname", p.name), el("span", "pdesc", portDescription(p)), el("span", "padd", "Add"));
+      card.onclick = () => openDeviceDialog(null, p.name);
+      box.appendChild(card);
+    }
+  }
+
+  function portDescription(p) {
+    const bits = [];
+    if (p.product) bits.push(p.product);
+    if (p.is_usb && p.vid) bits.push(`${p.vid}:${p.pid}`);
+    if (!bits.length) bits.push(p.is_usb ? "USB serial" : "serial port");
+    return bits.join(" · ");
+  }
+
+  // ---- device dialog --------------------------------------------------------
+
+  async function openDeviceDialog(name, port) {
+    state.editing = name;
+    $("device-error").hidden = true;
+    $("device-dialog-title").textContent = name ? `Device settings · ${name}` : "Add device";
+    $("device-save").textContent = name ? "Save" : "Add device";
+    $("device-delete").hidden = !name;
+    $("device-form").querySelector("details").open = false;
+    let cfg = {
+      name: suggestName(),
+      description: "",
+      consoles: [{ name: "uart0", port: port || "", baud: 115200, data_bits: 8, parity: "none", stop_bits: "1", newline: "\\r", prompt: PROMPTS.auto }],
+    };
+    if (name) {
+      try {
+        cfg = await api("GET", `/api/v1/admin/targets/${encodeURIComponent(name)}`);
+      } catch (err) {
+        return toast(err.message, "error");
+      }
+    }
+    const c = cfg.consoles[0];
+    $("f-name").value = cfg.name;
+    $("f-description").value = cfg.description || "";
+    const baud = String(c.baud || 115200);
+    const known = [...$("f-baud-select").options].some((o) => o.value === baud);
+    $("f-baud-select").value = known ? baud : "custom";
+    $("f-baud").value = known ? "" : baud;
+    $("f-baud").hidden = known;
+    $("f-databits").value = String(c.data_bits || 8);
+    $("f-parity").value = c.parity || "none";
+    $("f-stopbits").value = c.stop_bits || "1";
+    $("f-newline").value = c.newline || "\\r";
+    $("f-prompt").value = c.prompt || "";
+    const preset = Object.keys(PROMPTS).find((k) => PROMPTS[k] === c.prompt);
+    $("f-prompt-preset").value = preset || (c.prompt ? "custom" : "none");
+    $("device-dialog").dataset.console = c.name || "uart0";
+    $("device-dialog").showModal();
+    await loadPorts(c.port);
+    if (!name) $("f-name").select();
+  }
+
+  function suggestName() {
+    for (let i = 1; ; i++) {
+      const n = `board-${String(i).padStart(2, "0")}`;
+      if (!state.targets.some((t) => t.name === n)) return n;
+    }
+  }
+
+  async function loadPorts(selected) {
+    const sel = $("f-port-select");
+    let ports = [];
+    try {
+      ports = await api("GET", "/api/v1/ports");
+    } catch (_) {}
+    const used = {};
+    for (const t of state.targets) for (const c of t.consoles) if (t.name !== state.editing) used[c.port] = t.name;
+    sel.replaceChildren();
+    for (const p of ports) {
+      const label = `${p.name} — ${portDescription(p)}${used[p.name] ? ` (used by ${used[p.name]})` : ""}`;
+      sel.appendChild(new Option(label, p.name));
+    }
+    sel.appendChild(new Option(ports.length ? "Other port…" : "Type the port name…", "__other"));
+    if (selected && ports.some((p) => p.name === selected)) {
+      sel.value = selected;
+    } else if (selected) {
+      sel.value = "__other";
+      $("f-port").value = selected;
+    } else if (!ports.length) {
+      sel.value = "__other";
+    }
+    syncPortInput();
+  }
+
+  function syncPortInput() {
+    const other = $("f-port-select").value === "__other";
+    $("f-port").hidden = !other;
+  }
+
+  async function onSaveDevice(e) {
+    e.preventDefault();
+    const sel = $("f-port-select").value;
+    const port = sel === "__other" ? $("f-port").value.trim() : sel;
+    const baud = $("f-baud-select").value === "custom" ? Number($("f-baud").value) : Number($("f-baud-select").value);
+    const body = {
+      name: $("f-name").value.trim(),
+      description: $("f-description").value.trim(),
+      consoles: [{
+        name: $("device-dialog").dataset.console || "uart0",
+        driver: "serial",
+        port,
+        baud,
+        data_bits: Number($("f-databits").value),
+        parity: $("f-parity").value,
+        stop_bits: $("f-stopbits").value,
+        newline: $("f-newline").value,
+        prompt: $("f-prompt").value.trim(),
+      }],
+    };
+    if (!body.name) return formError("device-error", "Give the device a name.");
+    if (!port) return formError("device-error", "Choose or type a serial port.");
+    if (!(baud > 0)) return formError("device-error", "Enter a baud rate.");
+    try {
+      const saved = state.editing
+        ? await api("PUT", `/api/v1/admin/targets/${encodeURIComponent(state.editing)}`, body)
+        : await api("POST", "/api/v1/admin/targets", body);
+      $("device-dialog").close();
+      toast(state.editing ? `Saved ${saved.name}` : `Added ${saved.name}`);
+      state.current = null;
+      await refreshTargets();
+      select(saved.name);
+    } catch (err) {
+      formError("device-error", err.message);
+    }
+  }
+
+  async function onDeleteDevice() {
+    const name = state.editing;
+    if (!name || !confirm(`Delete ${name}? Its session logs stay on disk.`)) return;
+    try {
+      await api("DELETE", `/api/v1/admin/targets/${encodeURIComponent(name)}`);
+      $("device-dialog").close();
+      toast(`Deleted ${name}`);
+      state.current = null;
+      await refreshTargets();
+      select(state.targets[0]?.name);
+    } catch (err) {
+      formError("device-error", err.message);
+    }
+  }
+
+  // ---- connect & settings ---------------------------------------------------
+
+  async function openConnect() {
+    try {
+      state.settings = await api("GET", "/api/v1/admin/settings");
+    } catch (err) {
+      return toast(err.message, "error");
+    }
+    const st = state.settings;
+    const sel = $("connect-address");
+    sel.replaceChildren();
+    for (const a of st.addresses) sel.appendChild(new Option(a.interface ? `${a.base}  (${a.interface})` : a.base, a.base));
+    $("connect-local-only").hidden = !st.local_only;
+    $("connect-address-field").hidden = st.addresses.length < 2;
+    renderConnect();
+    $("connect-dialog").showModal();
+  }
+
+  function renderConnect() {
+    const st = state.settings;
+    const a = st.addresses.find((x) => x.base === $("connect-address").value) || st.addresses[0] || {
+      base: location.origin,
+      mcp_url: location.origin + "/mcp",
+      share_url: location.origin + "/",
+      viewer_url: location.origin + "/",
+    };
+    $("mcp-command").textContent =
+      `claude mcp add --transport http benchhub ${a.mcp_url} --header "Authorization: Bearer ${st.agent_token}"`;
+    $("mcp-json").textContent = JSON.stringify(
+      { mcpServers: { benchhub: { type: "http", url: a.mcp_url, headers: { Authorization: "Bearer " + st.agent_token } } } },
+      null,
+      2,
+    );
+    $("share-url").textContent = a.share_url;
+    $("viewer-url").textContent = a.viewer_url;
+  }
+
+  async function rotate(role) {
+    const what = { agent: "the agent token", human: "the share link", viewer: "the watch-only link" }[role];
+    if (!confirm(`Make a new secret for ${what}? Everyone using the old one is disconnected.`)) return;
+    try {
+      state.settings = await api("POST", `/api/v1/admin/tokens/${role}/rotate`);
+      renderConnect();
+      toast(`New ${what.replace("the ", "")} created`);
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
+  async function openSettings() {
+    let st;
+    try {
+      st = await api("GET", "/api/v1/admin/settings");
+    } catch (err) {
+      return toast(err.message, "error");
+    }
+    const minutes = Math.round(durationSeconds(st.idle_release) / 60);
+    const sel = $("s-idle");
+    if (![...sel.options].some((o) => o.value === String(minutes))) sel.appendChild(new Option(`${minutes} minutes`, String(minutes)));
+    sel.value = String(minutes);
+    $("s-listen").textContent = st.listen;
+    $("s-config").textContent = st.config_path;
+    $("s-version").textContent = st.version;
+    $("settings-error").hidden = true;
+    $("settings-dialog").showModal();
+  }
+
+  async function onSaveSettings(e) {
+    e.preventDefault();
+    try {
+      await api("PATCH", "/api/v1/admin/settings", { idle_release: $("s-idle").value });
+      $("settings-dialog").close();
+      toast("Settings saved");
+    } catch (err) {
+      formError("settings-error", err.message);
+    }
+  }
+
+  function durationSeconds(s) {
+    let total = 0;
+    for (const [, n, unit] of String(s).matchAll(/([\d.]+)(h|ms|m|s)/g)) {
+      total += Number(n) * { h: 3600, m: 60, s: 1, ms: 0.001 }[unit];
+    }
+    return total;
+  }
+
+  // ---- WebSocket ------------------------------------------------------------
+
+  // connect opens the console stream of the current device. Every call
+  // supersedes earlier ones: a generation number makes sure only the latest
+  // socket ever reaches the terminal, even when calls overlap.
   async function connect() {
     disconnect();
+    const gen = state.gen;
+    const t = currentTarget();
+    if (!t || !t.consoles.length) return;
     state.closing = false;
+    state.connecting = true;
+    const target = t.name;
+    const consoleName = t.consoles[0].name;
     let ticket;
     try {
       ticket = (await api("POST", "/api/v1/ws-ticket")).ticket;
-    } catch (err) {
-      setConn("cannot get ticket: " + err.message);
-      return scheduleReconnect();
+    } catch (_) {
+      state.connecting = false;
+      if (gen === state.gen) scheduleReconnect();
+      return;
     }
+    state.connecting = false;
+    if (gen !== state.gen || target !== state.current) return;
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    const url = `${proto}//${location.host}/ws/targets/${encodeURIComponent(state.target)}/consoles/${encodeURIComponent(state.console)}?ticket=${ticket}`;
-    const ws = new WebSocket(url);
+    const ws = new WebSocket(`${proto}//${location.host}/ws/targets/${encodeURIComponent(target)}/consoles/${encodeURIComponent(consoleName)}?ticket=${ticket}`);
     ws.binaryType = "arraybuffer";
     state.ws = ws;
     state.replaying = true;
     term.reset();
-    setConn("connecting…");
-    ws.onopen = () => {
-      state.retry = 0;
-      setConn("connected");
-    };
+    ws.onopen = () => (state.retry = 0);
     ws.onmessage = (ev) => {
-      if (ev.data instanceof ArrayBuffer) {
-        term.write(new Uint8Array(ev.data));
-        return;
-      }
-      handle(JSON.parse(ev.data));
+      if (state.ws !== ws) return;
+      if (ev.data instanceof ArrayBuffer) term.write(new Uint8Array(ev.data));
+      else handle(JSON.parse(ev.data));
     };
     ws.onclose = () => {
-      if (state.ws === ws) state.ws = null;
-      setConn("disconnected");
+      if (state.ws !== ws) return;
+      state.ws = null;
       if (!state.closing) scheduleReconnect();
     };
   }
 
   function disconnect() {
+    state.gen++;
     state.closing = true;
-    if (state.ws) state.ws.close();
+    const ws = state.ws;
     state.ws = null;
+    if (ws) ws.close();
   }
 
   function scheduleReconnect() {
+    const gen = state.gen;
     const delay = Math.min(10000, 500 * 2 ** state.retry++);
     setTimeout(() => {
-      if (!state.ws && state.token) connect();
+      if (gen === state.gen && !state.ws && state.current) connect();
     }, delay);
   }
 
@@ -239,11 +635,7 @@
         setPort(m.status);
         break;
       case "live":
-        // History is done. Writes are processed in order, so this callback
-        // runs after the replayed output has been parsed.
-        term.write("", () => {
-          state.replaying = false;
-        });
+        term.write("", () => (state.replaying = false));
         break;
       case "status":
         setPort(m.status);
@@ -254,128 +646,190 @@
         break;
       case "error":
         if (m.control) setControl(m.control);
-        showBanner(m.error, m.code === "held");
+        showBanner(m.error);
         break;
       case "lost":
-        addEvent({ time: new Date().toISOString(), kind: "lost", detail: `${m.lost} bytes overwritten before display` });
+        addEvent({ time: new Date().toISOString(), kind: "lost", detail: `${m.lost} bytes were overwritten before they could be shown` });
+        break;
+      case "reload":
+        disconnect();
+        refreshTargets().then(() => {
+          if (state.current) connect();
+        });
         break;
     }
   }
 
-  // ---- UI state -----------------------------------------------------------
+  // ---- control & status -----------------------------------------------------
 
-  function holdsControl() {
-    const h = state.control.holder;
-    return !!h && !!state.you && h.name === state.you.name && h.role === state.you.role;
+  function isMe(a) {
+    return !!a && !!state.you && a.name === state.you.name && a.role === state.you.role;
   }
 
-  // typeKey sends a key from a toolbar button as if it had been typed.
+  function holdsControl() {
+    return isMe(state.control.holder);
+  }
+
+  function heldByOther() {
+    return !!state.control.holder && !holdsControl();
+  }
+
+  function who(a) {
+    if (!a) return "Nobody";
+    if (a.role === "agent") return `AI agent "${a.name}"`;
+    return a.name === "local" ? "The person at the bench machine" : a.name;
+  }
+
+  function shortName(a) {
+    return a.name === "local" ? "Bench PC" : a.name;
+  }
+
   function typeKey(data) {
     term.focus();
+    if (state.you && state.you.role === "viewer") return;
     if (heldByOther()) {
-      showBanner(`${who(state.control.holder)} has control. Keystrokes are not sent.`, true);
+      showBanner(`${who(state.control.holder)} has control. Your keys are not sent — use Take control.`);
       return;
     }
     send({ type: "input", data });
   }
 
-  function heldByOther() {
-    const h = state.control.holder;
-    return !!h && !(state.you && h.name === state.you.name && h.role === state.you.role);
-  }
-
-  function who(a) {
-    if (!a) return "nobody";
-    return a.role === "agent" ? `AI agent "${a.name}"` : `${a.name}`;
-  }
-
-  function setControl(c) {
+  // setControl updates the control pill, buttons and banner. quiet skips
+  // re-rendering the device list (used while rendering it).
+  function setControl(c, quiet) {
     state.control = c || { state: "free" };
-    const chip = $("control");
-    chip.className = "chip control";
-    const mine = state.control.holder && !heldByOther();
-    if (state.control.state === "free") {
-      chip.textContent = "Free";
+    const pill = $("control");
+    pill.className = "pill control";
+    const mine = holdsControl();
+    if (state.control.state === "free" || !state.control.holder) {
+      pill.textContent = "Free";
+      pill.title = "Nobody has control. Start typing to take it, or let an AI agent acquire it.";
     } else if (mine) {
-      chip.textContent = "You have control";
-      chip.classList.add(state.control.state);
+      pill.textContent = "You have control";
+      pill.classList.add(state.control.state);
+      pill.title = "";
     } else {
-      chip.textContent = state.control.state === "agent" ? `AI: ${state.control.holder.name}` : `${state.control.holder.name} has control`;
-      chip.classList.add(state.control.state);
+      pill.textContent = state.control.state === "agent" ? `AI: ${state.control.holder.name}` : `${shortName(state.control.holder)} has control`;
+      pill.classList.add(state.control.state);
+      pill.title = "";
     }
     const viewer = state.you && state.you.role === "viewer";
-    $("take").disabled = viewer || mine;
-    $("release").disabled = viewer || !mine;
+    $("take").hidden = viewer || mine;
+    $("release").hidden = viewer || !mine;
     $("release").textContent = state.you && state.you.role === "agent" ? "Release" : "Hand to AI";
-    $("break").disabled = viewer;
-    $("key-esc").disabled = viewer;
-    $("key-ctrlc").disabled = viewer;
-    if (heldByOther()) {
-      showBanner(`${who(state.control.holder)} has control.`, state.you && state.you.role === "human");
+    for (const id of ["key-esc", "key-ctrlc", "break"]) $(id).disabled = viewer;
+    if (heldByOther() && !viewer) {
+      showBanner(`${who(state.control.holder)} has control.`);
     } else {
       hideBanner();
+    }
+    const t = currentTarget();
+    if (t && !quiet) {
+      t.control = state.control;
+      renderDeviceList();
     }
   }
 
   function setPort(st) {
-    const chip = $("port");
     if (!st) return;
-    chip.className = "chip " + (st.connected ? "ok" : "bad");
-    chip.textContent = st.connected ? "port open" : "port closed";
-    chip.title = st.last_error || "";
+    const pill = $("port-state");
+    pill.className = "pill " + (st.connected ? "ok" : "bad");
+    pill.textContent = st.connected ? "Connected" : "Port closed";
+    pill.title = st.last_error || "";
   }
 
-  function setConn(text) {
-    $("conn").textContent = text;
-  }
-
-  function showBanner(text, offerTake) {
+  function showBanner(text) {
     $("banner-text").textContent = text;
-    $("banner-take").hidden = !offerTake || (state.you && state.you.role === "viewer");
-    $("banner").hidden = false;
+    if ($("banner").hidden) {
+      $("banner").hidden = false;
+      fitSoon();
+    }
   }
 
   function hideBanner() {
-    $("banner").hidden = true;
+    if (!$("banner").hidden) {
+      $("banner").hidden = true;
+      fitSoon();
+    }
   }
 
   function addEvent(e) {
+    const list = $("timeline");
     const li = document.createElement("li");
     if (e.actor) li.classList.add(e.actor.role);
-    const meta = document.createElement("div");
-    meta.className = "meta";
-    const t = document.createElement("span");
-    t.textContent = new Date(e.time).toLocaleTimeString();
-    const w = document.createElement("span");
-    w.className = "who";
-    w.textContent = e.actor ? (e.actor.role === "agent" ? "AI " + e.actor.name : e.actor.name) : "system";
-    const k = document.createElement("span");
-    k.textContent = e.kind + (e.console ? " · " + e.console : "");
-    meta.append(t, w, k);
-    const d = document.createElement("div");
-    d.className = "detail";
-    d.textContent = e.detail;
-    li.append(meta, d);
-    const list = $("timeline");
+    const name = e.actor ? (e.actor.role === "agent" ? "AI " + e.actor.name : shortName(e.actor)) : "system";
+    const meta = el("div", "meta-line");
+    meta.append(el("span", "", new Date(e.time).toLocaleTimeString()), el("span", "who", name), el("span", "", e.kind));
+    li.append(meta, el("div", "detail", e.detail));
     list.appendChild(li);
     while (list.children.length > 300) list.firstChild.remove();
     list.scrollTop = list.scrollHeight;
   }
 
-  // ---- helpers ------------------------------------------------------------
+  // ---- helpers --------------------------------------------------------------
 
-  async function api(method, path) {
-    const res = await fetch(path, { method, headers: { Authorization: "Bearer " + state.token } });
-    if (!res.ok) {
-      let msg = res.statusText;
+  async function api(method, path, body) {
+    const headers = {};
+    if (state.mode === "token") headers.Authorization = "Bearer " + state.token;
+    else headers["X-Benchhub-Local"] = "1";
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    const res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    let data = null;
+    if (res.status !== 204) {
       try {
-        msg = (await res.json()).error || msg;
+        data = await res.json();
       } catch (_) {}
-      const err = new Error(msg);
+    }
+    if (!res.ok) {
+      const err = new Error((data && data.error) || res.statusText);
       err.status = res.status;
+      err.code = data && data.code;
       throw err;
     }
-    return res.json();
+    return data;
+  }
+
+  function el(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+
+  function formError(id, msg) {
+    $(id).textContent = msg;
+    $(id).hidden = false;
+  }
+
+  function toast(msg, kind) {
+    const t = el("div", "toast" + (kind ? " " + kind : ""), msg);
+    $("toasts").appendChild(t);
+    setTimeout(() => t.remove(), kind === "error" ? 7000 : 3500);
+  }
+
+  async function copy(text, button) {
+    let ok = false;
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch (_) {}
+    if (!ok) {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        ok = document.execCommand("copy");
+      } catch (_) {}
+      ta.remove();
+    }
+    const old = button.textContent;
+    button.textContent = ok ? "Copied" : "Select and copy";
+    setTimeout(() => (button.textContent = old), 1500);
   }
 
   function fitSoon() {

@@ -9,57 +9,248 @@
   <link rel="stylesheet" href="app.css">
 </head>
 <body>
-  <header class="bar">
-    <div class="brand"><span class="logo" aria-hidden="true"></span>benchhub</div>
-    <label class="field">
-      <span class="sr-only">Target</span>
-      <select id="target" title="Target"></select>
-    </label>
-    <nav id="consoles" class="tabs" aria-label="Consoles"></nav>
-    <div class="spacer"></div>
-    <span id="port" class="chip" title="Port state">port</span>
-    <span id="control" class="chip control" title="Who controls this target">…</span>
-    <button id="take" type="button" class="btn primary">Take control</button>
-    <button id="release" type="button" class="btn">Hand to AI</button>
-    <button id="break" type="button" class="btn" title="Send a serial line break">Break</button>
-    <button id="key-esc" type="button" class="btn" title="Send Escape. Use it when a browser extension (Vimium, Surfingkeys, ...) takes the Esc key">Esc</button>
-    <button id="key-ctrlc" type="button" class="btn" title="Send Ctrl-C">Ctrl-C</button>
-    <button id="toggle-timeline" type="button" class="btn ghost" title="Show or hide the activity timeline" aria-pressed="true">Timeline</button>
-    <button id="logout" type="button" class="btn ghost" title="Forget the token on this browser">Sign out</button>
-  </header>
+  <div class="app" id="app">
+    <aside class="sidebar" id="sidebar" aria-label="Devices">
+      <div class="brand">
+        <img src="favicon.svg" alt="" width="22" height="22">
+        <span>benchhub</span>
+      </div>
 
-  <div id="banner" class="banner" hidden>
-    <span id="banner-text"></span>
-    <button id="banner-take" type="button" class="btn primary small">Take back</button>
+      <div class="side-head">
+        <span>Devices</span>
+        <button id="add-device" type="button" class="icon-btn admin-only" title="Add a device" aria-label="Add a device">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
+        </button>
+      </div>
+      <nav id="device-list" class="device-list"></nav>
+
+      <div class="side-foot">
+        <button id="open-connect" type="button" class="side-link admin-only">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 10l4-4M5 7.5L3.6 8.9a2.5 2.5 0 003.5 3.5L8.5 11M11 8.5l1.4-1.4a2.5 2.5 0 00-3.5-3.5L7.5 5"/></svg>
+          Connect AI &amp; people
+        </button>
+        <button id="open-settings" type="button" class="side-link admin-only">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></svg>
+          Settings
+        </button>
+        <div id="whoami" class="whoami"></div>
+      </div>
+    </aside>
+    <div class="scrim" id="scrim"></div>
+
+    <main class="workspace">
+      <header class="device-bar" id="device-bar">
+        <button id="toggle-sidebar" type="button" class="icon-btn mobile-only" aria-label="Show devices">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/></svg>
+        </button>
+        <div class="device-title">
+          <h1 id="device-name">benchhub</h1>
+          <span id="device-meta" class="meta"></span>
+        </div>
+        <span id="port-state" class="pill" hidden></span>
+        <div class="spacer"></div>
+        <div class="cluster" id="control-cluster" hidden>
+          <span id="control" class="pill control">Free</span>
+          <button id="take" type="button" class="btn primary">Take control</button>
+          <button id="release" type="button" class="btn">Hand to AI</button>
+        </div>
+        <div class="cluster keys" id="key-cluster" hidden>
+          <button id="key-esc" type="button" class="btn key" title="Send Escape (works even when a browser extension such as Vimium takes the Esc key)">Esc</button>
+          <button id="key-ctrlc" type="button" class="btn key" title="Send Ctrl-C">Ctrl-C</button>
+          <button id="break" type="button" class="btn key" title="Send a serial line break">Break</button>
+        </div>
+        <div class="cluster" id="view-cluster" hidden>
+          <button id="edit-device" type="button" class="icon-btn admin-only" title="Device settings" aria-label="Device settings">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 2.5l3 3L6 13H3v-3z"/></svg>
+          </button>
+          <button id="toggle-activity" type="button" class="icon-btn" title="Show or hide activity" aria-label="Show or hide activity" aria-pressed="true">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M10 2.5v11"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div id="banner" class="banner" hidden>
+        <span id="banner-text"></span>
+      </div>
+
+      <div class="stage" id="stage" hidden>
+        <section class="term-wrap" aria-label="Console">
+          <div id="term"></div>
+          <button id="focus-hint" type="button" class="focus-hint" hidden>
+            Keys are not going to the terminal. Click here to type again.
+          </button>
+        </section>
+        <aside id="activity" class="activity" aria-label="Activity">
+          <div class="activity-head">Activity</div>
+          <ol id="timeline" class="timeline"></ol>
+        </aside>
+      </div>
+
+      <section id="empty" class="empty" hidden>
+        <div class="empty-card">
+          <h2 id="empty-title">Add your first device</h2>
+          <p id="empty-text">Pick the serial port your board is connected to.</p>
+          <div id="empty-ports" class="port-cards"></div>
+          <div class="empty-actions admin-only">
+            <button id="empty-refresh" type="button" class="btn">Refresh ports</button>
+            <button id="empty-manual" type="button" class="btn primary">Add device…</button>
+          </div>
+        </div>
+      </section>
+    </main>
   </div>
 
-  <main class="main">
-    <section class="term-wrap" aria-label="Console">
-      <div id="term"></div>
-      <button id="focus-hint" type="button" class="focus-hint" hidden>
-        Keys are not going to the terminal. Click here to type again.
-      </button>
-    </section>
-    <aside id="timeline-pane" class="timeline-pane" aria-label="Activity timeline">
-      <h2>Activity</h2>
-      <ol id="timeline" class="timeline"></ol>
-    </aside>
-  </main>
-
-  <footer class="foot">
-    <span id="you"></span>
-    <span id="conn" class="muted">disconnected</span>
-  </footer>
-
-  <dialog id="login" class="login">
-    <form id="login-form" method="dialog">
-      <h1>benchhub</h1>
-      <p>Paste an access token from <code>benchhub.yaml</code>.</p>
-      <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="bh_…" required>
-      <p id="login-error" class="error" hidden></p>
-      <button type="submit" class="btn primary">Connect</button>
+  <!-- Add or edit a device -->
+  <dialog id="device-dialog" class="dialog">
+    <form id="device-form" method="dialog" novalidate>
+      <header><h2 id="device-dialog-title">Add device</h2></header>
+      <div class="dialog-body">
+        <label class="field">
+          <span>Name</span>
+          <input id="f-name" name="name" required maxlength="64" autocomplete="off" spellcheck="false" placeholder="router-01">
+          <small>Letters, digits, '.', '_' and '-'. Agents use this name.</small>
+        </label>
+        <label class="field">
+          <span>Serial port</span>
+          <div class="row">
+            <select id="f-port-select"></select>
+            <button id="f-port-refresh" type="button" class="icon-btn" title="Refresh the list" aria-label="Refresh the list">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 11-1.5-3.5M13 2.5v3h-3"/></svg>
+            </button>
+          </div>
+          <input id="f-port" name="port" autocomplete="off" spellcheck="false" placeholder="COM5 or /dev/ttyUSB0" hidden>
+        </label>
+        <div class="grid2">
+          <label class="field">
+            <span>Baud rate</span>
+            <select id="f-baud-select">
+              <option>9600</option><option>19200</option><option>38400</option><option>57600</option>
+              <option selected>115200</option><option>230400</option><option>460800</option><option>921600</option>
+              <option>1500000</option><option value="custom">Other…</option>
+            </select>
+            <input id="f-baud" type="number" min="1" inputmode="numeric" placeholder="e.g. 250000" hidden>
+          </label>
+          <label class="field">
+            <span>Shell prompt</span>
+            <select id="f-prompt-preset">
+              <option value="auto" selected>Linux shell + U-Boot</option>
+              <option value="linux">Linux shell only</option>
+              <option value="uboot">U-Boot only</option>
+              <option value="custom">Custom pattern…</option>
+              <option value="none">None</option>
+            </select>
+          </label>
+        </div>
+        <details class="advanced">
+          <summary>Advanced</summary>
+          <div class="grid3">
+            <label class="field"><span>Data bits</span>
+              <select id="f-databits"><option>8</option><option>7</option><option>6</option><option>5</option></select></label>
+            <label class="field"><span>Parity</span>
+              <select id="f-parity"><option value="none">None</option><option value="even">Even</option><option value="odd">Odd</option><option value="mark">Mark</option><option value="space">Space</option></select></label>
+            <label class="field"><span>Stop bits</span>
+              <select id="f-stopbits"><option>1</option><option>1.5</option><option>2</option></select></label>
+          </div>
+          <label class="field"><span>Enter key sends</span>
+            <select id="f-newline"><option value="\r">CR (\r) — most consoles</option><option value="\n">LF (\n)</option><option value="\r\n">CR LF (\r\n)</option></select></label>
+          <label class="field"><span>Prompt pattern (regular expression)</span>
+            <input id="f-prompt" autocomplete="off" spellcheck="false">
+            <small>Used by agents' <code>console_exec</code> to tell when a command has finished.</small></label>
+          <label class="field"><span>Description</span>
+            <input id="f-description" maxlength="200" autocomplete="off"></label>
+        </details>
+        <p id="device-error" class="form-error" hidden></p>
+      </div>
+      <footer>
+        <button id="device-delete" type="button" class="btn danger" hidden>Delete device</button>
+        <div class="spacer"></div>
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button id="device-save" type="submit" class="btn primary">Add device</button>
+      </footer>
     </form>
   </dialog>
+
+  <!-- Connect AI agents and people -->
+  <dialog id="connect-dialog" class="dialog wide">
+    <div class="dialog-inner">
+      <header><h2>Connect AI &amp; people</h2></header>
+      <div class="dialog-body">
+        <p id="connect-local-only" class="notice" hidden>
+          benchhub only listens on this machine, so other computers cannot reach it.
+          Set <code>listen: 0.0.0.0:7300</code> in the configuration file and restart to share it.
+        </p>
+        <label class="field" id="connect-address-field">
+          <span>Address other computers use</span>
+          <select id="connect-address"></select>
+        </label>
+
+        <section class="block">
+          <h3>AI agent (MCP)</h3>
+          <p class="hint">Run this on the computer where Claude Code runs:</p>
+          <div class="copy-box"><code id="mcp-command"></code><button type="button" class="btn small" data-copy="mcp-command">Copy</button></div>
+          <p class="hint">Other MCP clients (streamable HTTP):</p>
+          <div class="copy-box"><code id="mcp-json"></code><button type="button" class="btn small" data-copy="mcp-json">Copy</button></div>
+        </section>
+
+        <section class="block">
+          <h3>People on your network</h3>
+          <p class="hint">Anyone with this link can use the consoles and take control:</p>
+          <div class="copy-box"><code id="share-url"></code><button type="button" class="btn small" data-copy="share-url">Copy</button></div>
+          <p class="hint">Watch-only link:</p>
+          <div class="copy-box"><code id="viewer-url"></code><button type="button" class="btn small" data-copy="viewer-url">Copy</button></div>
+        </section>
+
+        <section class="block">
+          <h3>Revoke access</h3>
+          <p class="hint">Make a new secret if a link or agent setup leaked. Old ones stop working at once.</p>
+          <div class="row wrap">
+            <button type="button" class="btn small" data-rotate="agent">New agent token</button>
+            <button type="button" class="btn small" data-rotate="human">New share link</button>
+            <button type="button" class="btn small" data-rotate="viewer">New watch-only link</button>
+          </div>
+        </section>
+      </div>
+      <footer><div class="spacer"></div><button type="button" class="btn primary" data-close>Done</button></footer>
+    </div>
+  </dialog>
+
+  <!-- Settings -->
+  <dialog id="settings-dialog" class="dialog">
+    <form id="settings-form" method="dialog">
+      <header><h2>Settings</h2></header>
+      <div class="dialog-body">
+        <label class="field">
+          <span>Give control back to AI when a person stops typing for</span>
+          <select id="s-idle">
+            <option value="5">5 minutes</option><option value="10">10 minutes</option>
+            <option value="30">30 minutes</option><option value="60">1 hour</option><option value="0">Never</option>
+          </select>
+        </label>
+        <dl class="facts">
+          <dt>Listening on</dt><dd id="s-listen"></dd>
+          <dt>Configuration</dt><dd id="s-config"></dd>
+          <dt>Version</dt><dd id="s-version"></dd>
+        </dl>
+        <p id="settings-error" class="form-error" hidden></p>
+      </div>
+      <footer><div class="spacer"></div><button type="button" class="btn" data-close>Cancel</button><button type="submit" class="btn primary">Save</button></footer>
+    </form>
+  </dialog>
+
+  <!-- Remote sign-in -->
+  <dialog id="login" class="dialog">
+    <form id="login-form" method="dialog">
+      <header><h2>Join this bench</h2></header>
+      <div class="dialog-body">
+        <p>Open the share link you were given, or paste it (or its token) here.</p>
+        <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="http://…/#token=bh_…" required>
+        <p id="login-error" class="form-error" hidden></p>
+      </div>
+      <footer><div class="spacer"></div><button type="submit" class="btn primary">Join</button></footer>
+    </form>
+  </dialog>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
 
   <script src="vendor/xterm.js"></script>
   <script src="vendor/addon-fit.js"></script>
