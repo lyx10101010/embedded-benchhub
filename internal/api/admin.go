@@ -38,6 +38,13 @@ type Settings struct {
 	Addresses []Address `json:"addresses"`
 	// AgentToken is the bearer token for AI agents.
 	AgentToken string `json:"agent_token"`
+	// ShareToken is the token in the share link; it is also the SSH
+	// password for people who may type.
+	ShareToken string `json:"share_token"`
+	// ViewerToken is the watch-only token (also an SSH password).
+	ViewerToken string `json:"viewer_token"`
+	// SSHPort is the port of the SSH server, 0 when it is off.
+	SSHPort int `json:"ssh_port,omitempty"`
 	// IdleRelease is how long a human may hold control without activity,
 	// as a Go duration; "0s" means never.
 	IdleRelease string `json:"idle_release"`

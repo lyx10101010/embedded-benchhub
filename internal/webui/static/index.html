@@ -228,6 +228,15 @@
           <div class="copy-box"><code id="viewer-url"></code><button type="button" class="btn small" data-copy="viewer-url">Copy</button></div>
         </section>
 
+        <section class="block" id="ssh-block" hidden>
+          <h3>Your own terminal (SSH)</h3>
+          <p class="hint">Log in to a device's console from PuTTY or <code>ssh</code>:</p>
+          <div class="copy-box"><code id="ssh-command"></code><button type="button" class="btn small" data-copy="ssh-command">Copy</button></div>
+          <p class="hint">The password is the share link's token (or the watch-only token to only watch):</p>
+          <div class="copy-box"><code id="ssh-password"></code><button type="button" class="btn small" data-copy="ssh-password">Copy</button></div>
+          <p class="hint">In the session, <kbd>Ctrl</kbd>+<kbd>]</kbd> opens a menu: take control, hand to AI, break, quit.</p>
+        </section>
+
         <section class="block">
           <h3>Revoke access</h3>
           <p class="hint">Make a new secret if a link or agent setup leaked. Old ones stop working at once.</p>

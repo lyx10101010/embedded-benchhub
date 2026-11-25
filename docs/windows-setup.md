@@ -18,7 +18,7 @@ Close any terminal program (PuTTY, SecureCRT, MobaXterm) that has the board's CO
 
 Double-click `benchhub-windows-amd64.exe`. A console window shows the addresses, and the browser opens `http://localhost:7300/`.
 
-The first time, Windows Defender Firewall asks whether benchhub may communicate on networks. Allow **private networks** so agents on other machines can connect. Never forward the port to the internet.
+The first time, Windows Defender Firewall asks whether benchhub may communicate on networks. Allow **private networks** so agents on other machines can connect. This covers both ports, 7300 for the web UI and MCP, and 7322 for SSH. Never forward them to the internet.
 
 ## 3. Add the board
 
@@ -36,6 +36,8 @@ Click **Connect AI & people** in the sidebar.
 - Copy the `claude mcp add …` command and run it on the computer where Claude Code runs. Other MCP clients can use the JSON snippet.
 - Send the share link to colleagues who should be able to type. Send the watch-only link to those who should only watch.
 - If a link or the agent token leaks, make a new one in the same dialog. The old one stops working at once.
+
+- People who prefer PuTTY or `ssh` use the command under **Your own terminal (SSH)**, for example `ssh -p 7322 router-01@192.168.1.20`, with the share link's token as the password. <kbd>Ctrl</kbd>+<kbd>]</kbd> opens the menu (take control, hand to AI, break, quit). Set `ssh_listen: off` in `benchhub.yaml` to turn SSH off.
 
 If the PC has several network adapters, choose the address the other machines can reach.
 

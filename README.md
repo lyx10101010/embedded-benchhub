@@ -97,6 +97,10 @@ Full reference: [docs/mcp-tools.md](docs/mcp-tools.md). Every tool also has a RE
 
 The web UI is embedded in the binary, so there is nothing to install. Devices are added, edited and removed there, with the serial ports on the PC listed for you; changes are saved to `benchhub.yaml`. It shows the console, who holds control, and a timeline of every write, break, exec and control change, with agent actions highlighted. **Esc** and **Ctrl-C** buttons send those keys even when a browser extension such as Vimium intercepts them, and a hint appears whenever the terminal loses keyboard focus.
 
+### Your own terminal over SSH
+
+Prefer PuTTY or `ssh`? `ssh -p 7322 <device>@<bench-pc>` attaches to a device's console. The password is the share link's token, or the watch-only token to only watch. The control rules are the browser's, and <kbd>Ctrl</kbd>+<kbd>]</kbd> opens a menu: take control, hand to AI, break, quit. The exact command is under **Connect AI & people**.
+
 ### Session log
 
 Everything received, everything sent (with who sent it) and every control change goes to `logs/<target>/<date>.jsonl`.

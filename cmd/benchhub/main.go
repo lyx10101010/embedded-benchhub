@@ -25,6 +25,7 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/app"
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/serial"
+	"github.com/lyx10101010/embedded-benchhub/internal/sshserver"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -163,6 +164,24 @@ func runServe(args []string) error {
 	}
 	a.SetListenAddr(ln.Addr())
 	a.Start(ctx)
+
+	var sshLn net.Listener
+	if addr := cfg.SSHAddress(); addr != "" {
+		key, err := sshserver.LoadOrCreateHostKey(cfg.ResolvedSSHHostKey())
+		if err != nil {
+			return fmt.Errorf("ssh host key: %w", err)
+		}
+		if sshLn, err = net.Listen("tcp", addr); err != nil {
+			logger.Warn("SSH server disabled", "listen", addr, "error", err)
+		} else {
+			a.SetSSHAddr(sshLn.Addr())
+			go func() {
+				if err := a.SSHServer(key).Serve(ctx, sshLn); err != nil {
+					logger.Warn("SSH server stopped", "error", err)
+				}
+			}()
+		}
+	}
 	httpSrv := &http.Server{Handler: a.Handler(), ReadHeaderTimeout: 10 * time.Second}
 
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
@@ -182,6 +201,10 @@ func runServe(args []string) error {
 			}
 			fmt.Printf("  LAN     %s/\n", ad.Base)
 		}
+	}
+	if sshLn != nil {
+		_, sshPort, _ := net.SplitHostPort(sshLn.Addr().String())
+		fmt.Printf("  ssh     ssh -p %s <device>@<this machine>   (password: share-link token)\n", sshPort)
 	}
 	fmt.Println("Press Ctrl+C to stop.")
 	if !*noBrowser {

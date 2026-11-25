@@ -25,6 +25,9 @@ import (
 // not come from the machine itself must carry an access token.
 const DefaultListen = "0.0.0.0:7300"
 
+// DefaultSSHListen is where the SSH server listens unless configured.
+const DefaultSSHListen = "0.0.0.0:7322"
+
 // DefaultIdleRelease is how long a human may hold control without typing
 // before it is released for agents.
 const DefaultIdleRelease = 10 * time.Minute
@@ -46,6 +49,12 @@ type Config struct {
 	// IdleRelease releases a human's control after this long without
 	// activity, for example "10m". "0" turns it off; empty means the default.
 	IdleRelease string `yaml:"idle_release,omitempty"`
+	// SSHListen is where people's own terminals connect ("ssh -p 7322
+	// <device>@<bench-pc>"). Empty means DefaultSSHListen; "off" disables it.
+	SSHListen string `yaml:"ssh_listen,omitempty"`
+	// SSHHostKey is the server's private host key file, created on first
+	// start; relative paths are resolved against the configuration file.
+	SSHHostKey string `yaml:"ssh_host_key,omitempty"`
 	// Tokens grant access to everyone except the local administrator.
 	Tokens []Token `yaml:"tokens"`
 	// Targets are the boards (devices) on this bench.
@@ -320,6 +329,30 @@ func (c *Config) IdleReleaseDuration() (time.Duration, error) {
 		return 0, fmt.Errorf("idle_release %q: use a duration such as 10m, or 0 to turn it off", c.IdleRelease)
 	}
 	return d, nil
+}
+
+// SSHAddress returns the SSH listen address, or "" when SSH is off.
+func (c *Config) SSHAddress() string {
+	switch strings.TrimSpace(c.SSHListen) {
+	case "":
+		return DefaultSSHListen
+	case "off", "none", "0":
+		return ""
+	}
+	return c.SSHListen
+}
+
+// ResolvedSSHHostKey returns the host key path, resolved against the
+// configuration file's directory when relative.
+func (c *Config) ResolvedSSHHostKey() string {
+	p := c.SSHHostKey
+	if p == "" {
+		p = "ssh_host_ed25519_key"
+	}
+	if filepath.IsAbs(p) || c.Path == "" {
+		return p
+	}
+	return filepath.Join(filepath.Dir(c.Path), p)
 }
 
 // ResolvedLogDir returns LogDir, resolved against the configuration file's

@@ -84,6 +84,7 @@ A human who holds control and stops typing would otherwise block agents indefini
 | Person with the share link | bearer token, role `human` | use consoles, take control |
 | AI agent | bearer token, role `agent` | use consoles after acquiring control |
 | Watcher | bearer token, role `viewer` | read only |
+| SSH login (`ssh -p 7322 <device>@<bench-pc>`) | the password is one of the tokens above | the token's role; the local machine has no special rights over SSH |
 
 The three local-administrator checks each block one attack:
 - the loopback address keeps other machines out;

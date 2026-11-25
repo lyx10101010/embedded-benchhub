@@ -19,6 +19,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/lyx10101010/embedded-benchhub/internal/api"
 	"github.com/lyx10101010/embedded-benchhub/internal/audit"
 	"github.com/lyx10101010/embedded-benchhub/internal/auth"
@@ -26,6 +28,7 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/serial"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/sshconsole"
 	"github.com/lyx10101010/embedded-benchhub/internal/mcpserver"
+	"github.com/lyx10101010/embedded-benchhub/internal/sshserver"
 	"github.com/lyx10101010/embedded-benchhub/internal/stream"
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 	"github.com/lyx10101010/embedded-benchhub/internal/webui"
@@ -49,6 +52,7 @@ type App struct {
 	runners  map[string]*runner
 	ctx      context.Context // set by Start
 	listen   net.Addr
+	sshAddr  net.Addr
 }
 
 // runner stops the consoles of one target and waits for them to let go of
@@ -312,6 +316,18 @@ func (a *App) SetListenAddr(addr net.Addr) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.listen = addr
+}
+
+// SetSSHAddr records the address of the SSH server, for the web UI.
+func (a *App) SetSSHAddr(addr net.Addr) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.sshAddr = addr
+}
+
+// SSHServer returns an SSH server for this app's consoles.
+func (a *App) SSHServer(hostKey ssh.Signer) *sshserver.Server {
+	return &sshserver.Server{Registry: a.Registry, Auth: a.Auth, HostKey: hostKey, Logger: a.logger, Version: a.version}
 }
 
 // LogFor returns the session log of a target, or nil.
@@ -589,8 +605,15 @@ func (a *App) settingsLocked() api.Settings {
 		ConfigPath:  a.cfg.Path,
 		Listen:      a.cfg.Listen,
 		AgentToken:  a.cfg.Secret(config.RoleAgent),
+		ShareToken:  a.cfg.Secret(config.RoleHuman),
+		ViewerToken: a.cfg.Secret(config.RoleViewer),
 		IdleRelease: idle.String(),
 		Addresses:   []api.Address{},
+	}
+	if a.sshAddr != nil {
+		if tcp, ok := a.sshAddr.(*net.TCPAddr); ok {
+			st.SSHPort = tcp.Port
+		}
 	}
 	listen := a.cfg.Listen
 	if a.listen != nil {

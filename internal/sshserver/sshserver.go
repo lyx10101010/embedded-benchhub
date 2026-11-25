@@ -1,0 +1,374 @@
+// Package sshserver lets people use their own terminal (OpenSSH, PuTTY) on
+// benchhub's consoles: "ssh -p 7322 <device>@<bench-pc>" attaches to the
+// device's console with the same control rules as the browser.
+//
+// The SSH password is an access token, so roles are the same as over HTTP:
+// the share-link token can type and take control, the watch-only token can
+// only watch. Ctrl-] opens a small menu (take control, hand to AI, break,
+// quit).
+package sshserver
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/api"
+	"github.com/lyx10101010/embedded-benchhub/internal/auth"
+	"github.com/lyx10101010/embedded-benchhub/internal/stream"
+	"github.com/lyx10101010/embedded-benchhub/internal/target"
+)
+
+// MenuKey is Ctrl-], the key that opens the menu (as in telnet).
+const MenuKey = 0x1d
+
+// replayBytes is how much recent output a new session receives.
+const replayBytes = 16 << 10
+
+// Server serves consoles over SSH.
+type Server struct {
+	Registry *target.Registry
+	Auth     *auth.Auth
+	HostKey  ssh.Signer
+	Logger   *slog.Logger
+	Version  string
+}
+
+// LoadOrCreateHostKey reads an ed25519 host key from path, creating it with
+// private permissions on first use.
+func LoadOrCreateHostKey(path string) (ssh.Signer, error) {
+	if data, err := os.ReadFile(path); err == nil {
+		return ssh.ParsePrivateKey(data)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	block, err := ssh.MarshalPrivateKey(key, "benchhub host key")
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600); err != nil {
+		return nil, err
+	}
+	return ssh.NewSignerFromKey(key)
+}
+
+func (s *Server) config() *ssh.ServerConfig {
+	cfg := &ssh.ServerConfig{
+		PasswordCallback: func(c ssh.ConnMetadata, pw []byte) (*ssh.Permissions, error) {
+			actor, ok := s.Auth.Lookup(string(pw))
+			if !ok {
+				return nil, errors.New("invalid token")
+			}
+			return &ssh.Permissions{Extensions: map[string]string{"role": string(actor.Role), "name": actor.Name}}, nil
+		},
+		ServerVersion: "SSH-2.0-benchhub",
+	}
+	cfg.AddHostKey(s.HostKey)
+	return cfg
+}
+
+// Serve accepts connections until ln is closed.
+func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	cfg := s.config()
+	go func() {
+		<-ctx.Done()
+		_ = ln.Close()
+	}()
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		go s.handleConn(ctx, c, cfg)
+	}
+}
+
+func (s *Server) handleConn(ctx context.Context, c net.Conn, cfg *ssh.ServerConfig) {
+	_ = c.SetDeadline(time.Now().Add(30 * time.Second))
+	conn, chans, reqs, err := ssh.NewServerConn(c, cfg)
+	if err != nil {
+		_ = c.Close()
+		return
+	}
+	_ = c.SetDeadline(time.Time{})
+	defer conn.Close()
+	go ssh.DiscardRequests(reqs)
+	actor := target.Actor{Role: target.Role(conn.Permissions.Extensions["role"]), Name: conn.Permissions.Extensions["name"]}
+	if s.Logger != nil {
+		s.Logger.Info("ssh session", "user", conn.User(), "actor", actor.String(), "from", c.RemoteAddr().String())
+	}
+	for nc := range chans {
+		if nc.ChannelType() != "session" {
+			_ = nc.Reject(ssh.UnknownChannelType, "only interactive sessions are supported")
+			continue
+		}
+		ch, requests, err := nc.Accept()
+		if err != nil {
+			continue
+		}
+		go s.session(ctx, ch, requests, conn.User(), actor)
+	}
+}
+
+// session waits for a shell request, then attaches the channel to the
+// console named by the SSH user name ("device" or "device/console").
+func (s *Server) session(ctx context.Context, ch ssh.Channel, requests <-chan *ssh.Request, user string, actor target.Actor) {
+	defer ch.Close()
+	started := make(chan struct{})
+	var once sync.Once
+	go func() {
+		for req := range requests {
+			switch req.Type {
+			case "pty-req", "env", "window-change":
+				_ = req.Reply(true, nil)
+			case "shell":
+				_ = req.Reply(true, nil)
+				once.Do(func() { close(started) })
+			case "exec":
+				_ = req.Reply(false, nil)
+				_, _ = io.WriteString(ch.Stderr(), "benchhub: commands are not supported; log in without a command to get the console\r\n")
+				_ = exitStatus(ch, 1)
+				_ = ch.Close()
+				return
+			default:
+				_ = req.Reply(false, nil)
+			}
+		}
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		return
+	case <-time.After(30 * time.Second):
+		return
+	}
+	code := s.attach(ctx, ch, user, actor)
+	_ = exitStatus(ch, code)
+}
+
+func exitStatus(ch ssh.Channel, code uint32) error {
+	_, err := ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{code}))
+	return err
+}
+
+func (s *Server) notice(w io.Writer, format string, args ...any) {
+	_, _ = fmt.Fprintf(w, "\r\n\x1b[33m[benchhub] "+format+"\x1b[0m\r\n", args...)
+}
+
+// lookup resolves "device" or "device/console".
+func (s *Server) lookup(user string) (*target.Target, *stream.Console, error) {
+	tname, cname, _ := strings.Cut(user, "/")
+	t, err := s.Registry.Get(tname)
+	if err != nil {
+		return nil, nil, fmt.Errorf("unknown device %q; devices: %s", tname, strings.Join(s.Registry.Names(), ", "))
+	}
+	c, err := t.Console(cname)
+	if err != nil {
+		return nil, nil, err
+	}
+	return t, c, nil
+}
+
+// queries matches terminal queries in replayed output. Sending them again
+// would make the user's terminal answer old questions, and those answers
+// would arrive as keystrokes.
+var queries = regexp.MustCompile(`\x1b\[(?:[0-9]*n|[>=]?[0-9]*c|\?[0-9;]*\$p)`)
+
+func (s *Server) attach(ctx context.Context, ch ssh.Channel, user string, actor target.Actor) uint32 {
+	t, console, err := s.lookup(user)
+	if err != nil {
+		_, _ = fmt.Fprintf(ch, "benchhub: %v\r\nConnect with: ssh -p <port> <device>@<bench-pc>\r\n", err)
+		return 1
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var wmu sync.Mutex
+	write := func(p []byte) error {
+		wmu.Lock()
+		defer wmu.Unlock()
+		_, err := ch.Write(p)
+		return err
+	}
+	who := "watch only"
+	if actor.Role != target.RoleViewer {
+		who = "Ctrl-] for the menu"
+	}
+	_ = write([]byte(fmt.Sprintf("\x1b[2m[benchhub] %s · %s · %s\x1b[0m\r\n", t.Name, console.Name(), who)))
+
+	ring := console.Ring()
+	_, end := ring.Bounds()
+	history, pos, _ := ring.ReadFrom(max(0, end-replayBytes), replayBytes)
+	if err := write(queries.ReplaceAll(history, nil)); err != nil {
+		return 0
+	}
+
+	// Output to the user, and notices when control changes hands.
+	go func() {
+		defer cancel()
+		_, lastSeq := latest(t)
+		for {
+			changed := ring.Changed()
+			evs, evCh := t.Events().Since(lastSeq)
+			for _, e := range evs {
+				lastSeq = e.Seq
+				if e.Kind == "control" && e.Actor != nil && *e.Actor != actor && strings.HasPrefix(e.Detail, "took control from "+actor.String()) {
+					wmu.Lock()
+					s.notice(ch, "%s took control", e.Actor.Name)
+					wmu.Unlock()
+				}
+			}
+			for {
+				data, next, _ := ring.ReadFrom(pos, 32<<10)
+				if len(data) == 0 {
+					break
+				}
+				pos = next
+				if write(data) != nil {
+					return
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.Done():
+				wmu.Lock()
+				s.notice(ch, "the device was removed or reconfigured; reconnect")
+				wmu.Unlock()
+				_ = ch.Close()
+				return
+			case <-changed:
+			case <-evCh:
+			}
+		}
+	}()
+
+	// Keys from the user.
+	buf := make([]byte, 4096)
+	menu := false
+	var lastDenied time.Time
+	for {
+		n, err := ch.Read(buf)
+		if err != nil || ctx.Err() != nil {
+			return 0
+		}
+		data := buf[:n]
+		if menu {
+			menu = false
+			if quit := s.menuChoice(ctx, ch, &wmu, t, console.Name(), actor, data[0]); quit {
+				return 0
+			}
+			data = data[1:]
+		}
+		if i := bytes.IndexByte(data, MenuKey); i >= 0 {
+			s.send(ctx, ch, &wmu, t, console.Name(), actor, data[:i], &lastDenied)
+			menu = true
+			wmu.Lock()
+			_, _ = io.WriteString(ch, "\r\n\x1b[36m[benchhub] t: take control · r: hand to AI · b: break · q: quit · any other key: back\x1b[0m\r\n")
+			wmu.Unlock()
+			if rest := data[i+1:]; len(rest) > 0 {
+				menu = false
+				if quit := s.menuChoice(ctx, ch, &wmu, t, console.Name(), actor, rest[0]); quit {
+					return 0
+				}
+			}
+			continue
+		}
+		s.send(ctx, ch, &wmu, t, console.Name(), actor, data, &lastDenied)
+	}
+}
+
+// send types data on the console with the browser's rules.
+func (s *Server) send(ctx context.Context, ch ssh.Channel, wmu *sync.Mutex, t *target.Target, console string, actor target.Actor, data []byte, lastDenied *time.Time) {
+	if len(data) == 0 {
+		return
+	}
+	if api.IsTerminalReport(string(data)) {
+		if c := t.Control(); c.Holder == nil || *c.Holder != actor {
+			return
+		}
+	}
+	err := t.Write(ctx, actor, console, data, target.WriteOptions{AutoAcquire: true, Quiet: true})
+	if err == nil || time.Since(*lastDenied) < 3*time.Second {
+		return
+	}
+	*lastDenied = time.Now()
+	wmu.Lock()
+	defer wmu.Unlock()
+	var held *target.HeldError
+	switch {
+	case errors.Is(err, target.ErrReadOnly):
+		s.notice(ch, "this login can only watch")
+	case errors.As(err, &held):
+		s.notice(ch, "%s has control; your keys are not sent. Ctrl-] then t takes control", held.Holder)
+	default:
+		s.notice(ch, "%v", err)
+	}
+}
+
+// menuChoice runs one menu command; it reports whether to quit.
+func (s *Server) menuChoice(ctx context.Context, ch ssh.Channel, wmu *sync.Mutex, t *target.Target, console string, actor target.Actor, key byte) bool {
+	wmu.Lock()
+	defer wmu.Unlock()
+	switch key {
+	case 't', 'T':
+		if _, err := t.Acquire(actor); err != nil {
+			s.notice(ch, "%v", err)
+		} else {
+			s.notice(ch, "you have control")
+		}
+	case 'r', 'R':
+		t.Release(actor)
+		s.notice(ch, "control released; an AI agent can take it now")
+	case 'b', 'B':
+		if err := t.Break(ctx, actor, console, 250*time.Millisecond); err != nil {
+			s.notice(ch, "%v", err)
+		} else {
+			s.notice(ch, "break sent")
+		}
+	case 'q', 'Q':
+		s.notice(ch, "bye")
+		return true
+	case MenuKey:
+		// Ctrl-] twice sends a literal Ctrl-].
+		wmu.Unlock()
+		var last time.Time
+		s.send(ctx, ch, wmu, t, console, actor, []byte{MenuKey}, &last)
+		wmu.Lock()
+	}
+	return false
+}
+
+func latest(t *target.Target) (target.Event, int64) {
+	evs, _ := t.Events().Since(0)
+	if len(evs) == 0 {
+		return target.Event{}, 0
+	}
+	e := evs[len(evs)-1]
+	return e, e.Seq
+}

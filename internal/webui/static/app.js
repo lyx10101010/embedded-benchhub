@@ -597,6 +597,13 @@
     );
     $("share-url").textContent = a.share_url;
     $("viewer-url").textContent = a.viewer_url;
+    $("ssh-block").hidden = !st.ssh_port;
+    if (st.ssh_port) {
+      const host = new URL(a.base).hostname;
+      const device = state.current || state.targets[0]?.name || "DEVICE";
+      $("ssh-command").textContent = `ssh -p ${st.ssh_port} ${device}@${host}`;
+      $("ssh-password").textContent = st.share_token;
+    }
   }
 
   async function rotate(role) {
