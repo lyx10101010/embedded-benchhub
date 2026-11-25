@@ -1,0 +1,191 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/stream"
+	"github.com/lyx10101010/embedded-benchhub/internal/target"
+)
+
+// replayBytes is how much console history a new browser connection receives.
+const replayBytes = 64 << 10
+
+// recentEvents is how many timeline events a new browser connection receives.
+const recentEvents = 50
+
+// wsMessage is a JSON message exchanged with the browser. Console output
+// travels separately as binary frames.
+type wsMessage struct {
+	Type string `json:"type"`
+
+	// Server to client.
+	You     *target.Actor         `json:"you,omitempty"`
+	Control *target.Control       `json:"control,omitempty"`
+	Status  *stream.ConsoleStatus `json:"status,omitempty"`
+	Event   *target.Event         `json:"event,omitempty"`
+	Error   string                `json:"error,omitempty"`
+	Code    string                `json:"code,omitempty"`
+	Lost    int64                 `json:"lost,omitempty"`
+
+	// Client to server.
+	Data string `json:"data,omitempty"`
+	MS   int    `json:"ms,omitempty"`
+}
+
+// websocket streams one console to a browser and accepts its keystrokes.
+//
+// Protocol: the client connects with ?ticket=<from POST /api/v1/ws-ticket>.
+// The server sends a "hello" message, then binary frames with console output
+// and JSON messages of type "control", "status", "event" and "error". The
+// client sends {"type":"input","data":...}, {"type":"take"},
+// {"type":"release"} and {"type":"break","ms":...}.
+func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.Auth.RedeemTicket(r.URL.Query().Get("ticket"))
+	if !ok {
+		http.Error(w, "invalid or expired ticket", http.StatusUnauthorized)
+		return
+	}
+	t, err := s.target(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	console, err := t.Console(r.PathValue("console"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	conn, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	conn.SetReadLimit(64 << 10)
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	defer conn.CloseNow()
+
+	send := func(m wsMessage) error {
+		b, _ := json.Marshal(m)
+		wctx, c := context.WithTimeout(ctx, 10*time.Second)
+		defer c()
+		return conn.Write(wctx, websocket.MessageText, b)
+	}
+
+	ctl := t.Control()
+	st := console.Status()
+	if send(wsMessage{Type: "hello", You: &actor, Control: &ctl, Status: &st}) != nil {
+		return
+	}
+
+	go s.wsReader(ctx, cancel, conn, t, console.Name(), actor, send)
+
+	ring := console.Ring()
+	_, end := ring.Bounds()
+	pos := max(0, end-replayBytes)
+	// Replay the recent timeline so a new viewer sees what just happened.
+	_, lastSeq := latestEvent(t)
+	lastSeq = max(0, lastSeq-recentEvents)
+	lastConnected := st.Connected
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		ringCh := ring.Changed()
+		evs, evCh := t.Events().Since(lastSeq)
+		for i := range evs {
+			e := evs[i]
+			lastSeq = e.Seq
+			msg := wsMessage{Type: "event", Event: &e}
+			if e.Kind == "control" {
+				c := t.Control()
+				msg.Control = &c
+			}
+			if send(msg) != nil {
+				return
+			}
+		}
+		for {
+			data, next, lost := ring.ReadFrom(pos, 32<<10)
+			if lost > 0 && send(wsMessage{Type: "lost", Lost: lost}) != nil {
+				return
+			}
+			if len(data) == 0 {
+				break
+			}
+			pos = next
+			wctx, c := context.WithTimeout(ctx, 10*time.Second)
+			err := conn.Write(wctx, websocket.MessageBinary, data)
+			c()
+			if err != nil {
+				return
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ringCh:
+		case <-evCh:
+		case <-ticker.C:
+			st := console.Status()
+			if st.Connected != lastConnected {
+				lastConnected = st.Connected
+				if send(wsMessage{Type: "status", Status: &st}) != nil {
+					return
+				}
+			}
+		}
+	}
+}
+
+func latestEvent(t *target.Target) (target.Event, int64) {
+	evs, _ := t.Events().Since(0)
+	if len(evs) == 0 {
+		return target.Event{}, 0
+	}
+	e := evs[len(evs)-1]
+	return e, e.Seq
+}
+
+func (s *Server) wsReader(ctx context.Context, cancel context.CancelFunc, conn *websocket.Conn, t *target.Target, console string, actor target.Actor, send func(wsMessage) error) {
+	defer cancel()
+	for {
+		typ, data, err := conn.Read(ctx)
+		if err != nil {
+			return
+		}
+		if typ != websocket.MessageText {
+			continue
+		}
+		var m wsMessage
+		if json.Unmarshal(data, &m) != nil {
+			continue
+		}
+		var opErr error
+		switch m.Type {
+		case "input":
+			opErr = t.Write(ctx, actor, console, []byte(m.Data), target.WriteOptions{AutoAcquire: true, Quiet: true})
+		case "take":
+			_, opErr = t.Acquire(actor)
+		case "release":
+			t.Release(actor)
+		case "break":
+			opErr = t.Break(ctx, actor, console, time.Duration(m.MS)*time.Millisecond)
+		case "ping":
+		}
+		if opErr != nil {
+			_, body := Classify(opErr)
+			msg := wsMessage{Type: "error", Error: body.Error, Code: body.Code}
+			if body.Holder != nil {
+				c := t.Control()
+				msg.Control = &c
+			}
+			if send(msg) != nil {
+				return
+			}
+		}
+	}
+}

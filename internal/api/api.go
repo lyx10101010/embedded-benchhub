@@ -1,0 +1,502 @@
+// Package api serves benchhub over HTTP: a REST API for scripts, a WebSocket
+// feed for the browser terminal, the MCP endpoint and the web UI itself.
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"regexp"
+	"strconv"
+	"time"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/audit"
+	"github.com/lyx10101010/embedded-benchhub/internal/auth"
+	"github.com/lyx10101010/embedded-benchhub/internal/stream"
+	"github.com/lyx10101010/embedded-benchhub/internal/target"
+)
+
+// Server wires the HTTP handlers together.
+type Server struct {
+	Registry *target.Registry
+	Auth     *auth.Auth
+	// Logs holds the session log of each target, by target name.
+	Logs map[string]*audit.Log
+	// ListPorts lists local serial ports; it may be nil.
+	ListPorts func() (any, error)
+	// MCP is mounted at /mcp when set. It does its own authentication.
+	MCP http.Handler
+	// Web serves the browser UI at / when set.
+	Web     http.Handler
+	Version string
+}
+
+// Handler returns the root HTTP handler.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	api := http.NewServeMux()
+
+	api.HandleFunc("GET /api/v1/whoami", s.whoami)
+	api.HandleFunc("GET /api/v1/ports", s.ports)
+	api.HandleFunc("POST /api/v1/ws-ticket", s.wsTicket)
+	api.HandleFunc("GET /api/v1/targets", s.listTargets)
+	api.HandleFunc("GET /api/v1/targets/{target}", s.getTarget)
+	api.HandleFunc("POST /api/v1/targets/{target}/control/acquire", s.acquire)
+	api.HandleFunc("POST /api/v1/targets/{target}/control/release", s.release)
+	api.HandleFunc("GET /api/v1/targets/{target}/events", s.events)
+	api.HandleFunc("GET /api/v1/targets/{target}/log", s.log)
+	c := "/api/v1/targets/{target}/consoles/{console}"
+	api.HandleFunc("GET "+c+"/read", s.read)
+	api.HandleFunc("POST "+c+"/write", s.write)
+	api.HandleFunc("POST "+c+"/expect", s.expect)
+	api.HandleFunc("POST "+c+"/expect_send", s.expectSend)
+	api.HandleFunc("POST "+c+"/exec", s.exec)
+	api.HandleFunc("POST "+c+"/break", s.breakLine)
+	api.HandleFunc("POST "+c+"/lines", s.lines)
+	api.HandleFunc("POST "+c+"/config", s.config)
+
+	mux.Handle("/api/", s.Auth.Middleware(api))
+	// Browsers authenticate the WebSocket with a ticket, not a header.
+	mux.HandleFunc("GET /ws/targets/{target}/consoles/{console}", s.websocket)
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("ok\n"))
+	})
+	if s.MCP != nil {
+		mux.Handle("/mcp", s.MCP)
+	}
+	if s.Web != nil {
+		mux.Handle("/", s.Web)
+	}
+	return securityHeaders(mux)
+}
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// ErrorBody is the JSON shape of every error response.
+type ErrorBody struct {
+	Error  string        `json:"error"`
+	Code   string        `json:"code"`
+	Holder *target.Actor `json:"holder,omitempty"`
+	// Partial is the output seen before a timeout.
+	Partial string `json:"partial,omitempty"`
+}
+
+// Classify maps an error to an HTTP status and a stable code. The MCP server
+// uses the same codes in its error messages.
+func Classify(err error) (int, ErrorBody) {
+	body := ErrorBody{Error: err.Error()}
+	var held *target.HeldError
+	switch {
+	case errors.As(err, &held):
+		body.Code, body.Holder = "held", &held.Holder
+		return http.StatusConflict, body
+	case errors.Is(err, target.ErrNotHolder):
+		body.Code = "not_holder"
+		return http.StatusConflict, body
+	case errors.Is(err, target.ErrRevoked):
+		body.Code = "revoked"
+		return http.StatusConflict, body
+	case errors.Is(err, target.ErrReadOnly):
+		body.Code = "read_only"
+		return http.StatusForbidden, body
+	case errors.Is(err, stream.ErrTimeout):
+		body.Code = "timeout"
+		return http.StatusRequestTimeout, body
+	case errors.Is(err, stream.ErrNotConnected):
+		body.Code = "not_connected"
+		return http.StatusServiceUnavailable, body
+	case errors.Is(err, stream.ErrUnsupported):
+		body.Code = "unsupported"
+		return http.StatusNotImplemented, body
+	case errors.Is(err, errNotFound), errors.Is(err, target.ErrUnknown):
+		body.Code = "not_found"
+		return http.StatusNotFound, body
+	}
+	body.Code = "bad_request"
+	return http.StatusBadRequest, body
+}
+
+var errNotFound = errors.New("not found")
+
+type notFound struct{ error }
+
+func (n notFound) Unwrap() error { return errNotFound }
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, err error) {
+	status, body := Classify(err)
+	writeJSON(w, status, body)
+}
+
+func actor(r *http.Request) target.Actor {
+	a, _ := auth.ActorFrom(r.Context())
+	return a
+}
+
+func (s *Server) target(r *http.Request) (*target.Target, error) {
+	t, err := s.Registry.Get(r.PathValue("target"))
+	if err != nil {
+		return nil, notFound{err}
+	}
+	return t, nil
+}
+
+func decode(r *http.Request, v any) error {
+	r.Body = http.MaxBytesReader(nil, r.Body, 1<<20)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return errors.New("invalid JSON body: " + err.Error())
+	}
+	return nil
+}
+
+func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"actor": actor(r), "version": s.Version})
+}
+
+func (s *Server) ports(w http.ResponseWriter, _ *http.Request) {
+	if s.ListPorts == nil {
+		writeJSON(w, http.StatusOK, []any{})
+		return
+	}
+	p, err := s.ListPorts()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (s *Server) wsTicket(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"ticket": s.Auth.IssueTicket(actor(r))})
+}
+
+func (s *Server) listTargets(w http.ResponseWriter, _ *http.Request) {
+	out := []target.Status{}
+	for _, t := range s.Registry.All() {
+		out = append(out, t.Status())
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) getTarget(w http.ResponseWriter, r *http.Request) {
+	t, err := s.target(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, t.Status())
+}
+
+func (s *Server) acquire(w http.ResponseWriter, r *http.Request) {
+	t, err := s.target(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	c, err := t.Acquire(actor(r))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
+func (s *Server) release(w http.ResponseWriter, r *http.Request) {
+	t, err := s.target(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, t.Release(actor(r)))
+}
+
+func (s *Server) events(w http.ResponseWriter, r *http.Request) {
+	t, err := s.target(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
+	evs, _ := t.Events().Since(since)
+	if evs == nil {
+		evs = []target.Event{}
+	}
+	writeJSON(w, http.StatusOK, evs)
+}
+
+func (s *Server) log(w http.ResponseWriter, r *http.Request) {
+	t, err := s.target(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	l := s.Logs[t.Name]
+	if l == nil {
+		writeJSON(w, http.StatusOK, []audit.Entry{})
+		return
+	}
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	entries, err := l.Read(audit.Query{Day: q.Get("day"), Console: q.Get("console"), Limit: limit})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if entries == nil {
+		entries = []audit.Entry{}
+	}
+	writeJSON(w, http.StatusOK, entries)
+}
+
+func (s *Server) read(w http.ResponseWriter, r *http.Request) {
+	t, err := s.target(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	q := r.URL.Query()
+	var since *int64
+	if v := q.Get("since"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			writeErr(w, errors.New("since must be an integer offset"))
+			return
+		}
+		since = &n
+	}
+	maxBytes, _ := strconv.Atoi(q.Get("max_bytes"))
+	waitMS, _ := strconv.Atoi(q.Get("wait_ms"))
+	raw := q.Get("raw") == "1" || q.Get("raw") == "true"
+	res, err := t.Read(r.Context(), r.PathValue("console"), since, maxBytes, time.Duration(waitMS)*time.Millisecond, raw)
+	if err != nil {
+		writeErr(w, notFound{err})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// WriteRequest is the body of the write endpoint.
+type WriteRequest struct {
+	Data string `json:"data"`
+	// Literal disables C-style escape decoding of Data.
+	Literal bool `json:"literal,omitempty"`
+}
+
+func (s *Server) write(w http.ResponseWriter, r *http.Request) {
+	t, err := s.target(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	var req WriteRequest
+	if err := decode(r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	data := []byte(req.Data)
+	if !req.Literal {
+		if data, err = stream.DecodeEscapes(req.Data); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
+	if err := t.Write(r.Context(), actor(r), r.PathValue("console"), data, target.WriteOptions{}); err != nil {
+		writeErr(w, err)
+		return
+	}
+	_, end := mustConsoleEnd(t, r.PathValue("console"))
+	writeJSON(w, http.StatusOK, map[string]any{"written": len(data), "end": end})
+}
+
+func mustConsoleEnd(t *target.Target, name string) (int64, int64) {
+	c, err := t.Console(name)
+	if err != nil {
+		return 0, 0
+	}
+	return c.Ring().Bounds()
+}
+
+// ExpectRequest is the body of the expect and expect_send endpoints.
+type ExpectRequest struct {
+	Pattern string `json:"pattern"`
+	// Since is the stream offset to search from; omit to search only output
+	// that arrives after the call.
+	Since *int64 `json:"since,omitempty"`
+	// Send is the reply for expect_send, with C-style escapes.
+	Send      string `json:"send,omitempty"`
+	TimeoutMS int    `json:"timeout_ms,omitempty"`
+}
+
+func (s *Server) expectParams(w http.ResponseWriter, r *http.Request) (*target.Target, *ExpectRequest, *regexp.Regexp, int64, bool) {
+	t, err := s.target(r)
+	if err != nil {
+		writeErr(w, err)
+		return nil, nil, nil, 0, false
+	}
+	var req ExpectRequest
+	if err := decode(r, &req); err != nil {
+		writeErr(w, err)
+		return nil, nil, nil, 0, false
+	}
+	re, err := regexp.Compile(req.Pattern)
+	if err != nil || req.Pattern == "" {
+		writeErr(w, errors.New("pattern must be a non-empty valid regular expression"))
+		return nil, nil, nil, 0, false
+	}
+	var since int64
+	if req.Since != nil {
+		since = *req.Since
+	} else {
+		_, since = mustConsoleEnd(t, r.PathValue("console"))
+	}
+	return t, &req, re, since, true
+}
+
+func writeMatch(w http.ResponseWriter, m stream.Match, err error) {
+	if err != nil {
+		status, body := Classify(err)
+		body.Partial = m.Before
+		writeJSON(w, status, body)
+		return
+	}
+	writeJSON(w, http.StatusOK, m)
+}
+
+func (s *Server) expect(w http.ResponseWriter, r *http.Request) {
+	t, req, re, since, ok := s.expectParams(w, r)
+	if !ok {
+		return
+	}
+	m, err := t.Expect(r.Context(), r.PathValue("console"), since, re, target.ClampWait(req.TimeoutMS))
+	writeMatch(w, m, err)
+}
+
+func (s *Server) expectSend(w http.ResponseWriter, r *http.Request) {
+	t, req, re, since, ok := s.expectParams(w, r)
+	if !ok {
+		return
+	}
+	reply, err := stream.DecodeEscapes(req.Send)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	m, err := t.ExpectSend(r.Context(), actor(r), r.PathValue("console"), since, re, reply, target.ClampWait(req.TimeoutMS))
+	writeMatch(w, m, err)
+}
+
+// ExecRequest is the body of the exec endpoint.
+type ExecRequest struct {
+	Cmd string `json:"cmd"`
+	// Prompt overrides the console's configured prompt regexp.
+	Prompt    string `json:"prompt,omitempty"`
+	TimeoutMS int    `json:"timeout_ms,omitempty"`
+}
+
+func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
+	t, err := s.target(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	var req ExecRequest
+	if err := decode(r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	var prompt *regexp.Regexp
+	if req.Prompt != "" {
+		if prompt, err = regexp.Compile(req.Prompt); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
+	res, err := t.Exec(r.Context(), actor(r), r.PathValue("console"), req.Cmd, prompt, target.ClampWait(req.TimeoutMS))
+	if err != nil {
+		status, body := Classify(err)
+		body.Partial = res.Output
+		writeJSON(w, status, body)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) breakLine(w http.ResponseWriter, r *http.Request) {
+	t, err := s.target(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	var req struct {
+		MS int `json:"ms"`
+	}
+	if r.ContentLength != 0 {
+		if err := decode(r, &req); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
+	if err := t.Break(r.Context(), actor(r), r.PathValue("console"), time.Duration(req.MS)*time.Millisecond); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) lines(w http.ResponseWriter, r *http.Request) {
+	t, err := s.target(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	var req struct {
+		DTR *bool `json:"dtr"`
+		RTS *bool `json:"rts"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := t.SetLines(r.Context(), actor(r), r.PathValue("console"), req.DTR, req.RTS); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) config(w http.ResponseWriter, r *http.Request) {
+	t, err := s.target(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	var req struct {
+		Baud int `json:"baud"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := t.SetBaud(r.Context(), actor(r), r.PathValue("console"), req.Baud); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
