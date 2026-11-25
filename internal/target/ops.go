@@ -190,7 +190,16 @@ func (t *Target) Exec(ctx context.Context, a Actor, console, cmd string, prompt 
 	wctx, cancel := context.WithTimeout(sctx, timeout)
 	defer cancel()
 	t.events.Add(Event{Kind: "exec", Console: spec.Console.Name(), Actor: &a, Detail: truncate(cmd, 200)})
-	return stream.Exec(wctx, spec.Console.Ring(), cmd, spec.Newline, prompt, t.writer(spec, a))
+	t.mu.Lock()
+	known := spec.lastPrompt
+	t.mu.Unlock()
+	res, err := stream.Exec(wctx, spec.Console.Ring(), cmd, spec.Newline, prompt, known, t.writer(spec, a))
+	if err == nil {
+		t.mu.Lock()
+		spec.lastPrompt = res.Prompt
+		t.mu.Unlock()
+	}
+	return res, err
 }
 
 // Printable renders bytes for humans: printable ASCII as is, everything else

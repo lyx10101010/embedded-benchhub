@@ -206,7 +206,7 @@ func TestExecStripsEchoAndPrompt(t *testing.T) {
 	r.Write([]byte(sh.prompt))
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	res, err := Exec(ctx, r, "uname", "\r", regexp.MustCompile(`root@\S+:\S*# $`), sh.write)
+	res, err := Exec(ctx, r, "uname", "\r", regexp.MustCompile(`root@\S+:\S*# $`), "", sh.write)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -358,7 +358,7 @@ func TestExecSplitsOutputRunIntoPrompt(t *testing.T) {
 		return nil
 	}
 	re := regexp.MustCompile(`(\S+@[^:\s]+:[^#$]*[#$] )$`)
-	res, err := Exec(context.Background(), r, "printf abc", "\r", re, write)
+	res, err := Exec(context.Background(), r, "printf abc", "\r", re, "", write)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -370,7 +370,7 @@ func TestExecSplitsOutputRunIntoPrompt(t *testing.T) {
 		r.Write([]byte(strings.TrimRight(string(p), "\r") + "\r\nroot@OpenWrt:/tmp# "))
 		return nil
 	}
-	res, err = Exec(context.Background(), r, "cd /tmp", "\r", re, write)
+	res, err = Exec(context.Background(), r, "cd /tmp", "\r", re, "", write)
 	if err != nil || res.Output != "" || res.Prompt != "root@OpenWrt:/tmp# " {
 		t.Fatalf("cd: output %q prompt %q err %v", res.Output, res.Prompt, err)
 	}
@@ -390,8 +390,52 @@ func TestExecWithLineAnchoredPrompt(t *testing.T) {
 	re := regexp.MustCompile(`(?m)^(\S+@[^:\s]+:[^#$]*[#$] )$`)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	res, err := Exec(ctx, r, "printf abc", "\r", re, write)
+	res, err := Exec(ctx, r, "printf abc", "\r", re, "", write)
 	if err != nil || res.Output != "abc" || res.Prompt != prompt {
 		t.Fatalf("output %q prompt %q err %v", res.Output, res.Prompt, err)
+	}
+}
+
+// TestExecAfterRestartWithGluedOutput replays what a real board did right
+// after benchhub restarted (empty buffer, no prompt seen yet) with a
+// line-anchored prompt pattern: printf, then a command whose output has no
+// newline, then printf again. Nothing may time out, and once a clean prompt
+// has been seen, glued output is split off it.
+func TestExecAfterRestartWithGluedOutput(t *testing.T) {
+	r := NewRing(4096)
+	prompt := "root@router:~# "
+	re := regexp.MustCompile(`(?m)^(\S+@[^:\s]+:[^#$]*[#$] |[\w.-]+ # |=> )$`)
+	run := func(known, cmd, output string) ExecResult {
+		t.Helper()
+		write := func(p []byte) error {
+			r.Write([]byte(strings.TrimRight(string(p), "\r") + "\r\n" + output + prompt))
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		res, err := Exec(ctx, r, cmd, "\r", re, known, write)
+		if err != nil {
+			t.Fatalf("%s: %v (output so far %q)", cmd, err, res.Output)
+		}
+		return res
+	}
+	// No prompt known yet: "abc" cannot be told apart from a user name.
+	res := run("", "printf abc", "abc")
+	if res.Prompt != "abc"+prompt {
+		t.Fatalf("first printf: %+v", res)
+	}
+	// Output with spaces runs into the prompt: found at a word boundary.
+	res = run(res.Prompt, `ls | tr "\n" " "`, "dhcp dropbear network ")
+	if res.Output != "dhcp dropbear network" || res.Prompt != prompt {
+		t.Fatalf("ls|tr: %+v", res)
+	}
+	// Now the clean prompt is known and splits glued output.
+	res = run(res.Prompt, "printf xyz", "xyz")
+	if res.Output != "xyz" || res.Prompt != prompt {
+		t.Fatalf("second printf: %+v", res)
+	}
+	res = run(res.Prompt, "hostname", "router\r\n")
+	if res.Output != "router" || res.Prompt != prompt {
+		t.Fatalf("hostname: %+v", res)
 	}
 }

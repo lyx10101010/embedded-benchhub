@@ -44,6 +44,15 @@ type Match struct {
 // what the device printed instead. If ctx is cancelled with a cause, the
 // cause is returned.
 func Expect(ctx context.Context, r *Ring, since int64, re *regexp.Regexp) (Match, error) {
+	return expectMatch(ctx, r, since, re.FindIndex)
+}
+
+// matcher finds a match in the clean text seen so far and returns its
+// [start, end) indexes, or nil.
+type matcher func(text []byte) []int
+
+// expectMatch is Expect with an arbitrary matcher.
+func expectMatch(ctx context.Context, r *Ring, since int64, match matcher) (Match, error) {
 	var (
 		st        Stripper
 		text      []byte
@@ -59,7 +68,7 @@ func Expect(ctx context.Context, r *Ring, since int64, re *regexp.Regexp) (Match
 		if len(data) > 0 {
 			text, offs = st.Feed(data, next-int64(len(data)), text, offs)
 			pos = next
-			if loc := re.FindIndex(text); loc != nil {
+			if loc := match(text); loc != nil {
 				m := Match{
 					Text:      string(text[loc[0]:loc[1]]),
 					Before:    string(text[:loc[0]]),
@@ -137,15 +146,19 @@ type ExecResult struct {
 var newlineRE = regexp.MustCompile(`\n`)
 
 // Exec sends cmd followed by newline, skips the echoed command line, and
-// waits for prompt. It assumes the device echoes input, which shells and
-// bootloaders on serial consoles do.
+// waits for the shell prompt. It assumes the device echoes input, which
+// shells and bootloaders on serial consoles do.
 //
-// Write prompt patterns to match at the end of the output ("...# $"), not
-// at the start of a line: when a command's output has no trailing newline
-// the prompt follows it on the same line.
-func Exec(ctx context.Context, r *Ring, cmd, newline string, prompt *regexp.Regexp, write WriteFunc) (ExecResult, error) {
+// known is the prompt seen last time, if any; pass the returned Prompt next
+// time. It matters when a command's output has no trailing newline: the
+// prompt then follows the output on the same line ("abcroot@host:~# "), and
+// only a known prompt tells where the output ends. Without one, the prompt
+// is taken from the last line before the command.
+func Exec(ctx context.Context, r *Ring, cmd, newline string, prompt *regexp.Regexp, known string, write WriteFunc) (ExecResult, error) {
 	_, start := r.Bounds()
-	before := currentPrompt(r, start, prompt)
+	if known == "" {
+		known = lastLinePrompt(r, start, prompt)
+	}
 	if err := write([]byte(cmd + newline)); err != nil {
 		return ExecResult{}, err
 	}
@@ -153,41 +166,61 @@ func Exec(ctx context.Context, r *Ring, cmd, newline string, prompt *regexp.Rege
 	if err != nil {
 		return ExecResult{Output: echo.Before, Truncated: echo.Truncated}, err
 	}
-	wait := prompt
-	if before != "" {
-		// Also accept the exact prompt seen before the command at the end
-		// of the output, which works even for line-anchored patterns.
-		if re, cerr := regexp.Compile(`(?:` + prompt.String() + `)|(?:` + regexp.QuoteMeta(before) + `\z)`); cerr == nil {
-			wait = re
-		}
-	}
-	m, err := Expect(ctx, r, echo.End, wait)
-	res := ExecResult{
-		Output:    m.Before,
-		Prompt:    m.Text,
-		Next:      m.End,
-		Truncated: m.Truncated,
-	}
-	// Output without a trailing newline runs into the next prompt
-	// ("abcroot@host:~# "), and a pattern such as \S+@ swallows it. The
-	// prompt shown before the command tells where the prompt really starts.
-	if err == nil && before != "" && len(m.Text) > len(before) && strings.HasSuffix(m.Text, before) {
-		res.Output += m.Text[:len(m.Text)-len(before)]
-		res.Prompt = before
+	m, err := expectMatch(ctx, r, echo.End, promptMatcher(prompt, known))
+	res := ExecResult{Output: m.Before, Prompt: m.Text, Next: m.End, Truncated: m.Truncated}
+	if err == nil && known != "" && len(m.Text) > len(known) && strings.HasSuffix(m.Text, known) {
+		res.Output += m.Text[:len(m.Text)-len(known)]
+		res.Prompt = known
 	}
 	res.Output = strings.TrimRight(res.Output, " \t\n")
 	return res, err
 }
 
-// currentPrompt returns the last line of output before offset end if the
-// prompt pattern covers all of it, that is, if the device is sitting at a
-// prompt. Otherwise it returns "".
-func currentPrompt(r *Ring, end int64, prompt *regexp.Regexp) string {
+// promptMatcher decides when the shell is back at its prompt. In order:
+//   - the output ends with the known prompt;
+//   - the pattern matches somewhere (patterns written for the end of the
+//     output, like the web UI presets, match only there);
+//   - the last line ends with a word-aligned piece that the pattern matches
+//     on its own, which catches line-anchored patterns ("(?m)^...") when the
+//     prompt follows output on the same line.
+func promptMatcher(re *regexp.Regexp, known string) matcher {
+	return func(text []byte) []int {
+		if known != "" && strings.HasSuffix(string(text), known) {
+			return []int{len(text) - len(known), len(text)}
+		}
+		if loc := re.FindIndex(text); loc != nil {
+			return loc
+		}
+		lineStart := strings.LastIndexByte(string(text), '\n') + 1
+		if i := promptSuffix(re, string(text[lineStart:])); i >= 0 {
+			return []int{lineStart + i, len(text)}
+		}
+		return nil
+	}
+}
+
+// promptSuffix returns the index of the longest word-aligned suffix of line
+// that re matches entirely, or -1.
+func promptSuffix(re *regexp.Regexp, line string) int {
+	for i := 0; i < len(line); i++ {
+		if i > 0 && line[i-1] != ' ' {
+			continue
+		}
+		if loc := re.FindStringIndex(line[i:]); loc != nil && loc[0] == 0 && loc[1] == len(line)-i {
+			return i
+		}
+	}
+	return -1
+}
+
+// lastLinePrompt returns the prompt the device shows on its last line
+// before offset end, or "" when it is not sitting at a prompt.
+func lastLinePrompt(r *Ring, end int64, prompt *regexp.Regexp) string {
 	data, _, _ := r.ReadFrom(max(0, end-1024), int(min(end, 1024)))
 	text := StripANSI(data)
 	line := text[strings.LastIndexByte(text, '\n')+1:]
-	if loc := prompt.FindStringIndex(line); loc != nil && loc[0] == 0 && loc[1] == len(line) {
-		return line
+	if i := promptSuffix(prompt, line); i >= 0 {
+		return line[i:]
 	}
 	return ""
 }

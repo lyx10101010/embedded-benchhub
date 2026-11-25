@@ -82,6 +82,11 @@ type ConsoleSpec struct {
 	// Port and Baud describe the connection for status listings.
 	Port string
 	Baud int
+
+	// lastPrompt is the prompt that ended the previous Exec, guarded by the
+	// target's mutex. It tells Exec where output ends when a command's
+	// output runs into the next prompt.
+	lastPrompt string
 }
 
 // ConsoleInfo is a console's live status plus how it is connected.
