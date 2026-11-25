@@ -1,0 +1,346 @@
+package stream
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestRingReadFrom(t *testing.T) {
+	r := NewRing(8)
+	r.Write([]byte("abcde"))
+	data, next, lost := r.ReadFrom(0, 0)
+	if string(data) != "abcde" || next != 5 || lost != 0 {
+		t.Fatalf("got %q next=%d lost=%d", data, next, lost)
+	}
+	data, next, _ = r.ReadFrom(2, 2)
+	if string(data) != "cd" || next != 4 {
+		t.Fatalf("partial read got %q next=%d", data, next)
+	}
+}
+
+func TestRingWrapAndLost(t *testing.T) {
+	r := NewRing(8)
+	r.Write([]byte("0123456789")) // longer than the ring
+	start, end := r.Bounds()
+	if start != 2 || end != 10 {
+		t.Fatalf("bounds = %d,%d, want 2,10", start, end)
+	}
+	data, next, lost := r.ReadFrom(0, 0)
+	if string(data) != "23456789" || next != 10 || lost != 2 {
+		t.Fatalf("got %q next=%d lost=%d", data, next, lost)
+	}
+	r.Write([]byte("abc"))
+	data, _, lost = r.ReadFrom(8, 0)
+	if string(data) != "89abc" || lost != 0 {
+		t.Fatalf("after wrap got %q lost=%d", data, lost)
+	}
+	data, next, _ = r.ReadFrom(100, 0)
+	if len(data) != 0 || next != 13 {
+		t.Fatalf("read past end got %q next=%d", data, next)
+	}
+}
+
+func TestRingWaitBeyond(t *testing.T) {
+	r := NewRing(16)
+	done := make(chan error, 1)
+	go func() { done <- r.WaitBeyond(context.Background(), 0) }()
+	time.Sleep(10 * time.Millisecond)
+	r.Write([]byte("x"))
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("WaitBeyond did not wake up")
+	}
+}
+
+func TestStripANSI(t *testing.T) {
+	in := "\x1b[1;32mroot@OpenWrt\x1b[0m:~# \x1b]0;title\x07ls\r\n\x1b(Bok\tdone\x08\r\n"
+	if got, want := StripANSI([]byte(in)), "root@OpenWrt:~# ls\nok\tdone\n"; got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+}
+
+func TestStripperAcrossChunks(t *testing.T) {
+	var s Stripper
+	var text []byte
+	text, _ = s.Feed([]byte("a\x1b["), 0, text, nil)
+	text, _ = s.Feed([]byte("31mb"), 3, text, nil)
+	if string(text) != "ab" {
+		t.Fatalf("got %q", text)
+	}
+}
+
+func TestDecodeEscapes(t *testing.T) {
+	got, err := DecodeEscapes(`a\r\n\x03\\\e`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []byte("a\r\n\x03\\\x1b"); !bytes.Equal(got, want) {
+		t.Fatalf("got %q want %q", got, want)
+	}
+	for _, bad := range []string{`\`, `\x0`, `\xzz`, `\q`} {
+		if _, err := DecodeEscapes(bad); err == nil {
+			t.Errorf("%q: expected error", bad)
+		}
+	}
+}
+
+func TestExpectAcrossChunks(t *testing.T) {
+	r := NewRing(1024)
+	r.Write([]byte("boot\r\nHit any k"))
+	res := make(chan Match, 1)
+	go func() {
+		m, err := Expect(context.Background(), r, 0, regexp.MustCompile(`Hit any key`))
+		if err != nil {
+			t.Error(err)
+		}
+		res <- m
+	}()
+	time.Sleep(20 * time.Millisecond)
+	r.Write([]byte("ey to stop autoboot: 2"))
+	select {
+	case m := <-res:
+		if m.Text != "Hit any key" || m.Before != "boot\n" || m.Start != 6 || m.End != 17 {
+			t.Fatalf("unexpected match %+v", m)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no match")
+	}
+}
+
+func TestExpectIgnoresEscapesInsideMatch(t *testing.T) {
+	r := NewRing(1024)
+	r.Write([]byte("\x1b[32mroot@OpenWrt\x1b[0m:/# "))
+	m, err := Expect(context.Background(), r, 0, regexp.MustCompile(`root@\S+:/# $`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Text != "root@OpenWrt:/# " || m.End != r.ringEnd() {
+		t.Fatalf("unexpected match %+v", m)
+	}
+}
+
+func (r *Ring) ringEnd() int64 { _, e := r.Bounds(); return e }
+
+func TestExpectTimeoutReturnsPartial(t *testing.T) {
+	r := NewRing(1024)
+	r.Write([]byte("something else"))
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	m, err := Expect(ctx, r, 0, regexp.MustCompile(`never`))
+	if !errors.Is(err, ErrTimeout) {
+		t.Fatalf("err = %v, want ErrTimeout", err)
+	}
+	if m.Before != "something else" {
+		t.Fatalf("partial = %q", m.Before)
+	}
+}
+
+func TestExpectCancelCause(t *testing.T) {
+	r := NewRing(64)
+	cause := errors.New("control revoked")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	go func() { time.Sleep(20 * time.Millisecond); cancel(cause) }()
+	_, err := Expect(ctx, r, 0, regexp.MustCompile(`x`))
+	if !errors.Is(err, cause) {
+		t.Fatalf("err = %v, want cause", err)
+	}
+}
+
+func TestExpectLongOutputTrims(t *testing.T) {
+	r := NewRing(4 << 20)
+	r.Write(bytes.Repeat([]byte("0123456789abcdef\n"), 40000))
+	r.Write([]byte("END# "))
+	m, err := Expect(context.Background(), r, 0, regexp.MustCompile(`END# `))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m.Truncated || len(m.Before) > maxWindow {
+		t.Fatalf("expected a truncated window, got truncated=%v len=%d", m.Truncated, len(m.Before))
+	}
+}
+
+// fakeShell echoes input and answers commands, like a shell on a serial line.
+type fakeShell struct {
+	r      *Ring
+	prompt string
+	line   []byte
+	writes [][]byte
+	mu     sync.Mutex
+}
+
+func (f *fakeShell) write(p []byte) error {
+	f.mu.Lock()
+	f.writes = append(f.writes, append([]byte(nil), p...))
+	f.mu.Unlock()
+	for _, b := range p {
+		if b == '\r' {
+			f.r.Write([]byte("\r\n"))
+			cmd := string(f.line)
+			f.line = f.line[:0]
+			if cmd == "uname" {
+				f.r.Write([]byte("Linux\r\n"))
+			}
+			f.r.Write([]byte(f.prompt))
+			continue
+		}
+		f.line = append(f.line, b)
+		f.r.Write([]byte{b})
+	}
+	return nil
+}
+
+func TestExecStripsEchoAndPrompt(t *testing.T) {
+	r := NewRing(1024)
+	sh := &fakeShell{r: r, prompt: "root@OpenWrt:/# "}
+	r.Write([]byte(sh.prompt))
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	res, err := Exec(ctx, r, "uname", "\r", regexp.MustCompile(`root@\S+:\S*# $`), sh.write)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Output != "Linux" || res.Prompt != sh.prompt {
+		t.Fatalf("unexpected result %+v", res)
+	}
+	if res.Next != r.ringEnd() {
+		t.Fatalf("next = %d, end = %d", res.Next, r.ringEnd())
+	}
+}
+
+func TestExpectSendRepliesOnMatch(t *testing.T) {
+	r := NewRing(1024)
+	var sent []byte
+	done := make(chan error, 1)
+	go func() {
+		_, err := ExpectSend(context.Background(), r, 0, regexp.MustCompile(`autoboot`), []byte("4"),
+			func(p []byte) error { sent = append(sent, p...); return nil })
+		done <- err
+	}()
+	time.Sleep(10 * time.Millisecond)
+	r.Write([]byte("Hit any key to stop autoboot: 2"))
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if string(sent) != "4" {
+		t.Fatalf("sent %q", sent)
+	}
+}
+
+// pipePort is an in-memory Port for console tests.
+type pipePort struct {
+	in      *io.PipeReader
+	out     bytes.Buffer
+	mu      sync.Mutex
+	breaks  int
+	dtr     bool
+	closeCh chan struct{}
+	once    sync.Once
+}
+
+func (p *pipePort) Read(b []byte) (int, error) { return p.in.Read(b) }
+func (p *pipePort) Write(b []byte) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.out.Write(b)
+}
+func (p *pipePort) Close() error {
+	p.once.Do(func() { close(p.closeCh) })
+	return p.in.Close()
+}
+func (p *pipePort) Break(time.Duration) error { p.breaks++; return nil }
+func (p *pipePort) SetDTR(on bool) error      { p.dtr = on; return nil }
+func (p *pipePort) SetRTS(bool) error         { return nil }
+
+func TestConsoleRunReadsWritesAndReopens(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		ports []*pipePort
+		feeds []*io.PipeWriter
+	)
+	open := func() (Port, error) {
+		pr, pw := io.Pipe()
+		p := &pipePort{in: pr, closeCh: make(chan struct{})}
+		mu.Lock()
+		ports = append(ports, p)
+		feeds = append(feeds, pw)
+		mu.Unlock()
+		return p, nil
+	}
+	c := NewConsole(ConsoleOptions{Name: "uart0", Open: open, RetryInterval: 10 * time.Millisecond})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go c.Run(ctx)
+
+	waitFor(t, func() bool { return c.Status().Connected })
+	mu.Lock()
+	feed := feeds[0]
+	mu.Unlock()
+	_, _ = feed.Write([]byte("hello"))
+	waitFor(t, func() bool { return c.Status().End == 5 })
+
+	if err := c.Write([]byte("ls\r")); err != nil {
+		t.Fatal(err)
+	}
+	dtr := true
+	if err := c.SetLines(&dtr, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Break(100 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetBaud(115200); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("SetBaud err = %v", err)
+	}
+	mu.Lock()
+	first := ports[0]
+	mu.Unlock()
+	if first.out.String() != "ls\r" || !first.dtr || first.breaks != 1 {
+		t.Fatalf("port saw out=%q dtr=%v breaks=%d", first.out.String(), first.dtr, first.breaks)
+	}
+
+	// Unplug: the reader sees an error and the console reopens.
+	_ = feed.CloseWithError(errors.New("unplugged"))
+	waitFor(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(ports) >= 2
+	})
+	waitFor(t, func() bool { return c.Status().Connected })
+	if st := c.Status(); st.RXBytes != 5 || st.TXBytes != 3 {
+		t.Fatalf("counters %+v", st)
+	}
+}
+
+func TestConsoleWriteWhileDisconnected(t *testing.T) {
+	c := NewConsole(ConsoleOptions{Open: func() (Port, error) { return nil, errors.New("no such port") }})
+	if err := c.Write([]byte("x")); !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("err = %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go c.Run(ctx)
+	waitFor(t, func() bool { return strings.Contains(c.Status().LastError, "no such port") })
+	cancel()
+}
+
+func waitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("condition not met in time")
+}

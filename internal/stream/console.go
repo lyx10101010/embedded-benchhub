@@ -1,0 +1,277 @@
+package stream
+
+import (
+	"context"
+	"errors"
+	"io"
+	"sync"
+	"time"
+)
+
+// Port is the device side of a console, as opened by a driver.
+//
+// Read may return (0, nil) on a read timeout; the console simply reads again.
+// Any error makes the console close the port and reopen it later.
+type Port interface {
+	io.ReadWriteCloser
+}
+
+// Breaker is implemented by ports that can send a line break.
+type Breaker interface {
+	Break(d time.Duration) error
+}
+
+// LineSetter is implemented by ports with DTR and RTS control lines.
+type LineSetter interface {
+	SetDTR(on bool) error
+	SetRTS(on bool) error
+}
+
+// BaudSetter is implemented by ports whose speed can change while open.
+type BaudSetter interface {
+	SetBaud(baud int) error
+}
+
+// Opener opens the device. It is called again after every failure.
+type Opener func() (Port, error)
+
+// ErrNotConnected is returned when writing to a console whose port is closed.
+var ErrNotConnected = errors.New("console is not connected")
+
+// ErrUnsupported is returned when the port lacks a requested capability.
+var ErrUnsupported = errors.New("operation not supported by this port")
+
+// ConsoleOptions configure a Console.
+type ConsoleOptions struct {
+	// Name identifies the console within its target.
+	Name string
+	// Open opens the device.
+	Open Opener
+	// BufferSize is the ring size in bytes (default 4 MiB).
+	BufferSize int
+	// RetryInterval is the pause between failed opens (default 1s).
+	RetryInterval time.Duration
+	// OnRX, if set, receives a copy of every chunk read from the device.
+	OnRX func(p []byte)
+	// OnState, if set, is called after the port opens or closes.
+	OnState func(st ConsoleStatus)
+}
+
+// ConsoleStatus is a snapshot of a console.
+type ConsoleStatus struct {
+	Name      string `json:"name"`
+	Connected bool   `json:"connected"`
+	LastError string `json:"last_error,omitempty"`
+	Start     int64  `json:"start"`
+	End       int64  `json:"end"`
+	RXBytes   int64  `json:"rx_bytes"`
+	TXBytes   int64  `json:"tx_bytes"`
+}
+
+// Console owns one device port, feeds everything it reads into a ring, and
+// writes on behalf of callers. It does not decide who may write; that is the
+// target's job.
+type Console struct {
+	opts ConsoleOptions
+	ring *Ring
+
+	mu        sync.Mutex
+	port      Port
+	lastErr   string
+	rx, tx    int64
+	writeLock sync.Mutex
+}
+
+// NewConsole creates a console. Call Run to start talking to the device.
+func NewConsole(opts ConsoleOptions) *Console {
+	if opts.RetryInterval <= 0 {
+		opts.RetryInterval = time.Second
+	}
+	return &Console{opts: opts, ring: NewRing(opts.BufferSize)}
+}
+
+// Name returns the console name.
+func (c *Console) Name() string { return c.opts.Name }
+
+// Ring returns the console's receive ring.
+func (c *Console) Ring() *Ring { return c.ring }
+
+// Status returns a snapshot of the console.
+func (c *Console) Status() ConsoleStatus {
+	start, end := c.ring.Bounds()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return ConsoleStatus{
+		Name:      c.opts.Name,
+		Connected: c.port != nil,
+		LastError: c.lastErr,
+		Start:     start,
+		End:       end,
+		RXBytes:   c.rx,
+		TXBytes:   c.tx,
+	}
+}
+
+// Run keeps the port open until ctx is done, reopening it after errors.
+func (c *Console) Run(ctx context.Context) {
+	for ctx.Err() == nil {
+		port, err := c.opts.Open()
+		if err != nil {
+			c.setState(nil, err)
+			if !sleep(ctx, c.opts.RetryInterval) {
+				return
+			}
+			continue
+		}
+		c.setState(port, nil)
+		err = c.pump(ctx, port)
+		_ = port.Close()
+		if ctx.Err() != nil {
+			c.setState(nil, nil)
+			return
+		}
+		c.setState(nil, err)
+		if !sleep(ctx, c.opts.RetryInterval) {
+			return
+		}
+	}
+}
+
+// pump copies from the port into the ring until an error or cancellation.
+func (c *Console) pump(ctx context.Context, port Port) error {
+	stop := context.AfterFunc(ctx, func() { _ = port.Close() })
+	defer stop()
+	buf := make([]byte, 4096)
+	for {
+		n, err := port.Read(buf)
+		if n > 0 {
+			chunk := append([]byte(nil), buf[:n]...)
+			c.ring.Write(chunk)
+			c.mu.Lock()
+			c.rx += int64(n)
+			c.mu.Unlock()
+			if c.opts.OnRX != nil {
+				c.opts.OnRX(chunk)
+			}
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return errors.New("port closed by device")
+			}
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
+}
+
+func (c *Console) setState(port Port, err error) {
+	c.mu.Lock()
+	c.port = port
+	switch {
+	case err != nil:
+		c.lastErr = err.Error()
+	case port != nil:
+		c.lastErr = ""
+	}
+	c.mu.Unlock()
+	if c.opts.OnState != nil {
+		c.opts.OnState(c.Status())
+	}
+}
+
+func (c *Console) currentPort() (Port, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.port == nil {
+		return nil, ErrNotConnected
+	}
+	return c.port, nil
+}
+
+// Write sends p to the device. Writes from different callers never
+// interleave.
+func (c *Console) Write(p []byte) error {
+	port, err := c.currentPort()
+	if err != nil {
+		return err
+	}
+	c.writeLock.Lock()
+	defer c.writeLock.Unlock()
+	for len(p) > 0 {
+		n, err := port.Write(p)
+		c.mu.Lock()
+		c.tx += int64(n)
+		c.mu.Unlock()
+		if err != nil {
+			return err
+		}
+		p = p[n:]
+	}
+	return nil
+}
+
+// Break sends a line break of duration d.
+func (c *Console) Break(d time.Duration) error {
+	port, err := c.currentPort()
+	if err != nil {
+		return err
+	}
+	b, ok := port.(Breaker)
+	if !ok {
+		return ErrUnsupported
+	}
+	c.writeLock.Lock()
+	defer c.writeLock.Unlock()
+	return b.Break(d)
+}
+
+// SetLines changes DTR and/or RTS. A nil pointer leaves that line alone.
+func (c *Console) SetLines(dtr, rts *bool) error {
+	port, err := c.currentPort()
+	if err != nil {
+		return err
+	}
+	ls, ok := port.(LineSetter)
+	if !ok {
+		return ErrUnsupported
+	}
+	if dtr != nil {
+		if err := ls.SetDTR(*dtr); err != nil {
+			return err
+		}
+	}
+	if rts != nil {
+		if err := ls.SetRTS(*rts); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetBaud changes the port speed.
+func (c *Console) SetBaud(baud int) error {
+	port, err := c.currentPort()
+	if err != nil {
+		return err
+	}
+	bs, ok := port.(BaudSetter)
+	if !ok {
+		return ErrUnsupported
+	}
+	return bs.SetBaud(baud)
+}
+
+// sleep waits for d or until ctx is done. It reports whether ctx is still
+// alive.
+func sleep(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
