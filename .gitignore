@@ -4,9 +4,11 @@
 /benchhub.exe
 /fakedev
 
-# Local configuration holds access tokens; never commit it.
+# Local configuration holds access tokens and keys; never commit it.
 benchhub.yaml
+ssh_host_ed25519_key
 /logs/
+/uploads/
 
 # Editors and OS
 .idea/
