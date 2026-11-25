@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>benchhub</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="vendor/xterm.css">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <header class="bar">
+    <div class="brand"><span class="logo" aria-hidden="true"></span>benchhub</div>
+    <label class="field">
+      <span class="sr-only">Target</span>
+      <select id="target" title="Target"></select>
+    </label>
+    <nav id="consoles" class="tabs" aria-label="Consoles"></nav>
+    <div class="spacer"></div>
+    <span id="port" class="chip" title="Port state">port</span>
+    <span id="control" class="chip control" title="Who controls this target">…</span>
+    <button id="take" type="button" class="btn primary">Take control</button>
+    <button id="release" type="button" class="btn">Hand to AI</button>
+    <button id="break" type="button" class="btn" title="Send a serial line break">Break</button>
+    <button id="toggle-timeline" type="button" class="btn ghost" title="Show or hide the activity timeline" aria-pressed="true">Timeline</button>
+    <button id="logout" type="button" class="btn ghost" title="Forget the token on this browser">Sign out</button>
+  </header>
+
+  <div id="banner" class="banner" hidden>
+    <span id="banner-text"></span>
+    <button id="banner-take" type="button" class="btn primary small">Take back</button>
+  </div>
+
+  <main class="main">
+    <section class="term-wrap" aria-label="Console">
+      <div id="term"></div>
+    </section>
+    <aside id="timeline-pane" class="timeline-pane" aria-label="Activity timeline">
+      <h2>Activity</h2>
+      <ol id="timeline" class="timeline"></ol>
+    </aside>
+  </main>
+
+  <footer class="foot">
+    <span id="you"></span>
+    <span id="conn" class="muted">disconnected</span>
+  </footer>
+
+  <dialog id="login" class="login">
+    <form id="login-form" method="dialog">
+      <h1>benchhub</h1>
+      <p>Paste an access token from <code>benchhub.yaml</code>.</p>
+      <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="bh_…" required>
+      <p id="login-error" class="error" hidden></p>
+      <button type="submit" class="btn primary">Connect</button>
+    </form>
+  </dialog>
+
+  <script src="vendor/xterm.js"></script>
+  <script src="vendor/addon-fit.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
