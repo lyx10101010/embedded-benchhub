@@ -249,7 +249,11 @@ func hasFlag(f map[string]string, name string) bool { _, ok := f[name]; return o
 
 func (c *cpu) serveRTT(conn net.Conn) {
 	defer conn.Close()
-	fmt.Fprintf(conn, "SEGGER J-Link V8.00 - Real time terminal output\r\nJ-Link (fake), SN=000000123\r\nProcess: JLinkGDBServerCL\r\n")
+	// The real banner can arrive in pieces: the process line came on its
+	// own, after the first read, on a J-Link V9 with V9.96a.
+	fmt.Fprintf(conn, "SEGGER J-Link V8.00 - Real time terminal output\r\nJ-Link (fake), SN=000000123\r\n")
+	time.Sleep(700 * time.Millisecond)
+	fmt.Fprintf(conn, "Process: JLinkGDBServerCL.exe\r\n\r\n")
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -377,6 +381,22 @@ func (c *cpu) serveGDB(conn net.Conn) {
 				continue
 			}
 			reply("OK")
+		case pkt == "g":
+			// The described registers in number order: r0-r15, then xpsr (25).
+			c.mu.Lock()
+			running := c.running
+			var b strings.Builder
+			for _, n := range append([]int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}, 25) {
+				v := c.regs[n]
+				fmt.Fprintf(&b, "%02x%02x%02x%02x", byte(v), byte(v>>8), byte(v>>16), byte(v>>24))
+			}
+			c.mu.Unlock()
+			if running {
+				reply("E05")
+				continue
+			}
+			logf("gdbserver g")
+			reply(b.String())
 		case strings.HasPrefix(pkt, "p"):
 			n, _ := strconv.ParseUint(pkt[1:], 16, 32)
 			c.mu.Lock()

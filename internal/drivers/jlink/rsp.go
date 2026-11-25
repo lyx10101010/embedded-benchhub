@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -363,20 +364,48 @@ func (c *rsp) targetRegisters(annex string, seen map[string]bool) ([]Register, e
 }
 
 // Registers reads every described register. The target must be halted.
+//
+// Like GDB, it reads them all with one "g" packet, which lists the
+// described registers in register-number order, and uses "p" only for
+// registers the "g" reply does not cover.
 func (c *rsp) Registers() ([]Register, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	layout := c.layout()
+	layout := append([]Register(nil), c.layout()...)
+	sort.SliceStable(layout, func(i, j int) bool { return layout[i].Num < layout[j].Num })
+	g, err := c.request("g")
+	if err != nil {
+		return nil, err
+	}
+	if replyErr(g) != nil {
+		g = ""
+	}
 	out := make([]Register, 0, len(layout))
+	off := 0 // in hex digits
 	for _, reg := range layout {
-		r, err := c.request(fmt.Sprintf("p%x", reg.Num))
-		if err != nil {
-			return out, err
+		bits := reg.Bits
+		if bits <= 0 {
+			bits = 32
 		}
-		if replyErr(r) != nil || strings.Trim(r, "x") == "" {
-			continue // not available on this core
+		size := bits / 4
+		var val string
+		if off+size <= len(g) {
+			val = g[off : off+size]
+			off += size
+		} else {
+			r, err := c.request(fmt.Sprintf("p%x", reg.Num))
+			if err != nil {
+				return out, err
+			}
+			if replyErr(r) != nil {
+				continue // not available on this core
+			}
+			val = r
 		}
-		reg.Value = decodeLE(r)
+		if strings.Trim(val, "x") == "" || strings.Contains(val, "x") {
+			continue // unavailable
+		}
+		reg.Value = decodeLE(val)
 		out = append(out, reg)
 	}
 	if len(out) == 0 {

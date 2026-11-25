@@ -577,48 +577,77 @@ func (p *Probe) RTTOpener() stream.Opener {
 // on every connection.
 type rttPort struct {
 	net.Conn
-	head    []byte
-	started bool
+	head    []byte    // an incomplete line held back while filtering
+	pending []byte    // filtered output that did not fit the caller's buffer
+	until   time.Time // the banner is filtered until then
+	started bool      // the banner is over
 }
 
 var bannerPrefixes = []string{"SEGGER J-Link", "J-Link ", "Process:"}
 
+func isBanner(line string) bool {
+	l := strings.TrimLeft(line, "\r")
+	if strings.TrimSpace(l) == "" {
+		return true // blank lines around the banner
+	}
+	for _, pre := range bannerPrefixes {
+		if strings.HasPrefix(l, pre) {
+			return true
+		}
+	}
+	return false
+}
+
+// Read drops J-Link's greeting lines, which may arrive in several pieces,
+// until the first other line or for at most 3 seconds.
 func (r *rttPort) Read(b []byte) (int, error) {
+	if len(r.pending) > 0 {
+		n := copy(b, r.pending)
+		r.pending = r.pending[n:]
+		return n, nil
+	}
 	if r.started {
 		return r.Conn.Read(b)
 	}
-	// Collect the first lines and drop those that belong to the banner.
+	if r.until.IsZero() {
+		r.until = time.Now().Add(3 * time.Second)
+	}
 	_ = r.Conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
 	buf := make([]byte, 4096)
 	n, err := r.Conn.Read(buf)
 	_ = r.Conn.SetReadDeadline(time.Time{})
-	r.head = append(r.head, buf[:n]...)
 	var ne net.Error
 	if err != nil && !(errors.As(err, &ne) && ne.Timeout()) {
 		return 0, err
 	}
+	r.head = append(r.head, buf[:n]...)
+	expired := time.Now().After(r.until)
 	lines := strings.SplitAfter(string(r.head), "\n")
-	complete := strings.HasSuffix(string(r.head), "\n")
+	r.head = nil
 	var keep strings.Builder
 	for i, l := range lines {
-		if i == len(lines)-1 && !complete && err == nil && len(r.head) < 512 {
-			// Wait for the rest of a possible banner line.
-			r.head = []byte(l)
-			return copy(b, keep.String()), nil
-		}
-		banner := false
-		for _, pre := range bannerPrefixes {
-			if strings.HasPrefix(strings.TrimLeft(l, "\r"), pre) {
-				banner = true
-			}
-		}
-		if !banner {
+		if r.started || expired {
 			keep.WriteString(l)
+			continue
 		}
+		if i == len(lines)-1 && !strings.HasSuffix(l, "\n") {
+			if len(l) < 512 {
+				r.head = []byte(l) // wait for the rest of a possible banner line
+				break
+			}
+		} else if isBanner(l) {
+			continue
+		}
+		r.started = true
+		keep.WriteString(l)
 	}
-	r.started = true
-	r.head = nil
-	return copy(b, keep.String()), nil
+	if expired {
+		r.started = true
+	}
+	out := keep.String()
+	n = copy(b, out)
+	r.pending = []byte(out[n:])
+	return n, nil
 }
 
 // tail keeps the last bytes written to it.

@@ -101,6 +101,10 @@ func TestProbeRunControlMemoryAndRegisters(t *testing.T) {
 	if byName["pc"] != 0x1000 || byName["xpsr"] != 25 || len(regs) != 17 {
 		t.Fatalf("registers: %+v", regs)
 	}
+	// All at once, the way GDB reads them.
+	if log, _ := os.ReadFile(fakejlink.LogPath()); !strings.Contains(string(log), "gdbserver g") {
+		t.Fatalf("registers were not read with the g packet: %s", log)
+	}
 	if err := p.WriteRegister(ctx, "R0", 0xdeadbeef); err != nil {
 		t.Fatal(err)
 	}
