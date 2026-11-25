@@ -1,0 +1,235 @@
+//go:build !windows
+
+// Package fakedev simulates a board on a pseudo terminal: a bootloader with a
+// short autoboot countdown and a Linux shell behind it. Tests and demos use
+// it instead of real hardware.
+package fakedev
+
+import (
+	"bytes"
+	"io"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/creack/pty"
+)
+
+// Prompts printed by the simulated board.
+const (
+	BootPrompt  = "MT7628 # "
+	ShellPrompt = "root@OpenWrt:/# "
+	// coloredShellPrompt exercises escape-sequence stripping.
+	coloredShellPrompt = "\x1b[1;32mroot@OpenWrt\x1b[0m:/# "
+)
+
+// Device is a simulated board.
+type Device struct {
+	master *os.File
+	// Path is the serial device to open, for example /dev/pts/7.
+	Path string
+	// Countdown is the autoboot window.
+	Countdown time.Duration
+
+	mu    sync.Mutex
+	mode  string // "boot", "uboot", "shell"
+	line  []byte
+	in    chan byte
+	done  chan struct{}
+	once  sync.Once
+	boots int
+}
+
+// New opens a pseudo terminal and returns the device. Call Start to power it
+// on.
+func New(countdown time.Duration) (*Device, error) {
+	master, slave, err := pty.Open()
+	if err != nil {
+		return nil, err
+	}
+	path := slave.Name()
+	// The driver opens the slave by path; keeping our handle open as well
+	// avoids an EIO on the master when the driver reconnects.
+	d := &Device{
+		master:    master,
+		Path:      path,
+		Countdown: countdown,
+		in:        make(chan byte, 4096),
+		done:      make(chan struct{}),
+	}
+	go d.reader(slave)
+	return d, nil
+}
+
+// reader moves bytes typed by the host into the input channel.
+func (d *Device) reader(slave *os.File) {
+	defer slave.Close()
+	buf := make([]byte, 256)
+	for {
+		n, err := d.master.Read(buf)
+		for _, b := range buf[:n] {
+			select {
+			case d.in <- b:
+			case <-d.done:
+				return
+			}
+		}
+		if err != nil {
+			if err == io.EOF {
+				time.Sleep(20 * time.Millisecond)
+				continue
+			}
+			select {
+			case <-d.done:
+				return
+			default:
+				time.Sleep(20 * time.Millisecond)
+			}
+		}
+	}
+}
+
+// Boots reports how many times the board has booted.
+func (d *Device) Boots() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.boots
+}
+
+// Start powers the board on.
+func (d *Device) Start() { go d.run() }
+
+// Close powers the board off.
+func (d *Device) Close() error {
+	d.once.Do(func() { close(d.done) })
+	return d.master.Close()
+}
+
+func (d *Device) out(s string) { _, _ = d.master.Write([]byte(s)) }
+
+func (d *Device) run() {
+	for {
+		if !d.boot() {
+			return
+		}
+		if !d.interact() {
+			return
+		}
+	}
+}
+
+// boot prints the bootloader banner and runs the countdown. It returns false
+// when the device is closed.
+func (d *Device) boot() bool {
+	d.mu.Lock()
+	d.boots++
+	d.mode = "boot"
+	d.mu.Unlock()
+	d.out("\r\n\r\nU-Boot 1.1.3 (fake)\r\nBoard: Ralink APSoC DRAM:  128 MB\r\n")
+	d.out("Please choose the operation: \r\n   1: Load system code to SDRAM via TFTP. \r\n   4: Entr boot command line interface.\r\n")
+	d.out("\r\nHit any key to stop autoboot:  2 ")
+	timer := time.NewTimer(d.Countdown)
+	defer timer.Stop()
+	for {
+		select {
+		case b := <-d.in:
+			if b == '4' {
+				d.out("\r\n\r\nYou choosed 4\r\n\r\n4: System Enter Boot Command Line Interface.\r\n\r\n" + BootPrompt)
+				d.setMode("uboot")
+				return true
+			}
+			if b >= '0' && b <= '9' {
+				continue
+			}
+		case <-timer.C:
+			d.out("\r\n\r\nStarting kernel ...\r\n\r\n")
+			d.out("BusyBox v1.33.2 (fake) built-in shell (ash)\r\n\r\n" + coloredShellPrompt)
+			d.setMode("shell")
+			return true
+		case <-d.done:
+			return false
+		}
+	}
+}
+
+func (d *Device) setMode(m string) {
+	d.mu.Lock()
+	d.mode = m
+	d.line = d.line[:0]
+	d.mu.Unlock()
+}
+
+// interact echoes input and answers commands until a reboot.
+func (d *Device) interact() bool {
+	for {
+		select {
+		case <-d.done:
+			return false
+		case b := <-d.in:
+			d.mu.Lock()
+			mode := d.mode
+			d.mu.Unlock()
+			switch b {
+			case '\r', '\n':
+				cmd := strings.TrimSpace(string(d.line))
+				d.line = d.line[:0]
+				d.out("\r\n")
+				if reboot := d.answer(mode, cmd); reboot {
+					return true
+				}
+			case 0x03:
+				d.line = d.line[:0]
+				d.out("^C\r\n" + d.prompt(mode))
+			case 0x7f, 0x08:
+				if len(d.line) > 0 {
+					d.line = d.line[:len(d.line)-1]
+					d.out("\b \b")
+				}
+			default:
+				d.line = append(d.line, b)
+				d.out(string([]byte{b}))
+			}
+		}
+	}
+}
+
+func (d *Device) prompt(mode string) string {
+	if mode == "uboot" {
+		return BootPrompt
+	}
+	return coloredShellPrompt
+}
+
+// answer prints the reply to cmd. It returns true when the board reboots.
+func (d *Device) answer(mode, cmd string) bool {
+	var reply bytes.Buffer
+	switch {
+	case cmd == "":
+	case cmd == "reset" && mode == "uboot", cmd == "reboot" && mode == "shell":
+		if mode == "shell" {
+			d.out("[   42.000000] reboot: Restarting system\r\n")
+		}
+		return true
+	case mode == "uboot" && cmd == "printenv":
+		reply.WriteString("bootcmd=tftp\r\nbootdelay=2\r\nbaudrate=57600\r\nipaddr=10.0.0.1\r\n\r\nEnvironment size: 64/4092 bytes\r\n")
+	case mode == "uboot" && cmd == "version":
+		reply.WriteString("U-Boot 1.1.3 (fake)\r\n")
+	case mode == "shell" && cmd == "uname -a":
+		reply.WriteString("Linux OpenWrt 5.4.238 #0 Tue Jan 1 00:00:00 2026 mips GNU/Linux\r\n")
+	case mode == "shell" && strings.HasPrefix(cmd, "echo "):
+		reply.WriteString(strings.TrimPrefix(cmd, "echo ") + "\r\n")
+	case mode == "shell" && cmd == "seq":
+		for i := 1; i <= 200; i++ {
+			reply.WriteString(strings.Repeat("x", 70) + "\r\n")
+		}
+	default:
+		if mode == "uboot" {
+			reply.WriteString("Unknown command '" + cmd + "' - try 'help'\r\n")
+		} else {
+			reply.WriteString("-ash: " + cmd + ": not found\r\n")
+		}
+	}
+	d.out(reply.String() + d.prompt(mode))
+	return false
+}
