@@ -37,23 +37,7 @@ func toolNames() (gdb, cmd string) {
 }
 
 // installRoots are the folders the SEGGER installer puts JLink* folders in.
-func installRoots() []string {
-	var roots []string
-	switch runtime.GOOS {
-	case "windows":
-		for _, env := range []string{"ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"} {
-			if v := os.Getenv(env); v != "" {
-				roots = append(roots, filepath.Join(v, "SEGGER"))
-			}
-		}
-		roots = append(roots, `C:\Program Files\SEGGER`, `C:\Program Files (x86)\SEGGER`)
-	case "darwin":
-		roots = []string{"/Applications/SEGGER"}
-	default:
-		roots = []string{"/opt/SEGGER", "/usr/local/SEGGER"}
-	}
-	return dedupe(roots)
-}
+func installRoots() []string { return dedupe(platformRoots()) }
 
 // candidates are the J-Link folders under roots plus extra ones, newest
 // version first.
@@ -137,8 +121,8 @@ func FindTools(dir string) (Tools, error) {
 			return Tools{GDBServer: g, Commander: c}, nil
 		}
 	}
-	return Tools{}, fmt.Errorf("%w in %s or on PATH: install the J-Link Software and Documentation Pack from segger.com, or set its folder in the device settings",
-		ErrNoTools, strings.Join(installRoots(), ", "))
+	return Tools{}, fmt.Errorf("%w %s, or on PATH: install the J-Link Software and Documentation Pack from segger.com, or set its folder in the device settings",
+		ErrNoTools, searchedPlaces())
 }
 
 func isFile(p string) bool {

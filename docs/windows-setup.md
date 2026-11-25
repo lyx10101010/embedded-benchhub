@@ -31,7 +31,7 @@ On the **Add your first device** page, pick the COM port. Ports are listed with 
 
 ### Boards with a J-Link
 
-1. Install the latest [J-Link Software and Documentation Pack](https://www.segger.com/downloads/jlink/) from SEGGER. Older versions do not know newer chips; for the nRF54L10 and nRF54L05, Nordic suggests V8.58 or later. benchhub uses the newest version in `C:\Program Files\SEGGER\JLink_V…` (or in the folder the installer registered); hover the J-Link label in the bar under the header to see which one.
+1. Install the latest [J-Link Software and Documentation Pack](https://www.segger.com/downloads/jlink/) from SEGGER. Older versions do not know newer chips; for the nRF54L10 and nRF54L05, Nordic suggests V8.58 or later. It may be installed on any local disk: benchhub looks in `Program Files\SEGGER`, `Program Files (x86)\SEGGER`, `SEGGER` and the top folder of C:, D:, E: and so on, and in the folder the installer registered, and uses the newest version it finds. Hover the J-Link label in the bar under the header to see which one. Elsewhere, set **J-Link software folder** under **Advanced**; no environment variable is needed.
 2. Close J-Flash, Ozone, nRF Connect and other programs that use the J-Link: a probe serves one program at a time.
 3. Add the device (or edit an existing one) and tick **This board has a J-Link debug probe**.
    - **Target chip** is the chip's J-Link name, for example `nRF54L10_M33`. Unsure of the exact name? Run `JLink.exe`, type `ExpDevList devices.txt`, then `q`, and search the file.
