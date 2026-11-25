@@ -61,7 +61,7 @@ func (e *HeldError) Error() string {
 type Control struct {
 	State  string    `json:"state"` // "free", "human" or "agent"
 	Holder *Actor    `json:"holder,omitempty"`
-	Since  time.Time `json:"since,omitempty"`
+	Since  time.Time `json:"since,omitzero"`
 }
 
 type holder struct {

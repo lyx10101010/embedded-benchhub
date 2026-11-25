@@ -362,3 +362,35 @@ func TestBrowserWebSocket(t *testing.T) {
 		t.Fatalf("control after typing: %+v", c)
 	}
 }
+
+// TestWriteReportsOffsetBeforeWrite guards the "since" returned by the REST
+// write: a fast reply (here the shell's echo and prompt) must still be found
+// by an expect that starts later from that offset.
+func TestWriteReportsOffsetBeforeWrite(t *testing.T) {
+	b := newBench(t)
+	b.dev.Start()
+	if status, body := b.rest("GET", "/api/v1/targets/board-01", agentSecret, nil); status != 200 {
+		t.Fatalf("status: %d %v", status, body)
+	} else if ctl := body["control"].(map[string]any); ctl["since"] != nil {
+		t.Fatalf("free target reports a since time: %v", ctl)
+	}
+	status, body := b.rest("POST", "/api/v1/targets/board-01/consoles/uart0/expect", agentSecret,
+		map[string]any{"pattern": `root@OpenWrt:/# $`, "since": 0, "timeout_ms": 8000})
+	if status != 200 {
+		t.Fatalf("shell never came up: %d %v", status, body)
+	}
+	if status, body := b.rest("POST", "/api/v1/targets/board-01/control/acquire", agentSecret, nil); status != 200 {
+		t.Fatalf("acquire: %d %v", status, body)
+	}
+	status, body = b.rest("POST", "/api/v1/targets/board-01/consoles/uart0/write", agentSecret, map[string]any{"data": `echo marker\r`})
+	if status != 200 {
+		t.Fatalf("write: %d %v", status, body)
+	}
+	since := body["since"]
+	time.Sleep(300 * time.Millisecond) // the reply is already there
+	status, body = b.rest("POST", "/api/v1/targets/board-01/consoles/uart0/expect", agentSecret,
+		map[string]any{"pattern": `(?m)^marker$`, "since": since, "timeout_ms": 2000})
+	if status != 200 {
+		t.Fatalf("expect from the write's offset missed the reply: %d %v", status, body)
+	}
+}

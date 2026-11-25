@@ -317,12 +317,15 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Report the offset from before the write: output caused by these keys
+	// starts there, so callers pass it as "since" to expect. An offset taken
+	// after the write can already be past a fast reply, such as a prompt.
+	_, since := mustConsoleEnd(t, r.PathValue("console"))
 	if err := t.Write(r.Context(), actor(r), r.PathValue("console"), data, target.WriteOptions{}); err != nil {
 		writeErr(w, err)
 		return
 	}
-	_, end := mustConsoleEnd(t, r.PathValue("console"))
-	writeJSON(w, http.StatusOK, map[string]any{"written": len(data), "end": end})
+	writeJSON(w, http.StatusOK, map[string]any{"written": len(data), "since": since})
 }
 
 func mustConsoleEnd(t *target.Target, name string) (int64, int64) {

@@ -37,7 +37,7 @@ Limits: waits default to 10 s and are capped at 120 s per call. A read returns a
 | `held` | Someone else holds control. | Do not take it; ask the human. |
 | `revoked` | A human took control while your call was waiting. | Stop, read the console, ask before acquiring again. |
 | `read_only` | Your token is a viewer token. | — |
-| `timeout` | The pattern or prompt did not appear in time. The message includes the output seen so far. | Read it; adjust the pattern or the timeout. |
+| `timeout` | The pattern or prompt did not appear in time. The message includes the output seen so far. | Read it; adjust the pattern or the timeout. After an `exec` timeout the command may still be running: send `\x03` and expect the prompt from the offset `console_write` returned. |
 | `not_connected` | The serial port is closed (unplugged, in use by another program). | Check `list_targets` for `last_error`. |
 | `unsupported` | The port lacks the feature (for example break). | — |
 | `not_found` | Unknown target or console. | Check `list_targets`. |
@@ -65,7 +65,7 @@ Every tool has a REST endpoint under `/api/v1/targets/{target}`:
 | `GET /api/v1/targets` | |
 | `POST …/control/acquire`, `POST …/control/release` | |
 | `GET …/consoles/{console}/read?since=&max_bytes=&wait_ms=&raw=` | |
-| `POST …/consoles/{console}/write` | `{"data": "ls\\r"}` |
+| `POST …/consoles/{console}/write` | `{"data": "ls\\r"}` → `{"written", "since"}`; pass `since` to `expect` |
 | `POST …/consoles/{console}/expect` | `{"pattern": "...", "since": 0, "timeout_ms": 5000}` |
 | `POST …/consoles/{console}/expect_send` | `{"pattern": "...", "send": "4", "timeout_ms": 90000}` |
 | `POST …/consoles/{console}/exec` | `{"cmd": "uname -a", "prompt": "...", "timeout_ms": 10000}` |

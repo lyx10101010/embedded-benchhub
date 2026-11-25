@@ -42,7 +42,10 @@ How to work:
 6. Bootloaders often give only a second or two to interrupt autoboot. Arm
    console_expect_send (pattern + key to send) BEFORE you trigger the reboot,
    or run it right after; the server replies the instant the pattern appears.
-7. Call release_control when you are done.
+7. If console_exec times out, the command may still be running (for
+   example ping). Send "\x03" with console_write, then console_expect the
+   prompt passing since = the offset console_write reported.
+8. Call release_control when you are done.
 
 Control keys in console_write use C escapes: "\r" Enter, "\x03" Ctrl-C,
 "\x04" Ctrl-D, "\e" Escape.`
@@ -267,7 +270,7 @@ func (t *tools) write(ctx context.Context, req *mcp.CallToolRequest, in writeIn)
 	if err := tg.Write(ctx, a, in.Console, data, target.WriteOptions{}); err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	return text(fmt.Sprintf("sent %d bytes; output from now on starts at offset %d", len(data), before)), nil, nil
+	return text(fmt.Sprintf("sent %d bytes; output caused by them starts at offset %d (pass it as since to console_expect or console_read)", len(data), before)), nil, nil
 }
 
 type expectIn struct {
