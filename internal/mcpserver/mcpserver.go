@@ -1,0 +1,481 @@
+// Package mcpserver exposes benchhub to AI agents as MCP tools over
+// streamable HTTP.
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	mcpauth "github.com/modelcontextprotocol/go-sdk/auth"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/api"
+	"github.com/lyx10101010/embedded-benchhub/internal/audit"
+	"github.com/lyx10101010/embedded-benchhub/internal/auth"
+	"github.com/lyx10101010/embedded-benchhub/internal/stream"
+	"github.com/lyx10101010/embedded-benchhub/internal/target"
+)
+
+// Instructions are sent to the agent when it connects.
+const Instructions = `benchhub gives you a seat at a hardware bench that a human also uses.
+Each target is a board; each console is one of its serial lines.
+
+How to work:
+1. Call list_targets to see boards, consoles and who has control.
+2. Reading never needs control: console_read with no "since" shows the
+   most recent output (what is on screen); then pass the returned "next" as
+   "since" to follow new output.
+3. Before writing anything (console_write, console_exec, console_expect_send,
+   console_break, console_set_lines, console_config) call acquire_control.
+   You only get control when nobody holds it.
+4. A human can take control back at any moment. Your pending call then fails
+   with code "revoked". Stop, read the console, and ask the human before
+   acquiring control again.
+5. Prefer console_exec for shell commands: it sends the line, waits for the
+   prompt and returns clean output.
+6. Bootloaders often give only a second or two to interrupt autoboot. Arm
+   console_expect_send (pattern + key to send) BEFORE you trigger the reboot,
+   or run it right after; the server replies the instant the pattern appears.
+7. Call release_control when you are done.
+
+Control keys in console_write use C escapes: "\r" Enter, "\x03" Ctrl-C,
+"\x04" Ctrl-D, "\e" Escape.`
+
+// Options configure the MCP server.
+type Options struct {
+	Registry *target.Registry
+	Auth     *auth.Auth
+	Logs     map[string]*audit.Log
+	Version  string
+}
+
+// Handler returns an authenticated streamable-HTTP MCP handler.
+func Handler(opts Options) http.Handler {
+	srv := NewServer(opts)
+	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
+		Stateless: true,
+	})
+	verify := func(_ context.Context, token string, _ *http.Request) (*mcpauth.TokenInfo, error) {
+		a, ok := opts.Auth.Lookup(token)
+		if !ok {
+			return nil, mcpauth.ErrInvalidToken
+		}
+		return &mcpauth.TokenInfo{UserID: a.Name, Scopes: []string{string(a.Role)}}, nil
+	}
+	return mcpauth.RequireBearerToken(verify, &mcpauth.RequireBearerTokenOptions{AllowMissingExpiration: true})(h)
+}
+
+// NewServer builds the MCP server with all tools registered.
+func NewServer(opts Options) *mcp.Server {
+	s := mcp.NewServer(&mcp.Implementation{Name: "benchhub", Version: opts.Version},
+		&mcp.ServerOptions{Instructions: Instructions})
+	t := &tools{opts: opts}
+	t.register(s)
+	return s
+}
+
+type tools struct{ opts Options }
+
+// actorFrom recovers the caller from the verified bearer token.
+func actorFrom(req *mcp.CallToolRequest) (target.Actor, error) {
+	if req != nil && req.Extra != nil && req.Extra.TokenInfo != nil && len(req.Extra.TokenInfo.Scopes) > 0 {
+		ti := req.Extra.TokenInfo
+		return target.Actor{Role: target.Role(ti.Scopes[0]), Name: ti.UserID}, nil
+	}
+	return target.Actor{}, errors.New("unauthenticated")
+}
+
+func text(s string) *mcp.CallToolResult {
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: s}}}
+}
+
+func asJSON(v any) string {
+	b, _ := json.MarshalIndent(v, "", "  ")
+	return string(b)
+}
+
+// toolErr turns an error into a readable tool error with a stable code and
+// any partial output.
+func toolErr(err error, partial string) error {
+	_, body := api.Classify(err)
+	msg := fmt.Sprintf("[%s] %s", body.Code, body.Error)
+	if partial != "" {
+		msg += "\n--- output seen so far ---\n" + partial
+	}
+	return errors.New(msg)
+}
+
+// Common addressing for every tool.
+type where struct {
+	Target  string `json:"target,omitempty" jsonschema:"target name; may be omitted when there is only one target"`
+	Console string `json:"console,omitempty" jsonschema:"console name; defaults to the target's first console"`
+}
+
+func (t *tools) target(w where) (*target.Target, error) {
+	return t.opts.Registry.Get(w.Target)
+}
+
+func ro() *mcp.ToolAnnotations { return &mcp.ToolAnnotations{ReadOnlyHint: true} }
+
+func rw() *mcp.ToolAnnotations {
+	destructive := true
+	return &mcp.ToolAnnotations{DestructiveHint: &destructive}
+}
+
+func (t *tools) register(s *mcp.Server) {
+	mcp.AddTool(s, &mcp.Tool{Name: "list_targets", Annotations: ro(),
+		Description: "List boards, their consoles (connected?, output offsets) and who controls each board."}, t.listTargets)
+	mcp.AddTool(s, &mcp.Tool{Name: "status", Annotations: ro(),
+		Description: "Show one board: control holder and console state."}, t.status)
+	mcp.AddTool(s, &mcp.Tool{Name: "acquire_control",
+		Description: "Take control of a board so you can write to it. Fails if a human or another agent holds it."}, t.acquire)
+	mcp.AddTool(s, &mcp.Tool{Name: "release_control",
+		Description: "Give control of a board back."}, t.release)
+	mcp.AddTool(s, &mcp.Tool{Name: "console_read", Annotations: ro(),
+		Description: "Read console output. Without since: the most recent output. With since: output after that offset; waits up to wait_ms for new output. Returns next offset to continue from."}, t.read)
+	mcp.AddTool(s, &mcp.Tool{Name: "console_write", Annotations: rw(),
+		Description: `Send raw keys to the console (requires control). C escapes: \r Enter, \x03 Ctrl-C. Does not wait for output; follow with console_read or console_expect.`}, t.write)
+	mcp.AddTool(s, &mcp.Tool{Name: "console_expect", Annotations: ro(),
+		Description: "Wait until a regular expression appears in the output (escape sequences removed). Without since, only output arriving after the call counts."}, t.expect)
+	mcp.AddTool(s, &mcp.Tool{Name: "console_expect_send", Annotations: rw(),
+		Description: "Wait for a pattern and send a reply the instant it appears, inside the server (requires control). Use it to catch short windows such as 'Hit any key to stop autoboot'."}, t.expectSend)
+	mcp.AddTool(s, &mcp.Tool{Name: "console_exec", Annotations: rw(),
+		Description: "Run one command line and return its output: sends the line, skips the echo, waits for the prompt (requires control). Uses the console's configured prompt unless you pass one."}, t.exec)
+	mcp.AddTool(s, &mcp.Tool{Name: "console_break", Annotations: rw(),
+		Description: "Send a serial line break (requires control)."}, t.breakLine)
+	mcp.AddTool(s, &mcp.Tool{Name: "console_set_lines", Annotations: rw(),
+		Description: "Set the DTR and/or RTS control lines, which some adapters wire to reset or boot-mode pins (requires control)."}, t.setLines)
+	mcp.AddTool(s, &mcp.Tool{Name: "console_config", Annotations: rw(),
+		Description: "Change the console baud rate (requires control)."}, t.config)
+	mcp.AddTool(s, &mcp.Tool{Name: "get_log", Annotations: ro(),
+		Description: "Read the session log: received output, keys sent (and by whom) and control changes, for today or a given day."}, t.getLog)
+}
+
+type empty struct{}
+
+func (t *tools) listTargets(_ context.Context, req *mcp.CallToolRequest, _ empty) (*mcp.CallToolResult, any, error) {
+	a, err := actorFrom(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	var out []target.Status
+	for _, tg := range t.opts.Registry.All() {
+		out = append(out, tg.Status())
+	}
+	return text(fmt.Sprintf("you are %s\n%s", a, asJSON(out))), nil, nil
+}
+
+type statusIn struct {
+	Target string `json:"target,omitempty" jsonschema:"target name; may be omitted when there is only one target"`
+}
+
+func (t *tools) status(_ context.Context, _ *mcp.CallToolRequest, in statusIn) (*mcp.CallToolResult, any, error) {
+	tg, err := t.opts.Registry.Get(in.Target)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	return text(asJSON(tg.Status())), nil, nil
+}
+
+func (t *tools) acquire(_ context.Context, req *mcp.CallToolRequest, in statusIn) (*mcp.CallToolResult, any, error) {
+	a, err := actorFrom(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	tg, err := t.opts.Registry.Get(in.Target)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	c, err := tg.Acquire(a)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	return text("control acquired\n" + asJSON(c)), nil, nil
+}
+
+func (t *tools) release(_ context.Context, req *mcp.CallToolRequest, in statusIn) (*mcp.CallToolResult, any, error) {
+	a, err := actorFrom(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	tg, err := t.opts.Registry.Get(in.Target)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	return text("control state now\n" + asJSON(tg.Release(a))), nil, nil
+}
+
+type readIn struct {
+	where
+	Since    *int64 `json:"since,omitempty" jsonschema:"stream offset to read from (the next value of a previous call); omit for the latest output"`
+	MaxBytes int    `json:"max_bytes,omitempty" jsonschema:"maximum bytes to return (default 16384, max 262144)"`
+	WaitMS   int    `json:"wait_ms,omitempty" jsonschema:"when nothing new is available, wait up to this long for output (max 120000)"`
+	Raw      bool   `json:"raw,omitempty" jsonschema:"keep escape sequences and show control bytes as \\xHH"`
+}
+
+func (t *tools) read(ctx context.Context, _ *mcp.CallToolRequest, in readIn) (*mcp.CallToolResult, any, error) {
+	tg, err := t.target(in.where)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	res, err := tg.Read(ctx, in.Console, in.Since, in.MaxBytes, time.Duration(in.WaitMS)*time.Millisecond, in.Raw)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	head := fmt.Sprintf("from=%d next=%d", res.From, res.Next)
+	if res.Lost > 0 {
+		head += fmt.Sprintf(" lost=%d (output overwritten before it was read)", res.Lost)
+	}
+	if res.More {
+		head += " more=true (call again with since=next)"
+	}
+	return text(head + "\n---\n" + res.Data), nil, nil
+}
+
+type writeIn struct {
+	where
+	Data    string `json:"data" jsonschema:"keys to send; C escapes allowed (\\r Enter, \\x03 Ctrl-C)"`
+	Literal bool   `json:"literal,omitempty" jsonschema:"send data exactly as given, without decoding escapes"`
+}
+
+func (t *tools) write(ctx context.Context, req *mcp.CallToolRequest, in writeIn) (*mcp.CallToolResult, any, error) {
+	a, err := actorFrom(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	tg, err := t.target(in.where)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	data := []byte(in.Data)
+	if !in.Literal {
+		if data, err = stream.DecodeEscapes(in.Data); err != nil {
+			return nil, nil, toolErr(err, "")
+		}
+	}
+	c, err := tg.Console(in.Console)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	_, before := c.Ring().Bounds()
+	if err := tg.Write(ctx, a, in.Console, data, target.WriteOptions{}); err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	return text(fmt.Sprintf("sent %d bytes; output from now on starts at offset %d", len(data), before)), nil, nil
+}
+
+type expectIn struct {
+	where
+	Pattern   string `json:"pattern" jsonschema:"Go regular expression matched against output with escape sequences and carriage returns removed"`
+	Since     *int64 `json:"since,omitempty" jsonschema:"search from this offset; omit to consider only output that arrives after the call"`
+	TimeoutMS int    `json:"timeout_ms,omitempty" jsonschema:"how long to wait (default 10000, max 120000)"`
+}
+
+func (t *tools) expectArgs(in expectIn) (*target.Target, *regexp.Regexp, int64, error) {
+	tg, err := t.target(in.where)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	if in.Pattern == "" {
+		return nil, nil, 0, errors.New("pattern is required")
+	}
+	re, err := regexp.Compile(in.Pattern)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	c, err := tg.Console(in.Console)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	_, since := c.Ring().Bounds()
+	if in.Since != nil {
+		since = *in.Since
+	}
+	return tg, re, since, nil
+}
+
+func matchText(m stream.Match) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "matched %q at offset %d; continue from next=%d\n", m.Text, m.Start, m.End)
+	if m.Truncated {
+		b.WriteString("(output before the match was truncated)\n")
+	}
+	b.WriteString("--- output before the match ---\n")
+	b.WriteString(m.Before)
+	return b.String()
+}
+
+func (t *tools) expect(ctx context.Context, _ *mcp.CallToolRequest, in expectIn) (*mcp.CallToolResult, any, error) {
+	tg, re, since, err := t.expectArgs(in)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	m, err := tg.Expect(ctx, in.Console, since, re, target.ClampWait(in.TimeoutMS))
+	if err != nil {
+		return nil, nil, toolErr(err, m.Before)
+	}
+	return text(matchText(m)), nil, nil
+}
+
+type expectSendIn struct {
+	expectIn
+	Send string `json:"send" jsonschema:"reply to send when the pattern matches; C escapes allowed"`
+}
+
+func (t *tools) expectSend(ctx context.Context, req *mcp.CallToolRequest, in expectSendIn) (*mcp.CallToolResult, any, error) {
+	a, err := actorFrom(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	tg, re, since, err := t.expectArgs(in.expectIn)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	reply, err := stream.DecodeEscapes(in.Send)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	m, err := tg.ExpectSend(ctx, a, in.Console, since, re, reply, target.ClampWait(in.TimeoutMS))
+	if err != nil {
+		return nil, nil, toolErr(err, m.Before)
+	}
+	return text(fmt.Sprintf("sent %s\n%s", target.Printable(reply, 80), matchText(m))), nil, nil
+}
+
+type execIn struct {
+	where
+	Cmd       string `json:"cmd" jsonschema:"command line to run, without the trailing Enter"`
+	Prompt    string `json:"prompt,omitempty" jsonschema:"regular expression for the prompt that ends the command; defaults to the console's configured prompt"`
+	TimeoutMS int    `json:"timeout_ms,omitempty" jsonschema:"how long to wait for the prompt (default 10000, max 120000)"`
+}
+
+func (t *tools) exec(ctx context.Context, req *mcp.CallToolRequest, in execIn) (*mcp.CallToolResult, any, error) {
+	a, err := actorFrom(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	tg, err := t.target(in.where)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	var prompt *regexp.Regexp
+	if in.Prompt != "" {
+		if prompt, err = regexp.Compile(in.Prompt); err != nil {
+			return nil, nil, toolErr(err, "")
+		}
+	}
+	res, err := tg.Exec(ctx, a, in.Console, in.Cmd, prompt, target.ClampWait(in.TimeoutMS))
+	if err != nil {
+		return nil, nil, toolErr(err, res.Output)
+	}
+	head := fmt.Sprintf("prompt %q, next=%d", res.Prompt, res.Next)
+	if res.Truncated {
+		head += " (output truncated at the front)"
+	}
+	return text(head + "\n---\n" + res.Output), nil, nil
+}
+
+type breakIn struct {
+	where
+	MS int `json:"ms,omitempty" jsonschema:"break length in milliseconds (default 250, max 5000)"`
+}
+
+func (t *tools) breakLine(ctx context.Context, req *mcp.CallToolRequest, in breakIn) (*mcp.CallToolResult, any, error) {
+	a, err := actorFrom(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	tg, err := t.target(in.where)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	if err := tg.Break(ctx, a, in.Console, time.Duration(in.MS)*time.Millisecond); err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	return text("break sent"), nil, nil
+}
+
+type linesIn struct {
+	where
+	DTR *bool `json:"dtr,omitempty" jsonschema:"set DTR on or off; omit to leave unchanged"`
+	RTS *bool `json:"rts,omitempty" jsonschema:"set RTS on or off; omit to leave unchanged"`
+}
+
+func (t *tools) setLines(ctx context.Context, req *mcp.CallToolRequest, in linesIn) (*mcp.CallToolResult, any, error) {
+	a, err := actorFrom(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	tg, err := t.target(in.where)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	if in.DTR == nil && in.RTS == nil {
+		return nil, nil, toolErr(errors.New("give dtr and/or rts"), "")
+	}
+	if err := tg.SetLines(ctx, a, in.Console, in.DTR, in.RTS); err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	return text("lines set"), nil, nil
+}
+
+type configIn struct {
+	where
+	Baud int `json:"baud" jsonschema:"new baud rate, for example 115200"`
+}
+
+func (t *tools) config(ctx context.Context, req *mcp.CallToolRequest, in configIn) (*mcp.CallToolResult, any, error) {
+	a, err := actorFrom(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	tg, err := t.target(in.where)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	if err := tg.SetBaud(ctx, a, in.Console, in.Baud); err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	return text(fmt.Sprintf("baud set to %d", in.Baud)), nil, nil
+}
+
+type logIn struct {
+	where
+	Day   string `json:"day,omitempty" jsonschema:"YYYY-MM-DD; defaults to today"`
+	Limit int    `json:"limit,omitempty" jsonschema:"return only the last N entries (default 200)"`
+}
+
+func (t *tools) getLog(_ context.Context, _ *mcp.CallToolRequest, in logIn) (*mcp.CallToolResult, any, error) {
+	tg, err := t.target(in.where)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	l := t.opts.Logs[tg.Name]
+	if l == nil {
+		return text("no session log for this target"), nil, nil
+	}
+	entries, err := l.Read(audit.Query{Day: in.Day, Console: in.Console, Limit: in.Limit})
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	var b strings.Builder
+	for _, e := range entries {
+		data := e.Data
+		if e.Kind == "rx" {
+			data = stream.StripANSI([]byte(data))
+		} else if e.Kind == "tx" {
+			data = target.Printable([]byte(data), 200)
+		}
+		fmt.Fprintf(&b, "%s %-11s %-14s %s\n", e.Time.Format("15:04:05.000"), e.Kind, e.Actor, strings.TrimRight(data, "\n"))
+	}
+	if b.Len() == 0 {
+		return text("no entries"), nil, nil
+	}
+	return text(b.String()), nil, nil
+}
