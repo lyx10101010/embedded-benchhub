@@ -5,45 +5,130 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
-func TestStarterLoads(t *testing.T) {
+func TestLoadOrCreateMakesAUsableDefault(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "benchhub.yaml")
-	if err := WriteStarter(path, "/dev/ttyUSB0"); err != nil {
+	path := filepath.Join(dir, "sub", "benchhub.yaml")
+	c, created, err := LoadOrCreate(path)
+	if err != nil || !created {
+		t.Fatalf("created=%v err=%v", created, err)
+	}
+	if c.Listen != DefaultListen || len(c.Targets) != 0 {
+		t.Fatalf("unexpected default %+v", c)
+	}
+	for _, role := range []string{RoleHuman, RoleAgent, RoleViewer} {
+		if !strings.HasPrefix(c.Secret(role), "bh_") {
+			t.Fatalf("no %s token", role)
+		}
+	}
+	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("config file mode: %v %v", st.Mode(), err)
+	}
+	again, created, err := LoadOrCreate(path)
+	if err != nil || created || again.Secret(RoleAgent) != c.Secret(RoleAgent) {
+		t.Fatalf("reload changed the file: created=%v err=%v", created, err)
+	}
+	if d, _ := again.IdleReleaseDuration(); d != DefaultIdleRelease {
+		t.Fatalf("idle release default = %v", d)
+	}
+	if again.ResolvedLogDir() != filepath.Join(dir, "sub", "logs") {
+		t.Fatalf("log dir = %q", again.ResolvedLogDir())
+	}
+}
+
+func TestMissingTokensAreAddedAndSaved(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.yaml")
+	body := "listen: 127.0.0.1:7300\ntokens:\n  - {name: mine, role: agent, secret: 0123456789abcdef}\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteStarter(path, ""); err == nil {
-		t.Fatal("WriteStarter overwrote an existing file")
-	}
-	c, err := Load(path)
+	c, _, err := LoadOrCreate(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Listen != "127.0.0.1:7300" || len(c.Tokens) != 3 || c.Targets[0].Consoles[0].Port != "/dev/ttyUSB0" {
-		t.Fatalf("unexpected config %+v", c)
+	if c.Secret(RoleAgent) != "0123456789abcdef" || c.Secret(RoleHuman) == "" || c.Secret(RoleViewer) == "" {
+		t.Fatalf("tokens %+v", c.Tokens)
 	}
-	if c.LogDir != filepath.Join(dir, "logs") {
-		t.Fatalf("log dir = %q", c.LogDir)
+	saved, err := Load(path)
+	if err != nil || saved.Secret(RoleHuman) != c.Secret(RoleHuman) {
+		t.Fatalf("generated tokens were not saved: %v", err)
 	}
-	if c.Targets[0].Consoles[0].Newline != `\r` {
-		t.Fatalf("newline default = %q", c.Targets[0].Consoles[0].Newline)
+}
+
+func TestSaveRoundTripAndRotate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.yaml")
+	c := Default()
+	c.Path = path
+	c.IdleRelease = "0"
+	c.Targets = []Target{{Name: "router-01", Consoles: []Console{{Port: "COM8", Baud: 57600}}}}
+	if err := NormalizeTarget(&c.Targets[0]); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.HasPrefix(c.Tokens[0].Secret, "bh_") || c.Tokens[0].Secret == c.Tokens[1].Secret {
-		t.Fatal("secrets are not fresh")
+	old := c.Secret(RoleAgent)
+	if err := c.RotateSecret(RoleAgent); err != nil || c.Secret(RoleAgent) == old {
+		t.Fatalf("rotate: %v", err)
+	}
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	con := got.Targets[0].Consoles[0]
+	if con.Port != "COM8" || con.Baud != 57600 || con.Driver != "serial" || con.Newline != `\r` {
+		t.Fatalf("console %+v", con)
+	}
+	if d, _ := got.IdleReleaseDuration(); d != 0 {
+		t.Fatalf("idle release = %v", d)
+	}
+	if got.Secret(RoleAgent) != c.Secret(RoleAgent) {
+		t.Fatal("rotated secret not saved")
+	}
+	raw, _ := os.ReadFile(path)
+	if !strings.HasPrefix(string(raw), "# benchhub configuration") {
+		t.Fatal("header comment missing")
+	}
+	// Clone is deep.
+	cl := got.Clone()
+	cl.Targets[0].Consoles[0].Port = "COM9"
+	if got.Targets[0].Consoles[0].Port != "COM8" {
+		t.Fatal("Clone shares console slices")
+	}
+}
+
+func TestNormalizeTarget(t *testing.T) {
+	bad := []Target{
+		{Name: "", Consoles: []Console{{Port: "x"}}},
+		{Name: "has space", Consoles: []Console{{Port: "x"}}},
+		{Name: "ok"},
+		{Name: "ok", Consoles: []Console{{Port: ""}}},
+		{Name: "ok", Consoles: []Console{{Port: "x", Driver: "jlink"}}},
+		{Name: "ok", Consoles: []Console{{Port: "x", Prompt: "("}}},
+		{Name: "ok", Consoles: []Console{{Port: "x", Baud: -1}}},
+	}
+	for i, tc := range bad {
+		if err := NormalizeTarget(&tc); err == nil {
+			t.Errorf("case %d: expected an error for %+v", i, tc)
+		}
+	}
+	good := Target{Name: " router-01 ", Consoles: []Console{{Port: " COM8 "}}}
+	if err := NormalizeTarget(&good); err != nil || good.Name != "router-01" || good.Consoles[0].Port != "COM8" || good.Consoles[0].Name != "console0" {
+		t.Fatalf("normalized %+v, %v", good, err)
 	}
 }
 
 func TestValidation(t *testing.T) {
 	cases := map[string]string{
-		"no tokens":      "targets: [{name: a, consoles: [{port: x}]}]",
-		"bad role":       "tokens: [{name: a, role: root, secret: 0123456789abcdef}]\ntargets: [{name: a, consoles: [{port: x}]}]",
-		"short secret":   "tokens: [{name: a, role: agent, secret: short}]\ntargets: [{name: a, consoles: [{port: x}]}]",
-		"no targets":     "tokens: [{name: a, role: agent, secret: 0123456789abcdef}]",
-		"bad prompt":     "tokens: [{name: a, role: agent, secret: 0123456789abcdef}]\ntargets: [{name: a, consoles: [{port: x, prompt: '('}]}]",
-		"unknown driver": "tokens: [{name: a, role: agent, secret: 0123456789abcdef}]\ntargets: [{name: a, consoles: [{port: x, driver: jlink}]}]",
-		"unknown field":  "tokens: [{name: a, role: agent, secret: 0123456789abcdef}]\ntargets: [{name: a, consoles: [{port: x, speed: 9}]}]",
-		"dup secret":     "tokens: [{name: a, role: agent, secret: 0123456789abcdef}, {name: b, role: human, secret: 0123456789abcdef}]\ntargets: [{name: a, consoles: [{port: x}]}]",
+		"bad role":       "tokens: [{name: a, role: root, secret: 0123456789abcdef}]",
+		"short secret":   "tokens: [{name: a, role: agent, secret: short}]",
+		"bad prompt":     "targets: [{name: a, consoles: [{port: x, prompt: '('}]}]",
+		"unknown driver": "targets: [{name: a, consoles: [{port: x, driver: jlink}]}]",
+		"unknown field":  "targets: [{name: a, consoles: [{port: x, speed: 9}]}]",
+		"dup secret":     "tokens: [{name: a, role: agent, secret: 0123456789abcdef}, {name: b, role: human, secret: 0123456789abcdef}]",
+		"bad idle":       "idle_release: soon",
 	}
 	for name, body := range cases {
 		path := filepath.Join(t.TempDir(), "c.yaml")
@@ -53,6 +138,31 @@ func TestValidation(t *testing.T) {
 		if _, err := Load(path); err == nil {
 			t.Errorf("%s: expected an error", name)
 		}
+	}
+	path := filepath.Join(t.TempDir(), "empty.yaml")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := Load(path); err != nil || len(c.Tokens) != 3 {
+		t.Fatalf("empty file: %v", err)
+	}
+	c := &Config{IdleRelease: "90s"}
+	if d, err := c.IdleReleaseDuration(); err != nil || d != 90*time.Second {
+		t.Fatalf("90s → %v %v", d, err)
+	}
+}
+
+func TestWriteStarter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "benchhub.yaml")
+	if err := WriteStarter(path, "/dev/ttyUSB0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteStarter(path, ""); err == nil {
+		t.Fatal("WriteStarter overwrote an existing file")
+	}
+	c, err := Load(path)
+	if err != nil || len(c.Targets) != 1 || c.Targets[0].Consoles[0].Port != "/dev/ttyUSB0" {
+		t.Fatalf("%+v %v", c, err)
 	}
 }
 
