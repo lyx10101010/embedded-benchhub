@@ -7,7 +7,7 @@
 <h3 align="center">Share the hardware on your bench between you and your AI agent.</h3>
 
 <p align="center">
-  <b>One serial console. You in the browser, the agent over MCP, and only one of you typing at a time.</b>
+  <b>Serial consoles, SSH shells and J-Link probes. You in the browser, the agent over MCP, and only one of you at the controls at a time.</b>
 </p>
 
 <p align="center">
@@ -46,7 +46,7 @@ It is probably not for you if the agent already runs on the machine with the ser
    ```
 
 2. Run it. Double-click `benchhub-windows-amd64.exe` on Windows, or run `benchhub` on Linux or macOS. On first start it writes `benchhub.yaml` next to the program and opens your browser. On Windows, allow the firewall prompt for private networks.
-3. In the browser, pick your serial port under **Add your first device**, set the baud rate and click **Add device**. The console appears. A board that is on the network can be added over **SSH** instead: address, user and password or key file.
+3. In the browser, pick your serial port under **Add your first device**, set the baud rate and click **Add device**. The console appears. A board that is on the network can be added over **SSH** instead: address, user and password or key file. For a board with a SEGGER J-Link, tick **This board has a J-Link debug probe** and enter the chip, for example `nRF54L10_M33` (install the [J-Link software](https://www.segger.com/downloads/jlink/) first).
 4. Click **Connect AI & people**, copy the `claude mcp add …` command and run it where your agent runs. The same dialog has a share link for colleagues and a watch-only link.
 
 The browser on the bench PC needs no login. There is no YAML to edit and no token to paste.
@@ -64,7 +64,7 @@ board UART ── USB adapter ── bench PC: benchhub (owns the port)
 
 - **One ring buffer, many readers.** Every byte from the board gets an offset. The browser, the agent and scripts each read from their own cursor, so nobody steals output from anyone else.
 - **Human-first control.** A board is free, held by a human, or held by an agent. Agents must acquire it, and get it only when it is free. Humans can take it at any time.
-- **Target → resources → drivers.** A board owns resources: consoles (a serial port, or a shell over SSH) today, debug probes and power switches next. Control covers all of them at once.
+- **Target → resources → drivers.** A board owns resources: consoles (a serial port, a shell over SSH, or the firmware's J-Link RTT channel) and a debug probe (SEGGER J-Link) today, power switches next. Control covers all of them at once.
 
 More in [docs/design.md](docs/design.md).
 
@@ -90,8 +90,15 @@ More in [docs/design.md](docs/design.md).
 | `console_write` | Send raw keys: `\r`, `\x03` (Ctrl-C), … |
 | `console_break`, `console_set_lines`, `console_config` | Line break, DTR/RTS, baud rate. |
 | `acquire_control`, `release_control`, `list_targets`, `get_log` | Control and inspection. |
+| `probe_flash`, `probe_erase` | Program a `.hex`, `.elf`, `.bin` or `.srec` through the J-Link, then reset and run it; erase the chip. |
+| `probe_reset`, `probe_halt`, `probe_go`, `probe_status` | Run control. |
+| `probe_read_memory`, `probe_write_memory`, `probe_registers`, `probe_write_register` | Look inside the chip. Memory reads work while the CPU runs. |
 
 Full reference: [docs/mcp-tools.md](docs/mcp-tools.md). Every tool also has a REST endpoint.
+
+### Debug probe (J-Link)
+
+benchhub drives the SEGGER J-Link software you install: it keeps a J-Link GDB Server running for the probe and uses J-Link Commander to flash and erase. The firmware's RTT output becomes a console named `rtt`, readable by you and the agent like a serial port. The agent sends firmware with `probe_flash` (small files inline, larger ones uploaded over HTTP first); you can flash from the browser too. Flashing, erasing, halting and register writes need control, like typing does.
 
 ### Browser terminal and timeline
 
@@ -120,10 +127,10 @@ A serial console is usually a root shell. benchhub protects it like one:
 
 ## Roadmap
 
-- **P0 (now)**: serial consoles, control handover, web terminal, MCP and REST, token auth.
-- **P1**: several boards per bench, matching ports by USB serial number, tray icon, a CLI client, a raw TCP port for PuTTY.
+- **Done**: serial and SSH consoles, an SSH server for your own terminal, SEGGER J-Link (flash, erase, reset, halt, memory, registers, RTT console), control handover, web terminal, MCP and REST, token auth.
+- **P1**: matching ports by USB serial number, tray icon, a CLI client, a raw TCP port for PuTTY.
 - **P2**: desktop window (Wails), USB relay power control, YMODEM/Kermit file transfer for bootloaders.
-- **P3**: SEGGER J-Link: flash, erase, reset and RTT logs as another console. It will drive the J-Link software you install yourself. OpenOCD / probe-rs may follow for other probes.
+- **P3**: OpenOCD / probe-rs for other probes, SWO trace, GDB access for people.
 
 ## License
 

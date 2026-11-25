@@ -29,6 +29,34 @@ All tools accept `target` and `console`. Both can be omitted when there is only 
 
 Limits: waits default to 10 s and are capped at 120 s per call. A read returns at most 256 KiB (16 KiB by default).
 
+### Debug probe tools
+
+For boards with a J-Link (`list_targets` shows `probe`). They take `target` only. Addresses and values are strings such as `"0x20000000"`.
+
+| Tool | Needs control | What it does |
+|---|---|---|
+| `probe_status` | no | Probe state (`starting`, `ready`, `busy`, `error`), CPU state (`running`, `halted`, `unknown`), last error. |
+| `probe_flash` | yes | Program firmware, then reset and run it. Pass `file_id` from an HTTP upload, or `content_base64` with `file_name`. A `.bin` needs `address`. |
+| `probe_erase` | yes | Erase the whole chip. |
+| `probe_reset` | yes | Reset; the CPU runs again unless `halt` is true. |
+| `probe_halt`, `probe_go` | yes | Halt or resume the CPU. |
+| `probe_read_memory` | no | `address`, `length` (up to 64 KiB). Returns a hex dump. Works while the CPU runs. |
+| `probe_write_memory` | yes | `address`, `data` as hex bytes in memory order (`"efbeadde"` writes 0xdeadbeef). RAM and peripherals only; flash goes through `probe_flash`. |
+| `probe_registers` | no | Core registers. The CPU must be halted. |
+| `probe_write_register` | yes | `name` (`r0`…`r12`, `sp`, `lr`, `pc`, `xpsr`, …), `value`. The CPU must be halted. |
+
+If the board's firmware uses SEGGER RTT, its channel 0 is a console named `rtt`: use `console_read`, `console_write` and `console_exec` on it as on a serial port.
+
+Uploading a large image first keeps it out of the agent's context:
+
+```sh
+curl -H "Authorization: Bearer <agent secret>" --data-binary @build/zephyr/zephyr.hex \
+  "http://<bench-pc>:7300/api/v1/targets/<target>/probe/files?name=zephyr.hex"
+# → {"id": "3f2a…", "name": "zephyr.hex", "size": …, "sha256": …}
+```
+
+Then call `probe_flash` with `file_id`.
+
 ## Error codes
 
 | Code | Meaning | What to do |
@@ -40,7 +68,10 @@ Limits: waits default to 10 s and are capped at 120 s per call. A read returns a
 | `timeout` | The pattern or prompt did not appear in time. The message includes the output seen so far. | Read it; adjust the pattern or the timeout. After an `exec` timeout the command may still be running: send `\x03` and expect the prompt from the offset `console_write` returned. |
 | `not_connected` | The serial port is closed (unplugged, in use by another program). | Check `list_targets` for `last_error`. |
 | `unsupported` | The port lacks the feature (for example break). | — |
-| `not_found` | Unknown target or console. | Check `list_targets`. |
+| `not_found` | Unknown target or console, or an unknown upload id. | Check `list_targets`; upload the file again. |
+| `no_probe` | The board has no debug probe. | — |
+| `probe_not_ready` | The J-Link is not connected (yet). The message has the reason, for example the J-Link software is missing or the board is off. | Check `probe_status`; ask the human. |
+| `target_running` | Registers need a halted CPU. | `probe_halt` first. |
 
 ## Typical session
 
@@ -73,5 +104,13 @@ Every tool has a REST endpoint under `/api/v1/targets/{target}`:
 | `POST …/consoles/{console}/lines` | `{"dtr": false, "rts": true}` |
 | `POST …/consoles/{console}/config` | `{"baud": 115200}` |
 | `GET …/events?since=`, `GET …/log?day=&console=&limit=` | |
+| `GET …/probe` | |
+| `POST …/probe/files?name=app.hex` | the file itself → `{"id", "name", "size", "sha256"}` |
+| `POST …/probe/flash` | `{"file_id": "…", "address": "0x0"}` → `{"ok", "file", "log"}` |
+| `POST …/probe/erase`, `POST …/probe/halt`, `POST …/probe/go` | |
+| `POST …/probe/reset` | `{"halt": false}` |
+| `GET …/probe/memory?address=0x20000000&length=64` | → `{"address", "length", "hex", "dump"}` |
+| `POST …/probe/memory` | `{"address": "0x20000000", "data": "efbeadde"}` |
+| `GET …/probe/registers`, `POST …/probe/registers` | `{"name": "r0", "value": "0x1"}` |
 
 Errors use HTTP status codes (401, 403, 404, 408 timeout, 409 control, 501, 503) with a JSON body `{"error", "code", "holder"?, "partial"?}`.

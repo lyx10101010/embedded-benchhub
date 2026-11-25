@@ -7,7 +7,7 @@
 <h3 align="center">工作台上的硬件，你和 AI agent 共用。</h3>
 
 <p align="center">
-  <b>同一个串口控制台：你在浏览器里，agent 走 MCP，同一时刻只有一方在敲。</b>
+  <b>串口、SSH、J-Link 调试器：你在浏览器里，agent 走 MCP，同一时刻只有一方在操作。</b>
 </p>
 
 <p align="center">
@@ -46,7 +46,7 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
    ```
 
 2. 运行它。Windows 上双击 `benchhub-windows-amd64.exe`，Linux、macOS 上直接运行 `benchhub`。第一次启动会在程序旁边生成 `benchhub.yaml`，并自动打开浏览器。Windows 会弹出防火墙提示，允许专用网络即可。
-3. 在网页的 **Add your first device** 里选中串口、设好波特率，点 **Add device**，控制台就出来了。板子联网的话也可以选 **SSH**，填地址、用户，以及密码或密钥文件。
+3. 在网页的 **Add your first device** 里选中串口、设好波特率，点 **Add device**，控制台就出来了。板子联网的话也可以选 **SSH**，填地址、用户，以及密码或密钥文件。板子接了 SEGGER J-Link 的，勾上 **This board has a J-Link debug probe**，填芯片名，比如 `nRF54L10_M33`（先装好 [J-Link 软件](https://www.segger.com/downloads/jlink/)）。
 4. 点 **Connect AI & people**，复制 `claude mcp add …` 命令，到 agent 所在的机器上运行。同一个对话框里还有给同事用的分享链接和只读链接。
 
 工作台电脑上的浏览器不用登录，也不用改 YAML、粘贴令牌。
@@ -64,7 +64,7 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
 
 - **一个环形缓冲，多个读者。** 板子发来的每个字节都有偏移量。网页、agent、脚本各自记游标，谁也不会抢走别人的输出。
 - **人优先的控制权。** 一块板子有三种状态：空闲、人在用、agent 在用。agent 要先申请，只有空闲时才能拿到；人随时可以拿走。
-- **设备 → 资源 → 驱动。** 一块板子下面挂若干资源：现在是控制台（串口，或者走 SSH 的 shell），以后有调试器和电源开关。控制权一次管住全部资源。
+- **设备 → 资源 → 驱动。** 一块板子下面挂若干资源：现在有控制台（串口、走 SSH 的 shell、固件的 J-Link RTT 通道）和调试器（SEGGER J-Link），以后加电源开关。控制权一次管住全部资源。
 
 详见 [docs/design.md](docs/design.md)。
 
@@ -90,8 +90,15 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
 | `console_write` | 发原始按键：`\r`、`\x03`（Ctrl-C）…… |
 | `console_break`、`console_set_lines`、`console_config` | Break、DTR/RTS、波特率 |
 | `acquire_control`、`release_control`、`list_targets`、`get_log` | 控制权和查看状态 |
+| `probe_flash`、`probe_erase` | 经 J-Link 烧录 `.hex`、`.elf`、`.bin`、`.srec`，烧完复位运行；整片擦除 |
+| `probe_reset`、`probe_halt`、`probe_go`、`probe_status` | 复位、暂停、继续、看状态 |
+| `probe_read_memory`、`probe_write_memory`、`probe_registers`、`probe_write_register` | 读写内存和寄存器。读内存时 CPU 不用停 |
 
 完整说明见 [docs/mcp-tools.md](docs/mcp-tools.md)。每个工具都有对应的 REST 接口。
+
+### 调试器（J-Link）
+
+benchhub 调用你自己安装的 SEGGER J-Link 软件：为调试器常驻一个 J-Link GDB Server，烧录和擦除走 J-Link Commander。固件的 RTT 输出变成一个叫 `rtt` 的控制台，人和 agent 都能像串口一样读写。agent 用 `probe_flash` 发固件（小文件直接放在调用里，大文件先经 HTTP 上传）；网页上也能直接烧。烧录、擦除、暂停、写寄存器和敲键一样，都要先拿到控制权。
 
 ### 网页终端和时间线
 
@@ -120,10 +127,10 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
 
 ## 路线图
 
-- **P0（当前）**：串口控制台、控制权交接、网页终端、MCP 和 REST、令牌鉴权。
-- **P1**：一台工作台接多块板子，按 USB 序列号认口，托盘图标，命令行客户端，给 PuTTY 用的 raw TCP 口。
+- **已完成**：串口和 SSH 控制台，给自己的终端用的 SSH 服务，SEGGER J-Link（烧录、擦除、复位、暂停、读写内存和寄存器、RTT 控制台），控制权交接，网页终端，MCP 和 REST，令牌鉴权。
+- **P1**：按 USB 序列号认口，托盘图标，命令行客户端，给 PuTTY 用的 raw TCP 口。
 - **P2**：桌面窗口（Wails），USB 继电器控制上电断电，YMODEM/Kermit 传文件给 bootloader。
-- **P3**：SEGGER J-Link：烧录、擦除、复位，RTT 日志作为又一个控制台。调用的是你自己安装的 J-Link 软件。之后可能加 OpenOCD / probe-rs，支持其它调试器。
+- **P3**：OpenOCD / probe-rs 支持其它调试器，SWO trace，给人用的 GDB 接入。
 
 ## 许可证
 

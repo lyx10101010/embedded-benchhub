@@ -15,11 +15,24 @@ A **target** is one board on the bench. A target owns **resources**:
 
 | Kind | Interface | Drivers |
 |---|---|---|
-| Console | `stream.Port` (read, write, optional break / DTR / RTS / baud) | serial; SSH (a shell on the board over the network, host key pinned on first use) |
-| Debug probe | planned `Probe` (flash, erase, reset, halt, read memory) | J-Link (planned) |
+| Console | `stream.Port` (read, write, optional break / DTR / RTS / baud) | serial; SSH (a shell on the board over the network, host key pinned on first use); J-Link RTT channel 0 |
+| Debug probe | `target.Probe` (flash, erase, reset, halt, go, memory, registers) | SEGGER J-Link |
 | Power | planned `Power` (on, off, cycle) | USB relay (planned) |
 
 Control is held per target. Whoever holds a board may write to any of its resources. Nobody else may write to any of them. That rules out an agent flashing a chip while a human types on its console.
+
+## Debug probes
+
+The J-Link driver (`internal/drivers/jlink`) runs the SEGGER programs the user installed; benchhub ships no SEGGER files. They are found in the configured folder, on `PATH`, or in the usual install folders (newest version first).
+
+- **A J-Link GDB Server per probe** runs for as long as the device exists, started with `-nohalt -localhostonly` and free localhost ports. benchhub talks the GDB remote protocol to it: `monitor halt/go/reset` for run control, `m`/`M` packets for memory, `p`/`P` for registers (names from the server's target description). Memory reads use background access, so the CPU keeps running. If the server dies (probe unplugged, board off), it is restarted every few seconds; the error shows in the UI.
+- **The RTT telnet port** of that server is a console named `rtt`. The banner J-Link prints on every connection is removed.
+- **Flashing and erasing** stop the GDB server, run a J-Link Commander script (`r`, `h`, `loadfile`, `r`, `g`; or `erase`), and start the server again. A flash is not cancelled when a human takes control back: stopping halfway would leave the chip half-written.
+- **Firmware files** arrive over `POST …/probe/files` or inline in `probe_flash`. They are stored by content hash under `uploads/` next to the configuration; the 30 most recent are kept.
+
+Probe operations follow the console rules: agents need control; people take it on the fly when the board is free; viewers can only read memory, registers and the status. Every change (flash, erase, halt, register and memory writes) goes into the timeline.
+
+Tests use `internal/fakejlink`: the test binary, started under the SEGGER program names, acts as a GDB server with RAM, flash and registers, an RTT port, and a Commander that writes the flash image the server serves.
 
 ## Reading: one ring, many cursors
 
@@ -105,6 +118,10 @@ Other measures:
 | `internal/stream` | ring buffer, console port loop, ANSI stripping, expect / expect-send / exec |
 | `internal/target` | targets, control arbitration, timeline, device operations |
 | `internal/drivers/serial` | serial ports via go.bug.st/serial |
+| `internal/drivers/sshconsole` | a shell on the board over SSH |
+| `internal/drivers/jlink` | SEGGER J-Link: GDB Server supervisor, GDB remote protocol client, Commander scripts, RTT console |
+| `internal/uploads` | firmware files for flashing |
+| `internal/sshserver` | SSH access to consoles for people's own terminals |
 | `internal/auth` | bearer tokens and WebSocket tickets |
 | `internal/audit` | session logs |
 | `internal/api` | REST and WebSocket |
@@ -112,3 +129,4 @@ Other measures:
 | `internal/webui` | embedded browser UI |
 | `internal/app` | wiring from configuration to a running server |
 | `internal/fakedev` | simulated board on a pseudo terminal for tests and demos |
+| `internal/fakessh`, `internal/fakejlink` | simulated SSH board and J-Link tools for tests and demos |

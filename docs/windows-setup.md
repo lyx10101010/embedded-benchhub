@@ -29,6 +29,17 @@ On the **Add your first device** page, pick the COM port. Ports are listed with 
 - A board that is on the network can be added with **SSH** instead of a serial port: its address, the user, and a password or a private key file on the bench PC. The board's host key is saved on the first connection; if the board is reinstalled, open the device and click **Forget** next to the key.
 - Change or delete a device later with the pencil button in the header.
 
+### Boards with a J-Link
+
+1. Install the [J-Link Software and Documentation Pack](https://www.segger.com/downloads/jlink/) from SEGGER (V8 or newer is recommended for nRF54L chips). benchhub finds it in `C:\Program Files\SEGGER\JLink_V…`.
+2. Close J-Flash, Ozone, nRF Connect and other programs that use the J-Link: a probe serves one program at a time.
+3. Add the device (or edit an existing one) and tick **This board has a J-Link debug probe**.
+   - **Target chip** is the chip's J-Link name, for example `nRF54L10_M33`. Unsure of the exact name? Run `JLink.exe`, type `ExpDevList devices.txt`, then `q`, and search the file.
+   - **Probe serial number** is printed on the probe; it is needed only when several J-Links are plugged in.
+   - Choose **None** under **Connection** when the board has no serial console of its own.
+4. The bar under the header shows the probe: **Running**, **Halted**, or **Not connected** with the reason. **Flash…** programs a `.hex`, `.elf` or `.bin` and restarts the board; **Erase…** clears the chip.
+5. If the firmware uses SEGGER RTT, an `rtt` tab appears next to the serial console. If it stays silent, set the RTT control block address under **Advanced** (the address of `_SEGGER_RTT` in the firmware's map file).
+
 ## 4. Connect the AI agent and colleagues
 
 Click **Connect AI & people** in the sidebar.
@@ -66,3 +77,6 @@ If the PC has several network adapters, choose the address the other machines ca
 | Keys stop reaching the board after pressing Esc (for example vi will not quit); a "Keys are not going to the terminal" hint appears | A browser extension with Vim-style keys (Vimium, Vimium C, Surfingkeys, …) takes Esc and moves focus out of the terminal. Exclude the benchhub address in the extension, or use the **Esc** button in the header. |
 | The agent cannot connect | Check the firewall prompt was allowed for the network the agent is on, that the address in **Connect AI & people** is reachable from the agent's machine, and that the agent uses the current token. |
 | `cannot listen on 0.0.0.0:7300` | benchhub is already running, or another program uses port 7300 (`-listen 0.0.0.0:7400`). |
+| J-Link **Not connected**: "SEGGER J-Link software not found" | Install it, or set **J-Link software folder** under **Advanced**. |
+| J-Link **Not connected**: "Could not connect to target" | The board is off, the SWD cable is loose, or the chip name is wrong. For nRF chips with access port protection, recover them once with `nrfutil device recover` (this erases them). |
+| J-Link **Not connected** right after another tool was used | That tool still holds the probe; close it. benchhub reconnects within a few seconds. |
