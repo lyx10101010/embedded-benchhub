@@ -103,6 +103,12 @@ type Probe struct {
 	// ToolsDir is the J-Link software folder; empty searches the usual
 	// install locations.
 	ToolsDir string `yaml:"tools_dir,omitempty" json:"tools_dir,omitempty"`
+	// Flasher flashes and erases the chip: "jlink" (J-Link Commander),
+	// "nrfutil" (Nordic's nrfutil), or empty for nrfutil on Nordic chips
+	// when it is installed and J-Link Commander otherwise.
+	Flasher string `yaml:"flasher,omitempty" json:"flasher,omitempty"`
+	// Nrfutil is the nrfutil program or its folder; empty searches PATH.
+	Nrfutil string `yaml:"nrfutil,omitempty" json:"nrfutil,omitempty"`
 }
 
 // ProbeJLink is the J-Link probe driver.
@@ -329,6 +335,15 @@ func NormalizeTarget(t *Target) error {
 		if p.Speed < 0 || p.Speed > 100000 {
 			return fmt.Errorf("target %q: invalid speed %d kHz", t.Name, p.Speed)
 		}
+		p.Flasher = strings.ToLower(strings.TrimSpace(p.Flasher))
+		switch p.Flasher {
+		case "auto":
+			p.Flasher = ""
+		case "", "jlink", "nrfutil":
+		default:
+			return fmt.Errorf("target %q: flasher must be jlink or nrfutil", t.Name)
+		}
+		p.Nrfutil = strings.TrimSpace(p.Nrfutil)
 		if p.RTTAddress != "" {
 			if _, err := strconv.ParseUint(p.RTTAddress, 0, 64); err != nil {
 				return fmt.Errorf("target %q: RTT address %q is not a number", t.Name, p.RTTAddress)

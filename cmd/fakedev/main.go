@@ -10,8 +10,9 @@
 //     -ssh-password value; empty for none) on a localhost port; point an
 //     SSH console at the printed address;
 //   - with -jlink DIR, a fake J-Link installation in DIR (links to this
-//     program, which then acts as the SEGGER tools); set a probe's J-Link
-//     software folder to DIR. Its flash image and log live in DIR too.
+//     program, which then acts as the SEGGER tools and nrfutil); set a
+//     probe's J-Link software folder, and its nrfutil path for Nordic
+//     chips, to DIR. Its flash image and log live in DIR too.
 package main
 
 import (
@@ -29,7 +30,7 @@ import (
 )
 
 func main() {
-	if strings.HasPrefix(filepath.Base(os.Args[0]), "JLink") {
+	if base := filepath.Base(os.Args[0]); strings.HasPrefix(base, "JLink") || base == "nrfutil" {
 		if os.Getenv(fakejlink.EnvState) == "" {
 			exe, _ := os.Executable()
 			_ = os.Setenv(fakejlink.EnvState, filepath.Dir(exe))
@@ -76,7 +77,7 @@ func main() {
 	_ = d.Close()
 }
 
-// fakeJLink links the SEGGER tool names in dir to this program.
+// fakeJLink links the SEGGER tool names and nrfutil in dir to this program.
 func fakeJLink(dir string) error {
 	exe, err := os.Executable()
 	if err != nil {
@@ -85,7 +86,7 @@ func fakeJLink(dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	for _, name := range []string{"JLinkGDBServerCLExe", "JLinkExe"} {
+	for _, name := range []string{"JLinkGDBServerCLExe", "JLinkExe", "nrfutil"} {
 		link := filepath.Join(dir, name)
 		_ = os.Remove(link)
 		if err := os.Symlink(exe, link); err != nil {

@@ -5,17 +5,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/lyx10101010/embedded-benchhub/internal/firmware"
 	"github.com/lyx10101010/embedded-benchhub/internal/stream"
 )
 
@@ -35,9 +38,22 @@ type Config struct {
 	// RTTAddress pins the RTT control block address ("0x20000000") when the
 	// automatic search does not find it.
 	RTTAddress string
+	// Flasher is the program that flashes and erases: FlasherJLink (J-Link
+	// Commander), FlasherNrfutil (Nordic's nrfutil), or empty to use
+	// nrfutil for Nordic chips when it is installed and J-Link Commander
+	// otherwise.
+	Flasher string
+	// Nrfutil is the nrfutil program (or its folder); empty searches PATH.
+	Nrfutil string
 	// Logger receives start/stop messages; may be nil.
 	Logger *slog.Logger
 }
+
+// Flashers.
+const (
+	FlasherJLink   = "jlink"
+	FlasherNrfutil = "nrfutil"
+)
 
 // Probe states.
 const (
@@ -67,12 +83,17 @@ type Status struct {
 	// Software is the J-Link software in use, for example
 	// "J-Link V8.58, C:\Program Files\SEGGER\JLink_V858".
 	Software string `json:"software,omitempty"`
+	// Flasher is the program that flashes and erases, for example
+	// "nrfutil (C:\nordic\nrfutil.exe)".
+	Flasher string `json:"flasher,omitempty"`
 }
 
 // Errors returned by probe operations.
 var (
 	ErrNotReady = errors.New("the J-Link is not connected")
 	ErrRunning  = errors.New("the target is running; halt it first")
+	// ErrNoNrfutil means nrfutil was asked for but not found.
+	ErrNoNrfutil = errors.New("nrfutil not found: install it from nordicsemi.com and run \"nrfutil install device\", or set its path in the device settings")
 )
 
 // Probe keeps a J-Link GDB Server running for one probe and performs
@@ -91,6 +112,8 @@ type Probe struct {
 	busy    string
 	lastErr string
 	sw      string // see Status.Software
+	flasher string // see Status.Flasher
+	log     *tail  // the GDB Server's output over all its runs
 	client  *rsp
 	paused  bool
 	idle    chan struct{} // closed while no server is running
@@ -109,6 +132,11 @@ func New(cfg Config) (*Probe, error) {
 	if cfg.Speed <= 0 {
 		cfg.Speed = 4000
 	}
+	switch cfg.Flasher {
+	case "", FlasherJLink, FlasherNrfutil:
+	default:
+		return nil, fmt.Errorf("jlink: unknown flasher %q (use %s or %s)", cfg.Flasher, FlasherJLink, FlasherNrfutil)
+	}
 	ports, err := freePorts(4)
 	if err != nil {
 		return nil, err
@@ -117,7 +145,7 @@ func New(cfg Config) (*Probe, error) {
 	close(idle)
 	return &Probe{
 		cfg: cfg, gdbPort: ports[0], rttPort: ports[1], auxPorts: [2]int{ports[2], ports[3]},
-		state: StateStarting, run: RunUnknown,
+		state: StateStarting, run: RunUnknown, log: &tail{max: 64 << 10},
 		idle: idle, stop: make(chan struct{}, 1), wake: make(chan struct{}, 1),
 	}, nil
 }
@@ -146,7 +174,7 @@ func (p *Probe) Status() Status {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return Status{Driver: "jlink", Device: p.cfg.Device, Interface: p.cfg.Interface, Serial: p.cfg.Serial,
-		State: p.state, Run: p.run, Busy: p.busy, LastError: p.lastErr, Software: p.sw}
+		State: p.state, Run: p.run, Busy: p.busy, LastError: p.lastErr, Software: p.sw, Flasher: p.flasher}
 }
 
 func (p *Probe) logInfo(msg string, args ...any) {
@@ -217,9 +245,13 @@ func (p *Probe) serveOnce(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	out := &tail{max: 8 << 10}
-	cmd := exec.Command(tools.GDBServer, p.serverArgs()...)
-	cmd.Stdout, cmd.Stderr = out, out
+	p.noteFlasher()
+	out := &tail{max: 8 << 10} // this run's output, to explain failures
+	args := p.serverArgs()
+	fmt.Fprintf(p.log, "\n--- %s %s %s\n", time.Now().Format("2006-01-02 15:04:05"), tools.GDBServer, strings.Join(args, " "))
+	cmd := exec.Command(tools.GDBServer, args...)
+	w := io.MultiWriter(out, p.log)
+	cmd.Stdout, cmd.Stderr = w, w
 	hideWindow(cmd)
 	p.mu.Lock()
 	p.state = StateStarting
@@ -488,43 +520,112 @@ func (p *Probe) WriteRegister(ctx context.Context, name string, value uint64) er
 }
 
 // Flash programs a .hex, .elf, .srec or .bin file (addr is used for .bin
-// only), resets the target and starts it. It returns J-Link Commander's
-// output.
+// only), resets the target and starts it. It returns the flasher's output.
 func (p *Probe) Flash(ctx context.Context, file string, addr uint64) (string, error) {
+	kind, prog, err := p.pickFlasher()
+	if err != nil {
+		return "", err
+	}
+	if kind == FlasherNrfutil {
+		// nrfutil takes Intel HEX; other formats are converted.
+		hexFile, remove, err := firmware.HexFile(file, addr)
+		if err != nil {
+			return "", err
+		}
+		defer remove()
+		args := append([]string{"device", "program", "--firmware", hexFile,
+			"--options", "chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE,reset=RESET_SYSTEM"}, p.nrfutilSelect()...)
+		return p.offline(ctx, "flashing", RunRunning, prog, args)
+	}
 	load := fmt.Sprintf("loadfile \"%s\"", file)
 	if strings.EqualFold(filepath.Ext(file), ".bin") {
 		load += fmt.Sprintf(" 0x%x", addr)
 	}
-	return p.commander(ctx, "flashing", []string{"r", "h", load, "r", "g", "exit"}, RunRunning)
+	return p.commander(ctx, prog, "flashing", []string{"r", "h", load, "r", "g", "exit"}, RunRunning)
 }
 
 // Erase erases the whole chip.
 func (p *Probe) Erase(ctx context.Context) (string, error) {
-	return p.commander(ctx, "erasing", []string{"erase", "exit"}, RunUnknown)
-}
-
-// commander stops the GDB server, runs a J-Link Commander script and starts
-// the server again.
-func (p *Probe) commander(ctx context.Context, what string, script []string, after string) (string, error) {
-	p.opMu.Lock()
-	defer p.opMu.Unlock()
-	tools, err := FindTools(p.cfg.ToolsDir)
+	kind, prog, err := p.pickFlasher()
 	if err != nil {
 		return "", err
 	}
-	p.mu.Lock()
-	p.busy, p.state = what, StateBusy
-	p.mu.Unlock()
-	defer func() {
-		p.mu.Lock()
-		p.busy = ""
-		p.mu.Unlock()
-	}()
-	p.pause()
+	if kind == FlasherNrfutil {
+		return p.offline(ctx, "erasing", RunUnknown, prog, append([]string{"device", "erase", "--all"}, p.nrfutilSelect()...))
+	}
+	return p.commander(ctx, prog, "erasing", []string{"erase", "exit"}, RunUnknown)
+}
 
+// pickFlasher returns the flasher to use and its program.
+func (p *Probe) pickFlasher() (kind, prog string, err error) {
+	switch p.cfg.Flasher {
+	case FlasherNrfutil:
+		prog, err := findNrfutil(p.cfg.Nrfutil)
+		return FlasherNrfutil, prog, err
+	case "":
+		if isNordic(p.cfg.Device) {
+			if prog, err := findNrfutil(p.cfg.Nrfutil); err == nil {
+				return FlasherNrfutil, prog, nil
+			}
+		}
+	}
+	tools, err := FindTools(p.cfg.ToolsDir)
+	return FlasherJLink, tools.Commander, err
+}
+
+// noteFlasher records the flasher for Status.
+func (p *Probe) noteFlasher() {
+	var desc string
+	switch kind, prog, err := p.pickFlasher(); {
+	case err != nil:
+		desc = "none: " + err.Error()
+	case kind == FlasherNrfutil:
+		desc = "nrfutil (" + prog + ")"
+	default:
+		desc = "J-Link Commander"
+	}
+	p.mu.Lock()
+	p.flasher = desc
+	p.mu.Unlock()
+}
+
+// isNordic tells whether a J-Link device name is a Nordic nRF chip.
+func isNordic(device string) bool { return strings.HasPrefix(strings.ToLower(device), "nrf") }
+
+// findNrfutil finds the nrfutil program: path (the program or its folder),
+// otherwise on PATH.
+func findNrfutil(path string) (string, error) {
+	name := "nrfutil"
+	if runtime.GOOS == "windows" {
+		name = "nrfutil.exe"
+	}
+	if path != "" {
+		for _, c := range []string{path, filepath.Join(path, name)} {
+			if isFile(c) {
+				return c, nil
+			}
+		}
+		return "", fmt.Errorf("%w (looked for %s)", ErrNoNrfutil, path)
+	}
+	prog, err := exec.LookPath("nrfutil")
+	if err != nil {
+		return "", ErrNoNrfutil
+	}
+	return prog, nil
+}
+
+// nrfutilSelect picks the probe by serial number when one is configured.
+func (p *Probe) nrfutilSelect() []string {
+	if p.cfg.Serial == "" {
+		return nil
+	}
+	return []string{"--serial-number", p.cfg.Serial}
+}
+
+// commander runs a J-Link Commander script with the GDB server stopped.
+func (p *Probe) commander(ctx context.Context, prog, what string, script []string, after string) (string, error) {
 	f, err := os.CreateTemp("", "benchhub-*.jlink")
 	if err != nil {
-		_ = p.resume(ctx)
 		return "", err
 	}
 	defer os.Remove(f.Name())
@@ -536,21 +637,40 @@ func (p *Probe) commander(ctx context.Context, what string, script []string, aft
 		args = append(args, "-USB", p.cfg.Serial)
 	}
 	args = append(args, "-CommandFile", f.Name())
+	log, err := p.offline(ctx, what, after, prog, args)
+	if err != nil && unknownDevice(log) {
+		return log, p.unknownDeviceErr(p.Status().Software)
+	}
+	return log, err
+}
+
+// offline stops the GDB server, runs prog and starts the server again. The
+// output comes back without progress-bar redraws and colours.
+func (p *Probe) offline(ctx context.Context, what, after, prog string, args []string) (string, error) {
+	p.opMu.Lock()
+	defer p.opMu.Unlock()
+	p.mu.Lock()
+	p.busy, p.state = what, StateBusy
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		p.busy = ""
+		p.mu.Unlock()
+	}()
+	p.pause()
+
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(cctx, tools.Commander, args...)
+	cmd := exec.CommandContext(cctx, prog, args...)
 	hideWindow(cmd)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	runErr := cmd.Run()
-	p.logInfo("J-Link Commander finished", "task", what, "error", runErr)
+	p.logInfo("flasher finished", "program", filepath.Base(prog), "task", what, "error", runErr)
 	p.setRun(after)
 	resumeErr := p.resume(ctx)
-	log := out.String()
+	log := cleanLog(out.String())
 	if runErr != nil {
-		if unknownDevice(log) {
-			return log, p.unknownDeviceErr(p.Status().Software)
-		}
 		return log, fmt.Errorf("%s failed (%v): %s", what, runErr, lastLines(log, 4))
 	}
 	if resumeErr != nil {
@@ -558,6 +678,52 @@ func (p *Probe) commander(ctx context.Context, what string, script []string, aft
 	}
 	return log, nil
 }
+
+// cleanLog keeps the final state of lines redrawn with carriage returns
+// (progress bars) and removes terminal escape sequences.
+func cleanLog(s string) string {
+	lines := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
+	for i, l := range lines {
+		parts := strings.Split(l, "\r")
+		last := ""
+		for j := len(parts) - 1; j >= 0; j-- {
+			if strings.TrimSpace(parts[j]) != "" {
+				last = parts[j]
+				break
+			}
+		}
+		lines[i] = stream.StripANSI([]byte(last))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// Monitor runs a J-Link GDB Server monitor command, such as "regs" or
+// "memU32 0x20000000", and returns its output.
+func (p *Probe) Monitor(ctx context.Context, command string) (string, error) {
+	p.opMu.Lock()
+	defer p.opMu.Unlock()
+	c, err := p.ready()
+	if err != nil {
+		return "", err
+	}
+	out, err := c.Monitor(command)
+	if err != nil {
+		return out, err
+	}
+	if f := strings.Fields(strings.ToLower(command)); len(f) > 0 {
+		switch f[0] {
+		case "halt", "reset", "step", "si":
+			p.setRun(RunHalted)
+		case "go":
+			p.setRun(RunRunning)
+		}
+	}
+	return out, nil
+}
+
+// Log returns the recent output of the J-Link GDB Server, which logs what
+// it does for each request; useful when an operation fails.
+func (p *Probe) Log() string { return p.log.String() }
 
 // RTTOpener opens the RTT console (channel 0) of the running server.
 func (p *Probe) RTTOpener() stream.Opener {

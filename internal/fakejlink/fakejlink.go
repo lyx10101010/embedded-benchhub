@@ -7,7 +7,9 @@
 //     echoes what it receives;
 //   - J-Link Commander: runs a command file (loadfile, erase, r, h, g, sleep,
 //     exit); loadfile and erase change a flash image file that the GDB
-//     server serves, so "flash, then read memory" round-trips.
+//     server serves, so "flash, then read memory" round-trips;
+//   - Nordic's nrfutil: "device program" (Intel HEX only, like the real
+//     one), "device erase" and "device reset", on the same flash image.
 //
 // The flash image and a command log live in the directory named by the
 // environment variable BENCHHUB_FAKE_JLINK_STATE.
@@ -26,6 +28,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/firmware"
 )
 
 // Environment variables.
@@ -43,11 +47,15 @@ const (
 )
 
 // Main dispatches on the program name: names containing "GDBServer" run the
-// GDB server, other names run the commander. It returns the exit code.
+// GDB server, "nrfutil" runs nrfutil, other names run the commander. It
+// returns the exit code.
 func Main(args []string) int {
 	name := filepath.Base(args[0])
-	if strings.Contains(name, "GDBServer") {
+	switch {
+	case strings.Contains(name, "GDBServer"):
 		return gdbServer(args[1:])
+	case strings.HasPrefix(strings.ToLower(name), "nrfutil"):
+		return nrfutil(args[1:])
 	}
 	return commander(args[1:])
 }
@@ -174,6 +182,57 @@ func commander(args []string) int {
 		}
 	}
 	_ = os.WriteFile(imagePath(), img, 0o644)
+	return 0
+}
+
+// ---- nrfutil ----------------------------------------------------------------
+
+func nrfutil(args []string) int {
+	if len(args) < 2 || args[0] != "device" {
+		fmt.Println("Error: unknown command")
+		return 2
+	}
+	f := flags(args[2:])
+	sn := f["serial-number"]
+	img := loadImage()
+	switch args[1] {
+	case "program":
+		path := f["firmware"]
+		if !firmware.IsHex(path) {
+			fmt.Println("Error: the firmware must be an Intel HEX file")
+			return 1
+		}
+		segs, err := firmware.Load(path, 0)
+		if err != nil {
+			fmt.Println("Error:", err)
+			return 1
+		}
+		for _, sg := range segs {
+			if sg.Addr+uint64(len(sg.Data)) > flashSize {
+				fmt.Println("Error: data does not fit into flash")
+				return 1
+			}
+			copy(img[sg.Addr:], sg.Data)
+		}
+		logf("nrfutil program %d segments options=%s sn=%s", len(segs), f["options"], sn)
+		// A progress bar redrawn with carriage returns, in colour.
+		fmt.Printf("\x1b[32m[--------] 0%%\r[####----] 50%%\r[########] 100%%\x1b[0m\n[%s] Programmed\n", sn)
+	case "erase":
+		for i := range img {
+			img[i] = 0xff
+		}
+		logf("nrfutil erase all=%v sn=%s", hasFlag(f, "all"), sn)
+		fmt.Printf("[%s] Erased\n", sn)
+	case "reset":
+		logf("nrfutil reset sn=%s", sn)
+	default:
+		fmt.Println("Error: unknown subcommand", args[1])
+		return 2
+	}
+	if err := os.WriteFile(imagePath(), img, 0o644); err != nil {
+		fmt.Println("Error:", err)
+		return 1
+	}
 	return 0
 }
 

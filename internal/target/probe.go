@@ -24,6 +24,8 @@ type ProbeStatus struct {
 	LastError string `json:"last_error,omitempty"`
 	// Software is the J-Link software in use: its version and folder.
 	Software string `json:"software,omitempty"`
+	// Flasher is the program that flashes and erases.
+	Flasher string `json:"flasher,omitempty"`
 }
 
 // Register is one CPU register.
@@ -48,6 +50,11 @@ type Probe interface {
 	// starts it; Erase erases the chip. Both return the tool's output.
 	Flash(ctx context.Context, file string, addr uint64) (string, error)
 	Erase(ctx context.Context) (string, error)
+	// Monitor passes a command to the probe's own command interpreter (for
+	// J-Link, the GDB Server's monitor commands) and returns its output.
+	Monitor(ctx context.Context, command string) (string, error)
+	// Log returns the probe software's recent output.
+	Log() string
 }
 
 // Probe errors. Drivers wrap their errors with these so transports can
@@ -197,6 +204,32 @@ func (t *Target) ProbeWriteRegister(ctx context.Context, a Actor, name string, v
 	}
 	t.probeEvent(a, "set %s = 0x%x", strings.ToLower(name), value)
 	return nil
+}
+
+// ProbeMonitor runs a probe command. It needs control: monitor commands can
+// change the target.
+func (t *Target) ProbeMonitor(ctx context.Context, a Actor, command string) (string, error) {
+	p, sctx, done, err := t.probeSession(ctx, a)
+	if err != nil {
+		return "", err
+	}
+	defer done()
+	out, err := p.Monitor(sctx, command)
+	if err != nil {
+		t.probeEvent(a, "monitor %s failed: %v", command, err)
+		return out, err
+	}
+	t.probeEvent(a, "monitor %s", command)
+	return out, nil
+}
+
+// ProbeLog returns the probe software's recent output. Anyone may read it.
+func (t *Target) ProbeLog() (string, error) {
+	p, err := t.Probe()
+	if err != nil {
+		return "", err
+	}
+	return p.Log(), nil
 }
 
 // ProbeFlash programs a firmware file. label names it in the timeline. The

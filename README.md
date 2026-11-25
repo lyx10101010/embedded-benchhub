@@ -90,15 +90,16 @@ More in [docs/design.md](docs/design.md).
 | `console_write` | Send raw keys: `\r`, `\x03` (Ctrl-C), … |
 | `console_break`, `console_set_lines`, `console_config` | Line break, DTR/RTS, baud rate. |
 | `acquire_control`, `release_control`, `list_targets`, `get_log` | Control and inspection. |
-| `probe_flash`, `probe_erase` | Program a `.hex`, `.elf`, `.bin` or `.srec` through the J-Link, then reset and run it; erase the chip. |
+| `probe_flash`, `probe_erase` | Program a `.hex`, `.elf`, `.bin` or `.srec`, then reset and run it; erase the chip. |
 | `probe_reset`, `probe_halt`, `probe_go`, `probe_status` | Run control. |
-| `probe_read_memory`, `probe_write_memory`, `probe_registers`, `probe_write_register` | Look inside the chip. Memory reads work while the CPU runs. |
+| `probe_read_memory`, `probe_write_memory`, `probe_registers`, `probe_write_register` | Look inside the chip. Memory reads do not halt the CPU. |
+| `probe_monitor`, `probe_log` | Run a J-Link monitor command; read the J-Link GDB Server's own output when something fails. |
 
 Full reference: [docs/mcp-tools.md](docs/mcp-tools.md). Every tool also has a REST endpoint.
 
 ### Debug probe (J-Link)
 
-benchhub drives the SEGGER J-Link software you install: it keeps a J-Link GDB Server running for the probe and uses J-Link Commander to flash and erase. The firmware's RTT output becomes a console named `rtt`, readable by you and the agent like a serial port. The agent sends firmware with `probe_flash` (small files inline, larger ones uploaded over HTTP first); you can flash from the browser too. Flashing, erasing, halting and register writes need control, like typing does.
+benchhub drives the SEGGER J-Link software you install: it keeps a J-Link GDB Server running for the probe and uses J-Link Commander to flash and erase. Nordic nRF chips are flashed with Nordic's [nrfutil](https://www.nordicsemi.com/Products/Development-tools/nRF-Util) when it is installed, which also works with older J-Links that cannot program the nRF54L themselves. The firmware's RTT output becomes a console named `rtt`, readable by you and the agent like a serial port. The agent sends firmware with `probe_flash` (small files inline, larger ones uploaded over HTTP first); you can flash from the browser too. Flashing, erasing, halting and register writes need control, like typing does.
 
 ### Browser terminal and timeline
 

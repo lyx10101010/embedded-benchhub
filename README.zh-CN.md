@@ -90,15 +90,16 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
 | `console_write` | 发原始按键：`\r`、`\x03`（Ctrl-C）…… |
 | `console_break`、`console_set_lines`、`console_config` | Break、DTR/RTS、波特率 |
 | `acquire_control`、`release_control`、`list_targets`、`get_log` | 控制权和查看状态 |
-| `probe_flash`、`probe_erase` | 经 J-Link 烧录 `.hex`、`.elf`、`.bin`、`.srec`，烧完复位运行；整片擦除 |
+| `probe_flash`、`probe_erase` | 烧录 `.hex`、`.elf`、`.bin`、`.srec`，烧完复位运行；整片擦除 |
 | `probe_reset`、`probe_halt`、`probe_go`、`probe_status` | 复位、暂停、继续、看状态 |
-| `probe_read_memory`、`probe_write_memory`、`probe_registers`、`probe_write_register` | 读写内存和寄存器。读内存时 CPU 不用停 |
+| `probe_read_memory`、`probe_write_memory`、`probe_registers`、`probe_write_register` | 读写内存和寄存器。读内存时 benchhub 不会让 CPU 停下 |
+| `probe_monitor`、`probe_log` | 执行 J-Link 的 monitor 命令；出错时看 J-Link GDB Server 自己的输出 |
 
 完整说明见 [docs/mcp-tools.md](docs/mcp-tools.md)。每个工具都有对应的 REST 接口。
 
 ### 调试器（J-Link）
 
-benchhub 调用你自己安装的 SEGGER J-Link 软件：为调试器常驻一个 J-Link GDB Server，烧录和擦除走 J-Link Commander。固件的 RTT 输出变成一个叫 `rtt` 的控制台，人和 agent 都能像串口一样读写。agent 用 `probe_flash` 发固件（小文件直接放在调用里，大文件先经 HTTP 上传）；网页上也能直接烧。烧录、擦除、暂停、写寄存器和敲键一样，都要先拿到控制权。
+benchhub 调用你自己安装的 SEGGER J-Link 软件：为调试器常驻一个 J-Link GDB Server，烧录和擦除走 J-Link Commander。Nordic 的 nRF 芯片，装了 Nordic 的 [nrfutil](https://www.nordicsemi.com/Products/Development-tools/nRF-Util) 就用它来烧，老一些、自己烧不了 nRF54L 的 J-Link 也能用。固件的 RTT 输出变成一个叫 `rtt` 的控制台，人和 agent 都能像串口一样读写。agent 用 `probe_flash` 发固件（小文件直接放在调用里，大文件先经 HTTP 上传）；网页上也能直接烧。烧录、擦除、暂停、写寄存器和敲键一样，都要先拿到控制权。
 
 ### 网页终端和时间线
 

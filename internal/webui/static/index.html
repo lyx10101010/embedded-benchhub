@@ -233,6 +233,15 @@
               <label class="field"><span>J-Link software folder</span>
                 <input id="f-jtools" autocomplete="off" spellcheck="false" placeholder="Found automatically">
                 <small>For example C:\Program Files\SEGGER\JLink_V842.</small></label>
+              <label class="field"><span>Flash and erase with</span>
+                <select id="f-jflasher">
+                  <option value="">Automatic — nrfutil for Nordic chips if installed</option>
+                  <option value="jlink">J-Link Commander</option>
+                  <option value="nrfutil">nrfutil (Nordic)</option>
+                </select></label>
+              <label class="field"><span>nrfutil program</span>
+                <input id="f-nrfutil" autocomplete="off" spellcheck="false" placeholder="Found on PATH">
+                <small>For example C:\nordic\nrfutil.exe, or its folder.</small></label>
             </div>
           </div>
           <div id="console-advanced">

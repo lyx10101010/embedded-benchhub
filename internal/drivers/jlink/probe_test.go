@@ -35,11 +35,14 @@ func fakeTools(t *testing.T) string {
 		t.Fatal(err)
 	}
 	gdb, cmd := toolNames()
-	for _, name := range []string{gdb, cmd} {
+	for _, name := range []string{gdb, cmd, "nrfutil"} {
 		if err := os.Symlink(exe, filepath.Join(dir, name)); err != nil {
 			t.Fatal(err)
 		}
 	}
+	// Keep a real nrfutil on this machine out of reach; tests that want the
+	// fake one point Config.Nrfutil or PATH at dir.
+	t.Setenv("PATH", t.TempDir())
 	t.Setenv(fakejlink.EnvMode, "1")
 	t.Setenv(fakejlink.EnvState, t.TempDir())
 	return dir
@@ -47,7 +50,18 @@ func fakeTools(t *testing.T) string {
 
 func startProbe(t *testing.T, device string) (*Probe, context.Context) {
 	t.Helper()
-	p, err := New(Config{ToolsDir: fakeTools(t), Device: device, Serial: "000000123"})
+	return startProbeWith(t, device, nil)
+}
+
+// startProbeWith is startProbe with a hook to change the configuration;
+// cfg.ToolsDir is the fake J-Link folder, which also holds a fake nrfutil.
+func startProbeWith(t *testing.T, device string, change func(cfg *Config)) (*Probe, context.Context) {
+	t.Helper()
+	cfg := Config{ToolsDir: fakeTools(t), Device: device, Serial: "000000123"}
+	if change != nil {
+		change(&cfg)
+	}
+	p, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,5 +246,104 @@ func TestRSPHelpers(t *testing.T) {
 	}
 	if s := encodeLE(0x12345678, 4); s != "78563412" {
 		t.Fatalf("encodeLE = %s", s)
+	}
+}
+
+func TestFlashWithNrfutil(t *testing.T) {
+	p, ctx := startProbeWith(t, "nRF54L10_M33", func(c *Config) { c.Nrfutil = c.ToolsDir })
+	st := waitState(t, p, StateReady)
+	if !strings.HasPrefix(st.Flasher, "nrfutil (") {
+		t.Fatalf("a Nordic chip with nrfutil installed should use it: %+v", st)
+	}
+	// A .bin is converted to Intel HEX, which is all nrfutil takes.
+	fw := filepath.Join(t.TempDir(), "app.bin")
+	if err := os.WriteFile(fw, []byte("NRFUTIL-FW"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := p.Flash(ctx, fw, 0x3000)
+	if err != nil {
+		t.Fatalf("flash: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "[########] 100%") || strings.ContainsAny(out, "\r\x1b") || strings.Contains(out, "50%") {
+		t.Fatalf("progress bar not cleaned: %q", out)
+	}
+	if b, err := p.ReadMemory(ctx, 0x3000, 10); err != nil || string(b) != "NRFUTIL-FW" {
+		t.Fatalf("flash content: %q %v", b, err)
+	}
+	log, _ := os.ReadFile(fakejlink.LogPath())
+	want := "nrfutil program 1 segments options=chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE,reset=RESET_SYSTEM sn=000000123"
+	if !strings.Contains(string(log), want) || strings.Contains(string(log), "commander") {
+		t.Fatalf("flash did not go through nrfutil: %s", log)
+	}
+	if st := p.Status(); st.State != StateReady || st.Run != RunRunning {
+		t.Fatalf("status after flash: %+v", st)
+	}
+
+	if out, err := p.Erase(ctx); err != nil {
+		t.Fatalf("erase: %v\n%s", err, out)
+	}
+	if b, _ := p.ReadMemory(ctx, 0x3000, 2); !bytes.Equal(b, []byte{0xff, 0xff}) {
+		t.Fatalf("after erase: %x", b)
+	}
+	if log, _ := os.ReadFile(fakejlink.LogPath()); !strings.Contains(string(log), "nrfutil erase all=true sn=000000123") {
+		t.Fatalf("erase did not go through nrfutil: %s", log)
+	}
+}
+
+func TestFlasherChoice(t *testing.T) {
+	cases := []struct {
+		device, flasher string
+		nrfutil         bool // nrfutil is configured
+		want            string
+	}{
+		{"nRF54L10_M33", "", false, "J-Link Commander"}, // not installed
+		{"STM32F407VG", "", true, "J-Link Commander"},   // not a Nordic chip
+		{"STM32F407VG", FlasherNrfutil, true, "nrfutil ("},
+		{"nRF54L10_M33", FlasherJLink, true, "J-Link Commander"},
+		{"nRF54L10_M33", FlasherNrfutil, false, "none: nrfutil not found"},
+	}
+	for _, c := range cases {
+		dir := fakeTools(t)
+		cfg := Config{ToolsDir: dir, Device: c.device, Flasher: c.flasher}
+		if c.nrfutil {
+			cfg.Nrfutil = filepath.Join(dir, "nrfutil")
+		}
+		p, err := New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.noteFlasher()
+		if got := p.Status().Flasher; !strings.HasPrefix(got, c.want) {
+			t.Errorf("%+v: flasher %q, want %q", c, got, c.want)
+		}
+	}
+	// nrfutil found on PATH.
+	dir := fakeTools(t)
+	t.Setenv("PATH", dir)
+	p, _ := New(Config{ToolsDir: dir, Device: "nrf52840_xxAA"})
+	p.noteFlasher()
+	if got := p.Status().Flasher; got != "nrfutil ("+filepath.Join(dir, "nrfutil")+")" {
+		t.Errorf("nrfutil on PATH: %q", got)
+	}
+	if _, err := New(Config{Device: "x", Flasher: "openocd"}); err == nil {
+		t.Error("unknown flasher accepted")
+	}
+}
+
+func TestMonitorAndServerLog(t *testing.T) {
+	p, ctx := startProbe(t, "nRF54L10_M33")
+	waitState(t, p, StateReady)
+	out, err := p.Monitor(ctx, "halt")
+	if err != nil || !strings.Contains(out, "Target halted") || p.Status().Run != RunHalted {
+		t.Fatalf("monitor halt: %q %v %+v", out, err, p.Status())
+	}
+	if _, err := p.Monitor(ctx, "go"); err != nil || p.Status().Run != RunRunning {
+		t.Fatalf("monitor go: %v %+v", err, p.Status())
+	}
+	log := p.Log()
+	for _, want := range []string{"-device nRF54L10_M33", "-LocalhostOnly 1", "-select USB=000000123", "J-Link GDB Server V8.00"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("server log lacks %q:\n%s", want, log)
+		}
 	}
 }

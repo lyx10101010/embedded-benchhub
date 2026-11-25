@@ -32,13 +32,14 @@ On the **Add your first device** page, pick the COM port. Ports are listed with 
 ### Boards with a J-Link
 
 1. Install the latest [J-Link Software and Documentation Pack](https://www.segger.com/downloads/jlink/) from SEGGER. Older versions do not know newer chips; for the nRF54L10 and nRF54L05, Nordic suggests V8.58 or later. It may be installed on any local disk: benchhub looks in `Program Files\SEGGER`, `Program Files (x86)\SEGGER`, `SEGGER` and the top folder of C:, D:, E: and so on, and in the folder the installer registered, and uses the newest version it finds. Hover the J-Link label in the bar under the header to see which one. Elsewhere, set **J-Link software folder** under **Advanced**; no environment variable is needed.
-2. Close J-Flash, Ozone, nRF Connect and other programs that use the J-Link: a probe serves one program at a time.
-3. Add the device (or edit an existing one) and tick **This board has a J-Link debug probe**.
+2. For Nordic nRF chips, also install [nRF Util](https://www.nordicsemi.com/Products/Development-tools/nRF-Util) (`nrfutil`, then `nrfutil install device`) and make sure `nrfutil` runs from a new command prompt. benchhub then flashes and erases nRF chips with it; it works with older J-Links (for example a J-Link V9) that time out programming the nRF54L with J-Link Commander. If `nrfutil` is not on `PATH`, set **nrfutil program** under **Advanced**; **Flash and erase with** forces one tool.
+3. Close J-Flash, Ozone, nRF Connect and other programs that use the J-Link: a probe serves one program at a time.
+4. Add the device (or edit an existing one) and tick **This board has a J-Link debug probe**.
    - **Target chip** is the chip's J-Link name, for example `nRF54L10_M33`. Unsure of the exact name? Run `JLink.exe`, type `ExpDevList devices.txt`, then `q`, and search the file.
    - **Probe serial number** is printed on the probe; it is needed only when several J-Links are plugged in.
    - Choose **None** under **Connection** when the board has no serial console of its own.
-4. The bar under the header shows the probe: **Running**, **Halted**, or **Not connected** with the reason. **Flash…** programs a `.hex`, `.elf` or `.bin` and restarts the board; **Erase…** clears the chip.
-5. If the firmware uses SEGGER RTT, an `rtt` tab appears next to the serial console. If it stays silent, set the RTT control block address under **Advanced** (the address of `_SEGGER_RTT` in the firmware's map file).
+5. The bar under the header shows the probe: **Running**, **Halted**, or **Not connected** with the reason. **Flash…** programs a `.hex`, `.elf` or `.bin` and restarts the board; **Erase…** clears the chip.
+6. If the firmware uses SEGGER RTT, an `rtt` tab appears next to the serial console. If it stays silent, set the RTT control block address under **Advanced** (the address of `_SEGGER_RTT` in the firmware's map file).
 
 ## 4. Connect the AI agent and colleagues
 
@@ -80,4 +81,6 @@ If the PC has several network adapters, choose the address the other machines ca
 | J-Link **Not connected**: "SEGGER J-Link software not found in …" | Install it, or set **J-Link software folder** under **Advanced** (the `JLink_V…` folder, or the `SEGGER` folder above it). |
 | J-Link **Not connected**: "J-Link V… does not know the device" | That J-Link is older than the chip, or the chip name is wrong. Install the latest J-Link software; benchhub switches to the newest installed version on its own. |
 | J-Link **Not connected**: "Could not connect to target" | The board is off, the SWD cable is loose, or the chip name is wrong. For nRF chips with access port protection, recover them once with `nrfutil device recover` (this erases them). |
+| Flashing fails: "Timeout while programming sector … RAMCode did not respond in time" | The J-Link's firmware is too old to program this chip (seen with a J-Link V9 and the nRF54L10). For nRF chips install nrfutil (step 2), otherwise use a newer J-Link. |
+| Memory reads fail with `gdb server error E01` | Ask the agent for `probe_log`: the J-Link GDB Server says why. |
 | J-Link **Not connected** right after another tool was used | That tool still holds the probe; close it. benchhub reconnects within a few seconds. |

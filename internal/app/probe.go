@@ -16,7 +16,7 @@ func (a *App) newProbe(tc config.Target) (*jlink.Probe, *config.Console, error) 
 	pc := tc.Probe
 	p, err := jlink.New(jlink.Config{
 		ToolsDir: pc.ToolsDir, Device: pc.Device, Interface: pc.Interface, Speed: pc.Speed,
-		Serial: pc.Serial, RTTAddress: pc.RTTAddress, Logger: a.logger,
+		Serial: pc.Serial, RTTAddress: pc.RTTAddress, Flasher: pc.Flasher, Nrfutil: pc.Nrfutil, Logger: a.logger,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("device %s probe: %w", tc.Name, err)
@@ -93,6 +93,13 @@ func (j jlinkProbe) Flash(ctx context.Context, file string, addr uint64) (string
 	out, err := j.p.Flash(ctx, file, addr)
 	return out, mapProbeErr(err)
 }
+
+func (j jlinkProbe) Monitor(ctx context.Context, command string) (string, error) {
+	out, err := j.p.Monitor(ctx, command)
+	return out, mapProbeErr(err)
+}
+
+func (j jlinkProbe) Log() string { return j.p.Log() }
 
 func (j jlinkProbe) Erase(ctx context.Context) (string, error) {
 	out, err := j.p.Erase(ctx)

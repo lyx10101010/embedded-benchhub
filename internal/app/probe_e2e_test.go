@@ -35,15 +35,16 @@ func fakeJLink(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	names := []string{"JLinkGDBServerCLExe", "JLinkExe"}
+	names := []string{"JLinkGDBServerCLExe", "JLinkExe", "nrfutil"}
 	if runtime.GOOS == "windows" {
-		names = []string{"JLinkGDBServerCL.exe", "JLink.exe"}
+		names = []string{"JLinkGDBServerCL.exe", "JLink.exe", "nrfutil.exe"}
 	}
 	for _, n := range names {
 		if err := os.Symlink(exe, filepath.Join(dir, n)); err != nil {
 			t.Fatal(err)
 		}
 	}
+	t.Setenv("PATH", t.TempDir()) // keep a real nrfutil out of reach
 	t.Setenv(fakejlink.EnvMode, "1")
 	t.Setenv(fakejlink.EnvState, t.TempDir())
 	return dir
@@ -134,6 +135,24 @@ func TestJLinkBoardFromTheWebUIToTheAgent(t *testing.T) {
 		t.Fatalf("go: %s", out)
 	}
 
+	// For diagnosis: the GDB Server's own output, and raw monitor commands.
+	out, isErr = call(t, cs, "probe_log", map[string]any{"target": "nrf-01"})
+	if isErr || !strings.Contains(out, "-LocalhostOnly 1") || !strings.Contains(out, "J-Link GDB Server V8.00") {
+		t.Fatalf("probe_log: %s", out)
+	}
+	out, isErr = call(t, cs, "probe_monitor", map[string]any{"target": "nrf-01", "command": "halt"})
+	if isErr || !strings.Contains(out, "Target halted") {
+		t.Fatalf("probe_monitor halt: %s", out)
+	}
+	if st := tg.Status().Probe; st.Run != "halted" {
+		t.Fatalf("monitor halt not reflected: %+v", st)
+	}
+	call(t, cs, "probe_monitor", map[string]any{"target": "nrf-01", "command": "go"})
+	if log := b.json("GET", "/api/v1/targets/nrf-01/probe/log", viewer, nil, 200); !strings.Contains(log["log"].(string), "-LocalhostOnly 1") {
+		t.Fatalf("REST log: %v", log)
+	}
+	b.json("POST", "/api/v1/targets/nrf-01/probe/monitor", viewer, map[string]any{"command": "go"}, 403)
+
 	// Large images go over HTTP first, then flash by id.
 	upload := func(secret, name string, body []byte) (int, map[string]any) {
 		req, _ := http.NewRequest("POST", b.srv.URL+"/api/v1/targets/nrf-01/probe/files?name="+name, bytes.NewReader(body))
@@ -191,6 +210,27 @@ func TestJLinkBoardFromTheWebUIToTheAgent(t *testing.T) {
 	if !strings.Contains(string(log), "speed=2000") {
 		t.Fatalf("new speed not used: %s", log)
 	}
+
+	// Nordic chips are flashed with nrfutil once it is set (or on PATH).
+	b.json("POST", "/api/v1/targets/nrf-01/control/release", "", nil, 200)
+	b.json("PUT", "/api/v1/admin/targets/nrf-01", "", map[string]any{"name": "nrf-01", "consoles": []any{},
+		"probe": map[string]any{"device": "nRF54L10_M33", "tools_dir": tools, "nrfutil": tools}}, 200)
+	tg, _ = b.app.Registry.Get("nrf-01")
+	if st := waitProbe(t, tg, "ready"); !strings.HasPrefix(st.Flasher, "nrfutil (") {
+		t.Fatalf("flasher: %+v", st)
+	}
+	call(t, cs, "acquire_control", map[string]any{"target": "nrf-01"})
+	fw3 := base64.StdEncoding.EncodeToString([]byte("FIRMWARE-V3"))
+	out, isErr = call(t, cs, "probe_flash", map[string]any{"target": "nrf-01", "content_base64": fw3, "file_name": "app3.bin", "address": "0x2000"})
+	if isErr || !strings.Contains(out, "flashed app3.bin") || !strings.Contains(out, "Programmed") {
+		t.Fatalf("flash with nrfutil: %s", out)
+	}
+	if log, _ := os.ReadFile(fakejlink.LogPath()); !strings.Contains(string(log), "nrfutil program") {
+		t.Fatalf("nrfutil not used: %s", log)
+	}
+	if out, _ := call(t, cs, "probe_read_memory", map[string]any{"target": "nrf-01", "address": "0x2000", "length": 11}); !strings.Contains(out, "|FIRMWARE-V3|") {
+		t.Fatalf("memory after nrfutil flash: %s", out)
+	}
 }
 
 func TestProbeConfigValidation(t *testing.T) {
@@ -199,6 +239,7 @@ func TestProbeConfigValidation(t *testing.T) {
 		{"name": "x", "probe": map[string]any{"device": ""}},
 		{"name": "x", "probe": map[string]any{"device": "nRF54L10_M33", "interface": "SPI"}},
 		{"name": "x", "probe": map[string]any{"device": "nRF54L10_M33", "rtt_address": "here"}},
+		{"name": "x", "probe": map[string]any{"device": "nRF54L10_M33", "flasher": "openocd"}},
 		{"name": "x", "probe": map[string]any{"device": "nRF54L10_M33"},
 			"consoles": []any{map[string]any{"name": "rtt", "driver": "serial", "port": "COM1"}}},
 	} {

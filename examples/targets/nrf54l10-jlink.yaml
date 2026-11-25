@@ -18,3 +18,5 @@ targets:
       # rtt: false               # RTT channel 0 becomes a console named "rtt" by default
       # rtt_address: "0x20000000"  # if the automatic search does not find RTT
       # tools_dir: 'C:\Program Files\SEGGER\JLink_V842'
+      # flasher: nrfutil         # jlink or nrfutil; by default nrfutil for nRF chips when installed
+      # nrfutil: 'C:\nordic\nrfutil.exe'   # if it is not on PATH

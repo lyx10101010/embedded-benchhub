@@ -35,15 +35,17 @@ For boards with a J-Link (`list_targets` shows `probe`). They take `target` only
 
 | Tool | Needs control | What it does |
 |---|---|---|
-| `probe_status` | no | Probe state (`starting`, `ready`, `busy`, `error`), CPU state (`running`, `halted`, `unknown`), last error. |
-| `probe_flash` | yes | Program firmware, then reset and run it. Pass `file_id` from an HTTP upload, or `content_base64` with `file_name`. A `.bin` needs `address`. |
+| `probe_status` | no | Probe state (`starting`, `ready`, `busy`, `error`), CPU state (`running`, `halted`, `unknown`), last error, the J-Link software in use and the flasher. |
+| `probe_flash` | yes | Program firmware, then reset and run it. Pass `file_id` from an HTTP upload, or `content_base64` with `file_name`. A `.bin` needs `address`. Nordic chips go through nrfutil when it is installed (files are converted to Intel HEX for it), others through J-Link Commander. |
 | `probe_erase` | yes | Erase the whole chip. |
 | `probe_reset` | yes | Reset; the CPU runs again unless `halt` is true. |
 | `probe_halt`, `probe_go` | yes | Halt or resume the CPU. |
-| `probe_read_memory` | no | `address`, `length` (up to 64 KiB). Returns a hex dump. Works while the CPU runs. |
+| `probe_read_memory` | no | `address`, `length` (up to 64 KiB). Returns a hex dump. benchhub does not halt the CPU for it; if the probe refuses (`gdb server error E01`), check `probe_log`. |
 | `probe_write_memory` | yes | `address`, `data` as hex bytes in memory order (`"efbeadde"` writes 0xdeadbeef). RAM and peripherals only; flash goes through `probe_flash`. |
 | `probe_registers` | no | Core registers. The CPU must be halted. |
 | `probe_write_register` | yes | `name` (`r0`…`r12`, `sp`, `lr`, `pc`, `xpsr`, …), `value`. The CPU must be halted. |
+| `probe_monitor` | yes | `command`: a J-Link GDB Server monitor command (`regs`, `memU32 0x20000000`, `reset 0`, …). Returns its output. |
+| `probe_log` | no | The J-Link GDB Server's recent output, with the command line it was started with; `lines` (default 60). It logs each request and why one failed. |
 
 If the board's firmware uses SEGGER RTT, its channel 0 is a console named `rtt`: use `console_read`, `console_write` and `console_exec` on it as on a serial port.
 
@@ -112,5 +114,7 @@ Every tool has a REST endpoint under `/api/v1/targets/{target}`:
 | `GET …/probe/memory?address=0x20000000&length=64` | → `{"address", "length", "hex", "dump"}` |
 | `POST …/probe/memory` | `{"address": "0x20000000", "data": "efbeadde"}` |
 | `GET …/probe/registers`, `POST …/probe/registers` | `{"name": "r0", "value": "0x1"}` |
+| `POST …/probe/monitor` | `{"command": "regs"}` → `{"output"}` |
+| `GET …/probe/log` | → `{"log"}` |
 
 Errors use HTTP status codes (401, 403, 404, 408 timeout, 409 control, 501, 503) with a JSON body `{"error", "code", "holder"?, "partial"?}`.

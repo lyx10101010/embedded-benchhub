@@ -429,7 +429,8 @@
   function renderProbe(t, p) {
     const label = $("probe-label");
     label.replaceChildren("J-Link ", el("b", "", p.device));
-    label.title = [p.interface, p.serial && "S/N " + p.serial, p.software].filter(Boolean).join(" · ");
+    label.title = [p.interface, p.serial && "S/N " + p.serial, p.software, p.flasher && "Flashes with " + p.flasher]
+      .filter(Boolean).join(" · ");
     const pill = $("probe-state");
     let text, cls, title = "";
     if (state.probeBusy || p.busy) {
@@ -613,6 +614,8 @@
     $("f-jrtt").checked = !p || p.rtt !== false;
     $("f-jrttaddr").value = (p && p.rtt_address) || "";
     $("f-jtools").value = (p && p.tools_dir) || "";
+    $("f-jflasher").value = (p && p.flasher) || "";
+    $("f-nrfutil").value = (p && p.nrfutil) || "";
     syncProbeFields();
     $("f-address").value = c.address || "";
     $("f-user").value = c.user || (c.driver === "ssh" ? "" : "root");
@@ -738,6 +741,8 @@
         rtt: $("f-jrtt").checked,
         rtt_address: $("f-jrttaddr").value.trim(),
         tools_dir: $("f-jtools").value.trim(),
+        flasher: $("f-jflasher").value,
+        nrfutil: $("f-nrfutil").value.trim(),
       };
       if (!body.probe.device) return formError("device-error", "Enter the target chip's J-Link name, for example nRF54L10_M33.");
       if (!(speed > 0)) return formError("device-error", "Enter the J-Link speed in kHz.");

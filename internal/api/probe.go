@@ -83,6 +83,47 @@ func (s *Server) probeRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+p+"/memory", s.probeWriteMemory)
 	mux.HandleFunc("GET "+p+"/registers", s.probeRegisters)
 	mux.HandleFunc("POST "+p+"/registers", s.probeWriteRegister)
+	mux.HandleFunc("POST "+p+"/monitor", s.probeMonitor)
+	mux.HandleFunc("GET "+p+"/log", s.probeLog)
+}
+
+func (s *Server) probeMonitor(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.probeTarget(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Command string `json:"command"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if strings.TrimSpace(req.Command) == "" {
+		writeErr(w, errors.New("give the command, for example {\"command\": \"regs\"}"))
+		return
+	}
+	out, err := t.ProbeMonitor(r.Context(), actor(r), req.Command)
+	if err != nil {
+		status, body := Classify(err)
+		body.Partial = out
+		writeJSON(w, status, body)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"output": out})
+}
+
+func (s *Server) probeLog(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.probeTarget(w, r)
+	if !ok {
+		return
+	}
+	log, err := t.ProbeLog()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"log": log})
 }
 
 func (s *Server) probeTarget(w http.ResponseWriter, r *http.Request) (*target.Target, bool) {

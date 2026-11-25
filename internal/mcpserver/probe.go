@@ -30,6 +30,11 @@ Boards with a debug probe (list_targets shows "probe"):
   read and write it like any console.
 - probe_registers and probe_write_register need a halted CPU: call
   probe_halt first and probe_go afterwards.
+- probe_status shows which flasher programs the chip: nrfutil for Nordic
+  chips when it is installed, J-Link Commander otherwise.
+- When a probe operation fails, probe_log shows the J-Link GDB Server's own
+  messages. probe_monitor runs a J-Link monitor command (for example
+  "regs", "memU32 0x20000000", "reset 0") and needs control.
 - Addresses and values are strings like "0x20000000".`
 
 type probeIn struct {
@@ -69,6 +74,62 @@ func (t *tools) registerProbe(s *mcp.Server) {
 		Description: "Read the CPU registers. The CPU must be halted."}, t.probeRegisters)
 	mcp.AddTool(s, &mcp.Tool{Name: "probe_write_register", Annotations: rw(),
 		Description: "Set a CPU register (r0-r12, sp, lr, pc, xpsr, ...). The CPU must be halted. Needs control."}, t.probeWriteRegister)
+	mcp.AddTool(s, &mcp.Tool{Name: "probe_monitor", Annotations: rw(),
+		Description: "Run a probe monitor command (J-Link GDB Server: \"regs\", \"memU32 0x20000000\", \"reset 0\", \"halt\", \"go\", ...) and return its output. Needs control."}, t.probeMonitor)
+	mcp.AddTool(s, &mcp.Tool{Name: "probe_log", Annotations: ro(),
+		Description: "Show the probe software's recent output (the J-Link GDB Server logs each request and its errors). Use it when a probe operation fails."}, t.probeLog)
+}
+
+type monitorIn struct {
+	probeIn
+	Command string `json:"command" jsonschema:"the monitor command, like \"regs\" or \"memU32 0x20000000\""`
+}
+
+func (t *tools) probeMonitor(ctx context.Context, req *mcp.CallToolRequest, in monitorIn) (*mcp.CallToolResult, any, error) {
+	a, err := actorFrom(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	if strings.TrimSpace(in.Command) == "" {
+		return nil, nil, errors.New("command is required")
+	}
+	tg, _, err := t.probeTarget(in.Target)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	out, err := tg.ProbeMonitor(ctx, a, in.Command)
+	if err != nil {
+		return nil, nil, toolErr(err, out)
+	}
+	if strings.TrimSpace(out) == "" {
+		out = "OK (no output)"
+	}
+	return text(out), nil, nil
+}
+
+type probeLogIn struct {
+	probeIn
+	Lines int `json:"lines,omitempty" jsonschema:"how many of the last lines to show (default 60)"`
+}
+
+func (t *tools) probeLog(_ context.Context, _ *mcp.CallToolRequest, in probeLogIn) (*mcp.CallToolResult, any, error) {
+	tg, _, err := t.probeTarget(in.Target)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	log, err := tg.ProbeLog()
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	n := in.Lines
+	if n <= 0 {
+		n = 60
+	}
+	log = tailLines(log, n)
+	if strings.TrimSpace(log) == "" {
+		log = "(no output yet)"
+	}
+	return text(log), nil, nil
 }
 
 func (t *tools) probeStatus(_ context.Context, _ *mcp.CallToolRequest, in probeIn) (*mcp.CallToolResult, any, error) {
@@ -133,7 +194,7 @@ func (t *tools) probeFlash(ctx context.Context, req *mcp.CallToolRequest, in fla
 	if err != nil {
 		return nil, nil, toolErr(err, log)
 	}
-	return text(fmt.Sprintf("flashed %s (%d bytes, file_id %s); the CPU was reset and runs the new firmware\n--- J-Link output ---\n%s",
+	return text(fmt.Sprintf("flashed %s (%d bytes, file_id %s); the CPU was reset and runs the new firmware\n--- flasher output ---\n%s",
 		f.Name, f.Size, f.ID, tailLines(log, 30))), nil, nil
 }
 
@@ -150,7 +211,7 @@ func (t *tools) probeErase(ctx context.Context, req *mcp.CallToolRequest, in pro
 	if err != nil {
 		return nil, nil, toolErr(err, log)
 	}
-	return text("chip erased\n--- J-Link output ---\n" + tailLines(log, 15)), nil, nil
+	return text("chip erased\n--- flasher output ---\n" + tailLines(log, 15)), nil, nil
 }
 
 type resetIn struct {
