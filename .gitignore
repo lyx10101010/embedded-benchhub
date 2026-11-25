@@ -1,0 +1,16 @@
+# Build output
+/dist/
+/benchhub
+/benchhub.exe
+/fakedev
+
+# Local configuration holds access tokens; never commit it.
+benchhub.yaml
+/logs/
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
