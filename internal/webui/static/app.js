@@ -133,11 +133,21 @@
 
   // ---- startup & auth -------------------------------------------------------
 
+  // boot picks who we are. A share link (token in the URL) wins; otherwise
+  // the bench machine's own browser is the administrator, even if it once
+  // stored a token; otherwise a stored token; otherwise ask.
   async function boot() {
     const fromHash = new URLSearchParams(location.hash.slice(1)).get("token");
     if (fromHash) {
       saveToken(fromHash);
       history.replaceState(null, "", location.pathname);
+    } else {
+      state.mode = "local";
+      try {
+        return start(await api("GET", "/api/v1/whoami"));
+      } catch (err) {
+        if (err.status !== 401) return fatal(err);
+      }
     }
     const stored = loadToken();
     if (stored) {
@@ -150,14 +160,7 @@
         saveToken("");
       }
     }
-    state.mode = "local";
-    state.token = "";
-    try {
-      start(await api("GET", "/api/v1/whoami"));
-    } catch (err) {
-      if (err.status === 401) askToken(stored ? "That link is no longer valid. Ask for a new one." : "");
-      else fatal(err);
-    }
+    askToken(stored ? "That link is no longer valid. Ask for a new one." : "");
   }
 
   function fatal(err) {
