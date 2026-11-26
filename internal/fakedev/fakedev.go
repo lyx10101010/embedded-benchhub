@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+	"golang.org/x/term"
 )
 
 // Prompts printed by the simulated board.
@@ -46,6 +47,14 @@ type Device struct {
 func New(countdown time.Duration) (*Device, error) {
 	master, slave, err := pty.Open()
 	if err != nil {
+		return nil, err
+	}
+	// A real UART does not echo. Without this, what the board prints
+	// before benchhub opens the port (devices start disconnected) would be
+	// echoed back to it as typed input.
+	if _, err := term.MakeRaw(int(slave.Fd())); err != nil {
+		_ = master.Close()
+		_ = slave.Close()
 		return nil, err
 	}
 	path := slave.Name()
