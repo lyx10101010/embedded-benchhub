@@ -2,7 +2,9 @@ package jlink
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -549,7 +551,7 @@ func (p *Probe) Flash(ctx context.Context, file string, addr uint64) (string, er
 		defer remove()
 		args := append([]string{"device", "program", "--firmware", hexFile,
 			"--options", "chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE,reset=RESET_SYSTEM"}, p.nrfutilSelect()...)
-		return p.offline(ctx, "flashing", RunRunning, prog, args)
+		return p.offline(ctx, "flashing", RunRunning, prog, append(args, "--json"), nrfutilLog)
 	}
 	load := fmt.Sprintf("loadfile \"%s\"", file)
 	if strings.EqualFold(filepath.Ext(file), ".bin") {
@@ -565,7 +567,8 @@ func (p *Probe) Erase(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if kind == FlasherNrfutil {
-		return p.offline(ctx, "erasing", RunUnknown, prog, append([]string{"device", "erase", "--all"}, p.nrfutilSelect()...))
+		args := append([]string{"device", "erase", "--all"}, p.nrfutilSelect()...)
+		return p.offline(ctx, "erasing", RunUnknown, prog, append(args, "--json"), nrfutilLog)
 	}
 	return p.commander(ctx, prog, "erasing", []string{"erase", "exit"}, RunUnknown)
 }
@@ -651,7 +654,7 @@ func (p *Probe) commander(ctx context.Context, prog, what string, script []strin
 		args = append(args, "-USB", p.cfg.Serial)
 	}
 	args = append(args, "-CommandFile", f.Name())
-	log, err := p.offline(ctx, what, after, prog, args)
+	log, err := p.offline(ctx, what, after, prog, args, cleanLog)
 	if err != nil && unknownDevice(log) {
 		return log, p.unknownDeviceErr(p.Status().Software)
 	}
@@ -659,8 +662,8 @@ func (p *Probe) commander(ctx context.Context, prog, what string, script []strin
 }
 
 // offline stops the GDB server, runs prog and starts the server again. The
-// output comes back without progress-bar redraws and colours.
-func (p *Probe) offline(ctx context.Context, what, after, prog string, args []string) (string, error) {
+// output comes back through format.
+func (p *Probe) offline(ctx context.Context, what, after, prog string, args []string, format func(string) string) (string, error) {
 	p.opMu.Lock()
 	defer p.opMu.Unlock()
 	p.mu.Lock()
@@ -683,7 +686,7 @@ func (p *Probe) offline(ctx context.Context, what, after, prog string, args []st
 	p.logInfo("flasher finished", "program", filepath.Base(prog), "task", what, "error", runErr)
 	p.setRun(after)
 	resumeErr := p.resume(ctx)
-	log := cleanLog(out.String())
+	log := format(out.String())
 	if runErr != nil {
 		return log, fmt.Errorf("%s failed (%v): %s", what, runErr, lastLines(log, 4))
 	}
@@ -709,6 +712,66 @@ func cleanLog(s string) string {
 		lines[i] = stream.StripANSI([]byte(last))
 	}
 	return strings.Join(lines, "\n")
+}
+
+// nrfutilLog turns what nrfutil prints with --json into one line per
+// finished task, such as "<probe serial number>: Programmed" (nrfutil names
+// a task after the probe it runs on). Without --json nrfutil
+// shows its progress only on a terminal and prints nothing through a pipe.
+// Lines that are not nrfutil's JSON stay as they are.
+func nrfutilLog(raw string) string {
+	var out []string
+	for _, line := range strings.Split(cleanLog(raw), "\n") {
+		var msg struct {
+			Type string          `json:"type"`
+			Data json.RawMessage `json:"data"`
+		}
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if !strings.HasPrefix(line, "{") || json.Unmarshal([]byte(line), &msg) != nil || msg.Type == "" {
+			out = append(out, line)
+			continue
+		}
+		if msg.Type != "task_end" {
+			continue // task_begin and task_progress draw progress bars
+		}
+		var end struct {
+			Task struct {
+				Name        string `json:"name"`
+				Description string `json:"description"`
+			} `json:"task"`
+			Message string `json:"message"`
+			Result  string `json:"result"`
+			Error   *struct {
+				Code        json.RawMessage `json:"code"`
+				Description string          `json:"description"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(msg.Data, &end) != nil {
+			out = append(out, line)
+			continue
+		}
+		what := cmp.Or(end.Task.Description, end.Task.Name, "nrfutil")
+		if end.Result != "fail" && end.Error == nil {
+			out = append(out, what+": "+cmp.Or(end.Message, end.Result, "done"))
+			continue
+		}
+		s := what + " failed"
+		if end.Message != "" {
+			s += ": " + end.Message
+		}
+		if e := end.Error; e != nil {
+			if e.Description != "" && e.Description != end.Message {
+				s += ": " + e.Description
+			}
+			if len(e.Code) > 0 {
+				s += " (error " + strings.Trim(string(e.Code), `"`) + ")"
+			}
+		}
+		out = append(out, s)
+	}
+	return strings.Join(out, "\n")
 }
 
 // Monitor runs a J-Link GDB Server monitor command, such as "regs" or

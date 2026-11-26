@@ -194,8 +194,8 @@ func (t *tools) probeFlash(ctx context.Context, req *mcp.CallToolRequest, in fla
 	if err != nil {
 		return nil, nil, toolErr(err, log)
 	}
-	return text(fmt.Sprintf("flashed %s (%d bytes, file_id %s); the CPU was reset and runs the new firmware\n--- flasher output ---\n%s",
-		f.Name, f.Size, f.ID, tailLines(log, 30))), nil, nil
+	return text(fmt.Sprintf("flashed %s (%d bytes, file_id %s); the CPU was reset and runs the new firmware%s",
+		f.Name, f.Size, f.ID, flasherOutput(log, 30))), nil, nil
 }
 
 func (t *tools) probeErase(ctx context.Context, req *mcp.CallToolRequest, in probeIn) (*mcp.CallToolResult, any, error) {
@@ -211,7 +211,7 @@ func (t *tools) probeErase(ctx context.Context, req *mcp.CallToolRequest, in pro
 	if err != nil {
 		return nil, nil, toolErr(err, log)
 	}
-	return text("chip erased\n--- flasher output ---\n" + tailLines(log, 15)), nil, nil
+	return text("chip erased" + flasherOutput(log, 15)), nil, nil
 }
 
 type resetIn struct {
@@ -343,6 +343,15 @@ func (t *tools) probeWriteRegister(ctx context.Context, req *mcp.CallToolRequest
 		return nil, nil, toolErr(err, "")
 	}
 	return text(fmt.Sprintf("%s = 0x%x", strings.ToLower(in.Name), v)), nil, nil
+}
+
+// flasherOutput shows the last n lines of the flasher's output, or says
+// that it printed nothing.
+func flasherOutput(log string, n int) string {
+	if strings.TrimSpace(log) == "" {
+		return "\n(the flasher printed nothing)"
+	}
+	return "\n--- flasher output ---\n" + tailLines(log, n)
 }
 
 // tailLines keeps the last n lines of tool output.

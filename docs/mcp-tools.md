@@ -38,7 +38,7 @@ For boards with a J-Link (`list_targets` shows `probe`). They take `target` only
 | Tool | Needs control | What it does |
 |---|---|---|
 | `probe_status` | no | Probe state (`starting`, `ready`, `busy`, `error`), CPU state (`running`, `halted`, `unknown`), last error, the J-Link software in use and the flasher. |
-| `probe_flash` | yes | Program firmware, then reset and run it. Pass `file_id` from an HTTP upload, or `content_base64` with `file_name`. A `.bin` needs `address`. Nordic chips go through nrfutil when it is installed (files are converted to Intel HEX for it), others through J-Link Commander. |
+| `probe_flash` | yes | Program firmware, then reset and run it. Pass `file_id` from an HTTP upload, or `content_base64` with `file_name`. A `.bin` needs `address`. Nordic chips go through nrfutil when it is installed (files are converted to Intel HEX for it), others through J-Link Commander. The reply ends with what the flasher reported: one line per nrfutil task, or the end of J-Link Commander's output. |
 | `probe_erase` | yes | Erase the whole chip. |
 | `probe_reset` | yes | Reset; the CPU runs again unless `halt` is true. |
 | `probe_halt`, `probe_go` | yes | Halt or resume the CPU. |

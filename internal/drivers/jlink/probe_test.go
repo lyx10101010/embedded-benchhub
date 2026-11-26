@@ -264,14 +264,14 @@ func TestFlashWithNrfutil(t *testing.T) {
 	if err != nil {
 		t.Fatalf("flash: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, "[########] 100%") || strings.ContainsAny(out, "\r\x1b") || strings.Contains(out, "50%") {
-		t.Fatalf("progress bar not cleaned: %q", out)
+	if out != "000000123: Programmed" {
+		t.Fatalf("flash output %q", out)
 	}
 	if b, err := p.ReadMemory(ctx, 0x3000, 10); err != nil || string(b) != "NRFUTIL-FW" {
 		t.Fatalf("flash content: %q %v", b, err)
 	}
 	log, _ := os.ReadFile(fakejlink.LogPath())
-	want := "nrfutil program 1 segments options=chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE,reset=RESET_SYSTEM sn=000000123"
+	want := "nrfutil program 1 segments options=chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE,reset=RESET_SYSTEM sn=000000123 json=true"
 	if !strings.Contains(string(log), want) || strings.Contains(string(log), "commander") {
 		t.Fatalf("flash did not go through nrfutil: %s", log)
 	}
@@ -279,14 +279,39 @@ func TestFlashWithNrfutil(t *testing.T) {
 		t.Fatalf("status after flash: %+v", st)
 	}
 
-	if out, err := p.Erase(ctx); err != nil {
-		t.Fatalf("erase: %v\n%s", err, out)
+	if out, err := p.Erase(ctx); err != nil || out != "000000123: Erased" {
+		t.Fatalf("erase: %v\n%q", err, out)
 	}
 	if b, _ := p.ReadMemory(ctx, 0x3000, 2); !bytes.Equal(b, []byte{0xff, 0xff}) {
 		t.Fatalf("after erase: %x", b)
 	}
-	if log, _ := os.ReadFile(fakejlink.LogPath()); !strings.Contains(string(log), "nrfutil erase all=true sn=000000123") {
+	if log, _ := os.ReadFile(fakejlink.LogPath()); !strings.Contains(string(log), "nrfutil erase all=true sn=000000123 json=true") {
 		t.Fatalf("erase did not go through nrfutil: %s", log)
+	}
+
+	// A failure says what failed, in words.
+	out, err = p.Flash(ctx, fw, 2<<20)
+	if err == nil || !strings.Contains(err.Error(), "000000123 failed: data does not fit into flash (error 1)") {
+		t.Fatalf("flash past the end: %v\n%q", err, out)
+	}
+}
+
+func TestNrfutilLog(t *testing.T) {
+	cases := []struct{ name, raw, want string }{
+		{"nothing", "", ""},
+		{"tasks", `{"type":"task_begin","data":{"task":{"id":"1","name":"program","description":"000000001","data":{"serialNumber":"000000001"}}}}
+{"type":"task_progress","data":{"task":{"id":"1","name":"program","description":"000000001"},"progress":{"progressPercentage":40}}}
+{"type":"task_end","data":{"task":{"id":"1","name":"program","description":"000000001"},"message":"Programmed","result":"success"}}
+{"type":"task_end","data":{"task":{"id":"2","name":"reset","description":""},"result":"success"}}
+`, "000000001: Programmed\nreset: success"},
+		{"failure", `{"type":"task_end","data":{"task":{"name":"program","description":"000000001"},"result":"fail","error":{"code":31,"description":"Cannot write to a protected region"}}}`,
+			"000000001 failed: Cannot write to a protected region (error 31)"},
+		{"info and other text", "{\"type\":\"info\",\"data\":[1,2]}\r\nError: no probe found\n{not json\n", "Error: no probe found\n{not json"},
+	}
+	for _, c := range cases {
+		if got := nrfutilLog(c.raw); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
 	}
 }
 

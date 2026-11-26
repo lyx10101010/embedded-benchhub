@@ -9,7 +9,9 @@
 //     exit); loadfile and erase change a flash image file that the GDB
 //     server serves, so "flash, then read memory" round-trips;
 //   - Nordic's nrfutil: "device program" (Intel HEX only, like the real
-//     one), "device erase" and "device reset", on the same flash image.
+//     one), "device erase" and "device reset", on the same flash image;
+//     like the real one, it reports progress through a pipe only with
+//     --json.
 //
 // The flash image and a command log live in the directory named by the
 // environment variable BENCHHUB_FAKE_JLINK_STATE.
@@ -18,6 +20,7 @@ package fakejlink
 import (
 	"bufio"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -189,49 +192,72 @@ func commander(args []string) int {
 
 func nrfutil(args []string) int {
 	if len(args) < 2 || args[0] != "device" {
-		fmt.Println("Error: unknown command")
+		fmt.Fprintln(os.Stderr, "Error: unknown command")
 		return 2
 	}
 	f := flags(args[2:])
 	sn := f["serial-number"]
+	_, asJSON := f["json"]
+	// Like the real nrfutil: with --json each task prints task_begin,
+	// task_progress and task_end lines; without it, progress shows only on
+	// a terminal, so a successful run prints nothing through a pipe.
+	emit := func(kind string, data map[string]any) {
+		if asJSON {
+			b, _ := json.Marshal(map[string]any{"type": kind, "data": data})
+			fmt.Println(string(b))
+		}
+	}
+	var task map[string]any
+	// Like the real one, a task is described by the probe's serial number.
+	begin := func(name string) {
+		task = map[string]any{"id": "1", "name": name, "description": sn, "data": map[string]any{"serialNumber": sn}}
+		emit("task_begin", map[string]any{"task": task})
+		emit("task_progress", map[string]any{"task": task, "progress": map[string]any{"progressPercentage": 50}})
+	}
+	fail := func(msg string) int {
+		if asJSON {
+			emit("task_end", map[string]any{"task": task, "result": "fail",
+				"error": map[string]any{"code": 1, "description": msg}})
+		} else {
+			fmt.Fprintln(os.Stderr, "Error:", msg)
+		}
+		return 1
+	}
 	img := loadImage()
 	switch args[1] {
 	case "program":
+		begin("program")
 		path := f["firmware"]
 		if !firmware.IsHex(path) {
-			fmt.Println("Error: the firmware must be an Intel HEX file")
-			return 1
+			return fail("the firmware must be an Intel HEX file")
 		}
 		segs, err := firmware.Load(path, 0)
 		if err != nil {
-			fmt.Println("Error:", err)
-			return 1
+			return fail(err.Error())
 		}
 		for _, sg := range segs {
 			if sg.Addr+uint64(len(sg.Data)) > flashSize {
-				fmt.Println("Error: data does not fit into flash")
-				return 1
+				return fail("data does not fit into flash")
 			}
 			copy(img[sg.Addr:], sg.Data)
 		}
-		logf("nrfutil program %d segments options=%s sn=%s", len(segs), f["options"], sn)
-		// A progress bar redrawn with carriage returns, in colour.
-		fmt.Printf("\x1b[32m[--------] 0%%\r[####----] 50%%\r[########] 100%%\x1b[0m\n[%s] Programmed\n", sn)
+		logf("nrfutil program %d segments options=%s sn=%s json=%v", len(segs), f["options"], sn, asJSON)
+		emit("task_end", map[string]any{"task": task, "result": "success", "message": "Programmed"})
 	case "erase":
+		begin("erase")
 		for i := range img {
 			img[i] = 0xff
 		}
-		logf("nrfutil erase all=%v sn=%s", hasFlag(f, "all"), sn)
-		fmt.Printf("[%s] Erased\n", sn)
+		logf("nrfutil erase all=%v sn=%s json=%v", hasFlag(f, "all"), sn, asJSON)
+		emit("task_end", map[string]any{"task": task, "result": "success", "message": "Erased"})
 	case "reset":
 		logf("nrfutil reset sn=%s", sn)
 	default:
-		fmt.Println("Error: unknown subcommand", args[1])
+		fmt.Fprintln(os.Stderr, "Error: unknown subcommand", args[1])
 		return 2
 	}
 	if err := os.WriteFile(imagePath(), img, 0o644); err != nil {
-		fmt.Println("Error:", err)
-		return 1
+		return fail(err.Error())
 	}
 	return 0
 }
