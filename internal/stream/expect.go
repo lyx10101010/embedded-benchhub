@@ -1,10 +1,12 @@
 package stream
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // ErrTimeout is returned when a pattern does not show up before the deadline.
@@ -143,11 +145,76 @@ type ExecResult struct {
 	Truncated bool `json:"truncated,omitempty"`
 }
 
-var newlineRE = regexp.MustCompile(`\n`)
+// maxEchoLine bounds how much of the first line is searched for the echo.
+const maxEchoLine = 4 << 10
+
+// echoMatcher finds the end of the device's echo of cmd: the newline after
+// its last character. A line editor breaks an echo that is wider than the
+// terminal with a newline or spaces, so whitespace is ignored while
+// comparing. When the first line does not hold the start of the echo, the
+// first line is taken as the echo.
+func echoMatcher(cmd string) matcher {
+	want := strings.Map(func(r rune) rune {
+		if r < utf8.RuneSelf && isSpace(byte(r)) {
+			return -1
+		}
+		return r
+	}, cmd)
+	return func(text []byte) []int {
+		nl := bytes.IndexByte(text, '\n')
+		if nl < 0 {
+			return nil
+		}
+		if want != "" {
+			for s := range min(nl, maxEchoLine) {
+				if text[s] != want[0] {
+					continue
+				}
+				end, more := echoFrom(text, s, want)
+				if more {
+					return nil
+				}
+				if end >= 0 {
+					return []int{end, end + 1}
+				}
+			}
+		}
+		return []int{nl, nl + 1}
+	}
+}
+
+// echoFrom compares text from index s with want, skipping whitespace in
+// text. It returns the index of the newline that ends the echo, or -1 when
+// text differs; more reports that text agrees so far but ends too early to
+// tell.
+func echoFrom(text []byte, s int, want string) (end int, more bool) {
+	i, j := s, 0
+	for j < len(want) {
+		switch {
+		case i == len(text):
+			return -1, true
+		case text[i] == want[j]:
+			i, j = i+1, j+1
+		case isSpace(text[i]):
+			i++
+		default:
+			return -1, false
+		}
+	}
+	if k := bytes.IndexByte(text[i:], '\n'); k >= 0 {
+		return i + k, false
+	}
+	return -1, true
+}
+
+func isSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'
+}
 
 // Exec sends cmd followed by newline, skips the echoed command line, and
 // waits for the shell prompt. It assumes the device echoes input, which
-// shells and bootloaders on serial consoles do.
+// shells and bootloaders on serial consoles do. A long command line may come
+// back wrapped over several lines; all of them are skipped.
 //
 // known is the prompt seen last time, if any; pass the returned Prompt next
 // time. It matters when a command's output has no trailing newline: the
@@ -162,7 +229,7 @@ func Exec(ctx context.Context, r *Ring, cmd, newline string, prompt *regexp.Rege
 	if err := write([]byte(cmd + newline)); err != nil {
 		return ExecResult{}, err
 	}
-	echo, err := Expect(ctx, r, start, newlineRE)
+	echo, err := expectMatch(ctx, r, start, echoMatcher(cmd))
 	if err != nil {
 		return ExecResult{Output: echo.Before, Truncated: echo.Truncated}, err
 	}
@@ -172,7 +239,8 @@ func Exec(ctx context.Context, r *Ring, cmd, newline string, prompt *regexp.Rege
 		res.Output += m.Text[:len(m.Text)-len(known)]
 		res.Prompt = known
 	}
-	res.Output = strings.TrimRight(res.Output, " \t\n")
+	// An echo that fills its last line exactly is followed by an empty line.
+	res.Output = strings.TrimRight(strings.TrimLeft(res.Output, "\n"), " \t\n")
 	return res, err
 }
 

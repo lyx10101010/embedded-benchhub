@@ -177,6 +177,12 @@ type fakeShell struct {
 	line   []byte
 	writes [][]byte
 	mu     sync.Mutex
+	// cols is the terminal width; when the echo reaches it, wrap is
+	// printed, as line editors do. Zero means no wrapping.
+	cols int
+	wrap string
+	x    int  // the cursor column
+	mute bool // no echo
 }
 
 func (f *fakeShell) write(p []byte) error {
@@ -185,19 +191,80 @@ func (f *fakeShell) write(p []byte) error {
 	f.mu.Unlock()
 	for _, b := range p {
 		if b == '\r' {
-			f.r.Write([]byte("\r\n"))
+			if !f.mute {
+				f.r.Write([]byte("\r\n"))
+			}
 			cmd := string(f.line)
 			f.line = f.line[:0]
-			if cmd == "uname" {
+			switch {
+			case cmd == "uname":
 				f.r.Write([]byte("Linux\r\n"))
+			case strings.HasPrefix(cmd, "ubus "):
+				f.r.Write([]byte("true\r\n"))
 			}
 			f.r.Write([]byte(f.prompt))
+			f.x = len(f.prompt)
 			continue
 		}
 		f.line = append(f.line, b)
+		if f.mute {
+			continue
+		}
 		f.r.Write([]byte{b})
+		if f.x++; f.cols > 0 && f.x == f.cols {
+			f.r.Write([]byte(f.wrap))
+			f.x = 0
+		}
 	}
 	return nil
+}
+
+func TestExecFindsAWrappedEcho(t *testing.T) {
+	cmd := `ubus call nodes device-set '{"dev_eui":"0011223344556677","name":"bench node","class":"A",` +
+		`"activation":"otaa","join_eui":"0000000000000000","app_key":"00112233445566778899aabbccddeeff"}' | head -1`
+	for _, tc := range []struct {
+		name, wrap string
+		cols       int
+	}{
+		{"zephyr", "\n", 80},
+		{"crlf", "\r\n", 80},
+		{"space", " \r", 80},
+		{"wide", "\r\n", 160},
+		{"fills the last line", "\r\n", (len("uart:~$ ") + len(cmd)) / 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := NewRing(4096)
+			sh := &fakeShell{r: r, prompt: "uart:~$ ", cols: tc.cols, wrap: tc.wrap}
+			r.Write([]byte(sh.prompt))
+			sh.x = len(sh.prompt)
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			res, err := Exec(ctx, r, cmd, "\r", regexp.MustCompile(`uart:~\$ $`), "", sh.write)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Output != "true" {
+				t.Fatalf("output = %q, want %q", res.Output, "true")
+			}
+		})
+	}
+}
+
+func TestExecWithoutEchoTakesTheFirstLine(t *testing.T) {
+	// A device that does not echo loses its first output line, as before;
+	// what matters is that Exec does not wait for an echo that never comes.
+	r := NewRing(1024)
+	sh := &fakeShell{r: r, prompt: "root@OpenWrt:/# ", mute: true}
+	r.Write([]byte(sh.prompt))
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	res, err := Exec(ctx, r, "uname", "\r", regexp.MustCompile(`root@\S+:\S*# $`), "", sh.write)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Output != "" || res.Prompt != sh.prompt {
+		t.Fatalf("unexpected result %+v", res)
+	}
 }
 
 func TestExecStripsEchoAndPrompt(t *testing.T) {
