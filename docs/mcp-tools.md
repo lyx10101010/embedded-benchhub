@@ -31,6 +31,15 @@ All tools accept `target` and `console`. Both can be omitted when there is only 
 
 Limits: waits default to 10 s and are capped at 120 s per call. A read returns at most 256 KiB (16 KiB by default).
 
+While a call waits, benchhub sends a progress notification every 15 s. Without them a waiting call sends nothing until it ends, and Claude Code gives up on an HTTP request that sends nothing for about a minute ("The operation timed out."). A client's own limit per call still applies; in Claude Code that is `MCP_TOOL_TIMEOUT`, or `timeout` in the server's MCP settings.
+
+### Calls made together
+
+A client may run tools one after another even when the agent calls them together. Claude Code runs MCP tools in parallel only when they are read-only (`list_targets`, `console_read`, `console_expect`, …); a tool that changes a device waits until the calls before it have finished. A `console_expect_send` called together with the action that should trigger its pattern therefore waits out its timeout first, and the action runs afterwards. Instead:
+
+- Act first, then wait from the offset the action returned. `console_write` reports where the output it causes starts; pass that as `since` to `console_expect`, and nothing printed in between is missed.
+- When the reply must be instant, which is what `console_expect_send` is for, start the action with a delay so the expect is already waiting: for example `console_exec` with `cmd: "(sleep 3; reboot) &"`, or the same on another board that sends the frame you wait for, then call `console_expect_send`.
+
 ### Debug probe tools
 
 For boards with a J-Link (`list_targets` shows `probe`). They take `target` only. Addresses and values are strings such as `"0x20000000"`.

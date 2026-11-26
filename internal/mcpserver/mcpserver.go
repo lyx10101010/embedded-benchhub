@@ -46,9 +46,15 @@ How to work:
    acquiring control again.
 5. Prefer console_exec for shell commands: it sends the line, waits for the
    prompt and returns clean output.
-6. Bootloaders often give only a second or two to interrupt autoboot. Arm
-   console_expect_send (pattern + key to send) BEFORE you trigger the reboot,
-   or run it right after; the server replies the instant the pattern appears.
+6. Bootloaders often give only a second or two to interrupt autoboot.
+   console_expect_send (pattern + key to send) replies from inside the
+   server the instant the pattern appears, but only once it is waiting.
+   Your client may run tools that change a device one after another, even
+   when you call them together, so do not call the trigger in the same
+   batch: start it with a delay first, for example console_exec
+   "(sleep 3; reboot) &", then call console_expect_send. To merely wait
+   for output after an action, pass the offset console_write returned as
+   "since" to console_expect; nothing printed in between is missed.
 7. If console_exec times out, the command may still be running (for
    example ping). Send "\x03" with console_write, then console_expect the
    prompt passing since = the offset console_write reported.
