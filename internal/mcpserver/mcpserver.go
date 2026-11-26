@@ -88,6 +88,7 @@ func Handler(opts Options) http.Handler {
 func NewServer(opts Options) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "benchhub", Version: opts.Version},
 		&mcp.ServerOptions{Instructions: Instructions + probeInstructions})
+	s.AddReceivingMiddleware(keepWaiting)
 	t := &tools{opts: opts}
 	t.register(s)
 	return s
