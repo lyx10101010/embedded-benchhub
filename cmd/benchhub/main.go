@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -140,10 +141,32 @@ func runServe(args []string) error {
 	if err != nil {
 		return err
 	}
-	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	var logOut io.Writer = os.Stderr
+	if runLog, err := openRunLog(cfg.ResolvedLogDir()); err != nil {
+		fmt.Fprintln(os.Stderr, "benchhub: no log file:", err)
+	} else {
+		defer runLog.Close()
+		logOut = io.MultiWriter(os.Stderr, runLog)
+		// A crash prints its stack trace and closes a double-clicked
+		// window at once; keep a copy in the log file.
+		_ = debug.SetCrashOutput(runLog, debug.CrashOptions{})
+	}
+	logger := slog.New(slog.NewTextHandler(logOut, nil))
+	logger.Info("benchhub starting", "version", version, "config", cfg.Path)
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigs)
+	go func() {
+		select {
+		case s := <-sigs:
+			logger.Info("stopping", "reason", stopReason(s))
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 
 	a, err := app.New(cfg, version, logger)
 	if err != nil {
@@ -153,6 +176,7 @@ func runServe(args []string) error {
 
 	// -listen applies to this run only; it is not saved.
 	if err := a.Listen(*listen); err != nil {
+		logger.Error("benchhub stopped", "error", err)
 		return err
 	}
 	a.Start(ctx)
@@ -185,5 +209,10 @@ func runServe(args []string) error {
 	if !*noBrowser {
 		openBrowser(local)
 	}
-	return a.Serve(ctx)
+	if err := a.Serve(ctx); err != nil {
+		logger.Error("benchhub stopped", "error", err)
+		return err
+	}
+	logger.Info("benchhub stopped")
+	return nil
 }

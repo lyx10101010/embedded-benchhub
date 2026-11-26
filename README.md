@@ -111,7 +111,7 @@ Prefer PuTTY or `ssh`? Turn on SSH in **Settings** first (it is off until you do
 
 ### Session log
 
-Everything received, everything sent (with who sent it) and every control change goes to `logs/<target>/<date>.jsonl`.
+Everything received, everything sent (with who sent it) and every control change goes to `logs/<target>/<date>.jsonl`. benchhub's own messages go to `logs/benchhub.log`, including why it stopped and the stack trace if it ever crashes.
 
 ## Security
 

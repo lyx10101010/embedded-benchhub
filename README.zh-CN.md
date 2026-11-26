@@ -111,7 +111,7 @@ benchhub 调用你自己安装的 SEGGER J-Link 软件：为调试器常驻一�
 
 ### 会话日志
 
-收到的内容、发出的内容（记下是谁发的）、控制权变化，都写进 `logs/<target>/<date>.jsonl`。
+收到的内容、发出的内容（记下是谁发的）、控制权变化，都写进 `logs/<target>/<date>.jsonl`。benchhub 自己的运行日志在 `logs/benchhub.log`，包括它为什么停止，万一崩溃还有调用栈。
 
 ## 安全
 
