@@ -26,7 +26,7 @@ On the **Add your first device** page, pick the COM port. Ports are listed with 
 
 benchhub never opens a port by itself, also not after a restart: every device starts disconnected. **Connect** in the header opens all of the device's ports (serial or SSH console, J-Link) and **Disconnect** closes them. Keep one device per board even when several boards share a COM port or a J-Link: connect the one in front of you. If another device has the port, benchhub names it and offers to disconnect it. While a J-Link device is disconnected, nRF Connect, J-Flash and other programs can use the probe. AI agents can connect and disconnect too, after taking control.
 
-- The **Shell prompt** preset tells agents' `console_exec` when a command has finished. "Linux shell + U-Boot" covers OpenWrt and most U-Boot builds.
+- The **Shell prompt** preset tells agents' `console_exec` when a command has finished. "Linux shell, U-Boot, Zephyr" covers OpenWrt, most U-Boot builds and Zephyr shells (`uart:~$ `). A device saved with an older version keeps its old pattern until you open it and click **Save**.
 - **Advanced** has data bits, parity, stop bits and the key sent for Enter.
 - A board that is on the network can be added with **SSH** instead of a serial port: its address, the user, and a password or a private key file on the bench PC. Leave both empty for a board that lets the user in without a password; benchhub asks you to confirm. The board's host key is saved on the first connection; if the board is reinstalled, open the device and click **Forget** next to the key.
 - Change or delete a device later with the pencil button in the header.

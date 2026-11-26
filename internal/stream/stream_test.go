@@ -463,6 +463,36 @@ func TestExecWithLineAnchoredPrompt(t *testing.T) {
 	}
 }
 
+// TestExecWithAutoPresetAfterRestart runs one command per kind of shell the
+// web UI's "auto" prompt preset covers, on an empty buffer: nothing is known
+// about the prompt, so the pattern alone must find it. The Zephyr case is
+// the bytes a Zephyr shell sends, colours included.
+func TestExecWithAutoPresetAfterRestart(t *testing.T) {
+	re := regexp.MustCompile(`(\S+@[^:\s]+:[^#$]*[#$] |[\w.-]+:[^\s#$]*\$ |[\w.-]+ # |=> )$`)
+	for _, tc := range []struct{ name, reply, prompt string }{
+		{"zephyr", "\x1b[1;31mfoo: command not found\r\n\x1b[m\x1b[1;32muart:~$ \x1b[m", "uart:~$ "},
+		{"linux", "foo: not found\r\nroot@OpenWrt:~# ", "root@OpenWrt:~# "},
+		{"u-boot", "Unknown command 'foo'\r\nMT7628 # ", "MT7628 # "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := NewRing(4096)
+			write := func(p []byte) error {
+				r.Write([]byte("foo\r\n" + tc.reply))
+				return nil
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			res, err := Exec(ctx, r, "foo", "\r", re, "", write)
+			if err != nil {
+				t.Fatalf("%v (output so far %q)", err, res.Output)
+			}
+			if res.Prompt != tc.prompt || !strings.Contains(res.Output, "foo") {
+				t.Fatalf("unexpected result %+v", res)
+			}
+		})
+	}
+}
+
 // TestExecAfterRestartWithGluedOutput replays what a real board did right
 // after benchhub restarted (empty buffer, no prompt seen yet) with a
 // line-anchored prompt pattern: printf, then a command whose output has no

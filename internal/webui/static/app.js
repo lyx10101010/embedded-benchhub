@@ -19,13 +19,15 @@
   // of the output, not at the start of a line: a command whose output has no
   // trailing newline (printf, cat of such a file) leaves the prompt mid-line.
   const PROMPTS = {
-    auto: String.raw`(\S+@[^:\s]+:[^#$]*[#$] |[\w.-]+ # |=> )$`,
+    auto: String.raw`(\S+@[^:\s]+:[^#$]*[#$] |[\w.-]+:[^\s#$]*\$ |[\w.-]+ # |=> )$`,
     linux: String.raw`\S+@[^:\s]+:[^#$]*[#$] $`,
     uboot: String.raw`([\w.-]+ # |=> )$`,
+    zephyr: String.raw`[\w.-]+:[^\s#$]*\$ $`,
   };
-  // Line-anchored presets from earlier versions; editing such a device
-  // switches it to the current preset.
+  // Presets from earlier versions; editing such a device switches it to the
+  // current preset.
   const LEGACY_PROMPTS = {
+    [String.raw`(\S+@[^:\s]+:[^#$]*[#$] |[\w.-]+ # |=> )$`]: "auto", // before Zephyr prompts
     [String.raw`(?m)^(\S+@[^:\s]+:[^#$]*[#$] |[\w.-]+ # |=> )$`]: "auto",
     [String.raw`(?m)^\S+@[^:\s]+:[^#$]*[#$] $`]: "linux",
     [String.raw`(?m)^([\w.-]+ # |=> )$`]: "uboot",
