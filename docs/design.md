@@ -56,6 +56,14 @@ A target is `free`, held by a `human`, or held by an `agent`. Tokens carry a rol
 - A human typing on a *free* target takes control automatically, so the console behaves like a normal terminal.
 - Each holder gets a context that is cancelled when control is lost. Device operations that write (`exec`, `expect_send`) run under that context.
 
+## Connecting
+
+A device starts disconnected, also after a restart: its consoles and its J-Link are built but not run, so benchhub opens no port by itself. `Connect` runs them (a serial or SSH console opens and keeps retrying; the J-Link GDB Server starts), `Disconnect` stops them and the GDB Server exits. Old output stays in the ring and stays readable; writes, `expect`, `exec`, break and probe operations fail with `disconnected`.
+
+- Agents must hold control to connect or disconnect. People may do it while the device is free, without taking control, so they can connect a board for an agent. Nobody may while someone else holds control. Viewers never may.
+- Several devices may name the same serial port or J-Link (profiles for different boards). Connecting one whose port another connected device uses fails with `in_use` and that device's name. With `take_over`, those devices are disconnected first, unless someone else holds their control. A J-Link without a serial number counts as any J-Link.
+- Editing a connected device reconnects it with the new settings (unless its new port is in use); an edited disconnected device stays disconnected.
+
 ## Catching short windows
 
 Bootloaders often give one or two seconds to interrupt autoboot. A round trip through the network and a language model can miss that. `console_expect_send` registers the pattern and the reply inside the server. The reply goes out the moment the pattern appears in the stream.
@@ -79,8 +87,8 @@ The first start writes a configuration with fresh tokens and no devices: `benchh
 
 Devices change at runtime. The target registry is mutable, and `internal/app` handles the consoles:
 
-- **Add:** start the device's consoles.
-- **Edit:** stop the old consoles and wait for them to release the port, then build the new ones. The timeline and the console history (the ring) carry over, so the browser keeps its scrollback. Whoever held control loses it (`removed`).
+- **Add:** build the device's consoles, disconnected.
+- **Edit:** stop the old consoles and wait for them to release the port, then build the new ones, and connect them if the device was connected. The timeline and the console history (the ring) carry over, so the browser keeps its scrollback. Whoever held control loses it (`removed`).
 - **Remove:** stop the consoles and close the target. Pending calls fail with `removed`, and the session logs stay on disk.
 
 Browsers watching a device that changes get a `reload` message and reconnect.

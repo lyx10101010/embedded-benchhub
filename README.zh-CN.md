@@ -46,12 +46,14 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
    ```
 
 2. 运行它。Windows 上双击 `benchhub-windows-amd64.exe`，Linux、macOS 上直接运行 `benchhub`。第一次启动会在程序旁边生成 `benchhub.yaml`，并自动打开浏览器。Windows 会弹出防火墙提示，允许专用网络即可。
-3. 在网页的 **Add your first device** 里选中串口、设好波特率，点 **Add device**，控制台就出来了。板子联网的话也可以选 **SSH**，填地址、用户，以及密码或密钥文件（板子不要密码的话两个都可以不填）。板子接了 SEGGER J-Link 的，勾上 **This board has a J-Link debug probe**，填芯片名，比如 `nRF54L10_M33`（先装好 [J-Link 软件](https://www.segger.com/downloads/jlink/)）。
+3. 在网页的 **Add your first device** 里选中串口、设好波特率，点 **Add device**，再点 **Connect**，控制台就出来了。板子联网的话也可以选 **SSH**，填地址、用户，以及密码或密钥文件（板子不要密码的话两个都可以不填）。板子接了 SEGGER J-Link 的，勾上 **This board has a J-Link debug probe**，填芯片名，比如 `nRF54L10_M33`（先装好 [J-Link 软件](https://www.segger.com/downloads/jlink/)）。
+
+   benchhub 不会自己打开任何端口：设备默认是断开的，点 **Connect** / **Disconnect** 打开或关闭这个设备的全部端口（串口或 SSH 控制台、J-Link）。所以你可以给共用同一个 COM 口或 J-Link 的不同板子各建一个设备配置，用哪个连哪个；端口被占用时 benchhub 会问你要不要切换过去。
 4. 点 **Connect AI & people**，复制 `claude mcp add …` 命令，到 agent 所在的机器上运行。同一个对话框里还有给同事用的分享链接和只读链接。
 
 工作台电脑上的浏览器不用登录，也不用改 YAML、粘贴令牌。
 
-手边没有硬件？在 Linux 或 macOS 上运行 `go run ./cmd/fakedev`。它会在伪终端上模拟一块板子：先是 bootloader 倒计时，然后进 shell，并打印出伪终端的路径。添加设备时把这个路径填作串口即可。
+手边没有硬件？在 Linux 或 macOS 上运行 `go run ./cmd/fakedev`。它会在伪终端上模拟一块板子：先是 bootloader 倒计时，然后进 shell，并打印出伪终端的路径。添加设备时把这个路径填作串口，再点连接即可。
 
 ## 整体结构
 
@@ -90,6 +92,7 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
 | `console_write` | 发原始按键：`\r`、`\x03`（Ctrl-C）…… |
 | `console_break`、`console_set_lines`、`console_config` | Break、DTR/RTS、波特率 |
 | `acquire_control`、`release_control`、`list_targets`、`get_log` | 控制权和查看状态 |
+| `connect`、`disconnect` | 打开或关闭板子的端口（默认断开）；`take_over` 把共用的端口从另一块板子切过来 |
 | `probe_flash`、`probe_erase` | 烧录 `.hex`、`.elf`、`.bin`、`.srec`，烧完复位运行；整片擦除 |
 | `probe_reset`、`probe_halt`、`probe_go`、`probe_status` | 复位、暂停、继续、看状态 |
 | `probe_read_memory`、`probe_write_memory`、`probe_registers`、`probe_write_register` | 读写内存和寄存器。读内存时 benchhub 不会让 CPU 停下 |
@@ -107,7 +110,7 @@ benchhub 调用你自己安装的 SEGGER J-Link 软件：为调试器常驻一�
 
 ### 用自己的终端走 SSH
 
-习惯用 PuTTY 或 `ssh`？先在 **Settings** 里打开 SSH（默认关闭），然后执行 `ssh -p 7322 <设备名>@<工作台电脑>`，就直接进入该设备的控制台。密码是分享链接里的令牌；只想看的话用只读链接的令牌。也可以把公钥填进 **Settings**，用密钥登录就不用输密码。控制权规则和网页一样，<kbd>Ctrl</kbd>+<kbd>]</kbd> 弹出菜单，可以拿控制权、交给 AI、发 Break、退出。具体命令在 **Connect AI & people** 里。
+习惯用 PuTTY 或 `ssh`？先在 **Settings** 里打开 SSH（默认关闭），然后执行 `ssh -p 7322 <设备名>@<工作台电脑>`，就直接进入该设备的控制台。密码是分享链接里的令牌；只想看的话用只读链接的令牌。也可以把公钥填进 **Settings**，用密钥登录就不用输密码。控制权规则和网页一样，<kbd>Ctrl</kbd>+<kbd>]</kbd> 弹出菜单，可以拿控制权、交给 AI、发 Break、连接、断开、退出。具体命令在 **Connect AI & people** 里。
 
 ### 会话日志
 

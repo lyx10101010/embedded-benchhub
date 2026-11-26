@@ -46,12 +46,14 @@ It is probably not for you if the agent already runs on the machine with the ser
    ```
 
 2. Run it. Double-click `benchhub-windows-amd64.exe` on Windows, or run `benchhub` on Linux or macOS. On first start it writes `benchhub.yaml` next to the program and opens your browser. On Windows, allow the firewall prompt for private networks.
-3. In the browser, pick your serial port under **Add your first device**, set the baud rate and click **Add device**. The console appears. A board that is on the network can be added over **SSH** instead: address, user and password or key file (or neither, for a board without a password). For a board with a SEGGER J-Link, tick **This board has a J-Link debug probe** and enter the chip, for example `nRF54L10_M33` (install the [J-Link software](https://www.segger.com/downloads/jlink/) first).
+3. In the browser, pick your serial port under **Add your first device**, set the baud rate and click **Add device**, then **Connect**. The console appears. A board that is on the network can be added over **SSH** instead: address, user and password or key file (or neither, for a board without a password). For a board with a SEGGER J-Link, tick **This board has a J-Link debug probe** and enter the chip, for example `nRF54L10_M33` (install the [J-Link software](https://www.segger.com/downloads/jlink/) first).
+
+   benchhub never opens a port on its own: devices start disconnected, and **Connect** / **Disconnect** open and close all of a device's ports (serial or SSH console, J-Link). So you can keep several device profiles that share one COM port or J-Link and connect the one you need; benchhub offers to switch when the port is taken.
 4. Click **Connect AI & people**, copy the `claude mcp add …` command and run it where your agent runs. The same dialog has a share link for colleagues and a watch-only link.
 
 The browser on the bench PC needs no login. There is no YAML to edit and no token to paste.
 
-No hardware at hand? On Linux or macOS, `go run ./cmd/fakedev` simulates a board (a bootloader countdown, then a shell) on a pseudo terminal and prints its path. Add a device with that path as the port.
+No hardware at hand? On Linux or macOS, `go run ./cmd/fakedev` simulates a board (a bootloader countdown, then a shell) on a pseudo terminal and prints its path. Add a device with that path as the port and connect it.
 
 ## How it fits together
 
@@ -90,6 +92,7 @@ More in [docs/design.md](docs/design.md).
 | `console_write` | Send raw keys: `\r`, `\x03` (Ctrl-C), … |
 | `console_break`, `console_set_lines`, `console_config` | Line break, DTR/RTS, baud rate. |
 | `acquire_control`, `release_control`, `list_targets`, `get_log` | Control and inspection. |
+| `connect`, `disconnect` | Open or close a board's ports (it starts disconnected); `take_over` switches a shared port from another board. |
 | `probe_flash`, `probe_erase` | Program a `.hex`, `.elf`, `.bin` or `.srec`, then reset and run it; erase the chip. |
 | `probe_reset`, `probe_halt`, `probe_go`, `probe_status` | Run control. |
 | `probe_read_memory`, `probe_write_memory`, `probe_registers`, `probe_write_register` | Look inside the chip. Memory reads do not halt the CPU. |
@@ -107,7 +110,7 @@ The web UI is embedded in the binary, so there is nothing to install. Devices ar
 
 ### Your own terminal over SSH
 
-Prefer PuTTY or `ssh`? Turn on SSH in **Settings** first (it is off until you do). Then `ssh -p 7322 <device>@<bench-pc>` attaches to a device's console. The password is the share link's token, or the watch-only token to only watch; public keys listed in **Settings** log in without one. The control rules are the browser's, and <kbd>Ctrl</kbd>+<kbd>]</kbd> opens a menu: take control, hand to AI, break, quit. The exact command is under **Connect AI & people**.
+Prefer PuTTY or `ssh`? Turn on SSH in **Settings** first (it is off until you do). Then `ssh -p 7322 <device>@<bench-pc>` attaches to a device's console. The password is the share link's token, or the watch-only token to only watch; public keys listed in **Settings** log in without one. The control rules are the browser's, and <kbd>Ctrl</kbd>+<kbd>]</kbd> opens a menu: take control, hand to AI, break, connect, disconnect, quit. The exact command is under **Connect AI & people**.
 
 ### Session log
 

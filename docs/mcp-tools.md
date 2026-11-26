@@ -17,6 +17,8 @@ All tools accept `target` and `console`. Both can be omitted when there is only 
 | `status` | no | The same for one board. |
 | `acquire_control` | — | Take control. Fails with `[held]` if a human or another agent holds it. |
 | `release_control` | — | Give control back. |
+| `connect` | yes | Open the board's ports: serial or SSH consoles and the J-Link. Boards start disconnected (`"connected": false`). Fails with `[in_use]` naming the board that uses the same serial port or J-Link; `take_over: true` disconnects that board first, unless someone else holds its control. |
+| `disconnect` | yes | Close the board's ports, so another board profile or program can use them. Old output stays readable. |
 | `console_read` | no | Without `since`: the latest output. With `since`: output after that offset, waiting up to `wait_ms` if nothing is new. Returns `next`. |
 | `console_write` | yes | Send keys. C escapes: `\r` Enter, `\x03` Ctrl-C, `\x04` Ctrl-D, `\e` Escape. Set `literal` to send the text unchanged. |
 | `console_expect` | no | Wait for a regexp in clean output. Without `since`, only new output counts. |
@@ -68,7 +70,9 @@ Then call `probe_flash` with `file_id`.
 | `revoked` | A human took control while your call was waiting. | Stop, read the console, ask before acquiring again. |
 | `read_only` | Your token is a viewer token. | — |
 | `timeout` | The pattern or prompt did not appear in time. The message includes the output seen so far. | Read it; adjust the pattern or the timeout. After an `exec` timeout the command may still be running: send `\x03` and expect the prompt from the offset `console_write` returned. |
-| `not_connected` | The serial port is closed (unplugged, in use by another program). | Check `list_targets` for `last_error`. |
+| `disconnected` | The board is disconnected: its ports are closed. | `acquire_control`, then `connect`. |
+| `in_use` | Another connected board uses the same serial port or J-Link. The message names it. | Ask the human; `connect` with `take_over` switches. |
+| `not_connected` | The board is connected but its serial port is closed (unplugged, in use by another program). | Check `list_targets` for `last_error`. |
 | `unsupported` | The port lacks the feature (for example break). | — |
 | `not_found` | Unknown target or console, or an unknown upload id. | Check `list_targets`; upload the file again. |
 | `no_probe` | The board has no debug probe. | — |
@@ -80,6 +84,7 @@ Then call `probe_flash` with `file_id`.
 ```text
 list_targets
 acquire_control
+connect                                        → if the board shows "connected": false
 console_read                                   → see what is on screen, note next
 console_exec        cmd: "uname -a"
 console_write       data: "reboot\r"
@@ -97,6 +102,7 @@ Every tool has a REST endpoint under `/api/v1/targets/{target}`:
 |---|---|
 | `GET /api/v1/targets` | |
 | `POST …/control/acquire`, `POST …/control/release` | |
+| `POST …/connect`, `POST …/disconnect` | `{"take_over": true}` (connect, optional) → the board's status |
 | `GET …/consoles/{console}/read?since=&max_bytes=&wait_ms=&raw=` | |
 | `POST …/consoles/{console}/write` | `{"data": "ls\\r"}` → `{"written", "since"}`; pass `since` to `expect` |
 | `POST …/consoles/{console}/expect` | `{"pattern": "...", "since": 0, "timeout_ms": 5000}` |

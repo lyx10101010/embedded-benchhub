@@ -22,7 +22,9 @@ The first time, Windows Defender Firewall asks whether benchhub may communicate 
 
 ## 3. Add the board
 
-On the **Add your first device** page, pick the COM port. Ports are listed with their USB product names, for example `COM8 — CP2102 USB to UART Bridge Controller`. Set the baud rate and click **Add device**.
+On the **Add your first device** page, pick the COM port. Ports are listed with their USB product names, for example `COM8 — CP2102 USB to UART Bridge Controller`. Set the baud rate and click **Add device**, then **Connect**.
+
+benchhub never opens a port by itself, also not after a restart: every device starts disconnected. **Connect** in the header opens all of the device's ports (serial or SSH console, J-Link) and **Disconnect** closes them. Keep one device per board even when several boards share a COM port or a J-Link: connect the one in front of you. If another device has the port, benchhub names it and offers to disconnect it. While a J-Link device is disconnected, nRF Connect, J-Flash and other programs can use the probe. AI agents can connect and disconnect too, after taking control.
 
 - The **Shell prompt** preset tells agents' `console_exec` when a command has finished. "Linux shell + U-Boot" covers OpenWrt and most U-Boot builds.
 - **Advanced** has data bits, parity, stop bits and the key sent for Enter.
@@ -49,7 +51,7 @@ Click **Connect AI & people** in the sidebar.
 - Send the share link to colleagues who should be able to type. Send the watch-only link to those who should only watch.
 - If a link or the agent token leaks, make a new one in the same dialog. The old one stops working at once.
 
-- People who prefer PuTTY or `ssh`: SSH is off until you tick **Let people log in to consoles from their own terminal (SSH, PuTTY)** in **Settings**. Then they use the command under **Your own terminal (SSH)**, for example `ssh -p 7322 router-01@192.168.1.20`, with the share link's token as the password. To log in with a key instead, paste their public keys (the content of `id_ed25519.pub`) into **Public keys** in **Settings**; these people have the share link's rights. <kbd>Ctrl</kbd>+<kbd>]</kbd> opens the menu (take control, hand to AI, break, quit). Turning SSH off ends the open SSH sessions.
+- People who prefer PuTTY or `ssh`: SSH is off until you tick **Let people log in to consoles from their own terminal (SSH, PuTTY)** in **Settings**. Then they use the command under **Your own terminal (SSH)**, for example `ssh -p 7322 router-01@192.168.1.20`, with the share link's token as the password. To log in with a key instead, paste their public keys (the content of `id_ed25519.pub`) into **Public keys** in **Settings**; these people have the share link's rights. <kbd>Ctrl</kbd>+<kbd>]</kbd> opens the menu (take control, hand to AI, break, connect, disconnect, quit). Turning SSH off ends the open SSH sessions.
 - **Settings** also changes the web page port and the SSH port. A new port works at once and the old one closes: the page reloads on the new port, and agents and share links have to be set up again with the new address.
 
 If the PC has several network adapters, choose the address the other machines can reach.
