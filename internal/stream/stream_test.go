@@ -183,6 +183,10 @@ type fakeShell struct {
 	wrap string
 	x    int  // the cursor column
 	mute bool // no echo
+	// maxLine is the longest line the shell takes; later characters are
+	// neither echoed nor kept, as busybox does at about 510. Zero means no
+	// limit.
+	maxLine int
 }
 
 func (f *fakeShell) write(p []byte) error {
@@ -196,6 +200,11 @@ func (f *fakeShell) write(p []byte) error {
 			}
 			cmd := string(f.line)
 			f.line = f.line[:0]
+			if strings.Count(cmd, "'")%2 == 1 {
+				f.r.Write([]byte("> ")) // an open quote: the shell asks for more
+				f.x = 2
+				continue
+			}
 			switch {
 			case cmd == "uname":
 				f.r.Write([]byte("Linux\r\n"))
@@ -204,6 +213,9 @@ func (f *fakeShell) write(p []byte) error {
 			}
 			f.r.Write([]byte(f.prompt))
 			f.x = len(f.prompt)
+			continue
+		}
+		if f.maxLine > 0 && len(f.line) >= f.maxLine {
 			continue
 		}
 		f.line = append(f.line, b)
@@ -243,10 +255,75 @@ func TestExecFindsAWrappedEcho(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if res.Output != "true" {
-				t.Fatalf("output = %q, want %q", res.Output, "true")
+			if res.Output != "true" || res.Warning != "" {
+				t.Fatalf("output = %q, warning %q; want %q and no warning", res.Output, res.Warning, "true")
 			}
 		})
+	}
+}
+
+func TestExecWarnsWhenTheDeviceCutsTheLine(t *testing.T) {
+	prompt := regexp.MustCompile(`root@\S+:\S*# $`)
+	run := func(t *testing.T, cmd string) (ExecResult, error) {
+		r := NewRing(8192)
+		sh := &fakeShell{r: r, prompt: "root@OpenWrt:~# ", cols: 80, wrap: "\r\n", maxLine: 100}
+		r.Write([]byte(sh.prompt))
+		sh.x = len(sh.prompt)
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+		return Exec(ctx, r, cmd, "\r", prompt, "", sh.write)
+	}
+
+	t.Run("cut outside quotes", func(t *testing.T) {
+		res, err := run(t, "ubus call nodes device-set"+strings.Repeat(" abcdefgh", 20))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Output != "true" {
+			t.Fatalf("the echoed part leaked into the output: %q", res.Output)
+		}
+		if !strings.Contains(res.Warning, "echoed only") {
+			t.Fatalf("no warning: %+v", res)
+		}
+	})
+	t.Run("cut inside a quote", func(t *testing.T) {
+		cmd := `ubus call nodes device-set '{"dev_eui":"0011223344556677","name":"` + strings.Repeat("n", 120) + `"}'`
+		res, err := run(t, cmd)
+		if !errors.Is(err, ErrTimeout) {
+			t.Fatalf("err = %v, want a timeout at the > prompt", err)
+		}
+		if !strings.Contains(res.Warning, "echoed only") || !strings.Contains(res.Output, ">") {
+			t.Fatalf("unexpected result %+v", res)
+		}
+	})
+}
+
+// TestExecWarnsOnARealBusyboxCut replays what an OpenWrt gateway's busybox
+// ash sent over SSH (160 columns) for a 542-character command: it kept and
+// echoed 510 characters, wrapping with "\r\r\n", and ran what it kept.
+func TestExecWarnsOnARealBusyboxCut(t *testing.T) {
+	const prompt = "root@gateway:~# "
+	cmd := "echo B6TEST " + strings.Repeat("abcdefghij", 53)
+	kept := cmd[:510]
+	echo := kept[:144] + "\r\r\n" + kept[144:304] + "\r\r\n" + kept[304:464] + "\r\r\n" + kept[464:]
+	reply := echo + "\r\n" + kept[len("echo "):] + "\r\n\x1b]0;root@gateway: ~\x07" + prompt
+	r := NewRing(8192)
+	r.Write([]byte(prompt))
+	write := func(p []byte) error {
+		r.Write([]byte(reply))
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	res, err := Exec(ctx, r, cmd, "\r", regexp.MustCompile(`root@\S+:\S*# $`), "", write)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Output != kept[len("echo "):] {
+		t.Fatalf("output = %q", res.Output)
+	}
+	if !strings.Contains(res.Warning, "echoed only 508 of the 540 characters") {
+		t.Fatalf("warning = %q", res.Warning)
 	}
 }
 

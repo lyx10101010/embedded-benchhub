@@ -432,11 +432,17 @@ func (t *tools) exec(ctx context.Context, req *mcp.CallToolRequest, in execIn) (
 	}
 	res, err := tg.Exec(ctx, a, in.Console, in.Cmd, prompt, target.ClampWait(in.TimeoutMS))
 	if err != nil {
+		if res.Warning != "" {
+			err = fmt.Errorf("%w (warning: %s)", err, res.Warning)
+		}
 		return nil, nil, toolErr(err, res.Output)
 	}
 	head := fmt.Sprintf("prompt %q, next=%d", res.Prompt, res.Next)
 	if res.Truncated {
 		head += " (output truncated at the front)"
+	}
+	if res.Warning != "" {
+		head += "\nwarning: " + res.Warning
 	}
 	return text(head + "\n---\n" + res.Output), nil, nil
 }

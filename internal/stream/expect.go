@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -143,40 +144,66 @@ type ExecResult struct {
 	Next int64 `json:"next"`
 	// Truncated reports that the front of Output was dropped.
 	Truncated bool `json:"truncated,omitempty"`
+	// Warning says that the device echoed only part of the command: its
+	// shell probably cut the line and ran what it kept.
+	Warning string `json:"warning,omitempty"`
 }
 
 // maxEchoLine bounds how much of the first line is searched for the echo.
 const maxEchoLine = 4 << 10
 
+// minCutEcho is how many characters of a command must have come back before
+// an echo that stops at a line break counts as a line the device cut.
+const minCutEcho = 32
+
+// echoInfo tells how much of the command the device echoed. Got is 0 when
+// the echo was complete or not recognised.
+type echoInfo struct {
+	got, want int
+}
+
 // echoMatcher finds the end of the device's echo of cmd: the newline after
 // its last character. A line editor breaks an echo that is wider than the
 // terminal with a newline or spaces, so whitespace is ignored while
-// comparing. When the first line does not hold the start of the echo, the
-// first line is taken as the echo.
-func echoMatcher(cmd string) matcher {
+// comparing. Shells limit the length of a line (busybox to about 510
+// characters) and echo only what they keep: an echo that agrees with the
+// command for at least minCutEcho characters and then stops at a line break
+// ends there, and info records how much came back. When the first line does
+// not hold the start of the echo, the first line is taken as the echo.
+func echoMatcher(cmd string, info *echoInfo) matcher {
 	want := strings.Map(func(r rune) rune {
 		if r < utf8.RuneSelf && isSpace(byte(r)) {
 			return -1
 		}
 		return r
 	}, cmd)
+	info.want = len(want)
 	return func(text []byte) []int {
 		nl := bytes.IndexByte(text, '\n')
 		if nl < 0 {
 			return nil
 		}
+		info.got = 0
 		if want != "" {
+			cutEnd, cutGot := -1, 0
 			for s := range min(nl, maxEchoLine) {
 				if text[s] != want[0] {
 					continue
 				}
-				end, more := echoFrom(text, s, want)
+				end, more, got := echoFrom(text, s, want)
 				if more {
 					return nil
 				}
-				if end >= 0 {
+				if end >= 0 && got == 0 {
 					return []int{end, end + 1}
 				}
+				if end >= 0 && cutEnd < 0 {
+					cutEnd, cutGot = end, got
+				}
+			}
+			if cutEnd >= 0 {
+				info.got = cutGot
+				return []int{cutEnd, cutEnd + 1}
 			}
 		}
 		return []int{nl, nl + 1}
@@ -186,25 +213,33 @@ func echoMatcher(cmd string) matcher {
 // echoFrom compares text from index s with want, skipping whitespace in
 // text. It returns the index of the newline that ends the echo, or -1 when
 // text differs; more reports that text agrees so far but ends too early to
-// tell.
-func echoFrom(text []byte, s int, want string) (end int, more bool) {
+// tell. When the echo stops right after a line break, having matched at
+// least minCutEcho characters, end is that line break and got how many
+// characters of want came back.
+func echoFrom(text []byte, s int, want string) (end int, more bool, got int) {
 	i, j := s, 0
+	brk := -1 // a line break since the last matching character
 	for j < len(want) {
 		switch {
 		case i == len(text):
-			return -1, true
+			return -1, true, 0
 		case text[i] == want[j]:
-			i, j = i+1, j+1
+			i, j, brk = i+1, j+1, -1
 		case isSpace(text[i]):
+			if text[i] == '\n' && brk < 0 {
+				brk = i
+			}
 			i++
+		case j >= minCutEcho && brk >= 0:
+			return brk, false, j
 		default:
-			return -1, false
+			return -1, false, 0
 		}
 	}
 	if k := bytes.IndexByte(text[i:], '\n'); k >= 0 {
-		return i + k, false
+		return i + k, false, 0
 	}
-	return -1, true
+	return -1, true, 0
 }
 
 func isSpace(c byte) bool {
@@ -229,12 +264,18 @@ func Exec(ctx context.Context, r *Ring, cmd, newline string, prompt *regexp.Rege
 	if err := write([]byte(cmd + newline)); err != nil {
 		return ExecResult{}, err
 	}
-	echo, err := expectMatch(ctx, r, start, echoMatcher(cmd))
+	var info echoInfo
+	echo, err := expectMatch(ctx, r, start, echoMatcher(cmd, &info))
 	if err != nil {
 		return ExecResult{Output: echo.Before, Truncated: echo.Truncated}, err
 	}
 	m, err := expectMatch(ctx, r, echo.End, promptMatcher(prompt, known))
 	res := ExecResult{Output: m.Before, Prompt: m.Text, Next: m.End, Truncated: m.Truncated}
+	if info.got > 0 {
+		res.Warning = fmt.Sprintf("the device echoed only %d of the %d characters of the command (not counting spaces): "+
+			"its shell probably cut the line and ran only that part, or other output got in the way. "+
+			"Many shells take about 500 characters per line; split long commands", info.got, info.want)
+	}
 	if err == nil && known != "" && len(m.Text) > len(known) && strings.HasSuffix(m.Text, known) {
 		res.Output += m.Text[:len(m.Text)-len(known)]
 		res.Prompt = known

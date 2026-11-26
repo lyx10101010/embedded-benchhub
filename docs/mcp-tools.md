@@ -23,7 +23,7 @@ All tools accept `target` and `console`. Both can be omitted when there is only 
 | `console_write` | yes | Send keys. C escapes: `\r` Enter, `\x03` Ctrl-C, `\x04` Ctrl-D, `\e` Escape. Set `literal` to send the text unchanged. |
 | `console_expect` | no | Wait for a regexp in clean output. Without `since`, only new output counts. |
 | `console_expect_send` | yes | Wait for a regexp and send a reply from inside the server the moment it matches. |
-| `console_exec` | yes | Send a command line, skip the echo, wait for the prompt, return the output. |
+| `console_exec` | yes | Send a command line, skip the echo, wait for the prompt, return the output. Shells limit the length of a line (busybox to about 510 characters) and run what they keep; when the device echoes only part of the command, the result carries a `warning` saying so. Split long commands. |
 | `console_break` | yes | Send a line break (`ms`, default 250, max 5000). |
 | `console_set_lines` | yes | Set DTR and/or RTS. |
 | `console_config` | yes | Change the baud rate. |

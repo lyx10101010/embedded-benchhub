@@ -5,6 +5,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -515,6 +516,9 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := t.Exec(r.Context(), actor(r), r.PathValue("console"), req.Cmd, prompt, target.ClampWait(req.TimeoutMS))
 	if err != nil {
+		if res.Warning != "" {
+			err = fmt.Errorf("%w (warning: %s)", err, res.Warning)
+		}
 		status, body := Classify(err)
 		body.Partial = res.Output
 		writeJSON(w, status, body)
