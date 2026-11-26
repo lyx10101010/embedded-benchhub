@@ -182,6 +182,7 @@ func (a *App) build(tc config.Target, events *target.EventLog, lg *audit.Log, ri
 		}
 	}
 	t := target.New(tc.Name, tc.Description, specs, events)
+	t.SetConnector(&connector{a: a, name: tc.Name})
 	if probe != nil {
 		t.SetProbe(jlinkProbe{probe})
 	}
@@ -277,25 +278,17 @@ func (a *App) newConsole(targetName string, cc config.Console, lg *audit.Log, ev
 }
 
 // Start opens every console and runs the idle-release loop until ctx is
-// cancelled.
+// cancelled. Devices stay disconnected until someone connects them.
 func (a *App) Start(ctx context.Context) {
 	a.mu.Lock()
 	a.ctx = ctx
-	names := make([]string, 0, len(a.consoles))
-	for n := range a.consoles {
-		names = append(names, n)
-	}
 	a.mu.Unlock()
-	for _, n := range names {
-		a.startTarget(n)
-	}
 	go a.idleLoop(ctx)
 }
 
-// startTarget runs the consoles of a target if the app has been started.
-func (a *App) startTarget(name string) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+// startTargetLocked runs the consoles and probe of a target if the app has
+// been started.
+func (a *App) startTargetLocked(name string) {
 	if a.ctx == nil || a.runners[name] != nil {
 		return
 	}
@@ -318,17 +311,25 @@ func (a *App) startTarget(name string) {
 	a.runners[name] = r
 }
 
-// stopTarget stops the consoles of a target and forgets them.
-func (a *App) stopTarget(name string) {
+// stopRunner stops the consoles and probe of a target, which can be
+// started again.
+func (a *App) stopRunner(name string) {
 	a.mu.Lock()
 	r := a.runners[name]
 	delete(a.runners, name)
-	delete(a.consoles, name)
-	delete(a.probes, name)
 	a.mu.Unlock()
 	if r != nil {
 		r.stop()
 	}
+}
+
+// stopTarget stops the consoles of a target and forgets them.
+func (a *App) stopTarget(name string) {
+	a.stopRunner(name)
+	a.mu.Lock()
+	delete(a.consoles, name)
+	delete(a.probes, name)
+	a.mu.Unlock()
 }
 
 func (a *App) idleLoop(ctx context.Context) {
@@ -504,7 +505,6 @@ func (a *App) AddTarget(tc config.Target) (config.Target, error) {
 		a.dropBuilt(tc.Name)
 		return config.Target{}, fmt.Errorf("saving configuration: %w", err)
 	}
-	a.startTarget(tc.Name)
 	a.logger.Info("device added", "device", tc.Name)
 	return masked(tc), nil
 }
@@ -560,6 +560,9 @@ func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error)
 	}
 
 	// Release the port before the new console opens it.
+	a.mu.Lock()
+	wasConnected := a.runners[name] != nil
+	a.mu.Unlock()
 	a.stopTarget(name)
 	old.Close()
 	reuse := oldLog
@@ -587,7 +590,9 @@ func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error)
 		}
 	}
 	t.Events().Add(target.Event{Kind: "config", Detail: "device settings changed"})
-	a.startTarget(tc.Name)
+	if wasConnected {
+		a.reconnect(t, tc)
+	}
 	a.logger.Info("device updated", "device", tc.Name)
 	return masked(tc), nil
 }

@@ -131,6 +131,13 @@ func TestFirstStartAddUseEditRemoveDevice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if tg.Status().Connected {
+		t.Fatal("a new device connected on its own")
+	}
+	if st := b.json("POST", "/api/v1/targets/router-01/connect", "", nil, 200); st["connected"] != true {
+		t.Fatalf("connect: %v", st)
+	}
+	b.json("POST", "/api/v1/targets/router-01/control/release", "", nil, 200)
 	waitConnected(t, tg.Status)
 	dev.Start()
 
@@ -189,7 +196,7 @@ func TestFirstStartAddUseEditRemoveDevice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitConnected(t, tg2.Status)
+	waitConnected(t, tg2.Status) // an edited device stays connected
 	if c := tg2.Control(); c.State != "free" {
 		t.Fatalf("control after edit %+v", c)
 	}
@@ -312,6 +319,8 @@ func TestSSHDeviceFromTheWebUI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	b.json("POST", "/api/v1/targets/pi-01/control/acquire", agent, nil, 200)
+	b.json("POST", "/api/v1/targets/pi-01/connect", agent, nil, 200)
 	waitConnected(t, tg.Status)
 	if st := tg.Status(); st.Consoles[0].Driver != "ssh" || st.Consoles[0].Port != "root@"+srv.Addr {
 		t.Fatalf("status %+v", st.Consoles[0])
@@ -347,4 +356,68 @@ func TestSSHDeviceFromTheWebUI(t *testing.T) {
 	}
 	tg, _ = b.app.Registry.Get("pi-01")
 	waitConnected(t, tg.Status)
+}
+
+func TestTwoProfilesShareOneSerialPort(t *testing.T) {
+	b := newEmptyBench(t)
+	dev, err := fakedev.New(800 * time.Millisecond)
+	if err != nil {
+		t.Skipf("no pty: %v", err)
+	}
+	defer dev.Close()
+	agent := b.json("GET", "/api/v1/admin/settings", "", nil, 200)["agent_token"].(string)
+	for _, name := range []string{"board-a", "board-b"} {
+		b.json("POST", "/api/v1/admin/targets", "", map[string]any{"name": name, "consoles": []map[string]any{{
+			"name": "uart0", "port": dev.Path, "baud": 57600}}}, 201)
+	}
+	a, _ := b.app.Registry.Get("board-a")
+	bb, _ := b.app.Registry.Get("board-b")
+	b.json("POST", "/api/v1/targets/board-a/connect", "", nil, 200)
+	waitConnected(t, a.Status)
+	if c := a.Control(); c.State != "free" {
+		t.Fatalf("connecting took control: %+v", c)
+	}
+	b.json("POST", "/api/v1/targets/board-a/control/acquire", "", nil, 200)
+
+	// The port is in use: the reply names the device that has it.
+	b.json("POST", "/api/v1/targets/board-b/control/acquire", agent, nil, 200)
+	status, body := b.call("POST", "/api/v1/targets/board-b/connect", agent, nil)
+	if status != 409 || !strings.Contains(string(body), `"code":"in_use"`) || !strings.Contains(string(body), `"device":"board-a"`) ||
+		!strings.Contains(string(body), dev.Path) {
+		t.Fatalf("connect on a port in use: %d %s", status, body)
+	}
+	// Taking over fails while someone else holds the other device...
+	status, body = b.call("POST", "/api/v1/targets/board-b/connect", agent, map[string]any{"take_over": true})
+	if status != 409 || !strings.Contains(string(body), `"code":"held"`) {
+		t.Fatalf("take over a device someone holds: %d %s", status, body)
+	}
+	// ...and works once it is free.
+	b.json("POST", "/api/v1/targets/board-a/control/release", "", nil, 200)
+	if st := b.json("POST", "/api/v1/targets/board-b/connect", agent, map[string]any{"take_over": true}, 200); st["connected"] != true {
+		t.Fatalf("take over: %v", st)
+	}
+	waitConnected(t, bb.Status)
+	if a.Connected() {
+		t.Fatal("board-a still connected after the take-over")
+	}
+	evs, _ := a.Events().Since(0)
+	last := evs[len(evs)-1]
+	if last.Kind != "connection" || last.Actor == nil || last.Actor.Role != target.RoleAgent ||
+		last.Detail != "disconnected so that board-b can use "+dev.Path {
+		t.Fatalf("board-a timeline: %+v", last)
+	}
+
+	// Editing a disconnected device leaves it disconnected; editing a
+	// connected one reconnects it.
+	b.json("PUT", "/api/v1/admin/targets/board-a", "", map[string]any{"name": "board-a", "description": "spare", "consoles": []map[string]any{{
+		"name": "uart0", "port": dev.Path, "baud": 115200}}}, 200)
+	a, _ = b.app.Registry.Get("board-a")
+	b.json("PUT", "/api/v1/admin/targets/board-b", "", map[string]any{"name": "board-b", "description": "main", "consoles": []map[string]any{{
+		"name": "uart0", "port": dev.Path, "baud": 57600}}}, 200)
+	bb, _ = b.app.Registry.Get("board-b")
+	waitConnected(t, bb.Status)
+	time.Sleep(200 * time.Millisecond)
+	if a.Connected() {
+		t.Fatal("editing a disconnected device connected it")
+	}
 }

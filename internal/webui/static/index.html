@@ -48,6 +48,7 @@
           <span id="device-meta" class="meta"></span>
         </div>
         <span id="port-state" class="pill" hidden></span>
+        <button id="conn" type="button" class="btn" hidden>Connect</button>
         <div class="spacer"></div>
         <div class="cluster" id="control-cluster" hidden>
           <span id="control" class="pill control">Free</span>
@@ -98,6 +99,10 @@
           <button id="focus-hint" type="button" class="focus-hint" hidden>
             Keys are not going to the terminal. Click here to type again.
           </button>
+          <div id="offline-hint" class="offline-hint" hidden>
+            <span id="offline-text">This device is disconnected. Earlier output is shown below.</span>
+            <button id="offline-connect" type="button" class="btn small primary">Connect</button>
+          </div>
           <div id="drop-hint" class="drop-hint" hidden>Drop the firmware to flash it (.hex, .elf, .bin or .srec)</div>
         </section>
         <aside id="activity" class="activity" aria-label="Activity">
@@ -308,7 +313,7 @@
           <div class="copy-box"><code id="ssh-command"></code><button type="button" class="btn small" data-copy="ssh-command">Copy</button></div>
           <p class="hint">The password is the share link's token (or the watch-only token to only watch). People whose public key is listed in Settings need no password:</p>
           <div class="copy-box"><code id="ssh-password"></code><button type="button" class="btn small" data-copy="ssh-password">Copy</button></div>
-          <p class="hint">In the session, <kbd>Ctrl</kbd>+<kbd>]</kbd> opens a menu: take control, hand to AI, break, quit.</p>
+          <p class="hint">In the session, <kbd>Ctrl</kbd>+<kbd>]</kbd> opens a menu: take control, hand to AI, break, connect, disconnect, quit.</p>
         </section>
 
         <section class="block">

@@ -114,6 +114,8 @@ type Target struct {
 	done   chan struct{}
 	closed bool
 	probe  Probe
+
+	connector Connector
 }
 
 // ErrRemoved is the cancellation cause seen by calls that were waiting on a
@@ -244,6 +246,18 @@ func (t *Target) spec(name string) (*ConsoleSpec, error) {
 	return spec, nil
 }
 
+// liveSpec is spec for operations that need the device connected.
+func (t *Target) liveSpec(name string) (*ConsoleSpec, error) {
+	spec, err := t.spec(name)
+	if err != nil {
+		return nil, err
+	}
+	if err := t.live(); err != nil {
+		return nil, err
+	}
+	return spec, nil
+}
+
 // Consoles returns the consoles in configuration order.
 func (t *Target) Consoles() []*stream.Console {
 	out := make([]*stream.Console, 0, len(t.order))
@@ -367,16 +381,20 @@ func (t *Target) Session(parent context.Context, a Actor, autoAcquire bool) (con
 
 // Status is a snapshot of a target for listings.
 type Status struct {
-	Name        string        `json:"name"`
-	Description string        `json:"description,omitempty"`
-	Control     Control       `json:"control"`
-	Consoles    []ConsoleInfo `json:"consoles"`
-	Probe       *ProbeStatus  `json:"probe,omitempty"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	// Connected tells whether the device's ports are open (or being
+	// opened). Each console's own connected flag says whether its port is
+	// actually open.
+	Connected bool          `json:"connected"`
+	Control   Control       `json:"control"`
+	Consoles  []ConsoleInfo `json:"consoles"`
+	Probe     *ProbeStatus  `json:"probe,omitempty"`
 }
 
 // Status returns a snapshot of the target.
 func (t *Target) Status() Status {
-	st := Status{Name: t.Name, Description: t.Description, Control: t.Control(), Consoles: []ConsoleInfo{}}
+	st := Status{Name: t.Name, Description: t.Description, Connected: t.Connected(), Control: t.Control(), Consoles: []ConsoleInfo{}}
 	if p, err := t.Probe(); err == nil {
 		ps := p.Status()
 		st.Probe = &ps

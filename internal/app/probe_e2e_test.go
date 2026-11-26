@@ -84,6 +84,11 @@ func TestJLinkBoardFromTheWebUIToTheAgent(t *testing.T) {
 		t.Fatalf("saved probe: %+v", saved.Probe)
 	}
 	tg, _ := b.app.Registry.Get("nrf-01")
+	if st := tg.Status(); st.Connected || st.Probe.State != "disconnected" {
+		t.Fatalf("a new J-Link device connected on its own: %+v", st)
+	}
+	b.json("POST", "/api/v1/targets/nrf-01/connect", "", nil, 200)
+	b.json("POST", "/api/v1/targets/nrf-01/control/release", "", nil, 200)
 	st := waitProbe(t, tg, "ready")
 	if st.Run != "running" || st.Device != "nRF54L10_M33" {
 		t.Fatalf("probe status: %+v", st)
@@ -230,6 +235,35 @@ func TestJLinkBoardFromTheWebUIToTheAgent(t *testing.T) {
 	}
 	if out, _ := call(t, cs, "probe_read_memory", map[string]any{"target": "nrf-01", "address": "0x2000", "length": 11}); !strings.Contains(out, "|FIRMWARE-V3|") {
 		t.Fatalf("memory after nrfutil flash: %s", out)
+	}
+
+	// Disconnecting stops the GDB Server, so other programs can use the
+	// probe; connecting starts it again.
+	starts := func() int {
+		log, _ := os.ReadFile(fakejlink.LogPath())
+		return strings.Count(string(log), "gdbserver start")
+	}
+	before := starts()
+	if out, isErr := call(t, cs, "disconnect", map[string]any{"target": "nrf-01"}); isErr || !strings.Contains(out, `"connected": false`) {
+		t.Fatalf("disconnect: %s", out)
+	}
+	waitProbe(t, tg, "disconnected")
+	if out, isErr := call(t, cs, "probe_read_memory", map[string]any{"target": "nrf-01", "address": "0x2000", "length": 4}); !isErr || !strings.Contains(out, "[disconnected]") {
+		t.Fatalf("read while disconnected: %v %s", isErr, out)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if starts() != before {
+		t.Fatal("the GDB Server was started again while disconnected")
+	}
+	if out, isErr := call(t, cs, "connect", map[string]any{"target": "nrf-01"}); isErr {
+		t.Fatalf("connect: %s", out)
+	}
+	waitProbe(t, tg, "ready")
+	if starts() != before+1 {
+		t.Fatalf("GDB Server starts: %d, want %d", starts(), before+1)
+	}
+	if out, _ := call(t, cs, "probe_read_memory", map[string]any{"target": "nrf-01", "address": "0x2000", "length": 11}); !strings.Contains(out, "|FIRMWARE-V3|") {
+		t.Fatalf("memory after reconnecting: %s", out)
 	}
 }
 

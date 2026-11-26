@@ -28,7 +28,13 @@ const Instructions = `benchhub gives you a seat at a hardware bench that a human
 Each target is a board; each console is one of its serial lines.
 
 How to work:
-1. Call list_targets to see boards, consoles and who has control.
+1. Call list_targets to see boards, consoles and who has control. A board
+   with "connected": false has its ports closed: nothing reaches it and its
+   consoles only show old output. To use it, acquire_control, then call
+   connect. Several boards may share a serial port or a J-Link (different
+   profiles of one bench); connect fails with code "in_use" naming the
+   board that has it. Pass take_over only when the human agreed to switch,
+   and call disconnect when you are done with a board you connected.
 2. Reading never needs control: console_read with no "since" shows the
    most recent output (what is on screen); then pass the returned "next" as
    "since" to follow new output.
@@ -138,13 +144,17 @@ func rw() *mcp.ToolAnnotations {
 func (t *tools) register(s *mcp.Server) {
 	t.registerProbe(s)
 	mcp.AddTool(s, &mcp.Tool{Name: "list_targets", Annotations: ro(),
-		Description: "List boards, their consoles (connected?, output offsets) and who controls each board."}, t.listTargets)
+		Description: "List boards: connected or not, their consoles (port open?, output offsets) and who controls each board."}, t.listTargets)
 	mcp.AddTool(s, &mcp.Tool{Name: "status", Annotations: ro(),
 		Description: "Show one board: control holder and console state."}, t.status)
 	mcp.AddTool(s, &mcp.Tool{Name: "acquire_control",
 		Description: "Take control of a board so you can write to it. Fails if a human or another agent holds it."}, t.acquire)
 	mcp.AddTool(s, &mcp.Tool{Name: "release_control",
 		Description: "Give control of a board back."}, t.release)
+	mcp.AddTool(s, &mcp.Tool{Name: "connect", Annotations: rw(),
+		Description: "Open a board's ports: its serial or SSH consoles and its J-Link (requires control). Boards start disconnected. Fails with code in_use when another connected board uses the same serial port or J-Link; take_over disconnects that board first."}, t.connect)
+	mcp.AddTool(s, &mcp.Tool{Name: "disconnect", Annotations: rw(),
+		Description: "Close a board's ports so other boards or programs can use them (requires control). Old console output stays readable."}, t.disconnect)
 	mcp.AddTool(s, &mcp.Tool{Name: "console_read", Annotations: ro(),
 		Description: "Read console output. Without since: the most recent output. With since: output after that offset; waits up to wait_ms for new output. Returns next offset to continue from."}, t.read)
 	mcp.AddTool(s, &mcp.Tool{Name: "console_write", Annotations: rw(),
@@ -205,6 +215,41 @@ func (t *tools) acquire(_ context.Context, req *mcp.CallToolRequest, in statusIn
 		return nil, nil, toolErr(err, "")
 	}
 	return text("control acquired\n" + asJSON(c)), nil, nil
+}
+
+type connectIn struct {
+	Target   string `json:"target,omitempty" jsonschema:"target name; may be omitted when there is only one target"`
+	TakeOver bool   `json:"take_over,omitempty" jsonschema:"disconnect other boards that use the same serial port or J-Link first; only when the human agreed"`
+}
+
+func (t *tools) connect(ctx context.Context, req *mcp.CallToolRequest, in connectIn) (*mcp.CallToolResult, any, error) {
+	a, err := actorFrom(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	tg, err := t.opts.Registry.Get(in.Target)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	if err := tg.Connect(ctx, a, in.TakeOver); err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	return text("connected; ports are opening\n" + asJSON(tg.Status())), nil, nil
+}
+
+func (t *tools) disconnect(ctx context.Context, req *mcp.CallToolRequest, in statusIn) (*mcp.CallToolResult, any, error) {
+	a, err := actorFrom(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	tg, err := t.opts.Registry.Get(in.Target)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	if err := tg.Disconnect(ctx, a); err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	return text("disconnected\n" + asJSON(tg.Status())), nil, nil
 }
 
 func (t *tools) release(_ context.Context, req *mcp.CallToolRequest, in statusIn) (*mcp.CallToolResult, any, error) {

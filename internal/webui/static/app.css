@@ -60,6 +60,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .device[aria-current="true"] { background: var(--surface-3); border-color: var(--border-strong); }
 .device .dot { grid-row: 1 / span 2; width: 8px; height: 8px; border-radius: 50%; background: var(--danger); }
 .device .dot.ok { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 18%, transparent); }
+.device .dot.off { background: transparent; border: 1.5px solid var(--muted); }
 .device .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .device .sub { grid-column: 2; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .device .badge { grid-row: 1 / span 2; grid-column: 3; }
@@ -151,6 +152,13 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
   cursor: pointer; box-shadow: var(--shadow);
 }
 
+.offline-hint {
+  position: absolute; left: 50%; top: 14px; transform: translateX(-50%); z-index: 2;
+  display: flex; align-items: center; gap: 12px; max-width: calc(100% - 32px);
+  padding: 8px 10px 8px 14px; border-radius: var(--radius-sm);
+  background: var(--surface-2); border: 1px solid var(--border-strong); box-shadow: var(--shadow);
+}
+.offline-hint[hidden] { display: none; }
 .drop-hint {
   position: absolute; inset: 8px; display: flex; align-items: center; justify-content: center; text-align: center;
   padding: 16px; border: 2px dashed var(--accent); border-radius: var(--radius-sm);

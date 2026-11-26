@@ -1,0 +1,135 @@
+package target
+
+import (
+	"context"
+	"errors"
+	"fmt"
+)
+
+// ErrDisconnected means the device's ports are closed until someone
+// connects it.
+var ErrDisconnected = errors.New("the device is disconnected; connect it first")
+
+// InUseError means another connected device uses a port this one needs.
+type InUseError struct {
+	// Resource names the port, for example "COM5" or "the J-Link".
+	Resource string
+	// Device is the device that uses it.
+	Device string
+}
+
+func (e *InUseError) Error() string {
+	return fmt.Sprintf("%s is in use by device %s; disconnect it first, or take it over", e.Resource, e.Device)
+}
+
+// Connector opens and closes a target's ports. internal/app implements it.
+type Connector interface {
+	// Connect opens the ports. With takeOver, other devices that use the
+	// same ports are disconnected first on behalf of a.
+	Connect(a Actor, takeOver bool) error
+	// Disconnect closes the ports.
+	Disconnect()
+	// Connected reports whether the ports are meant to be open.
+	Connected() bool
+}
+
+// SetConnector lets the target connect and disconnect. A target without
+// one is always connected.
+func (t *Target) SetConnector(c Connector) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.connector = c
+}
+
+func (t *Target) connectorOf() Connector {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.connector
+}
+
+// Connected reports whether the device is connected.
+func (t *Target) Connected() bool {
+	c := t.connectorOf()
+	return c == nil || c.Connected()
+}
+
+// live fails with ErrDisconnected when the device is disconnected.
+func (t *Target) live() error {
+	if !t.Connected() {
+		return ErrDisconnected
+	}
+	return nil
+}
+
+// mayConnect checks control for Connect and Disconnect. Agents must hold
+// control. People may act while the device is free, without taking
+// control, so an AI agent can use a board a person connected for it.
+// Nobody may act while someone else holds control.
+func (t *Target) mayConnect(a Actor) error {
+	if a.Role == RoleViewer {
+		return ErrReadOnly
+	}
+	t.mu.Lock()
+	h := t.holder
+	t.mu.Unlock()
+	switch {
+	case h != nil && h.actor != a:
+		return &HeldError{Holder: h.actor, Since: h.since}
+	case h == nil && a.Role != RoleHuman:
+		return ErrNotHolder
+	}
+	t.touch(a)
+	return nil
+}
+
+// Connect opens the device's ports; see mayConnect for who may.
+func (t *Target) Connect(ctx context.Context, a Actor, takeOver bool) error {
+	if err := t.mayConnect(a); err != nil {
+		return err
+	}
+	c := t.connectorOf()
+	if c == nil || c.Connected() {
+		return nil
+	}
+	if err := c.Connect(a, takeOver); err != nil {
+		return err
+	}
+	t.events.Add(Event{Kind: "connection", Actor: &a, Detail: "connected"})
+	return nil
+}
+
+// Disconnect closes the device's ports, with the same rules as Connect.
+// History stays readable.
+func (t *Target) Disconnect(ctx context.Context, a Actor) error {
+	if err := t.mayConnect(a); err != nil {
+		return err
+	}
+	c := t.connectorOf()
+	if c == nil || !c.Connected() {
+		return nil
+	}
+	c.Disconnect()
+	t.events.Add(Event{Kind: "connection", Actor: &a, Detail: "disconnected"})
+	return nil
+}
+
+// Yield disconnects the device so that device other can use resource. a
+// needs no control of this device, but nobody else may hold it.
+func (t *Target) Yield(a Actor, other, resource string) error {
+	if a.Role == RoleViewer {
+		return ErrReadOnly
+	}
+	t.mu.Lock()
+	h := t.holder
+	t.mu.Unlock()
+	if h != nil && h.actor != a {
+		return &HeldError{Holder: h.actor, Since: h.since}
+	}
+	c := t.connectorOf()
+	if c == nil || !c.Connected() {
+		return nil
+	}
+	c.Disconnect()
+	t.events.Add(Event{Kind: "connection", Actor: &a, Detail: fmt.Sprintf("disconnected so that %s can use %s", other, resource)})
+	return nil
+}

@@ -57,10 +57,13 @@ const (
 
 // Probe states.
 const (
-	StateStarting = "starting"
-	StateReady    = "ready"
-	StateBusy     = "busy"
-	StateError    = "error"
+	// StateDisconnected means Run is not running: the GDB Server is not
+	// started and other programs may use the probe.
+	StateDisconnected = "disconnected"
+	StateStarting     = "starting"
+	StateReady        = "ready"
+	StateBusy         = "busy"
+	StateError        = "error"
 )
 
 // Run states of the target CPU, as far as benchhub knows.
@@ -145,7 +148,7 @@ func New(cfg Config) (*Probe, error) {
 	close(idle)
 	return &Probe{
 		cfg: cfg, gdbPort: ports[0], rttPort: ports[1], auxPorts: [2]int{ports[2], ports[3]},
-		state: StateStarting, run: RunUnknown, log: &tail{max: 64 << 10},
+		state: StateDisconnected, run: RunUnknown, log: &tail{max: 64 << 10},
 		idle: idle, stop: make(chan struct{}, 1), wake: make(chan struct{}, 1),
 	}, nil
 }
@@ -186,6 +189,14 @@ func (p *Probe) logInfo(msg string, args ...any) {
 // Run keeps the GDB server running until ctx is cancelled, restarting it
 // after failures and while flashing is not in progress.
 func (p *Probe) Run(ctx context.Context) {
+	p.mu.Lock()
+	p.state, p.lastErr, p.paused = StateStarting, "", false
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		p.state, p.lastErr, p.run, p.client = StateDisconnected, "", RunUnknown, nil
+		p.mu.Unlock()
+	}()
 	for ctx.Err() == nil {
 		p.mu.Lock()
 		paused := p.paused
@@ -384,6 +395,9 @@ func (p *Probe) resume(ctx context.Context) error {
 		}
 		if st.State == StateError && st.LastError != "" {
 			return errors.New(st.LastError)
+		}
+		if st.State == StateDisconnected {
+			return errors.New("the device was disconnected")
 		}
 		if time.Now().After(deadline) {
 			return errors.New("the J-Link did not reconnect")

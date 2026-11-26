@@ -1,0 +1,175 @@
+package app
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"runtime"
+	"strings"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/config"
+	"github.com/lyx10101010/embedded-benchhub/internal/target"
+)
+
+// connector opens and closes the ports of one device. A device starts
+// disconnected; benchhub never connects one on its own.
+type connector struct {
+	a    *App
+	name string
+}
+
+// Connect implements target.Connector.
+func (c *connector) Connect(actor target.Actor, takeOver bool) error {
+	return c.a.connect(c.name, actor, takeOver)
+}
+
+// Disconnect implements target.Connector.
+func (c *connector) Disconnect() { c.a.stopRunner(c.name) }
+
+// Connected implements target.Connector.
+func (c *connector) Connected() bool {
+	c.a.mu.Lock()
+	defer c.a.mu.Unlock()
+	return c.a.runners[c.name] != nil
+}
+
+// conflict is a port that another connected device uses.
+type conflict struct {
+	device   string
+	resource string
+}
+
+// connect starts a device unless another connected device uses one of its
+// ports. With takeOver those devices are disconnected first, on behalf of
+// actor, unless someone else holds their control.
+func (a *App) connect(name string, actor target.Actor, takeOver bool) error {
+	for {
+		a.mu.Lock()
+		if a.ctx == nil {
+			a.mu.Unlock()
+			return errors.New("benchhub has not started yet")
+		}
+		if a.runners[name] != nil {
+			a.mu.Unlock()
+			return nil
+		}
+		tc, ok := a.targetConfigLocked(name)
+		if !ok {
+			a.mu.Unlock()
+			return fmt.Errorf("%w: unknown device %q", target.ErrUnknown, name)
+		}
+		conflicts := a.conflictsLocked(tc)
+		if len(conflicts) == 0 {
+			a.startTargetLocked(name)
+			a.mu.Unlock()
+			return nil
+		}
+		a.mu.Unlock()
+		if !takeOver {
+			return &target.InUseError{Resource: conflicts[0].resource, Device: conflicts[0].device}
+		}
+		for _, c := range conflicts {
+			other, err := a.Registry.Get(c.device)
+			if err != nil {
+				continue
+			}
+			if err := other.Yield(actor, name, c.resource); err != nil {
+				return fmt.Errorf("%s is in use by device %s: %w", c.resource, c.device, err)
+			}
+		}
+		// Check again: another device may have connected meanwhile.
+		takeOver = false
+	}
+}
+
+// reconnect starts a reconfigured device that was connected, unless its new
+// ports are in use; then it stays disconnected and the timeline says why.
+func (a *App) reconnect(t *target.Target, tc config.Target) {
+	a.mu.Lock()
+	conflicts := a.conflictsLocked(tc)
+	if len(conflicts) == 0 {
+		a.startTargetLocked(tc.Name)
+	}
+	a.mu.Unlock()
+	if len(conflicts) > 0 {
+		t.Events().Add(target.Event{Kind: "connection", Detail: fmt.Sprintf(
+			"not reconnected: %s is in use by device %s", conflicts[0].resource, conflicts[0].device)})
+	}
+}
+
+func (a *App) targetConfigLocked(name string) (config.Target, bool) {
+	for _, tc := range a.cfg.Targets {
+		if tc.Name == name {
+			return tc, true
+		}
+	}
+	return config.Target{}, false
+}
+
+// conflictsLocked lists the connected devices that use a port of tc, one
+// entry per device.
+func (a *App) conflictsLocked(tc config.Target) []conflict {
+	mine := usesOf(tc)
+	var out []conflict
+	for _, other := range a.cfg.Targets {
+		if other.Name == tc.Name || a.runners[other.Name] == nil {
+			continue
+		}
+	search:
+		for _, m := range mine {
+			for _, o := range usesOf(other) {
+				if m.clashes(o) {
+					out = append(out, conflict{device: other.Name, resource: m.resource})
+					break search
+				}
+			}
+		}
+	}
+	return out
+}
+
+// use is a port that only one device can have open at a time. SSH
+// consoles have none: a board accepts several sessions.
+type use struct {
+	kind     string // "serial" or "jlink"
+	id       string // normalized port, or the probe's serial number
+	resource string // for people, for example "COM5" or "the J-Link"
+}
+
+func usesOf(tc config.Target) []use {
+	var out []use
+	for _, c := range tc.Consoles {
+		if c.Driver == config.DriverSerial && c.Port != "" {
+			out = append(out, use{kind: "serial", id: normalizePort(c.Port), resource: c.Port})
+		}
+	}
+	if p := tc.Probe; p != nil {
+		res := "the J-Link"
+		if p.Serial != "" {
+			res = "the J-Link " + p.Serial
+		}
+		out = append(out, use{kind: "jlink", id: p.Serial, resource: res})
+	}
+	return out
+}
+
+// clashes tells whether two uses need the same port. A J-Link without a
+// serial number is whichever probe is attached, so it clashes with any.
+func (u use) clashes(o use) bool {
+	if u.kind != o.kind {
+		return false
+	}
+	if u.kind == "jlink" && (u.id == "" || o.id == "") {
+		return true
+	}
+	return u.id == o.id
+}
+
+// normalizePort makes the names of one serial port compare equal: Windows
+// port names ignore case and may carry the \\.\ prefix.
+func normalizePort(p string) string {
+	if runtime.GOOS == "windows" {
+		return strings.ToUpper(strings.TrimPrefix(p, `\\.\`))
+	}
+	return filepath.Clean(p)
+}

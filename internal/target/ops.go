@@ -43,7 +43,7 @@ type WriteOptions struct {
 
 // Write sends data to a console on behalf of a.
 func (t *Target) Write(ctx context.Context, a Actor, console string, data []byte, opt WriteOptions) error {
-	spec, err := t.spec(console)
+	spec, err := t.liveSpec(console)
 	if err != nil {
 		return err
 	}
@@ -66,7 +66,7 @@ func (t *Target) Write(ctx context.Context, a Actor, console string, data []byte
 
 // Break sends a line break.
 func (t *Target) Break(ctx context.Context, a Actor, console string, d time.Duration) error {
-	spec, err := t.spec(console)
+	spec, err := t.liveSpec(console)
 	if err != nil {
 		return err
 	}
@@ -91,7 +91,7 @@ func (t *Target) Break(ctx context.Context, a Actor, console string, d time.Dura
 
 // SetLines changes DTR and/or RTS.
 func (t *Target) SetLines(ctx context.Context, a Actor, console string, dtr, rts *bool) error {
-	spec, err := t.spec(console)
+	spec, err := t.liveSpec(console)
 	if err != nil {
 		return err
 	}
@@ -117,7 +117,7 @@ func (t *Target) SetLines(ctx context.Context, a Actor, console string, dtr, rts
 
 // SetBaud changes the console speed.
 func (t *Target) SetBaud(ctx context.Context, a Actor, console string, baud int) error {
-	spec, err := t.spec(console)
+	spec, err := t.liveSpec(console)
 	if err != nil {
 		return err
 	}
@@ -138,7 +138,7 @@ func (t *Target) SetBaud(ctx context.Context, a Actor, console string, baud int)
 
 // Expect waits for a pattern. Anyone may call it; it never writes.
 func (t *Target) Expect(ctx context.Context, console string, since int64, re *regexp.Regexp, timeout time.Duration) (stream.Match, error) {
-	spec, err := t.spec(console)
+	spec, err := t.liveSpec(console)
 	if err != nil {
 		return stream.Match{}, err
 	}
@@ -150,7 +150,7 @@ func (t *Target) Expect(ctx context.Context, console string, since int64, re *re
 // ExpectSend waits for a pattern and replies inside the server the moment it
 // matches. The caller must hold control for the whole wait.
 func (t *Target) ExpectSend(ctx context.Context, a Actor, console string, since int64, re *regexp.Regexp, reply []byte, timeout time.Duration) (stream.Match, error) {
-	spec, err := t.spec(console)
+	spec, err := t.liveSpec(console)
 	if err != nil {
 		return stream.Match{}, err
 	}
@@ -172,7 +172,7 @@ func (t *Target) ExpectSend(ctx context.Context, a Actor, console string, since 
 // Exec runs one command line and returns its output. prompt may be nil to
 // use the console's configured prompt.
 func (t *Target) Exec(ctx context.Context, a Actor, console, cmd string, prompt *regexp.Regexp, timeout time.Duration) (stream.ExecResult, error) {
-	spec, err := t.spec(console)
+	spec, err := t.liveSpec(console)
 	if err != nil {
 		return stream.ExecResult{}, err
 	}

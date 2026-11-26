@@ -41,6 +41,7 @@
     console: null, // console shown in the terminal; null = the first one
     extraConsoles: [], // consoles of the edited device the dialog does not show
     probeBusy: "",
+    connBusy: "",
     control: { state: "free" },
     ws: null,
     retry: 0,
@@ -179,6 +180,8 @@
   $("probe-flash").onclick = () => $("probe-file").click();
   $("probe-file").onchange = onFlashFile;
   $("probe-memory").onclick = openMemory;
+  $("conn").onclick = () => (currentTarget()?.connected ? disconnectDevice() : connectDevice(false));
+  $("offline-connect").onclick = () => connectDevice(false);
   $("memory-form").addEventListener("submit", onReadMemory);
   setupDrop();
   $("probe-reset").onclick = () => probeAction("reset", {}, "Reset");
@@ -312,8 +315,9 @@
       // no console.
       const p = t.probe;
       const ok = c ? c.connected : p && p.state === "ready";
-      const dot = el("span", "dot" + (ok ? " ok" : ""));
-      dot.title = c ? (c.connected ? "Port open" : c.last_error || "Port closed") : ok ? "J-Link connected" : (p && p.last_error) || "J-Link not connected";
+      const dot = el("span", "dot" + (!t.connected ? " off" : ok ? " ok" : ""));
+      dot.title = !t.connected ? "Disconnected"
+        : c ? (c.connected ? "Port open" : c.last_error || "Port closed") : ok ? "J-Link connected" : (p && p.last_error) || "J-Link not connected";
       const sub = [c && c.driver !== "rtt" && connectionText(c, false), p && "J-Link " + p.device].filter(Boolean).join(" · ");
       b.append(dot, el("span", "name", t.name), controlBadge(t.control), el("span", "sub", sub));
       b.onclick = () => {
@@ -386,9 +390,10 @@
     $("device-name").textContent = t.name;
     $("device-meta").textContent = connectionText(c, true);
     $("key-cluster").hidden = !t.consoles.length;
-    $("port-state").hidden = !t.consoles.length;
+    $("port-state").hidden = !t.consoles.length || !t.connected;
     $("break").hidden = c.driver === "rtt";
     if (t.consoles.length) setPort(c);
+    renderConnection(t);
     setControl(t.control, true);
     renderSubBar(t);
   }
@@ -440,6 +445,10 @@
     if (state.probeBusy || p.busy) {
       text = state.probeBusy || p.busy.charAt(0).toUpperCase() + p.busy.slice(1) + "…";
       cls = "busy";
+    } else if (!t.connected || p.state === "disconnected") {
+      text = "Disconnected";
+      cls = "";
+      title = "Connect the device to use the J-Link. While disconnected, other programs may use it.";
     } else if (p.state === "ready") {
       text = p.run === "halted" ? "Halted" : p.run === "running" ? "Running" : "Connected";
       cls = p.run === "halted" ? "halted" : "ok";
@@ -465,7 +474,7 @@
       const b = $(id);
       b.disabled = !ready || !!blocked;
       b.dataset.title ??= b.title;
-      b.title = blocked || (!ready ? "The J-Link is not ready" : b.dataset.title);
+      b.title = blocked || (!t.connected ? "Connect the device first" : !ready ? "The J-Link is not ready" : b.dataset.title);
     }
     $("probe-halt").hidden = p.run === "halted";
     $("probe-go").hidden = p.run !== "halted";
@@ -572,6 +581,64 @@
       toast(err.message, "error");
     } finally {
       state.probeBusy = "";
+      await refreshTargets();
+    }
+  }
+
+  // renderConnection shows the Connect / Disconnect button and, for a
+  // disconnected device, a notice over the terminal.
+  function renderConnection(t) {
+    const viewer = state.you && state.you.role === "viewer";
+    const btn = $("conn");
+    btn.hidden = !!viewer;
+    btn.disabled = !!state.connBusy;
+    btn.textContent = state.connBusy || (t.connected ? "Disconnect" : "Connect");
+    btn.className = "btn" + (t.connected ? "" : " primary");
+    btn.title = t.connected
+      ? "Close this device's ports so another device profile or program can use them"
+      : "Open this device's ports: " + [...t.consoles.filter((c) => c.driver !== "rtt").map((c) => connectionText(c, false)), t.probe && "the J-Link"].filter(Boolean).join(", ");
+    $("offline-hint").hidden = t.connected || !t.consoles.length;
+    $("offline-connect").hidden = !!viewer;
+    $("offline-connect").disabled = !!state.connBusy;
+  }
+
+  // connectDevice opens the current device's ports. When another device
+  // profile uses the same serial port or J-Link, it offers to switch.
+  async function connectDevice(takeOver) {
+    const t = currentTarget();
+    if (!t) return;
+    state.connBusy = "Connecting…";
+    renderConnection(t);
+    let retry = false;
+    try {
+      await api("POST", `/api/v1/targets/${encodeURIComponent(t.name)}/connect`, takeOver ? { take_over: true } : undefined);
+    } catch (err) {
+      if (err.code === "in_use" && !takeOver) {
+        state.connBusy = "";
+        renderConnection(t);
+        retry = confirm(`${err.message.split(";")[0]}.\n\nDisconnect ${err.device} and connect ${t.name}?`);
+      } else {
+        toast(err.message, "error");
+      }
+    } finally {
+      state.connBusy = "";
+      await refreshTargets();
+    }
+    if (retry) return connectDevice(true);
+    term.focus();
+  }
+
+  async function disconnectDevice() {
+    const t = currentTarget();
+    if (!t) return;
+    state.connBusy = "Disconnecting…";
+    renderConnection(t);
+    try {
+      await api("POST", `/api/v1/targets/${encodeURIComponent(t.name)}/disconnect`);
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      state.connBusy = "";
       await refreshTargets();
     }
   }
@@ -824,7 +891,7 @@
         ? await api("PUT", `/api/v1/admin/targets/${encodeURIComponent(state.editing)}`, body)
         : await api("POST", "/api/v1/admin/targets", body);
       $("device-dialog").close();
-      toast(state.editing ? `Saved ${saved.name}` : `Added ${saved.name}`);
+      toast(state.editing ? `Saved ${saved.name}` : `Added ${saved.name}. Click Connect to open it.`);
       state.current = null;
       await refreshTargets();
       select(saved.name);
@@ -1079,6 +1146,7 @@
       case "event":
         addEvent(m.event);
         if (m.control) setControl(m.control);
+        if (m.event.kind === "connection") refreshTargets();
         break;
       case "error":
         if (m.control) setControl(m.control);
@@ -1168,7 +1236,7 @@
   }
 
   function setPort(st) {
-    if (!st) return;
+    if (!st || currentTarget()?.connected === false) return;
     const pill = $("port-state");
     pill.className = "pill " + (st.connected ? "ok" : "bad");
     pill.textContent = st.connected ? "Connected" : "Port closed";
@@ -1222,6 +1290,7 @@
       const err = new Error((data && data.error) || res.statusText);
       err.status = res.status;
       err.code = data && data.code;
+      err.device = data && data.device;
       throw err;
     }
     return data;

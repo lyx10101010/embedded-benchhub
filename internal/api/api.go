@@ -49,6 +49,8 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/v1/targets/{target}", s.getTarget)
 	api.HandleFunc("POST /api/v1/targets/{target}/control/acquire", s.acquire)
 	api.HandleFunc("POST /api/v1/targets/{target}/control/release", s.release)
+	api.HandleFunc("POST /api/v1/targets/{target}/connect", s.connect)
+	api.HandleFunc("POST /api/v1/targets/{target}/disconnect", s.disconnect)
 	api.HandleFunc("GET /api/v1/targets/{target}/events", s.events)
 	api.HandleFunc("GET /api/v1/targets/{target}/log", s.log)
 	c := "/api/v1/targets/{target}/consoles/{console}"
@@ -97,6 +99,8 @@ type ErrorBody struct {
 	Holder *target.Actor `json:"holder,omitempty"`
 	// Partial is the output seen before a timeout.
 	Partial string `json:"partial,omitempty"`
+	// Device is the device that uses a port this one needs ("in_use").
+	Device string `json:"device,omitempty"`
 }
 
 // Classify maps an error to an HTTP status and a stable code. The MCP server
@@ -104,9 +108,16 @@ type ErrorBody struct {
 func Classify(err error) (int, ErrorBody) {
 	body := ErrorBody{Error: err.Error()}
 	var held *target.HeldError
+	var inUse *target.InUseError
 	switch {
 	case errors.As(err, &held):
 		body.Code, body.Holder = "held", &held.Holder
+		return http.StatusConflict, body
+	case errors.As(err, &inUse):
+		body.Code, body.Device = "in_use", inUse.Device
+		return http.StatusConflict, body
+	case errors.Is(err, target.ErrDisconnected):
+		body.Code = "disconnected"
 		return http.StatusConflict, body
 	case errors.Is(err, target.ErrNotHolder):
 		body.Code = "not_holder"
@@ -244,6 +255,46 @@ func (s *Server) acquire(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, c)
+}
+
+// connectRequest is the body of POST .../connect.
+type connectRequest struct {
+	// TakeOver disconnects other devices that use the same serial port or
+	// J-Link first.
+	TakeOver bool `json:"take_over"`
+}
+
+func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
+	t, err := s.target(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	var req connectRequest
+	if r.ContentLength != 0 {
+		if err := decode(r, &req); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
+	if err := t.Connect(r.Context(), actor(r), req.TakeOver); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, t.Status())
+}
+
+func (s *Server) disconnect(w http.ResponseWriter, r *http.Request) {
+	t, err := s.target(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := t.Disconnect(r.Context(), actor(r)); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, t.Status())
 }
 
 func (s *Server) release(w http.ResponseWriter, r *http.Request) {

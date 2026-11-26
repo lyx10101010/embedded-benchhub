@@ -237,6 +237,11 @@ func (s *Server) attach(ctx context.Context, ch ssh.Channel, user string, actor 
 		who = "Ctrl-] for the menu"
 	}
 	_ = write([]byte(fmt.Sprintf("\x1b[2m[benchhub] %s · %s · %s\x1b[0m\r\n", t.Name, console.Name(), who)))
+	if !t.Connected() {
+		wmu.Lock()
+		s.notice(ch, "%s is disconnected; Ctrl-] then c connects it", t.Name)
+		wmu.Unlock()
+	}
 
 	ring := console.Ring()
 	_, end := ring.Bounds()
@@ -306,7 +311,7 @@ func (s *Server) attach(ctx context.Context, ch ssh.Channel, user string, actor 
 			s.send(ctx, ch, &wmu, t, console.Name(), actor, data[:i], &lastDenied)
 			menu = true
 			wmu.Lock()
-			_, _ = io.WriteString(ch, "\r\n\x1b[36m[benchhub] t: take control · r: hand to AI · b: break · q: quit · any other key: back\x1b[0m\r\n")
+			_, _ = io.WriteString(ch, "\r\n\x1b[36m[benchhub] t: take control · r: hand to AI · b: break · c: connect · d: disconnect · q: quit · any other key: back\x1b[0m\r\n")
 			wmu.Unlock()
 			if rest := data[i+1:]; len(rest) > 0 {
 				menu = false
@@ -367,6 +372,18 @@ func (s *Server) menuChoice(ctx context.Context, ch ssh.Channel, wmu *sync.Mutex
 			s.notice(ch, "%v", err)
 		} else {
 			s.notice(ch, "break sent")
+		}
+	case 'c', 'C':
+		if err := t.Connect(ctx, actor, false); err != nil {
+			s.notice(ch, "%v", err)
+		} else {
+			s.notice(ch, "connected")
+		}
+	case 'd', 'D':
+		if err := t.Disconnect(ctx, actor); err != nil {
+			s.notice(ch, "%v", err)
+		} else {
+			s.notice(ch, "disconnected; Ctrl-] then c connects again")
 		}
 	case 'q', 'Q':
 		s.notice(ch, "bye")

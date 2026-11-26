@@ -95,6 +95,9 @@ func (t *Target) probeSession(ctx context.Context, a Actor) (Probe, context.Cont
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	if err := t.live(); err != nil {
+		return nil, nil, nil, err
+	}
 	sctx, done, err := t.Session(ctx, a, a.Role == RoleHuman)
 	if err != nil {
 		return nil, nil, nil, err
@@ -162,6 +165,9 @@ func (t *Target) ProbeReadMemory(ctx context.Context, addr uint64, n int) ([]byt
 	if n <= 0 || n > MaxMemoryRead {
 		return nil, fmt.Errorf("length must be 1 to %d bytes", MaxMemoryRead)
 	}
+	if err := t.live(); err != nil {
+		return nil, err
+	}
 	return p.ReadMemory(ctx, addr, n)
 }
 
@@ -187,6 +193,9 @@ func (t *Target) ProbeWriteMemory(ctx context.Context, a Actor, addr uint64, dat
 func (t *Target) ProbeRegisters(ctx context.Context) ([]Register, error) {
 	p, err := t.Probe()
 	if err != nil {
+		return nil, err
+	}
+	if err := t.live(); err != nil {
 		return nil, err
 	}
 	return p.Registers(ctx)

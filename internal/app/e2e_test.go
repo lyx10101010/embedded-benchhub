@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
 	"github.com/lyx10101010/embedded-benchhub/internal/fakedev"
+	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
 
 const (
@@ -34,7 +36,20 @@ type bench struct {
 	app *App
 }
 
+// newBench starts benchhub with one fake board, connected.
 func newBench(t *testing.T) *bench {
+	t.Helper()
+	b := newDisconnectedBench(t)
+	if err := b.app.connect("board-01", target.Actor{}, false); err != nil {
+		t.Fatal(err)
+	}
+	b.waitConnected()
+	return b
+}
+
+// newDisconnectedBench starts benchhub with one fake board, as a fresh
+// start leaves it: disconnected.
+func newDisconnectedBench(t *testing.T) *bench {
 	t.Helper()
 	dev, err := fakedev.New(1500 * time.Millisecond)
 	if err != nil {
@@ -67,9 +82,7 @@ func newBench(t *testing.T) *bench {
 	a.Start(ctx)
 	srv := httptest.NewServer(a.Handler())
 	t.Cleanup(srv.Close)
-	b := &bench{t: t, dev: dev, srv: srv, app: a}
-	b.waitConnected()
-	return b
+	return &bench{t: t, dev: dev, srv: srv, app: a}
 }
 
 func (b *bench) waitConnected() {
@@ -430,5 +443,101 @@ func TestExecWhenOutputLacksNewline(t *testing.T) {
 	})
 	if status != 200 || body["output"] != "abc" {
 		t.Fatalf("exec printf: %d %v", status, body)
+	}
+}
+
+func TestDevicesConnectOnlyWhenAsked(t *testing.T) {
+	b := newDisconnectedBench(t)
+	b.dev.Start()
+	const base = "/api/v1/targets/board-01"
+	time.Sleep(300 * time.Millisecond)
+	tg, _ := b.app.Registry.Get("board-01")
+	if st := tg.Status(); st.Connected || st.Consoles[0].Connected {
+		t.Fatalf("connected at start: %+v", st)
+	}
+	status, body := b.rest("POST", base+"/consoles/uart0/write", humanSecret, map[string]any{"data": "x"})
+	if status != 409 || body["code"] != "disconnected" {
+		t.Fatalf("write while disconnected: %d %v", status, body)
+	}
+
+	// Same rules as typing: viewers never, agents only with control.
+	if status, body := b.rest("POST", base+"/connect", viewerSecret, nil); status != 403 || body["code"] != "read_only" {
+		t.Fatalf("viewer connect: %d %v", status, body)
+	}
+	if status, body := b.rest("POST", base+"/connect", agentSecret, nil); status != 409 || body["code"] != "not_holder" {
+		t.Fatalf("agent connect without control: %d %v", status, body)
+	}
+	b.rest("POST", base+"/control/acquire", agentSecret, nil)
+	if status, body := b.rest("POST", base+"/connect", agentSecret, nil); status != 200 || body["connected"] != true {
+		t.Fatalf("agent connect: %d %v", status, body)
+	}
+	b.waitConnected()
+	if status, body := b.rest("POST", base+"/consoles/uart0/expect", agentSecret,
+		map[string]any{"pattern": "Hit any key", "since": 0, "timeout_ms": 5000}); status != 200 {
+		t.Fatalf("output after connecting: %d %v", status, body)
+	}
+	// A person must take control before disconnecting the agent's board.
+	if status, body := b.rest("POST", base+"/disconnect", humanSecret, nil); status != 409 || body["code"] != "held" {
+		t.Fatalf("human disconnect while the agent holds control: %d %v", status, body)
+	}
+	if status, body := b.rest("POST", base+"/disconnect", agentSecret, nil); status != 200 || body["connected"] != false {
+		t.Fatalf("disconnect: %d %v", status, body)
+	}
+	c, _ := tg.Console("")
+	deadline := time.Now().Add(3 * time.Second)
+	for c.Status().Connected {
+		if time.Now().After(deadline) {
+			t.Fatal("the port stayed open after disconnecting")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// History stays readable; writes and waits are refused.
+	if status, body := b.rest("GET", base+"/consoles/uart0/read", viewerSecret, nil); status != 200 || !strings.Contains(fmt.Sprint(body["data"]), "Hit any key") {
+		t.Fatalf("history after disconnecting: %d %v", status, body)
+	}
+	for _, op := range []struct{ path, body string }{
+		{"/consoles/uart0/write", `{"data":"x"}`},
+		{"/consoles/uart0/exec", `{"cmd":"ls"}`},
+		{"/consoles/uart0/expect", `{"pattern":"x","timeout_ms":100}`},
+		{"/consoles/uart0/break", `{}`},
+	} {
+		var m map[string]any
+		_ = json.Unmarshal([]byte(op.body), &m)
+		if status, body := b.rest("POST", base+op.path, agentSecret, m); status != 409 || body["code"] != "disconnected" {
+			t.Fatalf("%s while disconnected: %d %v", op.path, status, body)
+		}
+	}
+	evs, _ := tg.Events().Since(0)
+	var got []string
+	for _, e := range evs {
+		if e.Kind == "connection" {
+			got = append(got, e.Actor.String()+" "+e.Detail)
+		}
+	}
+	if strings.Join(got, ", ") != "agent:claude connected, agent:claude disconnected" {
+		t.Fatalf("timeline: %q", got)
+	}
+
+	// MCP: connect and disconnect are tools; list_targets shows the state.
+	cs := b.mcp(agentSecret)
+	if out, _ := call(t, cs, "list_targets", nil); !strings.Contains(out, `"connected": false`) {
+		t.Fatalf("list_targets: %s", out)
+	}
+	if out, isErr := call(t, cs, "connect", map[string]any{"target": "board-01"}); isErr || !strings.Contains(out, `"connected": true`) {
+		t.Fatalf("mcp connect: %s", out)
+	}
+	if out, isErr := call(t, cs, "disconnect", map[string]any{"target": "board-01"}); isErr || !strings.Contains(out, `"connected": false`) {
+		t.Fatalf("mcp disconnect: %s", out)
+	}
+
+	// A person connects a free board without taking control, so an agent
+	// can use it right away.
+	call(t, cs, "release_control", map[string]any{"target": "board-01"})
+	if status, body := b.rest("POST", base+"/connect", humanSecret, nil); status != 200 || body["connected"] != true ||
+		body["control"].(map[string]any)["state"] != "free" {
+		t.Fatalf("human connect: %d %v", status, body)
+	}
+	if out, isErr := call(t, cs, "acquire_control", map[string]any{"target": "board-01"}); isErr {
+		t.Fatalf("agent after a person connected: %s", out)
 	}
 }
