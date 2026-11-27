@@ -7,11 +7,28 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
 // ErrTimeout is returned when a pattern does not show up before the deadline.
 var ErrTimeout = errors.New("timed out waiting for pattern")
+
+// ErrBusy is returned by Exec, before it writes anything, when an earlier
+// command on the console has not come back to the prompt.
+var ErrBusy = errors.New("the console is not back at its prompt since an earlier command")
+
+// ErrContinuation is returned by Exec when the shell shows its continuation
+// prompt (">"): it holds an unfinished command line and would take anything
+// written now as the rest of it.
+var ErrContinuation = errors.New(`the shell is waiting for the rest of a command line (prompt ">")`)
+
+// errStuck ends a wait early: see expectIdle.
+var errStuck = errors.New("stuck")
+
+// contIdle is how long the output must stay at a continuation prompt before
+// Exec gives up waiting for the real one.
+var contIdle = time.Second
 
 const (
 	// maxWindow bounds how much clean text a single expect keeps in memory.
@@ -56,6 +73,12 @@ type matcher func(text []byte) []int
 
 // expectMatch is Expect with an arbitrary matcher.
 func expectMatch(ctx context.Context, r *Ring, since int64, match matcher) (Match, error) {
+	return expectIdle(ctx, r, since, match, nil, 0)
+}
+
+// expectIdle is expectMatch that also gives up, with errStuck, when stuck
+// reports true for the text seen so far and nothing more arrives for idle.
+func expectIdle(ctx context.Context, r *Ring, since int64, match matcher, stuck func(text []byte) bool, idle time.Duration) (Match, error) {
 	var (
 		st        Stripper
 		text      []byte
@@ -99,10 +122,16 @@ func expectMatch(ctx context.Context, r *Ring, since int64, match matcher) (Matc
 				continue
 			}
 		}
+		var idleC <-chan time.Time
+		if stuck != nil && stuck(text) {
+			idleC = time.After(idle)
+		}
+		partial := Match{Before: string(text), Start: pos, End: pos, Lost: lost, Truncated: truncated}
 		select {
 		case <-changed:
+		case <-idleC:
+			return partial, errStuck
 		case <-ctx.Done():
-			partial := Match{Before: string(text), Start: pos, End: pos, Lost: lost, Truncated: truncated}
 			return partial, ctxErr(ctx)
 		}
 	}
@@ -246,43 +275,140 @@ func isSpace(c byte) bool {
 	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'
 }
 
-// Exec sends cmd followed by newline, skips the echoed command line, and
+// ExecState is what Exec remembers about one console between calls.
+type ExecState struct {
+	// Prompt is the prompt that ended the last command. It matters when a
+	// command's output has no trailing newline: the prompt then follows the
+	// output on the same line ("abcroot@host:~# "), and only a known prompt
+	// tells where the output ends. Without one, the prompt is taken from the
+	// last line before the command.
+	Prompt string
+	// Pending reports that a command did not come back to the prompt
+	// (timeout, cancelled wait); Since is where that command started.
+	Pending bool
+	Since   int64
+}
+
+// Exec runs one command with no memory of earlier ones except the prompt.
+func Exec(ctx context.Context, r *Ring, cmd, newline string, prompt *regexp.Regexp, known string, write WriteFunc) (ExecResult, error) {
+	return ExecWith(ctx, r, cmd, newline, prompt, &ExecState{Prompt: known}, false, write)
+}
+
+// ExecWith sends cmd followed by newline, skips the echoed command line, and
 // waits for the shell prompt. It assumes the device echoes input, which
 // shells and bootloaders on serial consoles do. A long command line may come
 // back wrapped over several lines; all of them are skipped.
 //
-// known is the prompt seen last time, if any; pass the returned Prompt next
-// time. It matters when a command's output has no trailing newline: the
-// prompt then follows the output on the same line ("abcroot@host:~# "), and
-// only a known prompt tells where the output ends. Without one, the prompt
-// is taken from the last line before the command.
-func Exec(ctx context.Context, r *Ring, cmd, newline string, prompt *regexp.Regexp, known string, write WriteFunc) (ExecResult, error) {
+// It refuses to write when the console is in no state to take a command:
+// with ErrBusy while a command that st marks as pending has not returned to
+// the prompt, and with ErrContinuation while the shell shows ">". Typing
+// into either would run the new line later, or as the tail of the unfinished
+// one, and mix the outputs. The result then holds the recent output.
+// interrupt sends Ctrl-C first in those two cases and goes on once the
+// prompt is back.
+//
+// A command that leaves the shell at ">" (an unclosed quote, or a line the
+// shell cut) fails with ErrContinuation as soon as the output settles there,
+// without waiting for the deadline.
+func ExecWith(ctx context.Context, r *Ring, cmd, newline string, prompt *regexp.Regexp, st *ExecState, interrupt bool, write WriteFunc) (ExecResult, error) {
 	_, start := r.Bounds()
+	if err := execReady(r, start, prompt, st); err != nil {
+		if !interrupt {
+			return ExecResult{Output: recentOutput(r, st, start)}, err
+		}
+		if werr := write([]byte{0x03}); werr != nil {
+			return ExecResult{}, werr
+		}
+		m, werr := expectMatch(ctx, r, start, promptMatcher(prompt, st.Prompt))
+		if werr != nil {
+			return ExecResult{Output: m.Before}, fmt.Errorf("%w; Ctrl-C did not bring the prompt back: %w", err, werr)
+		}
+		st.Pending = false
+		_, start = r.Bounds()
+	}
+	known := st.Prompt
 	if known == "" {
 		known = lastLinePrompt(r, start, prompt)
 	}
 	if err := write([]byte(cmd + newline)); err != nil {
 		return ExecResult{}, err
 	}
+	st.Pending, st.Since = true, start
 	var info echoInfo
 	echo, err := expectMatch(ctx, r, start, echoMatcher(cmd, &info))
 	if err != nil {
 		return ExecResult{Output: echo.Before, Truncated: echo.Truncated}, err
 	}
-	m, err := expectMatch(ctx, r, echo.End, promptMatcher(prompt, known))
+	m, err := expectIdle(ctx, r, echo.End, promptMatcher(prompt, known), func(text []byte) bool {
+		return isContinuation(lastLine(string(text)))
+	}, contIdle)
 	res := ExecResult{Output: m.Before, Prompt: m.Text, Next: m.End, Truncated: m.Truncated}
 	if info.got > 0 {
 		res.Warning = fmt.Sprintf("the device echoed only %d of the %d characters of the command (not counting spaces): "+
 			"its shell probably cut the line and ran only that part, or other output got in the way. "+
 			"Many shells take about 500 characters per line; split long commands", info.got, info.want)
 	}
-	if err == nil && known != "" && len(m.Text) > len(known) && strings.HasSuffix(m.Text, known) {
-		res.Output += m.Text[:len(m.Text)-len(known)]
-		res.Prompt = known
+	if errors.Is(err, errStuck) {
+		err = fmt.Errorf("%w: the command line (%d characters) has an unclosed quote or bracket, or the shell cut it "+
+			"(many shells keep about 500 characters per line). Nothing ran. "+
+			`Send "\x03" with console_write to drop the line`, ErrContinuation, len(cmd))
+	}
+	if err == nil {
+		st.Pending = false
+		if known != "" && len(m.Text) > len(known) && strings.HasSuffix(m.Text, known) {
+			res.Output += m.Text[:len(m.Text)-len(known)]
+			res.Prompt = known
+		}
+		st.Prompt = res.Prompt
 	}
 	// An echo that fills its last line exactly is followed by an empty line.
 	res.Output = strings.TrimRight(strings.TrimLeft(res.Output, "\n"), " \t\n")
 	return res, err
+}
+
+// execReady reports whether the console can take a command line now.
+func execReady(r *Ring, end int64, prompt *regexp.Regexp, st *ExecState) error {
+	line := lastLine(tailText(r, end, 1024))
+	atPrompt := promptSuffix(prompt, line) >= 0 || (st.Prompt != "" && strings.HasSuffix(line, st.Prompt))
+	switch {
+	case atPrompt:
+		st.Pending = false
+		return nil
+	case isContinuation(line):
+		return fmt.Errorf(`%w. Send "\x03" with console_write to drop that line, then run the command again`, ErrContinuation)
+	case st.Pending:
+		return fmt.Errorf("%w: it may still be running, and a new command line would run after it or be read by it. "+
+			`Read the console to see; send "\x03" with console_write to stop it. Last line: %q`, ErrBusy, line)
+	}
+	// Not at a recognisable prompt, but nothing says a command is running:
+	// boot messages or kernel logs after the prompt look like this.
+	return nil
+}
+
+// recentOutput is the clean text an unfinished command printed, at most the
+// last few kilobytes of it.
+func recentOutput(r *Ring, st *ExecState, end int64) string {
+	n := int64(4096)
+	if st.Pending && end-st.Since < n {
+		n = end - st.Since
+	}
+	return strings.TrimRight(tailText(r, end, n), " \t\n")
+}
+
+// tailText returns the clean text of the n bytes before offset end.
+func tailText(r *Ring, end, n int64) string {
+	n = max(0, min(n, end))
+	data, _, _ := r.ReadFrom(end-n, int(n))
+	return StripANSI(data)
+}
+
+func lastLine(text string) string {
+	return text[strings.LastIndexByte(text, '\n')+1:]
+}
+
+// isContinuation reports whether line is a shell's continuation prompt.
+func isContinuation(line string) bool {
+	return strings.TrimRight(line, " ") == ">"
 }
 
 // promptMatcher decides when the shell is back at its prompt. In order:
@@ -325,9 +451,7 @@ func promptSuffix(re *regexp.Regexp, line string) int {
 // lastLinePrompt returns the prompt the device shows on its last line
 // before offset end, or "" when it is not sitting at a prompt.
 func lastLinePrompt(r *Ring, end int64, prompt *regexp.Regexp) string {
-	data, _, _ := r.ReadFrom(max(0, end-1024), int(min(end, 1024)))
-	text := StripANSI(data)
-	line := text[strings.LastIndexByte(text, '\n')+1:]
+	line := lastLine(tailText(r, end, 1024))
 	if i := promptSuffix(prompt, line); i >= 0 {
 		return line[i:]
 	}

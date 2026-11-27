@@ -180,7 +180,7 @@ func TestExpectSendAndExecThroughTarget(t *testing.T) {
 		}
 		_, _ = feed.Write([]byte("printenv\r\nbootdelay=2\r\nMT7628 # "))
 	}()
-	res, err := tg.Exec(context.Background(), claude, "", "printenv", nil, time.Second)
+	res, err := tg.Exec(context.Background(), claude, "", "printenv", nil, time.Second, false)
 	if err != nil {
 		t.Fatal(err)
 	}

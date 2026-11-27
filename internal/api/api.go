@@ -129,6 +129,12 @@ func Classify(err error) (int, ErrorBody) {
 	case errors.Is(err, target.ErrReadOnly):
 		body.Code = "read_only"
 		return http.StatusForbidden, body
+	case errors.Is(err, stream.ErrContinuation):
+		body.Code = "continuation_prompt"
+		return http.StatusConflict, body
+	case errors.Is(err, stream.ErrBusy):
+		body.Code = "console_busy"
+		return http.StatusConflict, body
 	case errors.Is(err, stream.ErrTimeout):
 		body.Code = "timeout"
 		return http.StatusRequestTimeout, body
@@ -494,6 +500,9 @@ type ExecRequest struct {
 	// Prompt overrides the console's configured prompt regexp.
 	Prompt    string `json:"prompt,omitempty"`
 	TimeoutMS int    `json:"timeout_ms,omitempty"`
+	// Interrupt sends Ctrl-C first when the console is busy or the shell
+	// waits for the rest of a line.
+	Interrupt bool `json:"interrupt,omitempty"`
 }
 
 func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
@@ -514,7 +523,7 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	res, err := t.Exec(r.Context(), actor(r), r.PathValue("console"), req.Cmd, prompt, target.ClampWait(req.TimeoutMS))
+	res, err := t.Exec(r.Context(), actor(r), r.PathValue("console"), req.Cmd, prompt, target.ClampWait(req.TimeoutMS), req.Interrupt)
 	if err != nil {
 		if res.Warning != "" {
 			err = fmt.Errorf("%w (warning: %s)", err, res.Warning)

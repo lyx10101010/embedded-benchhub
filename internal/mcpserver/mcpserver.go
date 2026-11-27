@@ -56,8 +56,12 @@ How to work:
    for output after an action, pass the offset console_write returned as
    "since" to console_expect; nothing printed in between is missed.
 7. If console_exec times out, the command may still be running (for
-   example ping). Send "\x03" with console_write, then console_expect the
-   prompt passing since = the offset console_write reported.
+   example ping). Until the prompt is back, console_exec refuses to type
+   another command (code "console_busy") and shows the recent output. Wait
+   and retry, or send "\x03" with console_write, or pass interrupt: true to
+   have console_exec send Ctrl-C first. The same goes for a shell left at
+   its ">" continuation prompt (code "continuation_prompt"): an unclosed
+   quote, or a line longer than the shell takes (about 500 characters).
 8. Call release_control when you are done.
 
 Control keys in console_write use C escapes: "\r" Enter, "\x03" Ctrl-C,
@@ -413,6 +417,7 @@ type execIn struct {
 	Cmd       string `json:"cmd" jsonschema:"command line to run, without the trailing Enter"`
 	Prompt    string `json:"prompt,omitempty" jsonschema:"regular expression for the prompt that ends the command; defaults to the console's configured prompt"`
 	TimeoutMS int    `json:"timeout_ms,omitempty" jsonschema:"how long to wait for the prompt (default 10000, max 120000)"`
+	Interrupt bool   `json:"interrupt,omitempty" jsonschema:"when the console is busy with an earlier command or the shell waits for the rest of a line, send Ctrl-C first instead of failing"`
 }
 
 func (t *tools) exec(ctx context.Context, req *mcp.CallToolRequest, in execIn) (*mcp.CallToolResult, any, error) {
@@ -430,7 +435,7 @@ func (t *tools) exec(ctx context.Context, req *mcp.CallToolRequest, in execIn) (
 			return nil, nil, toolErr(err, "")
 		}
 	}
-	res, err := tg.Exec(ctx, a, in.Console, in.Cmd, prompt, target.ClampWait(in.TimeoutMS))
+	res, err := tg.Exec(ctx, a, in.Console, in.Cmd, prompt, target.ClampWait(in.TimeoutMS), in.Interrupt)
 	if err != nil {
 		if res.Warning != "" {
 			err = fmt.Errorf("%w (warning: %s)", err, res.Warning)

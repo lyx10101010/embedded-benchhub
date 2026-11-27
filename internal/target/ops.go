@@ -170,8 +170,10 @@ func (t *Target) ExpectSend(ctx context.Context, a Actor, console string, since 
 }
 
 // Exec runs one command line and returns its output. prompt may be nil to
-// use the console's configured prompt.
-func (t *Target) Exec(ctx context.Context, a Actor, console, cmd string, prompt *regexp.Regexp, timeout time.Duration) (stream.ExecResult, error) {
+// use the console's configured prompt. It fails without writing when an
+// earlier command has not returned to the prompt or the shell waits for the
+// rest of a line; interrupt sends Ctrl-C first in those cases.
+func (t *Target) Exec(ctx context.Context, a Actor, console, cmd string, prompt *regexp.Regexp, timeout time.Duration, interrupt bool) (stream.ExecResult, error) {
 	spec, err := t.liveSpec(console)
 	if err != nil {
 		return stream.ExecResult{}, err
@@ -190,15 +192,14 @@ func (t *Target) Exec(ctx context.Context, a Actor, console, cmd string, prompt 
 	wctx, cancel := context.WithTimeout(sctx, timeout)
 	defer cancel()
 	t.events.Add(Event{Kind: "exec", Console: spec.Console.Name(), Actor: &a, Detail: truncate(cmd, 200)})
+	// Work on a copy: the wait must not hold the lock.
 	t.mu.Lock()
-	known := spec.lastPrompt
+	st := spec.exec
 	t.mu.Unlock()
-	res, err := stream.Exec(wctx, spec.Console.Ring(), cmd, spec.Newline, prompt, known, t.writer(spec, a))
-	if err == nil {
-		t.mu.Lock()
-		spec.lastPrompt = res.Prompt
-		t.mu.Unlock()
-	}
+	res, err := stream.ExecWith(wctx, spec.Console.Ring(), cmd, spec.Newline, prompt, &st, interrupt, t.writer(spec, a))
+	t.mu.Lock()
+	spec.exec = st
+	t.mu.Unlock()
 	return res, err
 }
 

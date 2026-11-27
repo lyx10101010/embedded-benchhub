@@ -23,7 +23,7 @@ All tools accept `target` and `console`. Both can be omitted when there is only 
 | `console_write` | yes | Send keys. C escapes: `\r` Enter, `\x03` Ctrl-C, `\x04` Ctrl-D, `\e` Escape. Set `literal` to send the text unchanged. |
 | `console_expect` | no | Wait for a regexp in clean output. Without `since`, only new output counts. |
 | `console_expect_send` | yes | Wait for a regexp and send a reply from inside the server the moment it matches. |
-| `console_exec` | yes | Send a command line, skip the echo, wait for the prompt, return the output. Shells limit the length of a line (busybox to about 510 characters) and run what they keep; when the device echoes only part of the command, the result carries a `warning` saying so. Split long commands. |
+| `console_exec` | yes | Send a command line, skip the echo, wait for the prompt, return the output. Shells limit the length of a line (busybox to about 510 characters) and run what they keep; when the device echoes only part of the command, the result carries a `warning` saying so. Split long commands. It writes nothing while an earlier command has not returned to the prompt (`console_busy`) or the shell shows its `>` continuation prompt (`continuation_prompt`); `interrupt: true` sends Ctrl-C first. A command that leaves the shell at `>` fails as soon as the output settles there, not at the timeout. |
 | `console_break` | yes | Send a line break (`ms`, default 250, max 5000). |
 | `console_set_lines` | yes | Set DTR and/or RTS. |
 | `console_config` | yes | Change the baud rate. |
@@ -81,6 +81,8 @@ Then call `probe_flash` with `file_id`.
 | `timeout` | The pattern or prompt did not appear in time. The message includes the output seen so far. | Read it; adjust the pattern or the timeout. After an `exec` timeout the command may still be running: send `\x03` and expect the prompt from the offset `console_write` returned. |
 | `disconnected` | The board is disconnected: its ports are closed. | `acquire_control`, then `connect`. |
 | `in_use` | Another connected board uses the same serial port or J-Link. The message names it. | Ask the human; `connect` with `take_over` switches. |
+| `console_busy` | An earlier `console_exec` timed out and the console is not back at its prompt: the command may still be running. Nothing was written. The message includes the recent output. | Wait and call again, or stop the command: send `\x03`, or pass `interrupt: true`. |
+| `continuation_prompt` | The shell shows `>`: it holds an unfinished line (unclosed quote, or a line it cut at about 500 characters) and would take new input as the rest of it. | Send `\x03`, or pass `interrupt: true`; shorten or fix the command. |
 | `not_connected` | The board is connected but its serial port is closed (unplugged, in use by another program). | Check `list_targets` for `last_error`. |
 | `unsupported` | The port lacks the feature (for example break). | — |
 | `not_found` | Unknown target or console, or an unknown upload id. | Check `list_targets`; upload the file again. |
@@ -116,7 +118,7 @@ Every tool has a REST endpoint under `/api/v1/targets/{target}`:
 | `POST …/consoles/{console}/write` | `{"data": "ls\\r"}` → `{"written", "since"}`; pass `since` to `expect` |
 | `POST …/consoles/{console}/expect` | `{"pattern": "...", "since": 0, "timeout_ms": 5000}` |
 | `POST …/consoles/{console}/expect_send` | `{"pattern": "...", "send": "4", "timeout_ms": 90000}` |
-| `POST …/consoles/{console}/exec` | `{"cmd": "uname -a", "prompt": "...", "timeout_ms": 10000}` |
+| `POST …/consoles/{console}/exec` | `{"cmd": "uname -a", "prompt": "...", "timeout_ms": 10000, "interrupt": false}` |
 | `POST …/consoles/{console}/break` | `{"ms": 250}` |
 | `POST …/consoles/{console}/lines` | `{"dtr": false, "rts": true}` |
 | `POST …/consoles/{console}/config` | `{"baud": 115200}` |

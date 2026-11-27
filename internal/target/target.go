@@ -85,10 +85,9 @@ type ConsoleSpec struct {
 	Port   string
 	Baud   int
 
-	// lastPrompt is the prompt that ended the previous Exec, guarded by the
-	// target's mutex. It tells Exec where output ends when a command's
-	// output runs into the next prompt.
-	lastPrompt string
+	// exec is what Exec remembers between calls (the last prompt, a command
+	// that has not returned), guarded by the target's mutex.
+	exec stream.ExecState
 }
 
 // ConsoleInfo is a console's live status plus how it is connected.

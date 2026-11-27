@@ -187,6 +187,16 @@ type fakeShell struct {
 	// neither echoed nor kept, as busybox does at about 510. Zero means no
 	// limit.
 	maxLine int
+	// busy is set while a "sleep" runs: input is echoed by the terminal but
+	// nothing is read until finish or Ctrl-C.
+	busy bool
+}
+
+// finish ends the running "sleep".
+func (f *fakeShell) finish() {
+	f.busy = false
+	f.r.Write([]byte("slept\r\n" + f.prompt))
+	f.x = len(f.prompt)
 }
 
 func (f *fakeShell) write(p []byte) error {
@@ -194,6 +204,16 @@ func (f *fakeShell) write(p []byte) error {
 	f.writes = append(f.writes, append([]byte(nil), p...))
 	f.mu.Unlock()
 	for _, b := range p {
+		if b == 0x03 {
+			f.busy, f.line = false, f.line[:0]
+			f.r.Write([]byte("^C\r\n" + f.prompt))
+			f.x = len(f.prompt)
+			continue
+		}
+		if f.busy {
+			f.r.Write([]byte{b}) // the terminal echoes; the shell is not reading
+			continue
+		}
 		if b == '\r' {
 			if !f.mute {
 				f.r.Write([]byte("\r\n"))
@@ -203,6 +223,10 @@ func (f *fakeShell) write(p []byte) error {
 			if strings.Count(cmd, "'")%2 == 1 {
 				f.r.Write([]byte("> ")) // an open quote: the shell asks for more
 				f.x = 2
+				continue
+			}
+			if strings.HasPrefix(cmd, "sleep") {
+				f.busy = true
 				continue
 			}
 			switch {
@@ -611,5 +635,90 @@ func TestExecAfterRestartWithGluedOutput(t *testing.T) {
 	res = run(res.Prompt, "hostname", "router\r\n")
 	if res.Output != "router" || res.Prompt != prompt {
 		t.Fatalf("hostname: %+v", res)
+	}
+}
+
+// A command that outlives its wait must not get the next command typed into
+// it: that one would run later and its result would start with the first
+// command's output.
+func TestExecRefusesWhileAnEarlierCommandRuns(t *testing.T) {
+	prompt := regexp.MustCompile(`root@\S+:\S*# $`)
+	r := NewRing(8192)
+	sh := &fakeShell{r: r, prompt: "root@OpenWrt:~# "}
+	r.Write([]byte(sh.prompt))
+	var st ExecState
+	run := func(cmd string, interrupt bool) (ExecResult, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		return ExecWith(ctx, r, cmd, "\r", prompt, &st, interrupt, sh.write)
+	}
+
+	if _, err := run("sleep 150; echo slept", false); !errors.Is(err, ErrTimeout) {
+		t.Fatalf("err = %v, want a timeout", err)
+	}
+	res, err := run("uname", false)
+	if !errors.Is(err, ErrBusy) {
+		t.Fatalf("err = %v, want ErrBusy", err)
+	}
+	if len(sh.writes) != 1 {
+		t.Fatalf("wrote %q to a busy console", sh.writes[1:])
+	}
+	if !strings.Contains(res.Output, "sleep 150") {
+		t.Fatalf("output = %q, want what the console shows", res.Output)
+	}
+
+	sh.finish()
+	res, err = run("uname", false)
+	if err != nil || res.Output != "Linux" {
+		t.Fatalf("after the command ended: %q, %v; want Linux", res.Output, err)
+	}
+
+	// interrupt stops the running command first.
+	if _, err := run("sleep 150", false); !errors.Is(err, ErrTimeout) {
+		t.Fatalf("err = %v, want a timeout", err)
+	}
+	res, err = run("uname", true)
+	if err != nil || res.Output != "Linux" {
+		t.Fatalf("with interrupt: %q, %v; want Linux", res.Output, err)
+	}
+}
+
+// A shell left at its continuation prompt takes the next line as the rest of
+// the unfinished one. Exec says so at once instead of waiting out the
+// timeout, and writes nothing more until the line is dropped.
+func TestExecStopsAtAContinuationPrompt(t *testing.T) {
+	old := contIdle
+	contIdle = 50 * time.Millisecond
+	defer func() { contIdle = old }()
+	prompt := regexp.MustCompile(`root@\S+:\S*# $`)
+	r := NewRing(8192)
+	sh := &fakeShell{r: r, prompt: "root@OpenWrt:~# ", cols: 80, wrap: "\r\n"}
+	r.Write([]byte(sh.prompt))
+	sh.x = len(sh.prompt)
+	var st ExecState
+	run := func(cmd string, interrupt bool) (ExecResult, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return ExecWith(ctx, r, cmd, "\r", prompt, &st, interrupt, sh.write)
+	}
+
+	t0 := time.Now()
+	_, err := run("ubus call nodes enqueue '{\"data\":\""+strings.Repeat("ab", 100), false)
+	if !errors.Is(err, ErrContinuation) {
+		t.Fatalf("err = %v, want ErrContinuation", err)
+	}
+	if d := time.Since(t0); d > 2*time.Second {
+		t.Fatalf("took %v, want an answer soon after the output stops at \">\"", d)
+	}
+	n := len(sh.writes)
+	if _, err := run("uname", false); !errors.Is(err, ErrContinuation) {
+		t.Fatalf("err = %v, want ErrContinuation", err)
+	}
+	if len(sh.writes) != n {
+		t.Fatalf("wrote %q into the unfinished line", sh.writes[n:])
+	}
+	res, err := run("uname", true)
+	if err != nil || res.Output != "Linux" {
+		t.Fatalf("with interrupt: %q, %v; want Linux", res.Output, err)
 	}
 }
