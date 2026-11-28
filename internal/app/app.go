@@ -75,6 +75,9 @@ func (r *runner) stop() {
 	}
 }
 
+// listPorts lists the serial ports of this machine; tests replace it.
+var listPorts = serial.List
+
 // New builds an App. Consoles do not touch the hardware until Start.
 func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) {
 	if logger == nil {
@@ -119,7 +122,7 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 		Registry:  a.Registry,
 		Auth:      a.Auth,
 		LogFor:    a.LogFor,
-		ListPorts: func() (any, error) { return serial.List() },
+		ListPorts: func() (any, error) { return listPorts() },
 		Manager:   a,
 		Uploads:   a.uploads,
 		MCP: mcpserver.Handler(mcpserver.Options{
@@ -224,9 +227,15 @@ func (a *App) newConsole(targetName string, cc config.Console, lg *audit.Log, ev
 		})
 		where, baud, logTarget = cc.User+"@"+cc.Address, 0, cc.User+"@"+cc.Address
 	default:
+		consoleName := cc.Name
 		open, err = serial.Opener(serial.Config{
 			Port: cc.Port, Baud: cc.Baud, DataBits: cc.DataBits, Parity: cc.Parity, StopBits: cc.StopBits,
+			USBSerial: cc.USBSerial, ListPorts: listPorts,
+			OnPort: func(port string) { a.movePort(targetName, consoleName, port) },
 		})
+		if cc.Port == "" {
+			where, logTarget = "USB "+cc.USBSerial, "USB "+cc.USBSerial
+		}
 		if baud == 0 {
 			baud = 115200
 		}
@@ -473,6 +482,48 @@ func (a *App) pinHostKey(targetName, consoleName, fingerprint string) {
 	}
 	a.cfg = next
 	a.logger.Info("pinned SSH host key", "device", targetName, "fingerprint", fingerprint)
+}
+
+// movePort records the port name under which a console's USB adapter was
+// found, when it is not the name it had last.
+func (a *App) movePort(targetName, consoleName, port string) {
+	a.mu.Lock()
+	next := a.cfg.Clone()
+	var was, usb string
+	changed := false
+	for i := range next.Targets {
+		if next.Targets[i].Name != targetName {
+			continue
+		}
+		for j := range next.Targets[i].Consoles {
+			c := &next.Targets[i].Consoles[j]
+			if c.Name == consoleName && c.Driver == config.DriverSerial && c.USBSerial != "" && !serial.SameName(c.Port, port) {
+				was, usb, c.Port, changed = c.Port, c.USBSerial, port, true
+			}
+		}
+	}
+	if !changed {
+		a.mu.Unlock()
+		return
+	}
+	// The new name is kept in memory even if it cannot be saved: it is
+	// what the status shows and what the next device is checked against.
+	if err := next.Save(); err != nil {
+		a.logger.Warn("could not save the new port name", "device", targetName, "error", err)
+	}
+	a.cfg = next
+	a.mu.Unlock()
+	a.logger.Info("USB serial adapter found on another port", "device", targetName, "adapter", usb, "port", port, "was", was)
+	t, err := a.Registry.Get(targetName)
+	if err != nil {
+		return
+	}
+	t.SetConsolePort(consoleName, port)
+	detail := fmt.Sprintf("USB adapter %s is now %s", usb, port)
+	if was != "" {
+		detail += " (was " + was + ")"
+	}
+	t.Events().Add(target.Event{Kind: "port", Console: consoleName, Detail: detail})
 }
 
 // AddTarget creates, saves and starts a device.

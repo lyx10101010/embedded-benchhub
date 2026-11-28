@@ -49,6 +49,9 @@ targets:
       - name: uart0
         driver: serial
         port: COM5                # Windows; /dev/ttyUSB0 on Linux
+        # usb_serial: A50285BI    # find the adapter by its USB serial number
+        #                         # (see "benchhub ports"); port is then only
+        #                         # the name it had last
         baud: 57600               # both U-Boot and the kernel use 57600 8N1
         newline: '\r'
         # Matches the bootloader prompt and the OpenWrt shell prompt at the

@@ -133,14 +133,24 @@ func (a *App) conflictsLocked(tc config.Target) []conflict {
 type use struct {
 	kind     string // "serial" or "jlink"
 	id       string // normalized port, or the probe's serial number
+	usb      string // serial number of a serial port's USB adapter, if it is found by that
 	resource string // for people, for example "COM5" or "the J-Link"
 }
 
 func usesOf(tc config.Target) []use {
 	var out []use
 	for _, c := range tc.Consoles {
-		if c.Driver == config.DriverSerial && c.Port != "" {
-			out = append(out, use{kind: "serial", id: normalizePort(c.Port), resource: c.Port})
+		if c.Driver != config.DriverSerial {
+			continue
+		}
+		u := use{kind: "serial", usb: strings.ToLower(c.USBSerial), resource: c.Port}
+		if c.Port != "" {
+			u.id = normalizePort(c.Port)
+		} else {
+			u.resource = "the USB serial adapter " + c.USBSerial
+		}
+		if u.id != "" || u.usb != "" {
+			out = append(out, u)
 		}
 	}
 	if p := tc.Probe; p != nil {
@@ -155,12 +165,22 @@ func usesOf(tc config.Target) []use {
 
 // clashes tells whether two uses need the same port. A J-Link without a
 // serial number is whichever probe is attached, so it clashes with any.
+// The name of a serial port found by its adapter's serial number may be
+// out of date; a clash that this misses still fails when the port is opened.
 func (u use) clashes(o use) bool {
 	if u.kind != o.kind {
 		return false
 	}
-	if u.kind == "jlink" && (u.id == "" || o.id == "") {
-		return true
+	if u.kind == "jlink" {
+		return u.id == "" || o.id == "" || u.id == o.id
+	}
+	// Two adapters are two ports, whatever names they had last. One adapter
+	// may have several ports, so the same adapter is not yet a clash.
+	if u.usb != "" && o.usb != "" && u.usb != o.usb {
+		return false
+	}
+	if u.id == "" || o.id == "" {
+		return u.id == o.id && u.usb == o.usb
 	}
 	return u.id == o.id
 }

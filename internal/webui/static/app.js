@@ -166,6 +166,8 @@
   $("settings-form").addEventListener("submit", onSaveSettings);
   $("s-ssh").onchange = syncSSHFields;
   $("f-port-select").onchange = syncPortInput;
+  $("f-port").oninput = syncUsb;
+  $("f-usb").onchange = () => (state.followUsb = $("f-usb").checked);
   $("f-port-refresh").onclick = () => loadPorts($("f-port-select").value);
   $("f-baud-select").onchange = () => ($("f-baud").hidden = $("f-baud-select").value !== "custom");
   $("f-prompt-preset").onchange = () => {
@@ -687,6 +689,7 @@
     const bits = [];
     if (p.product) bits.push(p.product);
     if (p.is_usb && p.vid) bits.push(`${p.vid}:${p.pid}`);
+    if (p.is_usb && p.serial_number) bits.push(`SN ${p.serial_number}`);
     if (!bits.length) bits.push(p.is_usb ? "USB serial" : "serial port");
     return bits.join(" · ");
   }
@@ -756,6 +759,10 @@
     state.hostKey = c.host_key || "";
     $("f-hostkey").textContent = state.hostKey;
     $("f-hostkey-row").hidden = !state.hostKey;
+    // A new device follows its adapter; a saved one keeps what it had.
+    state.usbSerial = c.usb_serial || "";
+    state.usbPort = c.port || "";
+    state.followUsb = name ? !!c.usb_serial : true;
     $("device-dialog").showModal();
     await loadPorts(c.port);
     if (!name) $("f-name").select();
@@ -802,6 +809,7 @@
     try {
       ports = await api("GET", "/api/v1/ports");
     } catch (_) {}
+    state.ports = ports;
     const used = {};
     for (const t of state.targets) for (const c of t.consoles) if (t.name !== state.editing) used[c.port] = t.name;
     sel.replaceChildren();
@@ -824,6 +832,42 @@
   function syncPortInput() {
     const other = $("f-port-select").value === "__other";
     $("f-port").hidden = !other;
+    syncUsb();
+  }
+
+  // usbChoice tells how the chosen port's adapter can be found again: by
+  // its USB serial number when it has one. Port names change with the order
+  // adapters are plugged in; the serial number does not.
+  function usbChoice() {
+    const sel = $("f-port-select").value;
+    if (sel === "__other") {
+      // The adapter a saved device follows may be unplugged right now.
+      const same = state.usbSerial && $("f-port").value.trim() === state.usbPort;
+      return same ? { serial: state.usbSerial, away: true } : null;
+    }
+    const p = (state.ports || []).find((x) => x.name === sel);
+    if (!p || !p.is_usb) return null;
+    if (!p.serial_number) return { serial: "" };
+    const twins = state.ports.filter((x) => x.is_usb && x.serial_number === p.serial_number).length > 1;
+    return { serial: p.serial_number, twins };
+  }
+
+  function syncUsb() {
+    const u = usbChoice();
+    $("f-usb-field").hidden = !u;
+    if (!u) return;
+    $("f-usb-row").hidden = !u.serial;
+    $("f-usb").checked = state.followUsb;
+    $("f-usb-text").textContent = `Find this adapter by its USB serial number (${u.serial}), even when its port name changes`;
+    const hint = !u.serial
+      ? "This adapter has no USB serial number, so benchhub finds it by its port name, which can change when you plug it in elsewhere."
+      : u.twins
+        ? "Another port has the same serial number, so the port name still decides between them."
+        : u.away
+          ? "This adapter is not plugged in right now."
+          : "";
+    $("f-usb-hint").textContent = hint;
+    $("f-usb-hint").hidden = !hint;
   }
 
   async function onSaveDevice(e) {
@@ -847,9 +891,11 @@
       };
     } else {
       const sel = $("f-port-select").value;
+      const usb = usbChoice();
       con = {
         ...common,
         port: sel === "__other" ? $("f-port").value.trim() : sel,
+        usb_serial: usb && usb.serial && $("f-usb").checked ? usb.serial : "",
         baud: $("f-baud-select").value === "custom" ? Number($("f-baud").value) : Number($("f-baud-select").value),
         data_bits: Number($("f-databits").value),
         parity: $("f-parity").value,

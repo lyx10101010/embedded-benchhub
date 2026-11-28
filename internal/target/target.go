@@ -400,9 +400,22 @@ func (t *Target) Status() Status {
 	}
 	for _, n := range t.order {
 		spec := t.consoles[n]
-		st.Consoles = append(st.Consoles, ConsoleInfo{ConsoleStatus: spec.Console.Status(), Driver: spec.Driver, Port: spec.Port, Baud: spec.Baud})
+		t.mu.Lock()
+		port := spec.Port
+		t.mu.Unlock()
+		st.Consoles = append(st.Consoles, ConsoleInfo{ConsoleStatus: spec.Console.Status(), Driver: spec.Driver, Port: port, Baud: spec.Baud})
 	}
 	return st
+}
+
+// SetConsolePort changes the port a console's status shows: a USB adapter
+// found by its serial number can turn up under another port name.
+func (t *Target) SetConsolePort(console, port string) {
+	if spec, ok := t.consoles[console]; ok {
+		t.mu.Lock()
+		spec.Port = port
+		t.mu.Unlock()
+	}
 }
 
 // Registry holds all targets served by one process. Targets can be added,

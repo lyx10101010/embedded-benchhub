@@ -15,7 +15,18 @@ import (
 
 // Config describes how to open a serial port.
 type Config struct {
-	Port     string // COM5, /dev/ttyUSB0, ...
+	Port string // COM5, /dev/ttyUSB0, ...
+	// USBSerial, when set, is the serial number of the USB adapter. The
+	// adapter is then looked up each time the port is opened, because the
+	// port name changes with the order adapters are plugged in. Port is
+	// then only the name it had last.
+	USBSerial string
+	// OnPort is called with the adapter's port name after it is opened by
+	// USBSerial. It may be nil.
+	OnPort func(name string)
+	// ListPorts replaces List in tests.
+	ListPorts func() ([]PortInfo, error)
+
 	Baud     int    // default 115200
 	DataBits int    // default 8
 	Parity   string // none (default), odd, even, mark, space
@@ -32,21 +43,73 @@ func Opener(cfg Config) (stream.Opener, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cfg.Port == "" {
+	if cfg.Port == "" && cfg.USBSerial == "" {
 		return nil, fmt.Errorf("serial: port is required")
 	}
+	list := cfg.ListPorts
+	if list == nil {
+		list = List
+	}
+	// Only the console's own goroutine opens the port, so name needs no lock.
+	name := cfg.Port
 	return func() (stream.Port, error) {
-		p, err := bug.Open(cfg.Port, mode)
+		if cfg.USBSerial != "" {
+			ports, err := list()
+			if err != nil {
+				return nil, fmt.Errorf("list serial ports: %w", err)
+			}
+			if name, err = Resolve(ports, name, cfg.USBSerial); err != nil {
+				return nil, err
+			}
+		}
+		p, err := bug.Open(name, mode)
 		if err != nil {
-			return nil, fmt.Errorf("open %s: %w", cfg.Port, err)
+			return nil, fmt.Errorf("open %s: %w", name, err)
 		}
 		if err := p.SetReadTimeout(readTimeout); err != nil {
 			_ = p.Close()
-			return nil, fmt.Errorf("set read timeout on %s: %w", cfg.Port, err)
+			return nil, fmt.Errorf("set read timeout on %s: %w", name, err)
+		}
+		if cfg.USBSerial != "" && cfg.OnPort != nil {
+			cfg.OnPort(name)
 		}
 		m := *mode
 		return &port{p: p, mode: m}, nil
 	}, nil
+}
+
+// Resolve returns the name of the port whose USB adapter has the serial
+// number usbSerial. Cheap adapters share one serial number, and an adapter
+// with several ports has one number for all of them; then port, the name
+// used last, picks among them. A missing adapter is an error: opening port
+// instead could reach another board.
+func Resolve(ports []PortInfo, port, usbSerial string) (string, error) {
+	var found []string
+	for _, p := range ports {
+		if p.IsUSB && strings.EqualFold(p.SerialNumber, usbSerial) {
+			found = append(found, p.Name)
+		}
+	}
+	switch len(found) {
+	case 0:
+		return "", fmt.Errorf("the USB serial adapter %s is not plugged in", usbSerial)
+	case 1:
+		return found[0], nil
+	}
+	for _, name := range found {
+		if SameName(name, port) {
+			return name, nil
+		}
+	}
+	return "", fmt.Errorf("%d ports have the USB serial number %s (%s): choose the port again in the device settings",
+		len(found), usbSerial, strings.Join(found, ", "))
+}
+
+// SameName tells whether two port names mean one port: Windows port names
+// ignore case and may carry the \\.\ prefix.
+func SameName(a, b string) bool {
+	trim := func(s string) string { return strings.TrimPrefix(s, `\\.\`) }
+	return a != "" && strings.EqualFold(trim(a), trim(b))
 }
 
 func toMode(cfg Config) (*bug.Mode, error) {

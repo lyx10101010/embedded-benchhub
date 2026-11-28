@@ -106,7 +106,7 @@ benchhub drives the SEGGER J-Link software you install: it keeps a J-Link GDB Se
 
 ### Browser terminal and timeline
 
-The web UI is embedded in the binary, so there is nothing to install. Devices are added, edited and removed there, with the serial ports on the PC listed for you; changes are saved to `benchhub.yaml`. It shows the console, who holds control, and a timeline of every write, break, exec and control change, with agent actions highlighted. **Esc** and **Ctrl-C** buttons send those keys even when a browser extension such as Vimium intercepts them, and a hint appears whenever the terminal loses keyboard focus.
+The web UI is embedded in the binary, so there is nothing to install. Devices are added, edited and removed there, with the serial ports on the PC listed for you; changes are saved to `benchhub.yaml`. A USB-serial adapter that has a serial number is found by it, so the device keeps working when the adapter turns up as another `COM` port or `/dev/ttyUSB` number. It shows the console, who holds control, and a timeline of every write, break, exec and control change, with agent actions highlighted. **Esc** and **Ctrl-C** buttons send those keys even when a browser extension such as Vimium intercepts them, and a hint appears whenever the terminal loses keyboard focus.
 
 ### Your own terminal over SSH
 
@@ -131,8 +131,8 @@ A serial console is usually a root shell. benchhub protects it like one:
 
 ## Roadmap
 
-- **Done**: serial and SSH consoles, an SSH server for your own terminal, SEGGER J-Link (flash, erase, reset, halt, memory, registers, RTT console), control handover, web terminal, MCP and REST, token auth.
-- **P1**: matching ports by USB serial number, tray icon, a CLI client, a raw TCP port for PuTTY.
+- **Done**: serial and SSH consoles, serial ports found by USB serial number, an SSH server for your own terminal, SEGGER J-Link (flash, erase, reset, halt, memory, registers, RTT console), control handover, web terminal, MCP and REST, token auth.
+- **P1**: tray icon, a CLI client, a raw TCP port for PuTTY.
 - **P2**: desktop window (Wails), USB relay power control, YMODEM/Kermit file transfer for bootloaders.
 - **P3**: OpenOCD / probe-rs for other probes, SWO trace, GDB access for people.
 

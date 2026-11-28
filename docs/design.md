@@ -62,6 +62,7 @@ A device starts disconnected, also after a restart: its consoles and its J-Link 
 
 - Agents must hold control to connect or disconnect. People may do it while the device is free, without taking control, so they can connect a board for an agent. Nobody may while someone else holds control. Viewers never may.
 - Several devices may name the same serial port or J-Link (profiles for different boards). Connecting one whose port another connected device uses fails with `in_use` and that device's name. With `take_over`, those devices are disconnected first, unless someone else holds their control. A J-Link without a serial number counts as any J-Link.
+- A serial console with `usb_serial` is found by the serial number of its USB adapter each time its port is opened, because port names follow the order adapters are plugged in. `port` is then the name the adapter had last: it is saved again when the adapter turns up elsewhere, and it picks the port when several have the same serial number (cheap adapters share one; an adapter with several ports has one for all). An adapter that is not plugged in is an error; benchhub does not open `port` instead, which could be another board. Two consoles with different serial numbers never count as the same port.
 - Editing a connected device reconnects it with the new settings (unless its new port is in use); an edited disconnected device stays disconnected.
 
 ## Catching short windows

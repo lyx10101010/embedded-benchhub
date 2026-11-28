@@ -132,12 +132,16 @@ func (p *Probe) RTTEnabled() bool { return p.RTT == nil || *p.RTT }
 type Console struct {
 	Name string `yaml:"name" json:"name"`
 	// Driver selects the implementation; only "serial" exists today.
-	Driver   string `yaml:"driver" json:"driver"`
-	Port     string `yaml:"port,omitempty" json:"port,omitempty"`
-	Baud     int    `yaml:"baud,omitempty" json:"baud,omitempty"`
-	DataBits int    `yaml:"data_bits,omitempty" json:"data_bits,omitempty"`
-	Parity   string `yaml:"parity,omitempty" json:"parity,omitempty"`
-	StopBits string `yaml:"stop_bits,omitempty" json:"stop_bits,omitempty"`
+	Driver string `yaml:"driver" json:"driver"`
+	Port   string `yaml:"port,omitempty" json:"port,omitempty"`
+	// USBSerial is the serial number of the USB-serial adapter. When set,
+	// benchhub finds the adapter by it each time it connects, and Port is
+	// only the name the adapter had last.
+	USBSerial string `yaml:"usb_serial,omitempty" json:"usb_serial,omitempty"`
+	Baud      int    `yaml:"baud,omitempty" json:"baud,omitempty"`
+	DataBits  int    `yaml:"data_bits,omitempty" json:"data_bits,omitempty"`
+	Parity    string `yaml:"parity,omitempty" json:"parity,omitempty"`
+	StopBits  string `yaml:"stop_bits,omitempty" json:"stop_bits,omitempty"`
 	// Newline is what exec sends after a command, with C-style escapes
 	// (default "\r").
 	Newline string `yaml:"newline,omitempty" json:"newline,omitempty"`
@@ -386,7 +390,8 @@ func NormalizeTarget(t *Target) error {
 		switch con.Driver {
 		case DriverSerial:
 			con.Port = strings.TrimSpace(con.Port)
-			if con.Port == "" {
+			con.USBSerial = strings.TrimSpace(con.USBSerial)
+			if con.Port == "" && con.USBSerial == "" {
 				return fmt.Errorf("target %q console %q: port is required", t.Name, con.Name)
 			}
 			if con.Baud < 0 || con.Baud > 20_000_000 {

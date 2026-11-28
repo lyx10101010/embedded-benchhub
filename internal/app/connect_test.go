@@ -10,6 +10,9 @@ func TestWhichDevicesShareAPort(t *testing.T) {
 	serial := func(port string) config.Target {
 		return config.Target{Consoles: []config.Console{{Driver: config.DriverSerial, Port: port}}}
 	}
+	usb := func(port, sn string) config.Target {
+		return config.Target{Consoles: []config.Console{{Driver: config.DriverSerial, Port: port, USBSerial: sn}}}
+	}
 	ssh := config.Target{Consoles: []config.Console{{Driver: config.DriverSSH, Address: "10.0.0.1:22"}}}
 	jlink := func(sn string) config.Target {
 		return config.Target{Probe: &config.Probe{Driver: config.ProbeJLink, Serial: sn}}
@@ -31,6 +34,11 @@ func TestWhichDevicesShareAPort(t *testing.T) {
 	}{
 		{"same serial port", serial("/dev/ttyUSB0"), serial("/dev/ttyUSB0"), true},
 		{"other serial port", serial("/dev/ttyUSB0"), serial("/dev/ttyUSB1"), false},
+		{"same adapter, same port", usb("/dev/ttyUSB0", "A1"), usb("/dev/ttyUSB0", "a1"), true},
+		{"two ports of one adapter", usb("/dev/ttyUSB0", "A1"), usb("/dev/ttyUSB1", "A1"), false},
+		{"two adapters whose last port names are the same", usb("/dev/ttyUSB0", "A1"), usb("/dev/ttyUSB0", "B2"), false},
+		{"an adapter and its port by name", usb("/dev/ttyUSB0", "A1"), serial("/dev/ttyUSB0"), true},
+		{"same adapter, never connected", usb("", "A1"), usb("", "A1"), true},
 		{"SSH sessions", ssh, ssh, false},
 		{"same J-Link", jlink("123"), jlink("123"), true},
 		{"two J-Links", jlink("123"), jlink("456"), false},

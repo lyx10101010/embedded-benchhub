@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 
 	"github.com/lyx10101010/embedded-benchhub/internal/auth"
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
+	"github.com/lyx10101010/embedded-benchhub/internal/drivers/serial"
 	"github.com/lyx10101010/embedded-benchhub/internal/fakedev"
 	"github.com/lyx10101010/embedded-benchhub/internal/fakessh"
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
@@ -419,5 +421,69 @@ func TestTwoProfilesShareOneSerialPort(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if a.Connected() {
 		t.Fatal("editing a disconnected device connected it")
+	}
+}
+
+// TestSerialPortFoundByUSBSerialNumber adds a device whose port name is out
+// of date. Connecting finds the adapter by its serial number, and the new
+// name is saved and shown; an adapter that is not plugged in is reported
+// instead of opening whatever has the old name.
+func TestSerialPortFoundByUSBSerialNumber(t *testing.T) {
+	dev, err := fakedev.New(time.Second)
+	if err != nil {
+		t.Skipf("no pty: %v", err)
+	}
+	defer dev.Close()
+	plugged := true
+	var mu sync.Mutex
+	old := listPorts
+	listPorts = func() ([]serial.PortInfo, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !plugged {
+			return nil, nil
+		}
+		return []serial.PortInfo{{Name: dev.Path, IsUSB: true, SerialNumber: "A50285BI"}}, nil
+	}
+	defer func() { listPorts = old }()
+
+	b := newEmptyBench(t)
+	b.json("POST", "/api/v1/admin/targets", "", map[string]any{"name": "b1", "consoles": []map[string]any{{
+		"name": "uart0", "port": "/dev/ttyUSB-old", "usb_serial": "A50285BI", "baud": 57600}}}, 201)
+	b.json("POST", "/api/v1/targets/b1/connect", "", nil, 200)
+	tg, _ := b.app.Registry.Get("b1")
+	deadline := time.Now().Add(3 * time.Second)
+	for !tg.Status().Consoles[0].Connected || b.savedTargets()[0].Consoles[0].Port != dev.Path {
+		if time.Now().After(deadline) {
+			t.Fatalf("not found by serial number: %+v, saved %+v", tg.Status().Consoles[0], b.savedTargets()[0].Consoles[0])
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := tg.Status().Consoles[0].Port; got != dev.Path {
+		t.Fatalf("status shows port %q, want %q", got, dev.Path)
+	}
+	if saved := b.savedTargets()[0].Consoles[0]; saved.USBSerial != "A50285BI" {
+		t.Fatalf("serial number lost: %+v", saved)
+	}
+	evs, _ := tg.Events().Since(0)
+	found := false
+	for _, e := range evs {
+		found = found || e.Detail == "USB adapter A50285BI is now "+dev.Path+" (was /dev/ttyUSB-old)"
+	}
+	if !found {
+		t.Fatalf("timeline does not say the adapter moved: %+v", evs)
+	}
+
+	b.json("POST", "/api/v1/targets/b1/disconnect", "", nil, 200)
+	mu.Lock()
+	plugged = false
+	mu.Unlock()
+	b.json("POST", "/api/v1/targets/b1/connect", "", nil, 200)
+	deadline = time.Now().Add(3 * time.Second)
+	for !strings.Contains(tg.Status().Consoles[0].LastError, "A50285BI is not plugged in") {
+		if time.Now().After(deadline) {
+			t.Fatalf("unplugged adapter: %+v", tg.Status().Consoles[0])
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
