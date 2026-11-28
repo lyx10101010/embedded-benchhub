@@ -63,6 +63,14 @@ targets:
         # end of the output, so console_exec works in both, also after
         # commands whose output does not end with a newline.
         prompt: '(MT7628 # |root@[^:\s]+:[^#]*# )$'
+        # If the board asks for a login on this console after every reboot,
+        # let benchhub answer. The prompts are regular expressions.
+        # login:
+        #   wake_prompt: Please press Enter to activate this console
+        #   user_prompt: 'login: $'
+        #   user: root
+        #   password_prompt: 'Password: $'
+        #   password: ''          # empty: just Enter
     # A USB relay in the 12 V supply line. Remove this section if the board
     # has none.
     power:

@@ -108,6 +108,17 @@ For boards whose supply runs through a USB relay (`list_targets` shows `power`);
 | `probe_not_ready` | The J-Link is not connected (yet). The message has the reason, for example the J-Link software is missing or the board is off. | Check `probe_status`; ask the human. |
 | `target_running` | Registers need a halted CPU. | `probe_halt` first. |
 
+## Consoles that ask for a login
+
+A board may ask for a user name and password on its serial console after every reboot. When the bench's owner has set up an automatic login for the console, `list_targets` shows `"auto_login": true` for it, and benchhub answers those prompts itself the moment they appear. Do not type the login; wait for the shell prompt:
+
+```text
+console_write   data: "reboot\r"                     → note "since"
+console_expect  pattern: "root@\\S+:~# $"  since: <since>  timeout_ms: 120000
+```
+
+Without an automatic login you have to answer the prompts yourself with `console_expect_send`, and you need the password from the human.
+
 ## Typical session
 
 ```text

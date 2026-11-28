@@ -55,7 +55,20 @@ type Device struct {
 	loadedName string
 	// OldKermit makes loadb refuse long packets, as U-Boot 1.1.3 does.
 	OldKermit bool
+	// Login, if set, makes Linux ask for a login on the console after
+	// every boot: Enter to activate it, then user name and password.
+	Login *Credentials
+	// user is the name typed at the login prompt.
+	user string
 }
+
+// Credentials are a user name and password.
+type Credentials struct {
+	User, Password string
+}
+
+// LoginPrompt is what the board prints when it asks for the user name.
+const LoginPrompt = "OpenWrt login: "
 
 // Loaded returns the file the bootloader received last (loadb, loady).
 func (d *Device) Loaded() (name string, data []byte) {
@@ -295,6 +308,11 @@ func (d *Device) boot() bool {
 			}
 		case <-timer.C:
 			d.out("\r\n\r\nStarting kernel ...\r\n\r\n")
+			if d.Login != nil {
+				d.out("[    9.100000] random: crng init done\r\nPlease press Enter to activate this console.\r\n")
+				d.setMode("wake")
+				return true
+			}
 			d.out("BusyBox v1.33.2 (fake) built-in shell (ash)\r\n\r\n" + coloredShellPrompt)
 			d.setMode("shell")
 			return true
@@ -324,6 +342,10 @@ func (d *Device) interact() bool {
 			d.mu.Lock()
 			mode := d.mode
 			d.mu.Unlock()
+			if mode == "wake" || mode == "user" || mode == "pass" {
+				d.login(mode, b)
+				continue
+			}
 			switch b {
 			case '\r', '\n':
 				cmd := strings.TrimSpace(string(d.line))
@@ -345,6 +367,35 @@ func (d *Device) interact() bool {
 				d.out(string([]byte{b}))
 			}
 		}
+	}
+}
+
+// login handles one byte typed while the console asks for a login.
+func (d *Device) login(mode string, b byte) {
+	enter := b == '\r' || b == '\n'
+	switch {
+	case mode == "wake":
+		if enter {
+			d.out("\r\n" + LoginPrompt)
+			d.setMode("user")
+		}
+	case !enter:
+		d.line = append(d.line, b)
+		if mode == "user" {
+			d.out(string([]byte{b}))
+		}
+	case mode == "user":
+		d.user = string(d.line)
+		d.out("\r\nPassword: ")
+		d.setMode("pass")
+	default:
+		if d.user == d.Login.User && string(d.line) == d.Login.Password {
+			d.out("\r\n\r\nBusyBox v1.33.2 (fake) built-in shell (ash)\r\n\r\n" + coloredShellPrompt)
+			d.setMode("shell")
+			return
+		}
+		d.out("\r\nLogin incorrect\r\n" + LoginPrompt)
+		d.setMode("user")
 	}
 }
 

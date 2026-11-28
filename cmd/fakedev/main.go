@@ -9,6 +9,8 @@
 //   - with -ssh, also an SSH login (user root, password "secret", or the
 //     -ssh-password value; empty for none) on a localhost port; point an
 //     SSH console at the printed address;
+//   - with -login USER:PASSWORD, the board asks for a login on the console
+//     after every boot, to try the automatic login;
 //   - with -relay, also an LCUS relay board on a second pseudo terminal,
 //     wired into the board's supply; give the device a power switch on the
 //     printed path;
@@ -45,6 +47,7 @@ func main() {
 	withSSH := flag.Bool("ssh", false, "also start an SSH login on localhost")
 	sshPassword := flag.String("ssh-password", "secret", "root's password for -ssh; empty lets root in without one")
 	withRelay := flag.Bool("relay", false, "also start a relay board that switches the board's power")
+	login := flag.String("login", "", "make the board ask for a login after every boot: USER or USER:PASSWORD")
 	jlinkDir := flag.String("jlink", "", "create a fake J-Link installation in this folder")
 	flag.Parse()
 	if *jlinkDir != "" {
@@ -58,6 +61,10 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "fakedev:", err)
 		os.Exit(1)
+	}
+	if *login != "" {
+		user, password, _ := strings.Cut(*login, ":")
+		d.Login = &fakedev.Credentials{User: user, Password: password}
 	}
 	fmt.Println(d.Path)
 	if *withRelay {

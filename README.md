@@ -106,6 +106,10 @@ Full reference: [docs/mcp-tools.md](docs/mcp-tools.md). Every tool also has a RE
 
 benchhub drives the SEGGER J-Link software you install: it keeps a J-Link GDB Server running for the probe and uses J-Link Commander to flash and erase. Nordic nRF chips are flashed with Nordic's [nrfutil](https://www.nordicsemi.com/Products/Development-tools/nRF-Util) when it is installed, which also works with older J-Links that cannot program the nRF54L themselves. The firmware's RTT output becomes a console named `rtt`, readable by you and the agent like a serial port. The agent sends firmware with `probe_flash` (small files inline, larger ones uploaded over HTTP first); you can flash from the browser too, by dropping the file on the terminal, and read memory there. Flashing, erasing, halting and register writes need control, like typing does.
 
+### Automatic login on the console
+
+Some boards ask for a user name and password on the serial console after every reboot. Tick **Log in on this console automatically** in the device's settings and say what the console shows and what to type (for example `login: $` → `root`, `Password: $` → the password, or just Enter). benchhub answers the moment the prompt appears, so an agent that reboots the board waits for its shell prompt instead of a login it knows nothing about. The password stays on the bench PC; agents and colleagues never see it.
+
 ### Power control (USB relay)
 
 A board that hangs, or whose network is gone, needs its plug pulled. Wire a cheap USB relay board (an LCUS-1 serial relay, or a USB HID relay) into the board's DC supply and tick **This board's power goes through a USB relay** in the device's settings. You get **Power cycle**, **Off** and **On** above the terminal; the agent gets `power_cycle`, which can also wait for "Hit any key to stop autoboot" and answer it inside the server, so it reaches the bootloader on its own. Switching needs control, like typing does. What to buy and how to wire it: [docs/power.md](docs/power.md).
@@ -162,7 +166,7 @@ A serial console is usually a root shell. benchhub protects it like one:
 
 ## Roadmap
 
-- **Done**: serial and SSH consoles, serial ports found by USB serial number, a command-line client, a tray icon on Windows, an SSH server for your own terminal, power control with USB relays, Kermit and YMODEM file transfer to bootloaders, SEGGER J-Link (flash, erase, reset, halt, memory, registers, RTT console), control handover, web terminal, MCP and REST, token auth.
+- **Done**: serial and SSH consoles, serial ports found by USB serial number, automatic login on serial consoles, a command-line client, a tray icon on Windows, an SSH server for your own terminal, power control with USB relays, Kermit and YMODEM file transfer to bootloaders, SEGGER J-Link (flash, erase, reset, halt, memory, registers, RTT console), control handover, web terminal, MCP and REST, token auth.
 - **P3**: OpenOCD / probe-rs for other probes, SWO trace, GDB access for people.
 
 ## License

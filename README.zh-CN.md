@@ -106,6 +106,10 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
 
 benchhub 调用你自己安装的 SEGGER J-Link 软件：为调试器常驻一个 J-Link GDB Server，烧录和擦除走 J-Link Commander。Nordic 的 nRF 芯片，装了 Nordic 的 [nrfutil](https://www.nordicsemi.com/Products/Development-tools/nRF-Util) 就用它来烧，老一些、自己烧不了 nRF54L 的 J-Link 也能用。固件的 RTT 输出变成一个叫 `rtt` 的控制台，人和 agent 都能像串口一样读写。agent 用 `probe_flash` 发固件（小文件直接放在调用里，大文件先经 HTTP 上传）；网页上也能直接烧，把文件拖到终端上就行，也能在网页上读内存。烧录、擦除、暂停、写寄存器和敲键一样，都要先拿到控制权。
 
+### 串口自动登录
+
+有些板子每次重启后都要在串口上输入用户名和密码。在设备设置里勾上 **Log in on this console automatically**，填好"串口出现什么文字、就输入什么"（例如 `login: $` → `root`，`Password: $` → 密码，或者只按回车）。提示一出现 benchhub 就自动回答，agent 重启板子之后只需要等 shell 提示符，不用面对一个它不知道密码的登录界面。密码只保存在 bench 电脑上，agent 和同事都看不到。
+
 ### 电源控制（USB 继电器）
 
 板子死机了，或者网络不通了，就得拔一下电源。把一块便宜的 USB 继电器（串口型的 LCUS-1，或者免驱的 USB HID 继电器）串进板子的直流供电线，再在设备设置里勾上 **This board's power goes through a USB relay**。终端上方会出现 **Power cycle**、**Off**、**On**；agent 则多了 `power_cycle`，它还能等到 "Hit any key to stop autoboot" 并在服务端内部立刻回应，所以 agent 自己就能进 bootloader。开关电源和敲键一样，需要控制权。买什么、怎么接线见 [docs/power.md](docs/power.md)。
@@ -162,7 +166,7 @@ benchhub release router-01
 
 ## 路线图
 
-- **已完成**：串口和 SSH 控制台，按 USB 序列号认串口，命令行客户端，Windows 托盘图标，给自己的终端用的 SSH 服务，USB 继电器电源控制，给 bootloader 传文件（Kermit、YMODEM），SEGGER J-Link（烧录、擦除、复位、暂停、读写内存和寄存器、RTT 控制台），控制权交接，网页终端，MCP 和 REST，令牌鉴权。
+- **已完成**：串口和 SSH 控制台，按 USB 序列号认串口，串口自动登录，命令行客户端，Windows 托盘图标，给自己的终端用的 SSH 服务，USB 继电器电源控制，给 bootloader 传文件（Kermit、YMODEM），SEGGER J-Link（烧录、擦除、复位、暂停、读写内存和寄存器、RTT 控制台），控制权交接，网页终端，MCP 和 REST，令牌鉴权。
 - **P3**：OpenOCD / probe-rs 支持其它调试器，SWO trace，给人用的 GDB 接入。
 
 ## 许可证

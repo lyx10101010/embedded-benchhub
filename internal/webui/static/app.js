@@ -215,6 +215,16 @@
     // Esc must not hide a transfer that keeps running.
     if (state.sendAbort) e.preventDefault();
   });
+  $("f-login").onchange = () => {
+    // Ticking the box fills in what most Linux boards print.
+    if ($("f-login").checked && !$("f-luserprompt").value && !$("f-lpwprompt").value && !$("f-lwake").value) {
+      $("f-luserprompt").value = "login: $";
+      $("f-luser").value = "root";
+      $("f-lpwprompt").value = "Password: $";
+    }
+    syncLoginFields();
+  };
+  $("f-lnopw").onchange = syncLoginFields;
   $("f-power").onchange = syncPowerFields;
   $("f-pdriver").onchange = syncPowerFields;
   $("power-cycle").onclick = () => {
@@ -925,6 +935,16 @@
     $("f-jflasher").value = (p && p.flasher) || "";
     $("f-nrfutil").value = (p && p.nrfutil) || "";
     syncProbeFields();
+    const lg = c.login;
+    $("f-login").checked = !!lg;
+    $("f-luserprompt").value = (lg && lg.user_prompt) || "";
+    $("f-luser").value = (lg && lg.user) || "";
+    $("f-lpwprompt").value = (lg && lg.password_prompt) || "";
+    $("f-lwake").value = (lg && lg.wake_prompt) || "";
+    $("f-lpw").value = "";
+    $("f-lpw").placeholder = lg && lg.password_set ? "Saved — leave empty to keep it" : "";
+    $("f-lnopw").checked = !!lg && !!lg.password_prompt && !lg.password_set;
+    syncLoginFields();
     const pw = cfg.power;
     $("f-power").checked = !!pw;
     $("f-pdriver").value = (pw && pw.driver) || "lcus";
@@ -968,12 +988,19 @@
     $("ssh-fields").hidden = !ssh;
     $("baud-field").hidden = ssh;
     $("serial-advanced").hidden = ssh || none;
+    $("login-toggle").hidden = ssh || none;
+    syncLoginFields();
     $("console-grid").hidden = none;
     $("console-advanced").hidden = none;
     if (none && !$("f-probe").checked) {
       $("f-probe").checked = true;
       syncProbeFields();
     }
+  }
+
+  function syncLoginFields() {
+    $("login-fields").hidden = $("login-toggle").hidden || !$("f-login").checked;
+    $("f-lpw").disabled = $("f-lnopw").checked;
   }
 
   function syncPowerFields() {
@@ -1123,6 +1150,25 @@
         parity: $("f-parity").value,
         stop_bits: $("f-stopbits").value,
       };
+      if ($("f-login").checked) {
+        const saved = $("f-lpw").placeholder !== "";
+        const none = $("f-lnopw").checked;
+        con.login = {
+          wake_prompt: $("f-lwake").value.trim(),
+          user_prompt: $("f-luserprompt").value,
+          user: $("f-luser").value.trim(),
+          password_prompt: $("f-lpwprompt").value,
+          password: none ? "" : $("f-lpw").value,
+          // An untouched password field keeps the saved password.
+          password_set: !none && saved && !$("f-lpw").value,
+        };
+        if (!con.login.wake_prompt && !con.login.user_prompt && !con.login.password_prompt) {
+          return formError("device-error", "Automatic login: say what the console shows when it asks, for example \"login: $\".");
+        }
+        if (con.login.password_prompt && !none && !con.login.password && !con.login.password_set) {
+          return formError("device-error", "Automatic login: enter the password, or tick \"No password\".");
+        }
+      }
     }
     const body = {
       name: $("f-name").value.trim(),

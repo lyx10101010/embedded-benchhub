@@ -84,6 +84,8 @@ type ConsoleSpec struct {
 	Driver string
 	Port   string
 	Baud   int
+	// Login answers the console's login prompts, if set.
+	Login *Login
 
 	// exec is what Exec remembers between calls (the last prompt, a command
 	// that has not returned), guarded by the target's mutex.
@@ -101,6 +103,9 @@ type ConsoleInfo struct {
 	Baud   int    `json:"baud,omitempty"`
 	// Transfer is the file transfer running on the console, if any.
 	Transfer *TransferStatus `json:"transfer,omitempty"`
+	// AutoLogin says benchhub answers this console's login prompts
+	// itself, for example after a reboot.
+	AutoLogin bool `json:"auto_login,omitempty"`
 }
 
 // Target is one board and its resources.
@@ -426,8 +431,9 @@ func (t *Target) Status() Status {
 			c := *spec.transfer
 			tr = &c
 		}
+		auto := spec.Login != nil
 		t.mu.Unlock()
-		st.Consoles = append(st.Consoles, ConsoleInfo{ConsoleStatus: spec.Console.Status(), Driver: spec.Driver, Port: port, Baud: spec.Baud, Transfer: tr})
+		st.Consoles = append(st.Consoles, ConsoleInfo{ConsoleStatus: spec.Console.Status(), Driver: spec.Driver, Port: port, Baud: spec.Baud, Transfer: tr, AutoLogin: auto})
 	}
 	return st
 }

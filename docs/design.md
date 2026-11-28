@@ -33,6 +33,17 @@ A power switch is one relay of a USB relay board, wired into the board's supply 
 
 Tests use `fakedev.Relay`, a simulated LCUS board on a pseudo terminal that cuts the simulated board's supply.
 
+## Automatic login
+
+A serial console may carry a `login` section: up to three regular expressions with the answer to each (`wake_prompt` → Enter, `user_prompt` → the user name, `password_prompt` → the password). `target.RunLogin` runs next to a connected device's consoles, follows each such console's ring buffer and types the answer when a pattern matches the output since it last typed. Boards that ask for a login after every reboot then need nobody to type, and an agent that reboots a board just waits for its shell prompt.
+
+- **It acts as the bench, not as the holder of control.** The login is set up by the bench's owner; it works whoever holds the board, or nobody.
+- **Only new output counts.** A prompt that was on screen before the device was connected may be stale, and a user name typed into a shell would run as a command.
+- **The password answers only its own login.** With a user name prompt configured, a password prompt is answered only within 30 seconds after benchhub sent the user name: `su`, `sudo` and `passwd` print the same words.
+- **It gives up.** After three logins within a minute it stops and says so in the timeline; a wrong password would otherwise hammer the board or lock the account.
+- **The password stays on the bench.** It is in `benchhub.yaml` like an SSH console's password, is never sent to the web UI (only `password_set`), and is not written to the timeline or the session log's sent bytes; the board does not echo it either.
+- It stays out of a running file transfer.
+
 ## File transfer to a bootloader
 
 `internal/xfer` sends a file over a console with Kermit (U-Boot `loadb`) or YMODEM (U-Boot `loady`); use and limits are in [file-transfer.md](file-transfer.md).

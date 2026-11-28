@@ -202,6 +202,31 @@ type Console struct {
 	// PasswordSet tells the web UI a password is saved without revealing
 	// it. It is never stored.
 	PasswordSet bool `yaml:"-" json:"password_set,omitempty"`
+
+	// Login makes benchhub answer the login prompts of a serial console
+	// by itself, for a board that asks after every reboot.
+	Login *Login `yaml:"login,omitempty" json:"login,omitempty"`
+}
+
+// Login is an automatic login on a serial console. The prompts are regular
+// expressions, matched against the output since benchhub last typed,
+// without escape sequences and carriage returns; end them with $ to match
+// only a prompt that waits. An empty prompt turns its step off.
+type Login struct {
+	// WakePrompt is answered with Enter alone, for consoles that print
+	// "Please press Enter to activate this console".
+	WakePrompt string `yaml:"wake_prompt,omitempty" json:"wake_prompt,omitempty"`
+	// UserPrompt is answered with User, for example "login: $".
+	UserPrompt string `yaml:"user_prompt,omitempty" json:"user_prompt,omitempty"`
+	User       string `yaml:"user,omitempty" json:"user,omitempty"`
+	// PasswordPrompt is answered with Password, for example
+	// "Password: $". The password may be empty: the answer is then Enter.
+	PasswordPrompt string `yaml:"password_prompt,omitempty" json:"password_prompt,omitempty"`
+	Password       string `yaml:"password,omitempty" json:"password,omitempty"`
+	// PasswordSet tells the web UI a password is saved without revealing
+	// it; sent back with an empty Password it means "keep the saved one".
+	// It is never stored.
+	PasswordSet bool `yaml:"-" json:"password_set,omitempty"`
 }
 
 // Console drivers.
@@ -354,6 +379,39 @@ func (c *Config) normalize() (bool, error) {
 	return changed, nil
 }
 
+// normalizeLogin validates a console's automatic login and drops an empty
+// one.
+func normalizeLogin(con *Console) error {
+	l := con.Login
+	if l == nil {
+		return nil
+	}
+	l.User = strings.TrimSpace(l.User)
+	if l.WakePrompt == "" && l.UserPrompt == "" && l.PasswordPrompt == "" {
+		con.Login = nil
+		return nil
+	}
+	for what, re := range map[string]string{"wake prompt": l.WakePrompt, "user name prompt": l.UserPrompt, "password prompt": l.PasswordPrompt} {
+		r, err := regexp.Compile(re)
+		if err != nil {
+			return fmt.Errorf("automatic login: the %s is not a regular expression: %v", what, err)
+		}
+		if re != "" && r.MatchString("") {
+			return fmt.Errorf("automatic login: the %s %q matches empty output, so it would fire all the time", what, re)
+		}
+	}
+	if l.UserPrompt != "" && l.User == "" {
+		return errors.New("automatic login: give the user name to answer the user name prompt with")
+	}
+	if l.UserPrompt == "" && l.User != "" {
+		return errors.New("automatic login: give the prompt the user name answers, for example \"login: $\"")
+	}
+	if l.PasswordPrompt == "" && l.Password != "" {
+		return errors.New("automatic login: give the prompt the password answers, for example \"Password: $\"")
+	}
+	return nil
+}
+
 // normalizePower fills in defaults for t's power switch and validates it.
 func normalizePower(t *Target) error {
 	p := t.Power
@@ -486,7 +544,13 @@ func NormalizeTarget(t *Target) error {
 			if con.Baud < 0 || con.Baud > 20_000_000 {
 				return fmt.Errorf("target %q console %q: invalid baud rate %d", t.Name, con.Name, con.Baud)
 			}
+			if err := normalizeLogin(con); err != nil {
+				return fmt.Errorf("target %q console %q: %w", t.Name, con.Name, err)
+			}
 		case DriverSSH:
+			if con.Login != nil {
+				return fmt.Errorf("target %q console %q: automatic login is for serial consoles; an SSH console logs in with its user and password", t.Name, con.Name)
+			}
 			con.Address = strings.TrimSpace(con.Address)
 			con.User = strings.TrimSpace(con.User)
 			con.KeyFile = strings.TrimSpace(con.KeyFile)

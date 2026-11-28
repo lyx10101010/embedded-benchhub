@@ -291,7 +291,23 @@ func (a *App) newConsole(targetName string, cc config.Console, lg *audit.Log, ev
 			wasConnected, lastErr = st.Connected, st.LastError
 		},
 	})
-	return target.ConsoleSpec{Console: c, Newline: string(newline), Prompt: prompt, Driver: cc.Driver, Port: where, Baud: baud}, nil
+	spec := target.ConsoleSpec{Console: c, Newline: string(newline), Prompt: prompt, Driver: cc.Driver, Port: where, Baud: baud}
+	if l := cc.Login; l != nil && probe == nil {
+		login := &target.Login{User: l.User, Password: l.Password}
+		for _, p := range []struct {
+			src string
+			dst **regexp.Regexp
+		}{{l.WakePrompt, &login.WakePrompt}, {l.UserPrompt, &login.UserPrompt}, {l.PasswordPrompt, &login.PasswordPrompt}} {
+			if p.src == "" {
+				continue
+			}
+			if *p.dst, err = regexp.Compile(p.src); err != nil {
+				return fail(fmt.Errorf("automatic login: %w", err))
+			}
+		}
+		spec.Login = login
+	}
+	return spec, nil
 }
 
 // Start opens every console and runs the idle-release loop until ctx is
@@ -324,6 +340,13 @@ func (a *App) startTargetLocked(name string) {
 			defer r.wg.Done()
 			c.Run(ctx)
 		}(c)
+	}
+	if t, err := a.Registry.Get(name); err == nil {
+		r.wg.Add(1)
+		go func() {
+			defer r.wg.Done()
+			t.RunLogin(ctx)
+		}()
 	}
 	a.runners[name] = r
 }
@@ -435,6 +458,11 @@ func masked(tc config.Target) config.Target {
 			tc.Consoles[i].Password = ""
 			tc.Consoles[i].PasswordSet = true
 		}
+		if l := tc.Consoles[i].Login; l != nil {
+			c := *l
+			c.PasswordSet, c.Password = c.Password != "", ""
+			tc.Consoles[i].Login = &c
+		}
 	}
 	return tc
 }
@@ -450,6 +478,13 @@ func (a *App) keepPasswords(name string, tc *config.Target) {
 		}
 		for i := range tc.Consoles {
 			c := &tc.Consoles[i]
+			if l := c.Login; l != nil && l.PasswordSet && l.Password == "" {
+				for _, oc := range old.Consoles {
+					if oc.Name == c.Name && oc.Login != nil {
+						l.Password = oc.Login.Password
+					}
+				}
+			}
 			if c.Password != "" || c.Driver != config.DriverSSH {
 				continue
 			}
