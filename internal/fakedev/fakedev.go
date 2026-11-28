@@ -40,6 +40,11 @@ type Device struct {
 	done  chan struct{}
 	once  sync.Once
 	boots int
+	// off says the supply is cut. cut is closed when it is cut, back when
+	// it returns.
+	off  bool
+	cut  chan struct{}
+	back chan struct{}
 }
 
 // New opens a pseudo terminal and returns the device. Call Start to power it
@@ -66,6 +71,7 @@ func New(countdown time.Duration) (*Device, error) {
 		Countdown: countdown,
 		in:        make(chan byte, 4096),
 		done:      make(chan struct{}),
+		cut:       make(chan struct{}),
 	}
 	go d.reader(slave)
 	return d, nil
@@ -117,8 +123,59 @@ func (d *Device) Close() error {
 
 func (d *Device) out(s string) { _, _ = d.master.Write([]byte(s)) }
 
+// SetPower cuts or restores the board's supply. A board without power
+// prints nothing and forgets what was typed; it boots when power returns.
+func (d *Device) SetPower(on bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if on != d.off {
+		return
+	}
+	d.off = !on
+	if on {
+		d.cut = make(chan struct{})
+		close(d.back)
+	} else {
+		d.back = make(chan struct{})
+		close(d.cut)
+	}
+}
+
+// supply returns the channel that closes when the power is cut.
+func (d *Device) supply() <-chan struct{} {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.cut
+}
+
+// waitPower blocks while the power is off. It returns false when the
+// device is closed.
+func (d *Device) waitPower() bool {
+	d.mu.Lock()
+	off, back := d.off, d.back
+	d.mu.Unlock()
+	if !off {
+		return true
+	}
+	select {
+	case <-back:
+	case <-d.done:
+		return false
+	}
+	for {
+		select {
+		case <-d.in:
+		default:
+			return true
+		}
+	}
+}
+
 func (d *Device) run() {
 	for {
+		if !d.waitPower() {
+			return
+		}
 		if !d.boot() {
 			return
 		}
@@ -140,8 +197,11 @@ func (d *Device) boot() bool {
 	d.out("\r\nHit any key to stop autoboot:  2 ")
 	timer := time.NewTimer(d.Countdown)
 	defer timer.Stop()
+	cut := d.supply()
 	for {
 		select {
+		case <-cut:
+			return true
 		case b := <-d.in:
 			if b == '4' {
 				d.out("\r\n\r\nYou choosed 4\r\n\r\n4: System Enter Boot Command Line Interface.\r\n\r\n" + BootPrompt)
@@ -171,10 +231,13 @@ func (d *Device) setMode(m string) {
 
 // interact echoes input and answers commands until a reboot.
 func (d *Device) interact() bool {
+	cut := d.supply()
 	for {
 		select {
 		case <-d.done:
 			return false
+		case <-cut:
+			return true
 		case b := <-d.in:
 			d.mu.Lock()
 			mode := d.mode

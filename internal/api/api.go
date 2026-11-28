@@ -26,6 +26,9 @@ type Server struct {
 	LogFor func(target string) *audit.Log
 	// ListPorts lists local serial ports; it may be nil.
 	ListPorts func() (any, error)
+	// ListRelays lists the USB HID relay boards that are plugged in; it
+	// may be nil.
+	ListRelays func() (any, error)
 	// Manager changes devices and settings for the local administrator. The
 	// admin API is disabled when it is nil.
 	Manager Manager
@@ -45,6 +48,7 @@ func (s *Server) Handler() http.Handler {
 
 	api.HandleFunc("GET /api/v1/whoami", s.whoami)
 	api.HandleFunc("GET /api/v1/ports", s.ports)
+	api.HandleFunc("GET /api/v1/relays", s.relays)
 	api.HandleFunc("POST /api/v1/ws-ticket", s.wsTicket)
 	api.HandleFunc("GET /api/v1/targets", s.listTargets)
 	api.HandleFunc("GET /api/v1/targets/{target}", s.getTarget)
@@ -64,6 +68,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST "+c+"/lines", s.lines)
 	api.HandleFunc("POST "+c+"/config", s.config)
 	s.probeRoutes(api)
+	s.powerRoutes(api)
 	if s.Manager != nil {
 		s.adminRoutes(api)
 	}
@@ -144,6 +149,9 @@ func Classify(err error) (int, ErrorBody) {
 	case errors.Is(err, stream.ErrUnsupported):
 		body.Code = "unsupported"
 		return http.StatusNotImplemented, body
+	case errors.Is(err, target.ErrNoPower):
+		body.Code = "no_power"
+		return http.StatusNotFound, body
 	case errors.Is(err, target.ErrNoProbe):
 		body.Code = "no_probe"
 		return http.StatusNotFound, body
@@ -224,6 +232,20 @@ func (s *Server) ports(w http.ResponseWriter, _ *http.Request) {
 	p, err := s.ListPorts()
 	if err != nil {
 		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (s *Server) relays(w http.ResponseWriter, _ *http.Request) {
+	if s.ListRelays == nil {
+		writeJSON(w, http.StatusOK, []any{})
+		return
+	}
+	// A system without HID relay support has none to offer.
+	p, err := s.ListRelays()
+	if err != nil {
+		writeJSON(w, http.StatusOK, []any{})
 		return
 	}
 	writeJSON(w, http.StatusOK, p)

@@ -88,7 +88,46 @@ type Target struct {
 	Consoles    []Console `yaml:"consoles" json:"consoles"`
 	// Probe is a debug probe attached to the board, if any.
 	Probe *Probe `yaml:"probe,omitempty" json:"probe,omitempty"`
+	// Power is a switch in the board's supply line, if any.
+	Power *Power `yaml:"power,omitempty" json:"power,omitempty"`
 }
+
+// Power is a relay that switches the board's power supply.
+type Power struct {
+	// Driver is lcus (an LCUS serial relay board) or hid (a USB HID relay
+	// board).
+	Driver string `yaml:"driver" json:"driver"`
+	// Port is the serial port of an LCUS board.
+	Port string `yaml:"port,omitempty" json:"port,omitempty"`
+	// Serial is the five-character name of a HID board, needed when
+	// several are plugged in.
+	Serial string `yaml:"serial,omitempty" json:"serial,omitempty"`
+	// Channel is the relay on the board, starting at 1 (default 1).
+	Channel int `yaml:"channel,omitempty" json:"channel,omitempty"`
+	// Contact is the relay contact the supply runs through: nc (normally
+	// closed, the default: the board has power while the relay is
+	// released, so it stays on when benchhub is not running) or no
+	// (normally open).
+	Contact string `yaml:"contact,omitempty" json:"contact,omitempty"`
+	// CycleMS is how long a power cycle keeps the board off (default
+	// 2000).
+	CycleMS int `yaml:"cycle_ms,omitempty" json:"cycle_ms,omitempty"`
+}
+
+// Power drivers and contacts.
+const (
+	PowerLCUS = "lcus"
+	PowerHID  = "hid"
+
+	ContactNC = "nc"
+	ContactNO = "no"
+
+	// DefaultCycleMS and MaxCycleMS bound the off time of a power cycle.
+	DefaultCycleMS = 2000
+	MaxCycleMS     = 60000
+	// MaxRelayChannel is the largest relay board supported.
+	MaxRelayChannel = 8
+)
 
 // Probe is a debug probe. Only SEGGER J-Link exists today.
 type Probe struct {
@@ -315,6 +354,51 @@ func (c *Config) normalize() (bool, error) {
 	return changed, nil
 }
 
+// normalizePower fills in defaults for t's power switch and validates it.
+func normalizePower(t *Target) error {
+	p := t.Power
+	p.Driver = strings.ToLower(strings.TrimSpace(p.Driver))
+	p.Port = strings.TrimSpace(p.Port)
+	p.Serial = strings.TrimSpace(p.Serial)
+	switch p.Driver {
+	case PowerLCUS:
+		if p.Port == "" {
+			return fmt.Errorf("target %q: the power relay needs its serial port", t.Name)
+		}
+		p.Serial = ""
+		for _, c := range t.Consoles {
+			if (c.Driver == "" || c.Driver == DriverSerial) && strings.EqualFold(strings.TrimSpace(c.Port), p.Port) {
+				return fmt.Errorf("target %q: the power relay and console %q cannot both use %s", t.Name, c.Name, p.Port)
+			}
+		}
+	case PowerHID:
+		p.Port = ""
+	default:
+		return fmt.Errorf("target %q: unknown power driver %q (use lcus or hid)", t.Name, p.Driver)
+	}
+	if p.Channel == 0 {
+		p.Channel = 1
+	}
+	if p.Channel < 1 || p.Channel > MaxRelayChannel {
+		return fmt.Errorf("target %q: relay %d: use 1 to %d", t.Name, p.Channel, MaxRelayChannel)
+	}
+	switch strings.ToLower(strings.TrimSpace(p.Contact)) {
+	case "", ContactNC:
+		p.Contact = ContactNC
+	case ContactNO:
+		p.Contact = ContactNO
+	default:
+		return fmt.Errorf("target %q: the relay contact must be nc or no", t.Name)
+	}
+	if p.CycleMS == 0 {
+		p.CycleMS = DefaultCycleMS
+	}
+	if p.CycleMS < 100 || p.CycleMS > MaxCycleMS {
+		return fmt.Errorf("target %q: the power cycle time must be 100 to %d ms", t.Name, MaxCycleMS)
+	}
+	return nil
+}
+
 var targetName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 // NormalizeTarget fills in defaults for t and validates it. The web UI uses
@@ -369,6 +453,11 @@ func NormalizeTarget(t *Target) error {
 		}
 		if p.RTTEnabled() {
 			names[RTTConsole] = true
+		}
+	}
+	if t.Power != nil {
+		if err := normalizePower(t); err != nil {
+			return err
 		}
 	}
 	for j := range t.Consoles {

@@ -17,9 +17,21 @@ A **target** is one board on the bench. A target owns **resources**:
 |---|---|---|
 | Console | `stream.Port` (read, write, optional break / DTR / RTS / baud) | serial; SSH (a shell on the board over the network, host key pinned on first use); J-Link RTT channel 0 |
 | Debug probe | `target.Probe` (flash, erase, reset, halt, go, memory, registers) | SEGGER J-Link |
-| Power | planned `Power` (on, off, cycle) | USB relay (planned) |
+| Power | `target.Power` (on, off; the target adds cycle) | USB relay boards: LCUS serial relays, USB HID relays |
 
-Control is held per target. Whoever holds a board may write to any of its resources. Nobody else may write to any of them. That rules out an agent flashing a chip while a human types on its console.
+Control is held per target. Whoever holds a board may write to any of its resources. Nobody else may write to any of them. That rules out an agent flashing a chip, or cutting its power, while a human types on its console.
+
+## Power
+
+A power switch is one relay of a USB relay board, wired into the board's supply (`internal/drivers/relay`; wiring and setup in [power.md](power.md)).
+
+- **Two boards.** An LCUS serial relay takes four-byte commands at 9600 baud and cannot be read back, so benchhub remembers what it set and reports `unknown` until the first command. A USB HID relay (`16c0:05df`) is driven with feature reports and read back; it is reached through `hid.dll` on Windows and `hidraw` on Linux, without cgo.
+- **No port is held.** The relay is opened for each command and closed again. A relay that was unplugged needs no reconnect logic, and two device profiles of one board can share it; such profiles share one switch object, so they agree on the state.
+- **Contact.** `contact: nc` (the default) means the supply runs through the normally-closed contact: power on is the idle relay, so the board stays on when benchhub is not running.
+- **Rules.** Switching follows the console rules (agents need control, people take it on the fly, viewers only see the state) and needs a connected device. A power cycle that loses control halfway still turns the power back on.
+- **Bootloaders.** The MCP tool `power_cycle` can wait for a pattern and reply inside the server (`expect`, `send`), because the autoboot window is shorter than the time until an agent's next call.
+
+Tests use `fakedev.Relay`, a simulated LCUS board on a pseudo terminal that cuts the simulated board's supply.
 
 ## Debug probes
 
@@ -130,6 +142,7 @@ Other measures:
 | `internal/drivers/serial` | serial ports via go.bug.st/serial |
 | `internal/drivers/sshconsole` | a shell on the board over SSH |
 | `internal/drivers/jlink` | SEGGER J-Link: GDB Server supervisor, GDB remote protocol client, Commander scripts, RTT console |
+| `internal/drivers/relay` | USB relay boards as power switches: LCUS serial relays, USB HID relays |
 | `internal/uploads` | firmware files for flashing |
 | `internal/sshserver` | SSH access to consoles for people's own terminals |
 | `internal/client` | REST and WebSocket client for the `benchhub` command's client subcommands (`list`, `exec`, `attach`, ...); no rules of its own |
@@ -139,5 +152,5 @@ Other measures:
 | `internal/mcpserver` | MCP tools (official Go SDK, stateless streamable HTTP) |
 | `internal/webui` | embedded browser UI |
 | `internal/app` | wiring from configuration to a running server |
-| `internal/fakedev` | simulated board on a pseudo terminal for tests and demos |
+| `internal/fakedev` | simulated board and simulated relay board on pseudo terminals for tests and demos |
 | `internal/fakessh`, `internal/fakejlink` | simulated SSH board and J-Link tools for tests and demos |

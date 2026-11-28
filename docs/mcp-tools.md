@@ -70,6 +70,19 @@ curl -H "Authorization: Bearer <agent secret>" --data-binary @build/zephyr/zephy
 
 Then call `probe_flash` with `file_id`.
 
+### Power tools
+
+For boards whose supply runs through a USB relay (`list_targets` shows `power`); see [power.md](power.md). They take `target`.
+
+| Tool | Needs control | What it does |
+|---|---|---|
+| `power_status` | no | `on`, `off` or `unknown` (a relay that cannot be read back and has not been set since benchhub started; the board is most likely on). |
+| `power_cycle` | yes | Off, wait (`off_ms`; default: the device's setting, usually 2000), on. With `expect` it then waits for that pattern in the console output from before the power went off, and with `send` replies inside the server the moment it matches; `console` and `timeout_ms` as in `console_expect_send`. Use this to stop in a bootloader: its autoboot window is shorter than the time until your next call. |
+| `power_off` | yes | Off, until `power_on`. Do not leave a board off when you are done. |
+| `power_on` | yes | On. |
+
+`power_on` and `power_cycle` say where the console output after them starts (`since=N`); pass it to `console_expect` or `console_read`.
+
 ## Error codes
 
 | Code | Meaning | What to do |
@@ -87,6 +100,7 @@ Then call `probe_flash` with `file_id`.
 | `unsupported` | The port lacks the feature (for example break). | — |
 | `not_found` | Unknown target or console, or an unknown upload id. | Check `list_targets`; upload the file again. |
 | `no_probe` | The board has no debug probe. | — |
+| `no_power` | The board has no power switch. | Reboot it another way (`reboot`, `probe_reset`), or ask the human. |
 | `probe_not_ready` | The J-Link is not connected (yet). The message has the reason, for example the J-Link software is missing or the board is off. | Check `probe_status`; ask the human. |
 | `target_running` | Registers need a halted CPU. | `probe_halt` first. |
 
@@ -122,6 +136,7 @@ Every tool has a REST endpoint under `/api/v1/targets/{target}`:
 | `POST …/consoles/{console}/break` | `{"ms": 250}` |
 | `POST …/consoles/{console}/lines` | `{"dtr": false, "rts": true}` |
 | `POST …/consoles/{console}/config` | `{"baud": 115200}` |
+| `GET …/power`, `POST …/power/on`, `POST …/power/off`, `POST …/power/cycle` | `{"off_ms": 2000}` (cycle, optional) → the switch's state |
 | `GET …/events?since=`, `GET …/log?day=&console=&limit=` | |
 | `GET …/probe` | |
 | `POST …/probe/files?name=app.hex` | the file itself → `{"id", "name", "size", "sha256"}` |

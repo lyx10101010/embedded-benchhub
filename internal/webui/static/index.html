@@ -110,6 +110,16 @@
           </div>
           <button id="probe-memory" type="button" class="btn small" title="Read the target's memory without halting it">Memory…</button>
         </div>
+        <div id="power-box" class="probe-box" hidden>
+          <span class="probe-label" id="power-label">Power</span>
+          <span id="power-state" class="pill"></span>
+          <span id="power-error" class="probe-error" hidden></span>
+          <div class="cluster" id="power-actions">
+            <button id="power-cycle" type="button" class="btn small" title="Turn the board off and on again, like pulling the plug">Power cycle…</button>
+            <button id="power-off" type="button" class="btn small danger" title="Turn the board off until you turn it on again">Off…</button>
+            <button id="power-on" type="button" class="btn small primary" title="Turn the board on">On</button>
+          </div>
+        </div>
       </div>
 
       <div class="stage" id="stage" hidden>
@@ -245,6 +255,38 @@
             <option value="STM32F103C8"><option value="STM32F407VG"><option value="STM32L476RG"><option value="STM32H743ZI">
             <option value="ESP32-C3"><option value="RP2040_M0_0"><option value="ATSAMD21G18">
           </datalist>
+        </div>
+        <div class="field probe-toggle">
+          <label class="check"><input type="checkbox" id="f-power"> <span>This board's power goes through a USB relay</span></label>
+        </div>
+        <div id="power-fields" hidden>
+          <div class="grid2">
+            <label class="field"><span>Relay board</span>
+              <select id="f-pdriver">
+                <option value="lcus">Serial relay (LCUS-1, -2, -4, -8)</option>
+                <option value="hid">USB HID relay (no COM port)</option>
+              </select></label>
+            <label class="field" id="f-pport-field"><span>Relay's serial port</span>
+              <input id="f-pport" list="relay-ports" autocomplete="off" spellcheck="false" placeholder="COM7 or /dev/ttyUSB1">
+              <small>Not the console's port: the relay board has its own.</small></label>
+            <label class="field" id="f-pserial-field" hidden><span>Relay board's name</span>
+              <input id="f-pserial" list="relay-serials" autocomplete="off" spellcheck="false" maxlength="5" placeholder="Optional">
+              <small id="f-pserial-hint">Only needed with several relay boards plugged in.</small></label>
+          </div>
+          <div class="grid3">
+            <label class="field"><span>Relay number</span>
+              <select id="f-pchannel"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option></select></label>
+            <label class="field"><span>Wired through</span>
+              <select id="f-pcontact">
+                <option value="nc">NC (on when idle)</option>
+                <option value="no">NO (off when idle)</option>
+              </select></label>
+            <label class="field"><span>Cycle off time</span>
+              <select id="f-pcycle"><option value="500">0.5 s</option><option value="1000">1 s</option><option value="2000" selected>2 s</option><option value="5000">5 s</option><option value="10000">10 s</option><option value="30000">30 s</option></select></label>
+          </div>
+          <small class="hint">NC keeps the board on while benchhub is not running. Switch low-voltage DC only (the output of the board's power adapter), never mains.</small>
+          <datalist id="relay-ports"></datalist>
+          <datalist id="relay-serials"></datalist>
         </div>
         <details class="advanced">
           <summary>Advanced</summary>

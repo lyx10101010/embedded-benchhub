@@ -97,7 +97,7 @@ func Handler(opts Options) http.Handler {
 // NewServer builds the MCP server with all tools registered.
 func NewServer(opts Options) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "benchhub", Version: opts.Version},
-		&mcp.ServerOptions{Instructions: Instructions + probeInstructions})
+		&mcp.ServerOptions{Instructions: Instructions + probeInstructions + powerInstructions})
 	s.AddReceivingMiddleware(keepWaiting)
 	t := &tools{opts: opts}
 	t.register(s)
@@ -154,6 +154,7 @@ func rw() *mcp.ToolAnnotations {
 
 func (t *tools) register(s *mcp.Server) {
 	t.registerProbe(s)
+	t.registerPower(s)
 	mcp.AddTool(s, &mcp.Tool{Name: "list_targets", Annotations: ro(),
 		Description: "List boards: connected or not, their consoles (port open?, output offsets) and who controls each board."}, t.listTargets)
 	mcp.AddTool(s, &mcp.Tool{Name: "status", Annotations: ro(),

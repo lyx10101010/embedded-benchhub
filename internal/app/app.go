@@ -26,6 +26,7 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/auth"
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/jlink"
+	"github.com/lyx10101010/embedded-benchhub/internal/drivers/relay"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/serial"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/sshconsole"
 	"github.com/lyx10101010/embedded-benchhub/internal/mcpserver"
@@ -52,6 +53,8 @@ type App struct {
 	logs     map[string]*audit.Log
 	consoles map[string][]*stream.Console
 	probes   map[string]*jlink.Probe
+	// switches are the power relays in use, by relayKey.
+	switches map[string]*relay.Switch
 	runners  map[string]*runner
 	uploads  *uploads.Store
 	ctx      context.Context // set by Start
@@ -94,6 +97,7 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 		logs:     make(map[string]*audit.Log),
 		consoles: make(map[string][]*stream.Console),
 		probes:   make(map[string]*jlink.Probe),
+		switches: make(map[string]*relay.Switch),
 		runners:  make(map[string]*runner),
 		Registry: target.NewRegistry(),
 		idleSet:  make(chan struct{}, 1),
@@ -119,12 +123,13 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 	a.Auth = auth.New(tokensOf(cfg))
 
 	srv := &api.Server{
-		Registry:  a.Registry,
-		Auth:      a.Auth,
-		LogFor:    a.LogFor,
-		ListPorts: func() (any, error) { return listPorts() },
-		Manager:   a,
-		Uploads:   a.uploads,
+		Registry:   a.Registry,
+		Auth:       a.Auth,
+		LogFor:     a.LogFor,
+		ListPorts:  func() (any, error) { return listPorts() },
+		ListRelays: func() (any, error) { return relay.ListHID() },
+		Manager:    a,
+		Uploads:    a.uploads,
 		MCP: mcpserver.Handler(mcpserver.Options{
 			Registry: a.Registry, Auth: a.Auth, LogFor: a.LogFor, Uploads: a.uploads, Version: version,
 		}),
@@ -188,6 +193,9 @@ func (a *App) build(tc config.Target, events *target.EventLog, lg *audit.Log, ri
 	t.SetConnector(&connector{a: a, name: tc.Name})
 	if probe != nil {
 		t.SetProbe(jlinkProbe{probe})
+	}
+	if tc.Power != nil {
+		t.SetPower(relayPower{sw: a.relaySwitch(*tc.Power), driver: tc.Power.Driver}, time.Duration(tc.Power.CycleMS)*time.Millisecond)
 	}
 	lg.Attach(t)
 	a.mu.Lock()

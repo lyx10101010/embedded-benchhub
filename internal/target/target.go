@@ -113,6 +113,9 @@ type Target struct {
 	done   chan struct{}
 	closed bool
 	probe  Probe
+	power  Power
+	// powerCycle is the off time of a power cycle.
+	powerCycle time.Duration
 
 	connector Connector
 }
@@ -389,6 +392,7 @@ type Status struct {
 	Control   Control       `json:"control"`
 	Consoles  []ConsoleInfo `json:"consoles"`
 	Probe     *ProbeStatus  `json:"probe,omitempty"`
+	Power     *PowerStatus  `json:"power,omitempty"`
 }
 
 // Status returns a snapshot of the target.
@@ -397,6 +401,9 @@ func (t *Target) Status() Status {
 	if p, err := t.Probe(); err == nil {
 		ps := p.Status()
 		st.Probe = &ps
+	}
+	if ps, err := t.PowerStatus(); err == nil {
+		st.Power = &ps
 	}
 	for _, n := range t.order {
 		spec := t.consoles[n]

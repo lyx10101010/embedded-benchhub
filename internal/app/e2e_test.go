@@ -37,9 +37,9 @@ type bench struct {
 }
 
 // newBench starts benchhub with one fake board, connected.
-func newBench(t *testing.T) *bench {
+func newBench(t *testing.T, setup ...func(*config.Config, *fakedev.Device)) *bench {
 	t.Helper()
-	b := newDisconnectedBench(t)
+	b := newDisconnectedBench(t, setup...)
 	if err := b.app.connect("board-01", target.Actor{}, false); err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func newBench(t *testing.T) *bench {
 
 // newDisconnectedBench starts benchhub with one fake board, as a fresh
 // start leaves it: disconnected.
-func newDisconnectedBench(t *testing.T) *bench {
+func newDisconnectedBench(t *testing.T, setup ...func(*config.Config, *fakedev.Device)) *bench {
 	t.Helper()
 	dev, err := fakedev.New(1500 * time.Millisecond)
 	if err != nil {
@@ -71,6 +71,9 @@ func newDisconnectedBench(t *testing.T) *bench {
 				Prompt: `(?m)^(root@\S+:\S*# |MT7628 # )$`,
 			}},
 		}},
+	}
+	for _, f := range setup {
+		f(cfg, dev)
 	}
 	a, err := New(cfg, "test", nil)
 	if err != nil {

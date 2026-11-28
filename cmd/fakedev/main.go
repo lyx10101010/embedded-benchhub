@@ -9,6 +9,9 @@
 //   - with -ssh, also an SSH login (user root, password "secret", or the
 //     -ssh-password value; empty for none) on a localhost port; point an
 //     SSH console at the printed address;
+//   - with -relay, also an LCUS relay board on a second pseudo terminal,
+//     wired into the board's supply; give the device a power switch on the
+//     printed path;
 //   - with -jlink DIR, a fake J-Link installation in DIR (links to this
 //     program, which then acts as the SEGGER tools and nrfutil); set a
 //     probe's J-Link software folder, and its nrfutil path for Nordic
@@ -41,6 +44,7 @@ func main() {
 	delay := flag.Duration("delay", 2*time.Second, "wait before powering on, so benchhub can open the port")
 	withSSH := flag.Bool("ssh", false, "also start an SSH login on localhost")
 	sshPassword := flag.String("ssh-password", "secret", "root's password for -ssh; empty lets root in without one")
+	withRelay := flag.Bool("relay", false, "also start a relay board that switches the board's power")
 	jlinkDir := flag.String("jlink", "", "create a fake J-Link installation in this folder")
 	flag.Parse()
 	if *jlinkDir != "" {
@@ -56,6 +60,15 @@ func main() {
 		os.Exit(1)
 	}
 	fmt.Println(d.Path)
+	if *withRelay {
+		r, err := fakedev.WireTo(d)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "fakedev relay:", err)
+			os.Exit(1)
+		}
+		defer r.Close()
+		fmt.Printf("relay %s (LCUS, relay 1, normally closed)\n", r.Path)
+	}
 	if *withSSH {
 		srv, err := fakessh.Start("root", *sshPassword)
 		if err != nil {

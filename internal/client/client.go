@@ -67,6 +67,15 @@ type Console struct {
 	LastError string `json:"last_error,omitempty"`
 }
 
+// Power is the state of a device's power switch.
+type Power struct {
+	Driver string `json:"driver"`
+	Where  string `json:"where,omitempty"`
+	// State is on, off or unknown.
+	State     string `json:"state"`
+	LastError string `json:"last_error,omitempty"`
+}
+
 // Target is the status of one device.
 type Target struct {
 	Name        string    `json:"name"`
@@ -74,6 +83,7 @@ type Target struct {
 	Connected   bool      `json:"connected"`
 	Control     Control   `json:"control"`
 	Consoles    []Console `json:"consoles"`
+	Power       *Power    `json:"power,omitempty"`
 }
 
 // ReadResult is a slice of console output.
@@ -243,6 +253,23 @@ func (c *Client) Acquire(ctx context.Context, target string) (Control, error) {
 func (c *Client) Release(ctx context.Context, target string) (Control, error) {
 	var out Control
 	return out, c.do(ctx, "POST", "/api/v1/targets/"+url.PathEscape(target)+"/control/release", nil, &out)
+}
+
+// Power does op on a device's power switch: "status", "on", "off" or
+// "cycle". off is how long a cycle keeps the device off; zero uses the
+// device's setting.
+func (c *Client) Power(ctx context.Context, target, op string, off time.Duration) (Power, error) {
+	var out Power
+	path := "/api/v1/targets/" + url.PathEscape(target) + "/power"
+	switch op {
+	case "status":
+		return out, c.do(ctx, "GET", path, nil, &out)
+	case "on", "off":
+		return out, c.do(ctx, "POST", path+"/"+op, nil, &out)
+	case "cycle":
+		return out, c.do(ctx, "POST", path+"/cycle", map[string]any{"off_ms": off.Milliseconds()}, &out)
+	}
+	return out, fmt.Errorf("unknown power operation %q: use on, off, cycle or status", op)
 }
 
 // Session is a live connection to one console: output arrives as it is

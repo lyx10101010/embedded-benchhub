@@ -66,7 +66,7 @@ board UART ── USB adapter ── bench PC: benchhub (owns the port)
 
 - **One ring buffer, many readers.** Every byte from the board gets an offset. The browser, the agent and scripts each read from their own cursor, so nobody steals output from anyone else.
 - **Human-first control.** A board is free, held by a human, or held by an agent. Agents must acquire it, and get it only when it is free. Humans can take it at any time.
-- **Target → resources → drivers.** A board owns resources: consoles (a serial port, a shell over SSH, or the firmware's J-Link RTT channel) and a debug probe (SEGGER J-Link) today, power switches next. Control covers all of them at once.
+- **Target → resources → drivers.** A board owns resources: consoles (a serial port, a shell over SSH, or the firmware's J-Link RTT channel), a debug probe (SEGGER J-Link) and a power switch (a USB relay). Control covers all of them at once.
 
 More in [docs/design.md](docs/design.md).
 
@@ -97,12 +97,17 @@ More in [docs/design.md](docs/design.md).
 | `probe_reset`, `probe_halt`, `probe_go`, `probe_status` | Run control. |
 | `probe_read_memory`, `probe_write_memory`, `probe_registers`, `probe_write_register` | Look inside the chip. Memory reads do not halt the CPU. |
 | `probe_monitor`, `probe_log` | Run a J-Link monitor command; read the J-Link GDB Server's own output when something fails. |
+| `power_cycle`, `power_off`, `power_on`, `power_status` | Switch the board's power through a USB relay. `power_cycle` can also catch the bootloader's autoboot line. |
 
 Full reference: [docs/mcp-tools.md](docs/mcp-tools.md). Every tool also has a REST endpoint.
 
 ### Debug probe (J-Link)
 
 benchhub drives the SEGGER J-Link software you install: it keeps a J-Link GDB Server running for the probe and uses J-Link Commander to flash and erase. Nordic nRF chips are flashed with Nordic's [nrfutil](https://www.nordicsemi.com/Products/Development-tools/nRF-Util) when it is installed, which also works with older J-Links that cannot program the nRF54L themselves. The firmware's RTT output becomes a console named `rtt`, readable by you and the agent like a serial port. The agent sends firmware with `probe_flash` (small files inline, larger ones uploaded over HTTP first); you can flash from the browser too, by dropping the file on the terminal, and read memory there. Flashing, erasing, halting and register writes need control, like typing does.
+
+### Power control (USB relay)
+
+A board that hangs, or whose network is gone, needs its plug pulled. Wire a cheap USB relay board (an LCUS-1 serial relay, or a USB HID relay) into the board's DC supply and tick **This board's power goes through a USB relay** in the device's settings. You get **Power cycle**, **Off** and **On** above the terminal; the agent gets `power_cycle`, which can also wait for "Hit any key to stop autoboot" and answer it inside the server, so it reaches the bootloader on its own. Switching needs control, like typing does. What to buy and how to wire it: [docs/power.md](docs/power.md).
 
 ### Browser terminal and timeline
 
@@ -126,6 +131,7 @@ benchhub take router-01               # take control
 benchhub exec router-01 uname -a      # run a command, print its output
 benchhub read router-01               # the newest console output
 benchhub attach router-01             # the console in this terminal; Ctrl+] then q quits
+benchhub power router-01 cycle        # pull the plug and put it back (with a USB relay)
 benchhub release router-01
 ```
 
@@ -150,8 +156,8 @@ A serial console is usually a root shell. benchhub protects it like one:
 
 ## Roadmap
 
-- **Done**: serial and SSH consoles, serial ports found by USB serial number, a command-line client, a tray icon on Windows, an SSH server for your own terminal, SEGGER J-Link (flash, erase, reset, halt, memory, registers, RTT console), control handover, web terminal, MCP and REST, token auth.
-- **P2**: desktop window (Wails), USB relay power control, YMODEM/Kermit file transfer for bootloaders.
+- **Done**: serial and SSH consoles, serial ports found by USB serial number, a command-line client, a tray icon on Windows, an SSH server for your own terminal, power control with USB relays, SEGGER J-Link (flash, erase, reset, halt, memory, registers, RTT console), control handover, web terminal, MCP and REST, token auth.
+- **P2**: YMODEM/Kermit file transfer for bootloaders.
 - **P3**: OpenOCD / probe-rs for other probes, SWO trace, GDB access for people.
 
 ## License

@@ -29,7 +29,7 @@ const (
 // clientCommands are the subcommands that talk to a running benchhub.
 var clientCommands = map[string]bool{
 	"list": true, "status": true, "read": true, "exec": true, "take": true, "release": true, "attach": true,
-	"connect": true, "disconnect": true,
+	"connect": true, "disconnect": true, "power": true,
 }
 
 // escapeKey opens the attach menu: Ctrl+], as in telnet and benchhub's SSH
@@ -65,6 +65,8 @@ func (c *cli) run(cmd string, args []string) int {
 		prompt = fs.String("prompt", "", "prompt regexp (default: the console's configured one)")
 	case "connect":
 		interrupt = fs.Bool("take-over", false, "disconnect the device that uses the same port first")
+	case "power":
+		timeout = fs.Duration("off", 0, "how long a cycle keeps the device off (default: the device's setting)")
 	case "read":
 		bytes = fs.Int("bytes", 0, "how much of the newest output to print (default: the server's)")
 		wait = fs.Duration("wait", 0, "wait this long for new output when there is none")
@@ -155,6 +157,29 @@ func (c *cli) run(cmd string, args []string) int {
 			return printJSON(t)
 		}
 		fmt.Fprintf(c.stdout, "%s: %s\n", t.Name, map[bool]string{true: "connected", false: "disconnected"}[t.Connected])
+		return exitOK
+
+	case "power":
+		if !need(1, "DEVICE [on|off|cycle|status]") {
+			return exitUsage
+		}
+		op := "status"
+		if len(rest) > 1 {
+			op = rest[1]
+		}
+		st, err := cl.Power(ctx, rest[0], op, *timeout)
+		if err != nil {
+			var e *client.Error
+			if !errors.As(err, &e) {
+				fmt.Fprintln(c.stderr, "benchhub:", err)
+				return exitUsage
+			}
+			return c.fail(err)
+		}
+		if *asJSON {
+			return printJSON(st)
+		}
+		fmt.Fprintf(c.stdout, "%s: power %s (%s)\n", rest[0], st.State, st.Where)
 		return exitOK
 
 	case "take", "release":

@@ -47,6 +47,7 @@ func (s *syncBuffer) String() string {
 type cliBench struct {
 	t   *testing.T
 	url string
+	dev *fakedev.Device
 }
 
 func newCLIBench(t *testing.T) *cliBench {
@@ -56,6 +57,11 @@ func newCLIBench(t *testing.T) *cliBench {
 		t.Skipf("no pty: %v", err)
 	}
 	t.Cleanup(func() { _ = dev.Close() })
+	relay, err := fakedev.WireTo(dev)
+	if err != nil {
+		t.Skipf("no pty: %v", err)
+	}
+	t.Cleanup(func() { _ = relay.Close() })
 	cfg := &config.Config{
 		Listen: "127.0.0.1:0",
 		LogDir: filepath.Join(t.TempDir(), "logs"),
@@ -70,6 +76,7 @@ func newCLIBench(t *testing.T) *cliBench {
 				Name: "uart0", Driver: "serial", Port: dev.Path, Baud: 57600, Newline: `\r`,
 				Prompt: `(\S+@[^:\s]+:[^#$]*[#$] |[\w.-]+ # )$`,
 			}},
+			Power: &config.Power{Driver: config.PowerLCUS, Port: relay.Path, CycleMS: 200},
 		}},
 	}
 	a, err := app.New(cfg, "test", nil)
@@ -83,7 +90,7 @@ func newCLIBench(t *testing.T) *cliBench {
 	srv := httptest.NewServer(a.Handler())
 	t.Cleanup(srv.Close)
 	dev.Start()
-	return &cliBench{t: t, url: srv.URL}
+	return &cliBench{t: t, url: srv.URL, dev: dev}
 }
 
 // run runs one client command; token "" is the bench machine itself.
@@ -223,4 +230,40 @@ func TestAttach(t *testing.T) {
 	}
 	_ = keyboard.Close()
 	<-done
+}
+
+func TestPowerCommand(t *testing.T) {
+	b := newCLIBench(t)
+	b.run(humanToken, "connect", "board-01")
+	b.waitShell()
+	if code, out, errOut := b.run(viewerToken, "power", "board-01"); code != exitOK || !strings.Contains(out, "power unknown") {
+		t.Fatalf("status: %d %q %q", code, out, errOut)
+	}
+	if code, _, errOut := b.run(viewerToken, "power", "board-01", "cycle"); code != exitRefused {
+		t.Fatalf("a viewer cycled the power: %d %q", code, errOut)
+	}
+	if code, _, errOut := b.run(agentToken, "power", "board-01", "off"); code != exitRefused || !strings.Contains(errOut, "control") {
+		t.Fatalf("an agent without control: %d %q", code, errOut)
+	}
+	if code, _, errOut := b.run(agentToken, "power", "board-01", "sideways"); code != exitUsage || !strings.Contains(errOut, "on, off, cycle or status") {
+		t.Fatalf("unknown operation: %d %q", code, errOut)
+	}
+	b.run(agentToken, "take", "board-01")
+	boots := b.dev.Boots()
+	if code, out, errOut := b.run(agentToken, "power", "-off", "100ms", "board-01", "cycle"); code != exitOK || !strings.Contains(out, "board-01: power on") {
+		t.Fatalf("cycle: %d %q %q", code, out, errOut)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for b.dev.Boots() == boots && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if b.dev.Boots() != boots+1 {
+		t.Fatal("the board did not restart")
+	}
+	if code, out, _ := b.run(agentToken, "power", "-json", "board-01", "off"); code != exitOK || !strings.Contains(out, `"state": "off"`) {
+		t.Fatalf("off: %d %q", code, out)
+	}
+	if code, out, _ := b.run(agentToken, "power", "board-01", "on"); code != exitOK || !strings.Contains(out, "power on") {
+		t.Fatalf("on: %d %q", code, out)
+	}
 }

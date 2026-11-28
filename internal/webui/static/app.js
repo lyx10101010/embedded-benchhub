@@ -43,6 +43,7 @@
     console: null, // console shown in the terminal; null = the first one
     extraConsoles: [], // consoles of the edited device the dialog does not show
     probeBusy: "",
+    powerBusy: "",
     connBusy: "",
     control: { state: "free" },
     ws: null,
@@ -199,6 +200,21 @@
       probeAction("erase", undefined, "Chip erased", "Erasing…");
     }
   };
+  $("f-power").onchange = syncPowerFields;
+  $("f-pdriver").onchange = syncPowerFields;
+  $("power-cycle").onclick = () => {
+    const t = currentTarget();
+    if (t && confirm(`Turn ${t.name} off and on again? Whatever runs on it stops at once, like pulling the plug.`)) {
+      powerAction("cycle", "Power cycled", "Cycling…");
+    }
+  };
+  $("power-off").onclick = () => {
+    const t = currentTarget();
+    if (t && confirm(`Turn ${t.name} off? It stays off until someone turns it on again.`)) {
+      powerAction("off", "Power off", "Turning off…");
+    }
+  };
+  $("power-on").onclick = () => powerAction("on", "Power on", "Turning on…");
   $("f-hostkey-forget").onclick = () => {
     state.hostKey = "";
     $("f-hostkey-row").hidden = true;
@@ -437,9 +453,67 @@
     }
     const p = t.probe;
     $("probe-box").hidden = !p;
-    $("sub-bar").hidden = !p && t.consoles.length < 2;
+    $("power-box").hidden = !t.power;
+    $("sub-bar").hidden = !p && !t.power && t.consoles.length < 2;
     if (p) renderProbe(t, p);
+    if (t.power) renderPower(t, t.power);
     fitSoon();
+  }
+
+  function renderPower(t, p) {
+    $("power-label").title = `${p.where || "relay"} · ${p.driver === "hid" ? "USB HID relay" : "serial relay"}`;
+    const pill = $("power-state");
+    let text, cls, title = "";
+    if (state.powerBusy) {
+      text = state.powerBusy;
+      cls = "busy";
+    } else if (p.state === "on") {
+      text = "On";
+      cls = "ok";
+    } else if (p.state === "off") {
+      text = "Off";
+      cls = "bad";
+    } else {
+      text = "Unknown";
+      cls = "";
+      title = "This relay cannot be read back, and benchhub has not switched it since it started. The board is most likely on.";
+    }
+    pill.className = "pill " + cls;
+    pill.textContent = text;
+    pill.title = title;
+    $("power-error").hidden = !p.last_error;
+    $("power-error").textContent = p.last_error || "";
+    $("power-error").title = p.last_error || "";
+    const viewer = state.you && state.you.role === "viewer";
+    $("power-actions").hidden = !!viewer;
+    const blocked = heldByOther() ? `${who(state.control.holder)} has control` : !t.connected ? "Connect the device first" : "";
+    for (const id of ["power-cycle", "power-off", "power-on"]) {
+      const b = $(id);
+      b.disabled = !!blocked || !!state.powerBusy;
+      b.dataset.title ??= b.title;
+      b.title = blocked || b.dataset.title;
+    }
+    $("power-on").hidden = p.state === "on";
+    $("power-off").hidden = p.state === "off";
+    $("power-cycle").hidden = p.state === "off";
+  }
+
+  // powerAction switches the board's supply. People take control on the fly
+  // when nobody holds it, as they do by typing.
+  async function powerAction(op, done, busy) {
+    const t = currentTarget();
+    if (!t || !t.power) return;
+    state.powerBusy = busy;
+    renderPower(t, t.power);
+    try {
+      await api("POST", `/api/v1/targets/${encodeURIComponent(t.name)}/power/${op}`);
+      toast(done);
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      state.powerBusy = "";
+      await refreshTargets();
+    }
   }
 
   function renderProbe(t, p) {
@@ -751,6 +825,19 @@
     $("f-jflasher").value = (p && p.flasher) || "";
     $("f-nrfutil").value = (p && p.nrfutil) || "";
     syncProbeFields();
+    const pw = cfg.power;
+    $("f-power").checked = !!pw;
+    $("f-pdriver").value = (pw && pw.driver) || "lcus";
+    $("f-pport").value = (pw && pw.port) || "";
+    $("f-pserial").value = (pw && pw.serial) || "";
+    $("f-pchannel").value = String((pw && pw.channel) || 1);
+    $("f-pcontact").value = (pw && pw.contact) || "nc";
+    const cycle = String((pw && pw.cycle_ms) || 2000);
+    if (![...$("f-pcycle").options].some((o) => o.value === cycle)) {
+      $("f-pcycle").appendChild(new Option(`${Number(cycle) / 1000} s`, cycle));
+    }
+    $("f-pcycle").value = cycle;
+    syncPowerFields();
     $("f-address").value = c.address || "";
     $("f-user").value = c.user || (c.driver === "ssh" ? "" : "root");
     $("f-password").value = "";
@@ -787,6 +874,41 @@
       $("f-probe").checked = true;
       syncProbeFields();
     }
+  }
+
+  function syncPowerFields() {
+    const on = $("f-power").checked;
+    const hid = $("f-pdriver").value === "hid";
+    $("power-fields").hidden = !on;
+    $("f-pport-field").hidden = hid;
+    $("f-pserial-field").hidden = !hid;
+    if (on) loadRelays();
+  }
+
+  // loadRelays fills the suggestions for the relay's port and name.
+  async function loadRelays() {
+    const ports = $("relay-ports");
+    ports.replaceChildren();
+    for (const p of state.ports || []) {
+      const o = document.createElement("option");
+      o.value = p.name;
+      o.label = portDescription(p);
+      ports.appendChild(o);
+    }
+    let boards = [];
+    try {
+      boards = await api("GET", "/api/v1/relays");
+    } catch (_) {}
+    const serials = $("relay-serials");
+    serials.replaceChildren();
+    for (const b of boards) {
+      const o = document.createElement("option");
+      o.value = b.serial;
+      serials.appendChild(o);
+    }
+    $("f-pserial-hint").textContent = boards.length
+      ? `Plugged in: ${boards.map((b) => b.serial).join(", ")}. Only needed with several relay boards.`
+      : "No USB HID relay is plugged in right now. Only needed with several relay boards.";
   }
 
   function syncProbeFields() {
@@ -923,6 +1045,18 @@
       };
       if (!body.probe.device) return formError("device-error", "Enter the target chip's J-Link name, for example nRF54L10_M33.");
       if (!(speed > 0)) return formError("device-error", "Enter the J-Link speed in kHz.");
+    }
+    if ($("f-power").checked) {
+      const hid = $("f-pdriver").value === "hid";
+      body.power = {
+        driver: hid ? "hid" : "lcus",
+        port: hid ? "" : $("f-pport").value.trim(),
+        serial: hid ? $("f-pserial").value.trim() : "",
+        channel: Number($("f-pchannel").value),
+        contact: $("f-pcontact").value,
+        cycle_ms: Number($("f-pcycle").value),
+      };
+      if (!hid && !body.power.port) return formError("device-error", "Enter the relay board's serial port.");
     }
     if (!body.name) return formError("device-error", "Give the device a name.");
     if (driver === "none") {

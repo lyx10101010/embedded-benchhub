@@ -30,6 +30,11 @@
 #
 # The server sends the "4" the moment the line appears, so the 2 second
 # window is never missed because of network or model latency.
+#
+# With a USB relay in the board's supply (see docs/power.md and the power
+# section below), the same works for a board that no longer answers:
+#
+#   power_cycle          expect: "Hit any key to stop autoboot"  send: "4"
 
 listen: 0.0.0.0:7300
 log_dir: logs
@@ -58,3 +63,11 @@ targets:
         # end of the output, so console_exec works in both, also after
         # commands whose output does not end with a newline.
         prompt: '(MT7628 # |root@[^:\s]+:[^#]*# )$'
+    # A USB relay in the 12 V supply line. Remove this section if the board
+    # has none.
+    power:
+      driver: lcus                # an LCUS-1 serial relay; "hid" for a USB HID relay
+      port: COM7                  # the relay's own serial port
+      channel: 1
+      contact: nc                 # the board stays on while the relay is idle
+      cycle_ms: 2000

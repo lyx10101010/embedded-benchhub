@@ -49,6 +49,10 @@ benchhub never opens a port by itself, also not after a restart: every device st
 5. The bar under the header shows the probe: **Running**, **Halted**, or **Not connected** with the reason. **Flash…** programs a `.hex`, `.elf` or `.bin` and restarts the board; dropping the file on the terminal does the same. **Erase…** clears the chip. **Memory…** shows a hex dump of any address without halting the CPU; watch-only users can use it too.
 6. If the firmware uses SEGGER RTT, an `rtt` tab appears next to the serial console. If it stays silent, set the RTT control block address under **Advanced** (the address of `_SEGGER_RTT` in the firmware's map file).
 
+### Boards with a power relay
+
+A USB relay in the board's supply line lets you and the agent restart a board that hangs. Tick **This board's power goes through a USB relay** in the device's settings and choose the relay board: a serial relay such as the LCUS-1 has a COM port of its own (it shows as `USB-SERIAL CH340`), a USB HID relay needs no port. **Power cycle…**, **Off…** and **On** then appear above the terminal. What to buy and how to wire it: [power.md](power.md).
+
 ## 4. Connect the AI agent and colleagues
 
 Click **Connect AI & people** in the sidebar.

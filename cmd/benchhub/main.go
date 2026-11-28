@@ -49,6 +49,8 @@ bench machine no token is needed.
   benchhub connect | disconnect DEVICE
                                      open or close the device's ports
   benchhub take | release DEVICE     take control, or give it back
+  benchhub power DEVICE [on | off | cycle | status]
+                                     switch the device's power supply
   benchhub attach DEVICE             open the console in this terminal
 Add -h after a command for its flags, for example -console NAME and -json.
 
