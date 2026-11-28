@@ -576,3 +576,101 @@ func TestOneDeviceWithSerialAndSSHConsoles(t *testing.T) {
 		t.Fatalf("two consoles with one name: %d", code)
 	}
 }
+
+// Renaming a console keeps what belongs to it: its history, its saved
+// password and its pinned host key go by the console, not by its name.
+func TestRenamingAConsoleKeepsItsHistoryAndPassword(t *testing.T) {
+	b := newEmptyBench(t)
+	dev, err := fakedev.New(200 * time.Millisecond)
+	if err != nil {
+		t.Skipf("no pty: %v", err)
+	}
+	defer dev.Close()
+	dev.Login = &fakedev.Credentials{User: "root", Password: "console-pw"}
+	dev.Start()
+	srv, err := fakessh.Start("root", "board-pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	agent := b.json("GET", "/api/v1/admin/settings", "", nil, 200)["agent_token"].(string)
+	prompt := `(\S+@[^:\s]+:[^#$]*[#$] |[\w.-]+ # |=> )$`
+	serial := map[string]any{"name": "uart0", "driver": "serial", "port": dev.Path, "baud": 57600, "prompt": prompt,
+		"login": map[string]any{"wake_prompt": "Please press Enter", "user_prompt": "login: $", "user": "root", "password_prompt": "Password: $", "password": "console-pw"}}
+	ssh := map[string]any{"name": "shell", "driver": "ssh", "address": srv.Addr, "user": "root", "password": "board-pw", "prompt": prompt}
+	b.json("POST", "/api/v1/admin/targets", "", map[string]any{"name": "gw-01", "consoles": []any{serial, ssh}}, 201)
+	base := "/api/v1/targets/gw-01"
+	b.json("POST", base+"/control/acquire", agent, nil, 200)
+	b.json("POST", base+"/connect", agent, nil, 200)
+	b.json("POST", base+"/consoles/uart0/expect", agent, map[string]any{"pattern": "root@OpenWrt:/# $", "since": 0, "timeout_ms": 8000}, 200)
+	b.json("POST", base+"/consoles/shell/expect", agent, map[string]any{"pattern": `[#$] $`, "since": 0, "timeout_ms": 8000}, 200)
+	b.json("POST", base+"/consoles/shell/exec", agent, map[string]any{"cmd": "uname -a"}, 200)
+
+	// The web UI sends the settings back without the passwords, with the
+	// new names and where each came from.
+	cfg := b.json("GET", "/api/v1/admin/targets/gw-01", "", nil, 200)
+	cons := cfg["consoles"].([]any)
+	for i, to := range []string{"debug", "ssh"} {
+		c := cons[i].(map[string]any)
+		c["renamed_from"], c["name"] = c["name"], to
+	}
+	saved := b.json("PUT", "/api/v1/admin/targets/gw-01", "", map[string]any{"name": "gw-01", "consoles": cons}, 200)
+	if strings.Contains(fmt.Sprint(saved), "renamed_from") {
+		t.Fatalf("renamed_from was saved: %v", saved)
+	}
+	got := b.savedTargets()[0].Consoles
+	if got[0].Name != "debug" || got[1].Name != "ssh" {
+		t.Fatalf("names after the rename: %s, %s", got[0].Name, got[1].Name)
+	}
+	if got[1].Password != "board-pw" || got[1].HostKey != srv.Fingerprint {
+		t.Fatalf("the SSH console lost its password or host key: %+v", got[1])
+	}
+	if got[0].Login == nil || got[0].Login.Password != "console-pw" {
+		t.Fatalf("the serial console lost its login password: %+v", got[0].Login)
+	}
+	if out := b.json("GET", base+"/consoles/ssh/read?since=0", agent, nil, 200); !strings.Contains(out["data"].(string), "Linux sshdev") {
+		t.Fatalf("the renamed SSH console lost its history: %v", out)
+	}
+	if out := b.json("GET", base+"/consoles/debug/read?since=0", agent, nil, 200); !strings.Contains(out["data"].(string), "root@OpenWrt") {
+		t.Fatalf("the renamed serial console lost its history: %v", out)
+	}
+	// It still works: the SSH console logs in again with the kept password.
+	b.json("POST", base+"/control/acquire", agent, nil, 200)
+	tg, _ := b.app.Registry.Get("gw-01")
+	deadline := time.Now().Add(5 * time.Second)
+	for !tg.Status().Consoles[1].Connected {
+		if time.Now().After(deadline) {
+			t.Fatalf("the renamed SSH console did not reconnect: %+v", tg.Status().Consoles[1])
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if out := b.json("POST", base+"/consoles/ssh/exec", agent, map[string]any{"cmd": "uname -a"}, 200); !strings.Contains(out["output"].(string), "Linux sshdev") {
+		t.Fatalf("exec on the renamed console: %v", out)
+	}
+	if code, _ := b.call("GET", base+"/consoles/shell/read", agent, nil); code != http.StatusNotFound {
+		t.Fatalf("the old name still answers: %d", code)
+	}
+	evs, _ := tg.Events().Since(0)
+	found := false
+	for _, e := range evs {
+		if strings.Contains(e.Detail, "console shell is now ssh") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("the timeline does not mention the rename")
+	}
+
+	// A rename cannot claim a console that does not exist, and two
+	// consoles cannot come from one.
+	cons[0].(map[string]any)["renamed_from"] = "nowhere"
+	if code, _ := b.call("PUT", "/api/v1/admin/targets/gw-01", "", map[string]any{"name": "gw-01", "consoles": cons}); code != http.StatusBadRequest {
+		t.Fatalf("renamed from an unknown console: %d", code)
+	}
+	cons[0].(map[string]any)["renamed_from"] = "ssh"
+	cons[1].(map[string]any)["renamed_from"] = "ssh"
+	cons[1].(map[string]any)["name"] = "ssh2"
+	if code, _ := b.call("PUT", "/api/v1/admin/targets/gw-01", "", map[string]any{"name": "gw-01", "consoles": cons}); code != http.StatusBadRequest {
+		t.Fatalf("two consoles renamed from one: %d", code)
+	}
+}

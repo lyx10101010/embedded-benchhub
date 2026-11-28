@@ -456,6 +456,7 @@ func (a *App) TargetConfig(name string) (config.Target, error) {
 func masked(tc config.Target) config.Target {
 	tc.Consoles = append([]config.Console{}, tc.Consoles...)
 	for i := range tc.Consoles {
+		tc.Consoles[i].RenamedFrom = ""
 		if tc.Consoles[i].Password != "" {
 			tc.Consoles[i].Password = ""
 			tc.Consoles[i].PasswordSet = true
@@ -471,7 +472,7 @@ func masked(tc config.Target) config.Target {
 
 // keepPasswords copies saved passwords into consoles of tc that were sent
 // without one, since the web UI never sees them.
-func (a *App) keepPasswords(name string, tc *config.Target) {
+func (a *App) keepPasswords(name string, tc *config.Target, was map[string]string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, old := range a.cfg.Targets {
@@ -480,9 +481,10 @@ func (a *App) keepPasswords(name string, tc *config.Target) {
 		}
 		for i := range tc.Consoles {
 			c := &tc.Consoles[i]
+			before := was[c.Name]
 			if l := c.Login; l != nil && l.PasswordSet && l.Password == "" {
 				for _, oc := range old.Consoles {
-					if oc.Name == c.Name && oc.Login != nil {
+					if oc.Name == before && oc.Login != nil {
 						l.Password = oc.Login.Password
 					}
 				}
@@ -491,12 +493,53 @@ func (a *App) keepPasswords(name string, tc *config.Target) {
 				continue
 			}
 			for _, oc := range old.Consoles {
-				if oc.Name == c.Name && oc.Driver == config.DriverSSH {
+				if oc.Name == before && oc.Driver == config.DriverSSH {
 					c.Password = oc.Password
 				}
 			}
 		}
 	}
+}
+
+// consoleOrigins tells for each console of an edited device which console
+// of the saved device it was: the one of the same name, or the one named
+// in RenamedFrom, which it clears. A console that is new has no entry,
+// also when it takes the name another console just gave up.
+func (a *App) consoleOrigins(name string, tc *config.Target) (map[string]string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	saved := map[string]bool{}
+	for _, old := range a.cfg.Targets {
+		if old.Name == name {
+			for _, c := range old.Consoles {
+				saved[c.Name] = true
+			}
+		}
+	}
+	was := map[string]string{}
+	claimed := map[string]string{}
+	for i := range tc.Consoles {
+		c := &tc.Consoles[i]
+		from := c.RenamedFrom
+		c.RenamedFrom = ""
+		if from == "" || from == c.Name {
+			continue
+		}
+		if !saved[from] {
+			return nil, fmt.Errorf("console %q cannot be renamed from %q: this device has no such console", c.Name, from)
+		}
+		if other := claimed[from]; other != "" {
+			return nil, fmt.Errorf("consoles %q and %q cannot both be the former %q", other, c.Name, from)
+		}
+		claimed[from] = c.Name
+		was[c.Name] = from
+	}
+	for _, c := range tc.Consoles {
+		if was[c.Name] == "" && saved[c.Name] && claimed[c.Name] == "" {
+			was[c.Name] = c.Name
+		}
+	}
+	return was, nil
 }
 
 // pinHostKey saves the SSH host key learned on the first connection of a
@@ -621,7 +664,11 @@ func (a *App) dropBuilt(name string) {
 // UpdateTarget reconfigures a device, possibly renaming it. Its timeline
 // carries over; whoever held control loses it.
 func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error) {
-	a.keepPasswords(name, &tc)
+	was, err := a.consoleOrigins(name, &tc)
+	if err != nil {
+		return config.Target{}, errConfig{err}
+	}
+	a.keepPasswords(name, &tc, was)
 	if err := config.NormalizeTarget(&tc); err != nil {
 		return config.Target{}, errConfig{err}
 	}
@@ -665,10 +712,20 @@ func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error)
 	if tc.Name != name {
 		reuse = nil
 	}
-	// Keep each console's history when its name stays the same.
-	rings := map[string]*stream.Ring{}
+	// Each console keeps its history, also under a new name.
+	history := map[string]*stream.Ring{}
 	for _, c := range old.Consoles() {
-		rings[c.Name()] = c.Ring()
+		history[c.Name()] = c.Ring()
+	}
+	rings := map[string]*stream.Ring{}
+	for now, before := range was {
+		if r := history[before]; r != nil {
+			rings[now] = r
+		}
+	}
+	// The probe's RTT console is not in the configuration.
+	if r := history[config.RTTConsole]; r != nil && rings[config.RTTConsole] == nil {
+		rings[config.RTTConsole] = r
 	}
 	t, err := a.build(tc, old.Events(), reuse, rings)
 	if err != nil {
@@ -686,6 +743,11 @@ func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error)
 		}
 	}
 	t.Events().Add(target.Event{Kind: "config", Detail: "device settings changed"})
+	for _, c := range tc.Consoles {
+		if before := was[c.Name]; before != "" && before != c.Name {
+			t.Events().Add(target.Event{Kind: "config", Console: c.Name, Detail: fmt.Sprintf("console %s is now %s", before, c.Name)})
+		}
+	}
 	if wasConnected {
 		a.reconnect(t, tc)
 	}

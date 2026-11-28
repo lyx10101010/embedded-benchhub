@@ -35,7 +35,7 @@ Tests use `fakedev.Relay`, a simulated LCUS board on a pseudo terminal that cuts
 
 ## Several consoles on one device
 
-A target's consoles are a list: a board's serial console and an SSH shell, or two serial ports, belong to one device and one control. The device dialog edits the list through one form: each console is a settings object, and switching consoles stores the form into its object first. The first console is the default for agents and the page. A console's name is its identity (its ring buffer and saved password are kept by name when the device is edited), so the dialog lets a saved console keep its name. Two serial consoles of one device cannot name the same port.
+A target's consoles are a list: a board's serial console and an SSH shell, or two serial ports, belong to one device and one control. The device dialog edits the list through one form: each console is a settings object, and switching consoles stores the form into its object first. The first console is the default for agents and the page. A console's ring buffer and saved passwords are carried over an edit by its name; when the dialog renames a console it sends the former name (`renamed_from`, never stored), so they follow the console. Two serial consoles of one device cannot name the same port.
 
 ## Tool groups
 

@@ -928,6 +928,9 @@
       }
     }
     state.consoles = cfg.consoles || [];
+    // Remember each saved console's name: when it is renamed, the server
+    // is told, so its history and saved passwords follow it.
+    for (const c of state.consoles) c.savedAs = c.name;
     state.conIndex = -1;
     $("f-name").value = cfg.name;
     $("f-description").value = cfg.description || "";
@@ -1068,10 +1071,6 @@
   // consoleToForm fills the console editor from a console's settings.
   function consoleToForm(c) {
     $("f-cname").value = c.name || "";
-    // A saved console keeps its name: its history and its saved password
-    // go by it.
-    $("f-cname").readOnly = !c.isNew;
-    $("f-cname").title = c.isNew ? "" : "A saved console keeps its name. To rename it, remove it and add a new one.";
     const baud = String(c.baud || 115200);
     const known = [...$("f-baud-select").options].some((o) => o.value === baud);
     $("f-baud-select").value = known ? baud : "custom";
@@ -1352,8 +1351,9 @@
     const body = {
       name: $("f-name").value.trim(),
       description: $("f-description").value.trim(),
-      // isNew and followUsb are the form's own notes.
-      consoles: state.consoles.map(({ isNew, followUsb, ...c }) => c),
+      // isNew, followUsb and savedAs are the form's own notes.
+      consoles: state.consoles.map(({ isNew, followUsb, savedAs, ...c }) =>
+        savedAs && savedAs !== c.name ? { ...c, renamed_from: savedAs } : c),
     };
     if ($("f-probe").checked) {
       const speed = $("f-jspeed").value === "custom" ? Number($("f-jspeed-custom").value) : Number($("f-jspeed").value);

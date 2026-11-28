@@ -207,6 +207,11 @@ type Console struct {
 	// it. It is never stored.
 	PasswordSet bool `yaml:"-" json:"password_set,omitempty"`
 
+	// RenamedFrom is the name the console had before an edit, sent by the
+	// web UI when it renames a console so that its history and saved
+	// passwords follow it. It is never stored.
+	RenamedFrom string `yaml:"-" json:"renamed_from,omitempty"`
+
 	// Login makes benchhub answer the login prompts of a serial console
 	// by itself, for a board that asks after every reboot.
 	Login *Login `yaml:"login,omitempty" json:"login,omitempty"`
