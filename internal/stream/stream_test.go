@@ -722,3 +722,46 @@ func TestExecStopsAtAContinuationPrompt(t *testing.T) {
 		t.Fatalf("with interrupt: %q, %v; want Linux", res.Output, err)
 	}
 }
+
+// A command that times out before the device has echoed anything leaves the
+// prompt from before it as the last line. That prompt is not the shell
+// coming back: the next command must still be refused (#13).
+func TestExecRefusesWhenTheEchoComesLate(t *testing.T) {
+	const prompt = "root@OpenWrt:~# "
+	re := regexp.MustCompile(`root@\S+:\S*# $`)
+	r := NewRing(8192)
+	r.Write([]byte(prompt))
+	var writes []string
+	write := func(p []byte) error { writes = append(writes, string(p)); return nil }
+	var st ExecState
+	run := func(cmd string) (ExecResult, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		return ExecWith(ctx, r, cmd, "\r", re, &st, false, write)
+	}
+
+	if _, err := run("sleep 12; echo T1-DONE"); !errors.Is(err, ErrTimeout) {
+		t.Fatalf("err = %v, want a timeout", err)
+	}
+	if _, err := run("echo T2-MARK"); !errors.Is(err, ErrBusy) {
+		t.Fatalf("err = %v, want ErrBusy while nothing has come back", err)
+	}
+	r.Write([]byte("sleep 12; echo T1-DONE\r\n"))
+	if _, err := run("echo T2-MARK"); !errors.Is(err, ErrBusy) {
+		t.Fatalf("err = %v, want ErrBusy after only the echo", err)
+	}
+	if len(writes) != 1 {
+		t.Fatalf("wrote %q to a busy console", writes[1:])
+	}
+
+	r.Write([]byte("T1-DONE\r\n" + prompt))
+	write = func(p []byte) error {
+		writes = append(writes, string(p))
+		r.Write([]byte("echo T2-MARK\r\nT2-MARK\r\n" + prompt))
+		return nil
+	}
+	res, err := run("echo T2-MARK")
+	if err != nil || res.Output != "T2-MARK" {
+		t.Fatalf("after the prompt came back: %q, %v; want T2-MARK", res.Output, err)
+	}
+}

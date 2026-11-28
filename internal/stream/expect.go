@@ -368,7 +368,14 @@ func ExecWith(ctx context.Context, r *Ring, cmd, newline string, prompt *regexp.
 
 // execReady reports whether the console can take a command line now.
 func execReady(r *Ring, end int64, prompt *regexp.Regexp, st *ExecState) error {
-	line := lastLine(tailText(r, end, 1024))
+	n := int64(1024)
+	if st.Pending {
+		// Only output written after the pending command can show the shell
+		// back at its prompt. Until the device echoes, the last line is still
+		// the prompt from before that command.
+		n = min(n, end-st.Since)
+	}
+	line := lastLine(tailText(r, end, n))
 	atPrompt := promptSuffix(prompt, line) >= 0 || (st.Prompt != "" && strings.HasSuffix(line, st.Prompt))
 	switch {
 	case atPrompt:
