@@ -63,7 +63,9 @@
     scrollback: 10000,
     fontFamily: 'ui-monospace, "Cascadia Mono", "SF Mono", Consolas, "DejaVu Sans Mono", monospace',
     fontSize: 14,
-    theme: { background: "#0a0c0f", foreground: "#e7eaf0", cursor: "#5b8cff", selectionBackground: "#2a3a5e" },
+    // The terminal stays dark in both page themes: serial output's colours
+    // are made for a dark background. Keep in step with --term-bg in app.css.
+    theme: { background: "#18181c", foreground: "#e7e7ec", cursor: "#a5b4fc", cursorAccent: "#18181c", selectionBackground: "#3a3b5e" },
   });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
@@ -383,6 +385,7 @@
     $("key-cluster").hidden = !has;
     $("view-cluster").hidden = !has;
     $("port-state").hidden = !has;
+    $("crumb").hidden = !has;
     if (!has) {
       $("device-name").textContent = "benchhub";
       $("device-meta").textContent = "";
