@@ -175,7 +175,7 @@ func (t *tools) register(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "console_expect_send", Annotations: rw(),
 		Description: "Wait for a pattern and send a reply the instant it appears, inside the server (requires control). Use it to catch short windows such as 'Hit any key to stop autoboot'."}, t.expectSend)
 	mcp.AddTool(s, &mcp.Tool{Name: "console_exec", Annotations: rw(),
-		Description: "Run one command line and return its output: sends the line, skips the echo, waits for the prompt (requires control). Uses the console's configured prompt unless you pass one."}, t.exec)
+		Description: "Run a command and return its output: sends it, skips the echo, waits for the prompt (requires control). The command may span several lines, such as a here-document; the echo of every line is skipped. Uses the console's configured prompt unless you pass one."}, t.exec)
 	mcp.AddTool(s, &mcp.Tool{Name: "console_break", Annotations: rw(),
 		Description: "Send a serial line break (requires control)."}, t.breakLine)
 	mcp.AddTool(s, &mcp.Tool{Name: "console_set_lines", Annotations: rw(),

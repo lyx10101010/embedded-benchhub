@@ -186,57 +186,159 @@ const maxEchoLine = 4 << 10
 const minCutEcho = 32
 
 // echoInfo tells how much of the command the device echoed. Got is 0 when
-// the echo was complete or not recognised.
+// the echo was complete or not recognised. Kept is output that came between
+// the echoes of a multi-line command's lines.
 type echoInfo struct {
 	got, want int
+	kept      string
 }
 
 // echoMatcher finds the end of the device's echo of cmd: the newline after
 // its last character. A line editor breaks an echo that is wider than the
 // terminal with a newline or spaces, so whitespace is ignored while
 // comparing. Shells limit the length of a line (busybox to about 510
-// characters) and echo only what they keep: an echo that agrees with the
-// command for at least minCutEcho characters and then stops at a line break
-// ends there, and info records how much came back. When the first line does
-// not hold the start of the echo, the first line is taken as the echo.
-func echoMatcher(cmd string, info *echoInfo) matcher {
-	want := strings.Map(func(r rune) rune {
+// characters) and echo only what they keep: an echo that agrees with a line
+// of the command for at least minCutEcho characters and then stops at a line
+// break ends there, and info records how much came back. When the first
+// output line does not hold the start of the echo, it is taken as the echo.
+//
+// A command of several lines (a here-document, or commands one per line) is
+// echoed line by line: each later line comes back after the continuation
+// prompt ("> ") or after a new prompt, possibly with output of the earlier
+// lines in between. The matcher waits for the echo of every line, so the
+// prompt between them does not end the command; the output in between goes
+// to info.kept. prompt and known recognise those prompts.
+func echoMatcher(cmd string, prompt *regexp.Regexp, known string, info *echoInfo) matcher {
+	lines := strings.Split(cmd, "\n")
+	wants := make([]string, len(lines))
+	info.want = 0
+	for i, l := range lines {
+		wants[i] = withoutSpace(l)
+		info.want += len(wants[i])
+	}
+	return func(text []byte) []int {
+		info.got, info.kept = 0, ""
+		end, got, echoed := firstEcho(text, wants[0])
+		if end < 0 {
+			return nil
+		}
+		info.got = got
+		if !echoed {
+			// No recognisable echo: the device does not echo, so there is
+			// nothing to find for the later lines either.
+			return []int{end, end + 1}
+		}
+		var kept []byte
+		done := len(wants[0])
+		for _, want := range wants[1:] {
+			from, lineEnd, got := laterEcho(text, end+1, want, prompt, known)
+			if lineEnd < 0 {
+				return nil
+			}
+			kept = append(kept, text[end+1:from]...)
+			if got > 0 && info.got == 0 {
+				info.got = done + got
+			}
+			done += len(want)
+			end = lineEnd
+		}
+		info.kept = string(kept)
+		return []int{end, end + 1}
+	}
+}
+
+// firstEcho finds the echo of the command's first line, want, in the first
+// line of text. It returns the index of the newline that ends the echo, or
+// -1 to wait for more text; got is how much of a cut line came back, and
+// echoed is false when the first line was taken without recognising it.
+func firstEcho(text []byte, want string) (end, got int, echoed bool) {
+	nl := bytes.IndexByte(text, '\n')
+	if nl < 0 {
+		return -1, 0, false
+	}
+	if want == "" {
+		return nl, 0, true
+	}
+	cutEnd, cutGot := -1, 0
+	for s := range min(nl, maxEchoLine) {
+		if text[s] != want[0] {
+			continue
+		}
+		end, more, got := echoFrom(text, s, want)
+		if more {
+			return -1, 0, false
+		}
+		if end >= 0 && got == 0 {
+			return end, 0, true
+		}
+		if end >= 0 && cutEnd < 0 {
+			cutEnd, cutGot = end, got
+		}
+	}
+	if cutEnd >= 0 {
+		return cutEnd, cutGot, true
+	}
+	return nl, 0, false
+}
+
+// laterEcho finds the echo of a later line of a multi-line command, want, in
+// text from index p: a line that starts with a continuation prompt or a
+// shell prompt, followed by want. from is where that prompt starts, so that
+// text[p:from] is output of the earlier lines; end is the newline that ends
+// the echo, or -1 to wait for more text; got is as for echoFrom.
+func laterEcho(text []byte, p int, want string, prompt *regexp.Regexp, known string) (from, end, got int) {
+	for ls := p; ls < len(text); {
+		nl := bytes.IndexByte(text[ls:], '\n')
+		if nl < 0 {
+			nl = len(text)
+		} else {
+			nl += ls
+		}
+		for s := ls; s <= nl && s < len(text); s++ {
+			if want != "" && text[s] != want[0] || want == "" && s != nl {
+				continue
+			}
+			d := promptStart(string(text[ls:s]), prompt, known)
+			if d < 0 {
+				continue
+			}
+			end, more, got := echoFrom(text, s, want)
+			if more {
+				return -1, -1, 0
+			}
+			if end >= 0 {
+				return ls + d, end, got
+			}
+		}
+		ls = nl + 1
+	}
+	return -1, -1, 0
+}
+
+// promptStart returns where a prompt that ends prefix starts: a
+// continuation prompt (">", "> > "), the known prompt, or a match of the
+// prompt pattern. It returns -1 when prefix does not end with one.
+func promptStart(prefix string, prompt *regexp.Regexp, known string) int {
+	if strings.Contains(prefix, ">") && strings.Trim(prefix, "> ") == "" {
+		return 0
+	}
+	if known != "" && strings.HasSuffix(prefix, known) {
+		return len(prefix) - len(known)
+	}
+	if prefix == "" || prompt == nil {
+		return -1
+	}
+	return promptSuffix(prompt, prefix)
+}
+
+// withoutSpace drops ASCII whitespace from s.
+func withoutSpace(s string) string {
+	return strings.Map(func(r rune) rune {
 		if r < utf8.RuneSelf && isSpace(byte(r)) {
 			return -1
 		}
 		return r
-	}, cmd)
-	info.want = len(want)
-	return func(text []byte) []int {
-		nl := bytes.IndexByte(text, '\n')
-		if nl < 0 {
-			return nil
-		}
-		info.got = 0
-		if want != "" {
-			cutEnd, cutGot := -1, 0
-			for s := range min(nl, maxEchoLine) {
-				if text[s] != want[0] {
-					continue
-				}
-				end, more, got := echoFrom(text, s, want)
-				if more {
-					return nil
-				}
-				if end >= 0 && got == 0 {
-					return []int{end, end + 1}
-				}
-				if end >= 0 && cutEnd < 0 {
-					cutEnd, cutGot = end, got
-				}
-			}
-			if cutEnd >= 0 {
-				info.got = cutGot
-				return []int{cutEnd, cutEnd + 1}
-			}
-		}
-		return []int{nl, nl + 1}
-	}
+	}, s)
 }
 
 // echoFrom compares text from index s with want, skipping whitespace in
@@ -335,14 +437,14 @@ func ExecWith(ctx context.Context, r *Ring, cmd, newline string, prompt *regexp.
 	}
 	st.Pending, st.Since = true, start
 	var info echoInfo
-	echo, err := expectMatch(ctx, r, start, echoMatcher(cmd, &info))
+	echo, err := expectMatch(ctx, r, start, echoMatcher(cmd, prompt, known, &info))
 	if err != nil {
 		return ExecResult{Output: echo.Before, Truncated: echo.Truncated}, err
 	}
 	m, err := expectIdle(ctx, r, echo.End, promptMatcher(prompt, known), func(text []byte) bool {
 		return isContinuation(lastLine(string(text)))
 	}, contIdle)
-	res := ExecResult{Output: m.Before, Prompt: m.Text, Next: m.End, Truncated: m.Truncated}
+	res := ExecResult{Output: info.kept + m.Before, Prompt: m.Text, Next: m.End, Truncated: m.Truncated}
 	if info.got > 0 {
 		res.Warning = fmt.Sprintf("the device echoed only %d of the %d characters of the command (not counting spaces): "+
 			"its shell probably cut the line and ran only that part, or other output got in the way. "+

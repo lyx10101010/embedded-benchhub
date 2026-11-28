@@ -765,3 +765,116 @@ func TestExecRefusesWhenTheEchoComesLate(t *testing.T) {
 		t.Fatalf("after the prompt came back: %q, %v; want T2-MARK", res.Output, err)
 	}
 }
+
+// replayShell answers the first write with the given pieces of output, the
+// later ones after a short pause each, as a device does when it reads typed
+// lines one at a time.
+func replayShell(r *Ring, pieces ...string) WriteFunc {
+	return func([]byte) error {
+		r.Write([]byte(pieces[0]))
+		go func() {
+			for _, p := range pieces[1:] {
+				time.Sleep(30 * time.Millisecond)
+				r.Write([]byte(p))
+			}
+		}()
+		return nil
+	}
+}
+
+// Multi-line commands, such as here-documents, come back line by line: the
+// later lines after the continuation prompt "> " or after a new prompt. All
+// of that is echo, not output, and none of it is a cut line (#14). Output of
+// earlier lines is kept.
+func TestExecMultiLineCommand(t *testing.T) {
+	const prompt = "root@OpenWrt:~# "
+	re := regexp.MustCompile(`root@\S+:\S*# $`)
+	for _, tc := range []struct {
+		name, cmd string
+		pieces    []string
+		want      string
+	}{
+		{
+			name: "here-document, long first line",
+			cmd:  "mkdir -p /tmp/hdtest && cat > /tmp/hdtest/a.txt <<'EOF'\nline-two\nEOF\nwc -l /tmp/hdtest/a.txt; rm -rf /tmp/hdtest",
+			pieces: []string{
+				"mkdir -p /tmp/hdtest && cat > /tmp/hdtest/a.txt <<'EOF'\r\n> line-two\r\n> EOF\r\n" + prompt,
+				"wc -l /tmp/hdtest/a.txt; rm -rf /tmp/hdtest\r\n1 /tmp/hdtest/a.txt\r\n" + prompt,
+			},
+			want: "1 /tmp/hdtest/a.txt",
+		},
+		{
+			name: "here-document, short first line",
+			cmd:  "cat > /tmp/hd.txt <<'EOF'\nline-two\nEOF\nwc -l /tmp/hd.txt",
+			pieces: []string{
+				"cat > /tmp/hd.txt <<'EOF'\r\n> line-two\r\n> EOF\r\n" + prompt,
+				"wc -l /tmp/hd.txt\r\n1 /tmp/hd.txt\r\n" + prompt,
+			},
+			want: "1 /tmp/hd.txt",
+		},
+		{
+			name: "two commands with output",
+			cmd:  "echo one\necho two",
+			pieces: []string{
+				"echo one\r\none\r\n" + prompt,
+				"echo two\r\ntwo\r\n" + prompt,
+			},
+			want: "one\ntwo",
+		},
+		{
+			name: "output without a trailing newline",
+			cmd:  "printf one\necho two",
+			pieces: []string{
+				"printf one\r\none" + prompt,
+				"echo two\r\ntwo\r\n" + prompt,
+			},
+			// What the two commands printed, as one line would have.
+			want: "onetwo",
+		},
+		{
+			name: "blank line in a here-document",
+			cmd:  "cat <<'EOF'\na\n\nb\nEOF",
+			pieces: []string{
+				"cat <<'EOF'\r\n> a\r\n> \r\n> b\r\n> EOF\r\na\r\n\r\nb\r\n" + prompt,
+			},
+			want: "a\n\nb",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := NewRing(8192)
+			r.Write([]byte(prompt))
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			res, err := Exec(ctx, r, tc.cmd, "\r", re, "", replayShell(r, tc.pieces...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Output != tc.want || res.Warning != "" {
+				t.Fatalf("output = %q, warning %q; want %q and no warning", res.Output, res.Warning, tc.want)
+			}
+		})
+	}
+}
+
+// A later line of a multi-line command that the shell cuts is still
+// reported.
+func TestExecWarnsWhenALaterLineIsCut(t *testing.T) {
+	const prompt = "root@OpenWrt:~# "
+	long := "echo " + strings.Repeat("abcdefghij", 53)
+	kept := long[:510]
+	r := NewRing(8192)
+	r.Write([]byte(prompt))
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	res, err := Exec(ctx, r, "true\n"+long, "\r", regexp.MustCompile(`root@\S+:\S*# $`), "",
+		replayShell(r, "true\r\n"+prompt, kept+"\r\n"+kept[len("echo "):]+"\r\n"+prompt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Output != kept[len("echo "):] {
+		t.Fatalf("output = %q", res.Output)
+	}
+	if !strings.Contains(res.Warning, "echoed only 513 of the 538 characters") {
+		t.Fatalf("warning = %q", res.Warning)
+	}
+}
