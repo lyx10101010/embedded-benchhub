@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/gdbrsp"
+	"github.com/lyx10101010/embedded-benchhub/internal/drivers/proc"
 	"github.com/lyx10101010/embedded-benchhub/internal/firmware"
 	"github.com/lyx10101010/embedded-benchhub/internal/stream"
 )
@@ -122,9 +123,9 @@ type Probe struct {
 	run     string
 	busy    string
 	lastErr string
-	sw      string // see Status.Software
-	flasher string // see Status.Flasher
-	log     *tail  // the GDB Server's output over all its runs
+	sw      string     // see Status.Software
+	flasher string     // see Status.Flasher
+	log     *proc.Tail // the GDB Server's output over all its runs
 	client  *gdbrsp.Client
 	// debugger is set while a person's debugger has the GDB Server
 	// instead of client.
@@ -151,7 +152,7 @@ func New(cfg Config) (*Probe, error) {
 	default:
 		return nil, fmt.Errorf("jlink: unknown flasher %q (use %s or %s)", cfg.Flasher, FlasherJLink, FlasherNrfutil)
 	}
-	ports, err := freePorts(4)
+	ports, err := proc.FreePorts(4)
 	if err != nil {
 		return nil, err
 	}
@@ -159,28 +160,9 @@ func New(cfg Config) (*Probe, error) {
 	close(idle)
 	return &Probe{
 		cfg: cfg, gdbPort: ports[0], rttPort: ports[1], auxPorts: [2]int{ports[2], ports[3]},
-		state: StateDisconnected, run: RunUnknown, log: &tail{max: 64 << 10},
+		state: StateDisconnected, run: RunUnknown, log: &proc.Tail{Max: 64 << 10},
 		idle: idle, stop: make(chan struct{}, 1), wake: make(chan struct{}, 1),
 	}, nil
-}
-
-func freePorts(n int) ([]int, error) {
-	var out []int
-	var lns []net.Listener
-	defer func() {
-		for _, l := range lns {
-			_ = l.Close()
-		}
-	}()
-	for i := 0; i < n; i++ {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			return nil, err
-		}
-		lns = append(lns, l)
-		out = append(out, l.Addr().(*net.TCPAddr).Port)
-	}
-	return out, nil
 }
 
 // Status returns a snapshot of the probe.
@@ -268,13 +250,13 @@ func (p *Probe) serveOnce(ctx context.Context) error {
 		return err
 	}
 	p.noteFlasher()
-	out := &tail{max: 8 << 10} // this run's output, to explain failures
+	out := &proc.Tail{Max: 8 << 10} // this run's output, to explain failures
 	args := p.serverArgs()
 	fmt.Fprintf(p.log, "\n--- %s %s %s\n", time.Now().Format("2006-01-02 15:04:05"), tools.GDBServer, strings.Join(args, " "))
 	cmd := exec.Command(tools.GDBServer, args...)
 	w := io.MultiWriter(out, p.log)
 	cmd.Stdout, cmd.Stderr = w, w
-	hideWindow(cmd)
+	proc.HideWindow(cmd)
 	p.mu.Lock()
 	p.state = StateStarting
 	p.mu.Unlock()
@@ -290,7 +272,7 @@ func (p *Probe) serveOnce(ctx context.Context) error {
 		close(exited)
 	}()
 	stopServer := func() {
-		interrupt(cmd)
+		proc.Interrupt(cmd)
 		select {
 		case <-exited:
 		case <-time.After(3 * time.Second):
@@ -330,7 +312,7 @@ func (p *Probe) serveOnce(ctx context.Context) error {
 	var result error
 	select {
 	case <-exited:
-		result = fmt.Errorf("J-Link GDB Server stopped (%v): %s", waitErr, out.lastLines(3))
+		result = fmt.Errorf("J-Link GDB Server stopped (%v): %s", waitErr, out.LastLines(3))
 	case <-ctx.Done():
 		stopServer()
 	case <-p.stop:
@@ -414,13 +396,13 @@ func (p *Probe) Attach(ctx context.Context) (conn net.Conn, release func(), err 
 }
 
 // connect waits for the server's GDB port and attaches to it.
-func (p *Probe) connect(ctx context.Context, exited <-chan struct{}, waitErr func() error, out *tail) (*gdbrsp.Client, error) {
+func (p *Probe) connect(ctx context.Context, exited <-chan struct{}, waitErr func() error, out *proc.Tail) (*gdbrsp.Client, error) {
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(p.gdbPort))
 	deadline := time.Now().Add(20 * time.Second)
 	for {
 		select {
 		case <-exited:
-			return nil, fmt.Errorf("J-Link GDB Server exited (%v): %s", waitErr(), out.lastLines(3))
+			return nil, fmt.Errorf("J-Link GDB Server exited (%v): %s", waitErr(), out.LastLines(3))
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		default:
@@ -430,7 +412,7 @@ func (p *Probe) connect(ctx context.Context, exited <-chan struct{}, waitErr fun
 			return c, nil
 		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("J-Link GDB Server did not start: %s", out.lastLines(3))
+			return nil, fmt.Errorf("J-Link GDB Server did not start: %s", out.LastLines(3))
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
@@ -762,7 +744,7 @@ func (p *Probe) offline(ctx context.Context, what, after, prog string, args []st
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, prog, args...)
-	hideWindow(cmd)
+	proc.HideWindow(cmd)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	runErr := cmd.Run()
@@ -771,7 +753,7 @@ func (p *Probe) offline(ctx context.Context, what, after, prog string, args []st
 	resumeErr := p.resume(ctx)
 	log := format(out.String())
 	if runErr != nil {
-		return log, fmt.Errorf("%s failed (%v): %s", what, runErr, lastLines(log, 4))
+		return log, fmt.Errorf("%s failed (%v): %s", what, runErr, proc.LastLines(log, 4))
 	}
 	if resumeErr != nil {
 		return log, fmt.Errorf("%s done, but the J-Link did not reconnect: %w", what, resumeErr)
@@ -1041,40 +1023,4 @@ func (p *Probe) unknownDeviceErr(sw string) error {
 	}
 	return fmt.Errorf("%s does not know the device %q: install the latest J-Link software from segger.com, or check the name in J-Link Commander's device list",
 		sw, p.cfg.Device)
-}
-
-type tail struct {
-	mu  sync.Mutex
-	max int
-	buf []byte
-}
-
-func (t *tail) Write(p []byte) (int, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.buf = append(t.buf, p...)
-	if len(t.buf) > t.max {
-		t.buf = t.buf[len(t.buf)-t.max:]
-	}
-	return len(p), nil
-}
-
-func (t *tail) String() string {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return string(t.buf)
-}
-
-func (t *tail) lastLines(n int) string {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return lastLines(string(t.buf), n)
-}
-
-func lastLines(s string, n int) string {
-	lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(s, "\r", "")), "\n")
-	if len(lines) > n {
-		lines = lines[len(lines)-n:]
-	}
-	return strings.Join(lines, " / ")
 }
