@@ -489,3 +489,13 @@ kbd { font-family: var(--mono); font-size: 11.5px; padding: 1px 5px; border: 1px
 
 .progress { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; margin: 10px 0 4px; }
 .progress > div { height: 100%; width: 0; background: var(--accent); transition: width .3s linear; }
+
+/* ---- settings: tool groups ----------------------------------------------- */
+
+.tool-groups { border: 1px solid var(--line); border-radius: 8px; padding: 4px 12px 8px; margin: 12px 0; }
+.tool-groups legend { padding: 0 6px; font-weight: 600; color: var(--fg-2); }
+.tool-group { display: grid; grid-template-columns: auto 1fr; gap: 0 8px; padding: 5px 0; align-items: start; }
+.tool-group input { width: auto; height: auto; margin: 3px 0 0; accent-color: var(--accent); }
+.tool-group small { grid-column: 2; color: var(--muted); font-family: var(--mono); word-break: break-word; }
+.tool-group.unavailable { opacity: .6; }
+.tool-group .why { font-family: inherit; font-style: italic; }

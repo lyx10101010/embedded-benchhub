@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	mcpauth "github.com/modelcontextprotocol/go-sdk/auth"
@@ -38,9 +40,9 @@ How to work:
 2. Reading never needs control: console_read with no "since" shows the
    most recent output (what is on screen); then pass the returned "next" as
    "since" to follow new output.
-3. Before writing anything (console_write, console_exec, console_expect_send,
-   console_break, console_set_lines, console_config) call acquire_control.
-   You only get control when nobody holds it.
+3. Before any tool that writes to a board (console_write, console_exec,
+   console_expect_send and every other tool that says it needs control)
+   call acquire_control. You only get control when nobody holds it.
 4. A human can take control back at any moment. Your pending call then fails
    with code "revoked". Stop, read the console, and ask the human before
    acquiring control again.
@@ -65,12 +67,41 @@ How to work:
 8. A console whose status shows "auto_login": true logs in by itself:
    after a reboot benchhub answers the board's login prompts. Do not type
    a user name or password there; just wait for the shell prompt with
-   console_expect. If it does not come, get_log shows whether the login
-   was tried.
+   console_expect. If it does not come, ask the human.
 9. Call release_control when you are done.
 
 Control keys in console_write use C escapes: "\r" Enter, "\x03" Ctrl-C,
 "\x04" Ctrl-D, "\e" Escape.`
+
+// Tool groups. The basic tools (listing, control, connecting, reading and
+// writing consoles) are always offered; these groups only when the bench
+// has the hardware for them and its owner has not turned them off. Every
+// tool an agent is offered costs it context, used or not.
+const (
+	// GroupLine is serial line control: break, DTR/RTS, baud rate.
+	GroupLine = "line"
+	// GroupTransfer sends files to a bootloader over a serial console.
+	GroupTransfer = "transfer"
+	// GroupProbe is the debug probe.
+	GroupProbe = "probe"
+	// GroupPower is the power switch.
+	GroupPower = "power"
+	// GroupLog reads the session log.
+	GroupLog = "log"
+)
+
+// Groups lists the tool groups in the order they are shown.
+var Groups = []string{GroupLine, GroupTransfer, GroupProbe, GroupPower, GroupLog}
+
+// GroupTools names the tools of each group, for the settings page.
+var GroupTools = map[string][]string{
+	GroupLine:     {"console_break", "console_set_lines", "console_config"},
+	GroupTransfer: {"console_send_file"},
+	GroupProbe: {"probe_status", "probe_flash", "probe_erase", "probe_reset", "probe_halt", "probe_go", "probe_read_memory",
+		"probe_write_memory", "probe_registers", "probe_write_register", "probe_monitor", "probe_log"},
+	GroupPower: {"power_status", "power_cycle", "power_off", "power_on"},
+	GroupLog:   {"get_log"},
+}
 
 // Options configure the MCP server.
 type Options struct {
@@ -81,12 +112,35 @@ type Options struct {
 	// Uploads stores firmware for probe_flash; may be nil.
 	Uploads *uploads.Store
 	Version string
+	// Groups returns the tool groups to offer right now; nil offers all.
+	// It is asked for every request, so a new device or a changed setting
+	// shows the next time an agent lists the tools.
+	Groups func() []string
 }
 
 // Handler returns an authenticated streamable-HTTP MCP handler.
 func Handler(opts Options) http.Handler {
-	srv := NewServer(opts)
-	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
+	// One server per set of groups; a bench has few.
+	var (
+		mu      sync.Mutex
+		servers = map[string]*mcp.Server{}
+	)
+	server := func(*http.Request) *mcp.Server {
+		groups := Groups
+		if opts.Groups != nil {
+			groups = opts.Groups()
+		}
+		key := strings.Join(normalGroups(groups), ",")
+		mu.Lock()
+		defer mu.Unlock()
+		srv := servers[key]
+		if srv == nil {
+			srv = NewServer(opts, groups...)
+			servers[key] = srv
+		}
+		return srv
+	}
+	h := mcp.NewStreamableHTTPHandler(server, &mcp.StreamableHTTPOptions{
 		Stateless: true,
 	})
 	verify := func(_ context.Context, token string, _ *http.Request) (*mcpauth.TokenInfo, error) {
@@ -99,13 +153,53 @@ func Handler(opts Options) http.Handler {
 	return mcpauth.RequireBearerToken(verify, &mcpauth.RequireBearerTokenOptions{AllowMissingExpiration: true})(h)
 }
 
-// NewServer builds the MCP server with all tools registered.
-func NewServer(opts Options) *mcp.Server {
+// normalGroups returns the known groups among names, in the order of
+// Groups, each once.
+func normalGroups(names []string) []string {
+	var out []string
+	for _, g := range Groups {
+		if slices.Contains(names, g) {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// NewServer builds the MCP server with the basic tools and those of the
+// given groups, and instructions that mention only what is offered.
+func NewServer(opts Options, groups ...string) *mcp.Server {
+	groups = normalGroups(groups)
+	on := func(g string) bool { return slices.Contains(groups, g) }
+	instructions := Instructions
+	if on(GroupProbe) {
+		instructions += probeInstructions
+	}
+	if on(GroupPower) {
+		instructions += powerInstructions
+	}
+	if on(GroupTransfer) {
+		instructions += transferInstructions
+	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "benchhub", Version: opts.Version},
-		&mcp.ServerOptions{Instructions: Instructions + probeInstructions + powerInstructions + transferInstructions})
+		&mcp.ServerOptions{Instructions: instructions})
 	s.AddReceivingMiddleware(keepWaiting)
 	t := &tools{opts: opts}
 	t.register(s)
+	if on(GroupLine) {
+		t.registerLine(s)
+	}
+	if on(GroupTransfer) {
+		t.registerTransfer(s)
+	}
+	if on(GroupProbe) {
+		t.registerProbe(s)
+	}
+	if on(GroupPower) {
+		t.registerPower(s)
+	}
+	if on(GroupLog) {
+		t.registerLog(s)
+	}
 	return s
 }
 
@@ -158,9 +252,6 @@ func rw() *mcp.ToolAnnotations {
 }
 
 func (t *tools) register(s *mcp.Server) {
-	t.registerProbe(s)
-	t.registerPower(s)
-	t.registerTransfer(s)
 	mcp.AddTool(s, &mcp.Tool{Name: "list_targets", Annotations: ro(),
 		Description: "List boards: connected or not, their consoles (port open?, output offsets) and who controls each board."}, t.listTargets)
 	mcp.AddTool(s, &mcp.Tool{Name: "status", Annotations: ro(),
@@ -183,12 +274,20 @@ func (t *tools) register(s *mcp.Server) {
 		Description: "Wait for a pattern and send a reply the instant it appears, inside the server (requires control). Use it to catch short windows such as 'Hit any key to stop autoboot'."}, t.expectSend)
 	mcp.AddTool(s, &mcp.Tool{Name: "console_exec", Annotations: rw(),
 		Description: "Run a command and return its output: sends it, skips the echo, waits for the prompt (requires control). The command may span several lines, such as a here-document; the echo of every line is skipped. Uses the console's configured prompt unless you pass one."}, t.exec)
+}
+
+// registerLine adds the tools for a serial line's own controls.
+func (t *tools) registerLine(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "console_break", Annotations: rw(),
 		Description: "Send a serial line break (requires control)."}, t.breakLine)
 	mcp.AddTool(s, &mcp.Tool{Name: "console_set_lines", Annotations: rw(),
 		Description: "Set the DTR and/or RTS control lines, which some adapters wire to reset or boot-mode pins (requires control)."}, t.setLines)
 	mcp.AddTool(s, &mcp.Tool{Name: "console_config", Annotations: rw(),
 		Description: "Change the console baud rate (requires control)."}, t.config)
+}
+
+// registerLog adds the session log tool.
+func (t *tools) registerLog(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "get_log", Annotations: ro(),
 		Description: "Read the session log: received output, keys sent (and by whom) and control changes, for today or a given day."}, t.getLog)
 }

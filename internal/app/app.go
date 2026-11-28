@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -132,6 +133,7 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 		Uploads:    a.uploads,
 		MCP: mcpserver.Handler(mcpserver.Options{
 			Registry: a.Registry, Auth: a.Auth, LogFor: a.LogFor, Uploads: a.uploads, Version: version,
+			Groups: a.mcpGroups,
 		}),
 		Web:     webui.Handler(),
 		Version: version,
@@ -753,6 +755,7 @@ func (a *App) settingsLocked() api.Settings {
 		SSHPort:     a.cfg.SSHPort(),
 	}
 	st.SSHKeys = append([]string{}, a.cfg.SSHAuthorizedKeys...)
+	st.MCPTools = toolGroups(a.cfg)
 	if a.net.ssh != nil {
 		st.SSHPort = listenerPort(a.net.ssh.ln)
 	} else if st.SSH && a.net.sshErr != nil {
@@ -869,6 +872,19 @@ func (a *App) UpdateSettings(u api.SettingsUpdate) (api.Settings, error) {
 		if _, err := next.AuthorizedKeys(); err != nil {
 			return api.Settings{}, errConfig{err}
 		}
+	}
+	if u.MCPToolsOff != nil {
+		off := []string{}
+		for _, g := range *u.MCPToolsOff {
+			if !slices.Contains(mcpserver.Groups, g) {
+				return api.Settings{}, errConfig{fmt.Errorf("unknown tool group %q: use %s", g, strings.Join(mcpserver.Groups, ", "))}
+			}
+			if !slices.Contains(off, g) {
+				off = append(off, g)
+			}
+		}
+		slices.Sort(off)
+		next.MCPToolsOff = off
 	}
 	move, err := a.planPortsLocked(next, u)
 	if err != nil {

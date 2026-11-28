@@ -163,10 +163,8 @@ func TestBoardWithoutAPowerSwitch(t *testing.T) {
 	if code, body := b.rest("POST", "/api/v1/targets/board-01/power/off", humanSecret, nil); code != http.StatusNotFound || body["code"] != "no_power" {
 		t.Fatalf("off: %d %v", code, body)
 	}
-	cs := b.mcp(agentSecret)
-	if out, isErr := call(t, cs, "power_status", nil); !isErr || !strings.Contains(out, "no_power") {
-		t.Fatalf("power_status: %s", out)
-	}
+	// Agents are not even offered the power tools on such a bench; see
+	// TestAgentIsOfferedOnlyToolsTheBenchCanUse.
 }
 
 func TestPowerConfigValidation(t *testing.T) {

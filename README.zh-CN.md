@@ -102,6 +102,8 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
 
 完整说明见 [docs/mcp-tools.md](docs/mcp-tools.md)。每个工具都有对应的 REST 接口。
 
+agent 只会看到用得上的工具：有设备带调试器或电源开关时，对应的工具才出现；**Settings** 里还可以按组关掉，因为每个工具都要占 agent 的上下文。
+
 ### 调试器（J-Link）
 
 benchhub 调用你自己安装的 SEGGER J-Link 软件：为调试器常驻一个 J-Link GDB Server，烧录和擦除走 J-Link Commander。Nordic 的 nRF 芯片，装了 Nordic 的 [nrfutil](https://www.nordicsemi.com/Products/Development-tools/nRF-Util) 就用它来烧，老一些、自己烧不了 nRF54L 的 J-Link 也能用。固件的 RTT 输出变成一个叫 `rtt` 的控制台，人和 agent 都能像串口一样读写。agent 用 `probe_flash` 发固件（小文件直接放在调用里，大文件先经 HTTP 上传）；网页上也能直接烧，把文件拖到终端上就行，也能在网页上读内存。烧录、擦除、暂停、写寄存器和敲键一样，都要先拿到控制权。

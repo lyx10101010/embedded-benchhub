@@ -64,6 +64,10 @@ type Config struct {
 	// SSHHostKey is the server's private host key file, created on first
 	// start; relative paths are resolved against the configuration file.
 	SSHHostKey string `yaml:"ssh_host_key,omitempty"`
+	// MCPToolsOff names the groups of MCP tools that agents are not
+	// offered: line, transfer, probe, power, log. Groups for hardware the
+	// bench does not have are left out anyway.
+	MCPToolsOff []string `yaml:"mcp_tools_off,omitempty"`
 	// Tokens grant access to everyone except the local administrator.
 	Tokens []Token `yaml:"tokens"`
 	// Targets are the boards (devices) on this bench.

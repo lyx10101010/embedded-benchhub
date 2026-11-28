@@ -498,6 +498,12 @@
             <small>One per line, as in <code>id_ed25519.pub</code>. People with these keys log in without the password and may type, like the share link.</small></label>
         </div>
         <p id="s-ssh-error" class="form-error" hidden></p>
+        <fieldset class="tool-groups">
+          <legend>Tools AI agents may use</legend>
+          <p class="hint">Every tool an agent is offered takes room in its context, used or not. Reading and typing on consoles is always offered; untick what your agents do not need. Tools for hardware no device has are left out anyway.</p>
+          <div id="s-tools"></div>
+          <p class="hint" id="s-tools-count"></p>
+        </fieldset>
         <dl class="facts">
           <dt>Listening on</dt><dd id="s-listen"></dd>
           <dt>Configuration</dt><dd id="s-config"></dd>

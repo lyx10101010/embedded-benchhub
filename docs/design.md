@@ -33,6 +33,10 @@ A power switch is one relay of a USB relay board, wired into the board's supply 
 
 Tests use `fakedev.Relay`, a simulated LCUS board on a pseudo terminal that cuts the simulated board's supply.
 
+## Tool groups
+
+The MCP server is stateless, and `mcpserver.Handler` picks the server for each request: one per set of tool groups, built on first use. `internal/app` computes the set from the configuration (a group needs its hardware on some device and must not be in `mcp_tools_off`), so adding a device or changing the setting needs no restart. The instructions are assembled from the same groups. A tool that is not offered is not registered, so it cannot be called either.
+
 ## Automatic login
 
 A serial console may carry a `login` section: up to three regular expressions with the answer to each (`wake_prompt` → Enter, `user_prompt` → the user name, `password_prompt` → the password). `target.RunLogin` runs next to a connected device's consoles, follows each such console's ring buffer and types the answer when a pattern matches the output since it last typed. Boards that ask for a login after every reboot then need nobody to type, and an agent that reboots a board just waits for its shell prompt.

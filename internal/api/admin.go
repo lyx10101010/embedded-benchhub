@@ -59,6 +59,21 @@ type Settings struct {
 	// IdleRelease is how long a human may hold control without activity,
 	// as a Go duration; "0s" means never.
 	IdleRelease string `json:"idle_release"`
+	// MCPTools are the groups of tools agents may be offered.
+	MCPTools []ToolGroup `json:"mcp_tools"`
+}
+
+// ToolGroup is a group of MCP tools that the owner can keep from agents.
+type ToolGroup struct {
+	Name  string   `json:"name"`
+	Tools []string `json:"tools"`
+	// On says the owner has not turned the group off.
+	On bool `json:"on"`
+	// Available says the bench has the hardware the group is for; Why
+	// says what is missing when it has not. Agents are offered a group
+	// that is both on and available.
+	Available bool   `json:"available"`
+	Why       string `json:"why,omitempty"`
 }
 
 // Address is one way to reach this bench from the LAN.
@@ -88,6 +103,8 @@ type SettingsUpdate struct {
 	// SSHKeys replaces the public keys that may log in over SSH. Blank
 	// lines and lines starting with # are dropped.
 	SSHKeys *[]string `json:"ssh_authorized_keys,omitempty"`
+	// MCPToolsOff replaces the tool groups that agents are not offered.
+	MCPToolsOff *[]string `json:"mcp_tools_off,omitempty"`
 }
 
 func (s *Server) adminRoutes(mux *http.ServeMux) {

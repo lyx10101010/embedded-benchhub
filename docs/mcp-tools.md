@@ -9,6 +9,25 @@ claude mcp add --transport http benchhub http://<bench-pc>:7300/mcp \
 
 All tools accept `target` and `console`. Both can be omitted when there is only one target, and the console defaults to the target's first one. Errors start with a stable code in brackets, for example `[held]`.
 
+## Which tools an agent is offered
+
+Every tool an agent is offered takes room in its context, whether it uses the tool or not: all 32 tools are about 5000 tokens, plus about 1400 for the instructions. So benchhub offers only what is of use:
+
+| Group | Tools | Offered when |
+|---|---|---|
+| Basic | `list_targets`, `status`, `acquire_control`, `release_control`, `connect`, `disconnect`, `console_read`, `console_write`, `console_expect`, `console_expect_send`, `console_exec` | always |
+| Serial line | `console_break`, `console_set_lines`, `console_config` | a device has a serial console |
+| File transfer | `console_send_file` | a device has a serial console |
+| Debug probe | the twelve `probe_*` tools | a device has a debug probe |
+| Power | the four `power_*` tools | a device has a power switch |
+| Log | `get_log` | always |
+
+The bench's owner can turn every group except the basic one off under **Settings → Tools AI agents may use**, to save an agent's context or to keep agents away from, say, the power switch. A group that is off is neither listed nor callable, and the instructions leave it out; the REST API and the web UI are not affected. A bench with only serial consoles, with the serial line and log groups turned off, offers 12 tools in about 2200 tokens.
+
+A change shows the next time an agent lists the tools, which most clients do when they connect.
+
+In `benchhub.yaml` the setting is `mcp_tools_off: [probe, log]`.
+
 ## Tools
 
 | Tool | Needs control | What it does |

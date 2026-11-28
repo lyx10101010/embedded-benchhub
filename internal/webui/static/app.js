@@ -1326,6 +1326,7 @@
     syncSSHFields();
     $("s-ssh-error").textContent = st.ssh && st.ssh_error ? `The SSH server is not running: ${st.ssh_error}` : "";
     $("s-ssh-error").hidden = !$("s-ssh-error").textContent;
+    renderToolGroups(st.mcp_tools || []);
     $("s-listen").textContent = st.listen;
     $("s-config").textContent = st.config_path;
     $("s-version").textContent = st.version;
@@ -1335,6 +1336,47 @@
 
   function syncSSHFields() {
     $("s-ssh-fields").hidden = !$("s-ssh").checked;
+  }
+
+  const TOOL_GROUPS = {
+    line: "Serial line: break, DTR/RTS, baud rate",
+    transfer: "Send files to a bootloader over the console",
+    probe: "Debug probe (J-Link): flash, erase, reset, memory, registers",
+    power: "Power switch (USB relay)",
+    log: "Session log",
+  };
+  const BASE_TOOLS = 11;
+
+  // renderToolGroups shows one box per group of MCP tools. A group for
+  // hardware the bench lacks can still be ticked: it then appears once such
+  // a device is added.
+  function renderToolGroups(groups) {
+    const box = $("s-tools");
+    box.replaceChildren();
+    for (const g of groups) {
+      const row = el("label", "tool-group" + (g.available ? "" : " unavailable"));
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = g.on;
+      cb.dataset.group = g.name;
+      cb.onchange = () => countTools(groups);
+      row.append(cb, el("span", "", TOOL_GROUPS[g.name] || g.name));
+      row.append(el("small", "", g.tools.join(", ")));
+      if (!g.available) row.append(el("small", "why", `Not offered now: ${g.why}.`));
+      box.appendChild(row);
+    }
+    countTools(groups);
+  }
+
+  function toolsOff() {
+    return [...$("s-tools").querySelectorAll("input")].filter((cb) => !cb.checked).map((cb) => cb.dataset.group);
+  }
+
+  function countTools(groups) {
+    const off = toolsOff();
+    const n = groups.filter((g) => g.available && !off.includes(g.name)).reduce((sum, g) => sum + g.tools.length, BASE_TOOLS);
+    const all = groups.reduce((sum, g) => sum + g.tools.length, BASE_TOOLS);
+    $("s-tools-count").textContent = `Agents are offered ${n} of ${all} tools. An agent that is already connected sees a change when it reconnects.`;
   }
 
   async function onSaveSettings(e) {
@@ -1348,7 +1390,7 @@
     if (ssh && sshPort === port) return formError("settings-error", "The SSH port must differ from the web page port.");
     const moving = before.port && port !== before.port;
     if (moving && !confirm(`Move the web page to port ${port}?\n\nAI agents and share links set up with port ${before.port} stop working. Set them up again from Connect AI & people.`)) return;
-    const body = { idle_release: $("s-idle").value, port, ssh };
+    const body = { idle_release: $("s-idle").value, port, ssh, mcp_tools_off: toolsOff() };
     if (ssh) {
       body.ssh_port = sshPort;
       body.ssh_authorized_keys = $("s-ssh-keys").value.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
