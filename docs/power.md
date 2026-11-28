@@ -4,22 +4,60 @@ A relay board on the bench PC's USB port, wired into the board's power supply, l
 
 ## What to buy
 
-Either kind works. Both cost about as much as a cup of coffee.
+Either relay board works. Both cost about as much as a cup of coffee.
 
 | Board | How it shows up | Read back | Notes |
 |---|---|---|---|
 | **LCUS-1** (also LCUS-2, -4, -8): a serial relay with a CH340 chip | A serial port (`COM7`, `/dev/ttyUSB1`) | No | benchhub remembers what it set last. After a restart of benchhub the state is "unknown" until the first command. |
 | **USB HID relay** ("USB relay module", 1 to 8 relays, USB ID `16c0:05df`) | No serial port, no driver | Yes | Each board has a five-character name, so several can be told apart. Windows and Linux only. |
 
-You also need a way into the supply line without cutting the original cable: a pair of DC barrel adapters with screw terminals (one plug, one socket) that match the board's power connector.
+Many relay boards look alike, so check the listing before you order:
+
+| What | Search for | The listing should say |
+|---|---|---|
+| Serial relay | `LCUS-1 USB relay module`, or `USB serial relay CH340 1 channel` | A **CH340** chip, type **LCUS-1**, one 5 V relay, and the commands `A0 01 01 A2` (on) and `A0 01 00 A1` (off). |
+| HID relay | `USB HID relay module 1 channel 5V driverless` | **HID** or **driver-free**, no COM port, USB ID **16C0:05DF**; the device usually names itself `USBRelay1` (or `USBRelay2`, … by the number of relays). |
+| A way into the supply line | `DC barrel jack adapter screw terminal male female pair` | A plug and a socket with screw terminals, in the size of the board's power connector. |
+
+Boards with Bluetooth, Wi-Fi or a button-only relay are other products and will not work.
+
+The size of the DC connector is the board's, not benchhub's. The most common one is 5.5 mm outside and 2.1 mm inside; 5.5 × 2.5 mm looks the same and fits loosely. Read the label of the power adapter or measure the plug, and if in doubt buy a pair of each. With the pair of adapters you do not have to cut the original cable.
 
 ## Wiring
 
 Switch the **low-voltage DC side** only: the output of the board's power adapter (5 V, 12 V). These small relay boards are not for mains voltage.
 
-1. Run the positive wire of the supply through the relay: one side to **COM**, the other to **NC**. Connect ground straight through.
-2. Use the **NC** (normally closed) contact. The board then has power whenever the relay is idle: when benchhub is not running, when the bench PC restarts, when the relay's USB cable is pulled. Only "off" energises the relay.
-3. Use **NO** (normally open) only if you want the opposite: a board that is off unless benchhub turns it on. Tell benchhub so in the device settings.
+The positive wire of the supply is opened and runs through the relay's contact; the negative wire goes straight through.
+
+```
+                          relay board (its USB cable goes to the bench PC)
+                         ┌───────────────────────┐
+                         │   NO     COM     NC   │   screw terminals
+                         └──────────┬───────┬────┘
+                                    │       │
+ power adapter                      │       │                      the board
+ ┌────────┐   socket adapter        │       │      plug adapter    ┌──────────┐
+ │        │   ┌─────────┐           │       │      ┌─────────┐     │          │
+ │        ├───┤ +  ─────┼───────────┘       └──────┼─────  + ├─────┤ DC input │
+ │        │   │         │       positive           │         │     │          │
+ │        ├───┤ −  ─────┼──────────────────────────┼─────  − ├─────┤          │
+ └────────┘   └─────────┘   negative, straight     └─────────┘     └──────────┘
+```
+
+1. Plug the power adapter into the **socket** adapter, and the **plug** adapter into the board.
+2. Join the two **−** terminals with a wire.
+3. Connect the socket adapter's **+** to the relay's **COM**.
+4. Connect the relay's **NC** to the plug adapter's **+**.
+5. Leave **NO** empty.
+6. Plug the relay's USB cable into the bench PC.
+
+**Why NC.** NC is the normally closed contact: while the relay is idle, COM and NC are joined and the board has power. So the board stays on when benchhub is not running, when the bench PC restarts and when the relay's USB cable is pulled; only "off" energises the relay and cuts the power. This is what benchhub assumes unless you tell it otherwise. Use **NO** (normally open) only if you want the opposite: a board that is off unless benchhub turns it on, and say so under **Wired through** in the device's settings.
+
+Before you power it up:
+
+- **Check the polarity.** Most adapters have the positive pole on the inner contact, but not all. Measure the socket adapter's two terminals with a multimeter; a reversed supply can destroy the board.
+- **Check the current.** The relays on these boards are usually rated for 10 A; a board that draws 1 to 2 A is far below that. Do not switch more than the relay's rating.
+- **Try it by hand.** Without the relay's USB cable the board must start as usual. With it, **Off** in the web UI must cut the power and **On** bring it back. If **On** turns the board off, the wire is on NO: move it to NC, or change **Wired through**.
 
 A board powered from USB needs its 5 V wire switched instead; use a USB cable with a breakout or a USB power switch board.
 
