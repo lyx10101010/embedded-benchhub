@@ -110,6 +110,7 @@
             <button id="probe-erase" type="button" class="btn small danger" title="Erase the whole chip">Erase…</button>
           </div>
           <button id="probe-memory" type="button" class="btn small" title="Read the target's memory without halting it">Memory…</button>
+          <button id="probe-gdb" type="button" class="btn small" hidden></button>
         </div>
         <div id="power-box" class="probe-box" hidden>
           <span class="probe-label" id="power-label">Power</span>
@@ -349,6 +350,9 @@
               <label class="field"><span>nrfutil program</span>
                 <input id="f-nrfutil" autocomplete="off" spellcheck="false" placeholder="Found on PATH">
                 <small>For example C:\nordic\nrfutil.exe, or its folder.</small></label>
+              <label class="field"><span>GDB port for people</span>
+                <input id="f-jgdb" type="number" min="-1" max="65535" inputmode="numeric" placeholder="Automatic, from 3331">
+                <small>Where your own GDB attaches on this PC while the device is connected. -1 turns it off.</small></label>
             </div>
           </details>
         </div>

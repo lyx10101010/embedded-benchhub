@@ -125,6 +125,7 @@ For boards whose supply runs through a USB relay (`list_targets` shows `power`);
 | `transfer_failed` | `console_send_file`: too many retries, or the device cancelled. | Read the console; try a lower baud rate. |
 | `no_power` | The board has no power switch. | Reboot it another way (`reboot`, `probe_reset`), or ask the human. |
 | `probe_not_ready` | The J-Link is not connected (yet). The message has the reason, for example the J-Link software is missing or the board is off. | Check `probe_status`; ask the human. |
+| `debugger_attached` | A person's own debugger (GDB) has the probe. | Wait for the person; `probe_status` shows who. Consoles still work. |
 | `target_running` | Registers need a halted CPU. | `probe_halt` first. |
 
 ## Consoles that ask for a login

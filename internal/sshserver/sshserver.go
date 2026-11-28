@@ -140,6 +140,10 @@ func (s *Server) handleConn(ctx context.Context, c net.Conn, cfg *ssh.ServerConf
 		s.Logger.Info("ssh session", "user", conn.User(), "actor", actor.String(), "from", c.RemoteAddr().String())
 	}
 	for nc := range chans {
+		if nc.ChannelType() == "direct-tcpip" {
+			go s.forward(ctx, nc, conn.User(), actor)
+			continue
+		}
 		if nc.ChannelType() != "session" {
 			_ = nc.Reject(ssh.UnknownChannelType, "only interactive sessions are supported")
 			continue
@@ -149,6 +153,55 @@ func (s *Server) handleConn(ctx context.Context, c net.Conn, cfg *ssh.ServerConf
 			continue
 		}
 		go s.session(ctx, ch, requests, conn.User(), actor)
+	}
+}
+
+// GDBHost is the only destination the server forwards to: the debug probe
+// of the device the SSH user names.
+const GDBHost = "gdb"
+
+// forward handles a port forward ("ssh -L"). It is not a way into the
+// bench's network: the one destination is the GDB server of the device
+// named by the SSH user, so that a person can attach their own debugger
+// from another machine, as who they logged in as.
+func (s *Server) forward(ctx context.Context, nc ssh.NewChannel, user string, actor target.Actor) {
+	var dest struct {
+		Host       string
+		Port       uint32
+		OriginHost string
+		OriginPort uint32
+	}
+	if err := ssh.Unmarshal(nc.ExtraData(), &dest); err != nil || dest.Host != GDBHost {
+		_ = nc.Reject(ssh.Prohibited, "benchhub forwards only to a device's debugger: use -L <port>:gdb:1 and the device as the user name")
+		return
+	}
+	name, _, _ := strings.Cut(user, "/")
+	t, err := s.Registry.Get(name)
+	if err != nil || name == "" {
+		_ = nc.Reject(ssh.ConnectionFailed, fmt.Sprintf("unknown device %q: log in with the device as the user name", name))
+		return
+	}
+	// Refuse before accepting, so the client's debugger sees a failed
+	// connection and not one that closes at once.
+	if actor.Role != target.RoleHuman {
+		_ = nc.Reject(ssh.Prohibited, "this token is read-only")
+		return
+	}
+	if _, err := t.Probe(); err != nil {
+		_ = nc.Reject(ssh.ConnectionFailed, err.Error())
+		return
+	}
+	if !t.Connected() {
+		_ = nc.Reject(ssh.ConnectionFailed, target.ErrDisconnected.Error())
+		return
+	}
+	ch, reqs, err := nc.Accept()
+	if err != nil {
+		return
+	}
+	go ssh.DiscardRequests(reqs)
+	if err := t.ServeDebugger(ctx, actor, ch); err != nil && s.Logger != nil {
+		s.Logger.Info("a debugger over SSH was turned away", "device", name, "actor", actor.String(), "reason", err)
 	}
 }
 

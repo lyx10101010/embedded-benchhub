@@ -160,6 +160,10 @@ type Probe struct {
 	Flasher string `yaml:"flasher,omitempty" json:"flasher,omitempty"`
 	// Nrfutil is the nrfutil program or its folder; empty searches PATH.
 	Nrfutil string `yaml:"nrfutil,omitempty" json:"nrfutil,omitempty"`
+	// GDBPort is the port on this machine where a person's GDB can attach
+	// to the probe while the device is connected. 0 picks a free port
+	// from 3331 up; -1 turns it off.
+	GDBPort int `yaml:"gdb_port,omitempty" json:"gdb_port,omitempty"`
 }
 
 // ProbeJLink is the J-Link probe driver.
@@ -513,6 +517,9 @@ func NormalizeTarget(t *Target) error {
 			return fmt.Errorf("target %q: flasher must be jlink or nrfutil", t.Name)
 		}
 		p.Nrfutil = strings.TrimSpace(p.Nrfutil)
+		if p.GDBPort < -1 || p.GDBPort > 65535 || (p.GDBPort > 0 && p.GDBPort < 1024) {
+			return fmt.Errorf("target %q: the GDB port must be 1024 to 65535, 0 for a free one, or -1 for none", t.Name)
+		}
 		if p.RTTAddress != "" {
 			if _, err := strconv.ParseUint(p.RTTAddress, 0, 64); err != nil {
 				return fmt.Errorf("target %q: RTT address %q is not a number", t.Name, p.RTTAddress)

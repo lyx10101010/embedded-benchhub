@@ -123,7 +123,11 @@ type Target struct {
 	done   chan struct{}
 	closed bool
 	probe  Probe
-	power  Power
+	// debugPort is where a person's GDB can attach; debugger names who
+	// has one attached.
+	debugPort int
+	debugger  string
+	power     Power
 	// powerCycle is the off time of a power cycle.
 	powerCycle time.Duration
 
@@ -417,6 +421,9 @@ func (t *Target) Status() Status {
 	st := Status{Name: t.Name, Description: t.Description, Connected: t.Connected(), Control: t.Control(), Consoles: []ConsoleInfo{}}
 	if p, err := t.Probe(); err == nil {
 		ps := p.Status()
+		t.mu.Lock()
+		ps.GDBPort, ps.Debugger = t.debugPort, t.debugger
+		t.mu.Unlock()
 		st.Probe = &ps
 	}
 	if ps, err := t.PowerStatus(); err == nil {

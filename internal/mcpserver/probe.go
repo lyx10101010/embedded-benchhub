@@ -35,6 +35,10 @@ Boards with a debug probe (list_targets shows "probe"):
 - When a probe operation fails, probe_log shows the J-Link GDB Server's own
   messages. probe_monitor runs a J-Link monitor command (for example
   "regs", "memU32 0x20000000", "reset 0") and needs control.
+- A person can attach their own debugger (GDB) to the probe. That takes
+  control from you, and while it is attached every probe tool fails with
+  code "debugger_attached" (probe_status shows who). Wait for the person;
+  the consoles stay readable.
 - Addresses and values are strings like "0x20000000".`
 
 type probeIn struct {

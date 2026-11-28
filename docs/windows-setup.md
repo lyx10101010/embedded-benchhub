@@ -52,6 +52,7 @@ benchhub never opens a port by itself, also not after a restart: every device st
    - Choose **None** under **Connection** when the board has no serial console of its own.
 5. The bar under the header shows the probe: **Running**, **Halted**, or **Not connected** with the reason. **Flash…** programs a `.hex`, `.elf` or `.bin` and restarts the board; dropping the file on the terminal does the same. **Erase…** clears the chip. **Memory…** shows a hex dump of any address without halting the CPU; watch-only users can use it too.
 6. If the firmware uses SEGGER RTT, an `rtt` tab appears next to the serial console. If it stays silent, set the RTT control block address under **Advanced** in the J-Link tab (the address of `_SEGGER_RTT` in the firmware's map file).
+7. To debug with your own GDB or VS Code, attach to the port on the **GDB :3331** button in the same bar; see [debugging.md](debugging.md). benchhub and agents get the probe back when you disconnect.
 
 ### Boards with a power relay
 

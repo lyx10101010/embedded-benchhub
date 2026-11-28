@@ -349,6 +349,23 @@ func (a *App) startTargetLocked(name string) {
 			defer r.wg.Done()
 			t.RunLogin(ctx)
 		}()
+		if a.probes[name] != nil {
+			want := 0
+			if tc, ok := a.targetConfigLocked(name); ok && tc.Probe != nil {
+				want = tc.Probe.GDBPort
+			}
+			if want >= 0 {
+				if ln, err := listenGDB(want); err != nil {
+					t.Events().Add(target.Event{Kind: "probe", Detail: fmt.Sprintf("no GDB port for people: %v", err)})
+				} else {
+					r.wg.Add(1)
+					go func() {
+						defer r.wg.Done()
+						a.serveGDB(ctx, t, ln)
+					}()
+				}
+			}
+		}
 	}
 	a.runners[name] = r
 }

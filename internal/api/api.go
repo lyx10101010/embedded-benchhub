@@ -166,6 +166,9 @@ func Classify(err error) (int, ErrorBody) {
 	case errors.Is(err, target.ErrNoProbe):
 		body.Code = "no_probe"
 		return http.StatusNotFound, body
+	case errors.Is(err, target.ErrDebugger):
+		body.Code = "debugger_attached"
+		return http.StatusConflict, body
 	case errors.Is(err, target.ErrProbeNotReady):
 		body.Code = "probe_not_ready"
 		return http.StatusServiceUnavailable, body

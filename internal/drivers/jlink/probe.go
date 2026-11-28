@@ -97,6 +97,8 @@ type Status struct {
 var (
 	ErrNotReady = errors.New("the J-Link is not connected")
 	ErrRunning  = errors.New("the target is running; halt it first")
+	// ErrDebugger means a person's debugger has the GDB Server.
+	ErrDebugger = errors.New("a debugger is attached to the probe; it has the chip until it disconnects")
 	// ErrNoNrfutil means nrfutil was asked for but not found.
 	ErrNoNrfutil = errors.New("nrfutil not found: install it from nordicsemi.com and run \"nrfutil install device\", or set its path in the device settings")
 )
@@ -120,10 +122,13 @@ type Probe struct {
 	flasher string // see Status.Flasher
 	log     *tail  // the GDB Server's output over all its runs
 	client  *rsp
-	paused  bool
-	idle    chan struct{} // closed while no server is running
-	stop    chan struct{}
-	wake    chan struct{}
+	// debugger is set while a person's debugger has the GDB Server
+	// instead of client.
+	debugger bool
+	paused   bool
+	idle     chan struct{} // closed while no server is running
+	stop     chan struct{}
+	wake     chan struct{}
 }
 
 // New prepares a probe; call Run to start it.
@@ -328,13 +333,80 @@ func (p *Probe) serveOnce(ctx context.Context) error {
 		stopServer()
 	}
 	p.mu.Lock()
+	// The client may have been replaced after a debugger left.
+	client = p.client
 	p.client = nil
 	if p.state == StateReady {
 		p.state = StateStarting
 	}
 	p.mu.Unlock()
-	_ = client.Close()
+	if client != nil {
+		_ = client.Close()
+	}
 	return result
+}
+
+// Attach gives the GDB Server to a person's debugger. benchhub's own
+// connection closes, since the server takes one debugger at a time, and
+// every other operation fails with ErrDebugger until release is called.
+// The returned connection speaks the GDB remote protocol.
+func (p *Probe) Attach(ctx context.Context) (conn net.Conn, release func(), err error) {
+	p.opMu.Lock()
+	defer p.opMu.Unlock()
+	c, err := p.ready()
+	if err != nil {
+		return nil, nil, err
+	}
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(p.gdbPort))
+	p.mu.Lock()
+	p.client, p.debugger = nil, true
+	p.mu.Unlock()
+	_ = c.Close()
+	back := func() {
+		// The server may need a moment to notice that the debugger left.
+		var mine *rsp
+		for try := 0; try < 50; try++ {
+			if mine, err = dialRSP(addr, time.Second); err == nil {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		p.mu.Lock()
+		p.debugger = false
+		if p.state == StateReady {
+			p.client = mine
+			// The debugger left the CPU as its user chose.
+			p.run = RunUnknown
+		} else if mine != nil {
+			_ = mine.Close()
+		}
+		p.mu.Unlock()
+		if mine == nil {
+			// Start over: the Run loop brings the server up again.
+			select {
+			case p.stop <- struct{}{}:
+			default:
+			}
+		}
+	}
+	// The server listens again as soon as our connection is gone.
+	for try := 0; ; try++ {
+		if conn, err = net.DialTimeout("tcp", addr, time.Second); err == nil {
+			break
+		}
+		if try == 20 || ctx.Err() != nil {
+			back()
+			return nil, nil, fmt.Errorf("the GDB Server did not take the debugger: %w", err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	var once sync.Once
+	return conn, func() {
+		once.Do(func() {
+			_ = conn.Close()
+			back()
+		})
+	}, nil
 }
 
 // connect waits for the server's GDB port and attaches to it.
@@ -415,6 +487,9 @@ func (p *Probe) resume(ctx context.Context) error {
 func (p *Probe) ready() (*rsp, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.debugger {
+		return nil, ErrDebugger
+	}
 	if p.client == nil {
 		if p.lastErr != "" {
 			return nil, fmt.Errorf("%w: %s", ErrNotReady, p.lastErr)
@@ -667,6 +742,10 @@ func (p *Probe) offline(ctx context.Context, what, after, prog string, args []st
 	p.opMu.Lock()
 	defer p.opMu.Unlock()
 	p.mu.Lock()
+	if p.debugger {
+		p.mu.Unlock()
+		return "", ErrDebugger
+	}
 	p.busy, p.state = what, StateBusy
 	p.mu.Unlock()
 	defer func() {

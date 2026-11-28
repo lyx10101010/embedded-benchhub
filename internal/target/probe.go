@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -26,6 +28,11 @@ type ProbeStatus struct {
 	Software string `json:"software,omitempty"`
 	// Flasher is the program that flashes and erases.
 	Flasher string `json:"flasher,omitempty"`
+	// GDBPort is the port on this machine where a person's GDB can attach
+	// while the device is connected; 0 when there is none.
+	GDBPort int `json:"gdb_port,omitempty"`
+	// Debugger names who has a debugger attached, if anyone.
+	Debugger string `json:"debugger,omitempty"`
 }
 
 // Register is one CPU register.
@@ -55,6 +62,10 @@ type Probe interface {
 	Monitor(ctx context.Context, command string) (string, error)
 	// Log returns the probe software's recent output.
 	Log() string
+	// Attach gives the probe's GDB server to a person's debugger and
+	// returns the connection to it. Until release is called, every other
+	// operation fails with ErrDebugger.
+	Attach(ctx context.Context) (conn io.ReadWriteCloser, release func(), err error)
 }
 
 // Probe errors. Drivers wrap their errors with these so transports can
@@ -64,6 +75,8 @@ var (
 	ErrNoProbe = errors.New("this device has no debug probe")
 	// ErrProbeNotReady means the probe is not connected (yet).
 	ErrProbeNotReady = errors.New("the debug probe is not connected")
+	// ErrDebugger means a person's debugger has the probe.
+	ErrDebugger = errors.New("a debugger is attached to the probe; it has the chip until it disconnects")
 	// ErrTargetRunning means the operation needs a halted CPU.
 	ErrTargetRunning = errors.New("the CPU is running; halt it first")
 )
@@ -278,4 +291,105 @@ func (t *Target) ProbeErase(ctx context.Context, a Actor) (string, error) {
 	}
 	t.probeEvent(a, "erased the chip")
 	return out, nil
+}
+
+// SetDebugPort tells the status which port on this machine a person's GDB
+// can attach to; 0 means none.
+func (t *Target) SetDebugPort(port int) {
+	t.mu.Lock()
+	t.debugPort = port
+	t.mu.Unlock()
+}
+
+// AttachDebugger gives the probe to a person's own debugger, such as GDB:
+// it returns the connection to the probe's GDB server. Attaching is taking
+// control, as typing is, and it can be done at any time by a person; an
+// agent that held the board loses it. While the debugger is attached the
+// probe operations of everyone else fail with ErrDebugger.
+//
+// The returned context ends when the person loses control; the caller
+// must then close the connection. release gives the probe back.
+func (t *Target) AttachDebugger(ctx context.Context, a Actor) (conn io.ReadWriteCloser, sctx context.Context, release func(), err error) {
+	if a.Role != RoleHuman {
+		// Only people debug: an agent has the probe tools.
+		return nil, nil, nil, ErrReadOnly
+	}
+	p, err := t.Probe()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if err := t.live(); err != nil {
+		return nil, nil, nil, err
+	}
+	t.mu.Lock()
+	busy := t.debugger != ""
+	t.mu.Unlock()
+	if busy {
+		return nil, nil, nil, ErrDebugger
+	}
+	if _, err := t.Acquire(a); err != nil {
+		return nil, nil, nil, err
+	}
+	sctx, done, err := t.Session(ctx, a, false)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	conn, give, err := p.Attach(sctx)
+	if err != nil {
+		done()
+		return nil, nil, nil, err
+	}
+	t.mu.Lock()
+	t.debugger = a.String()
+	t.mu.Unlock()
+	t.probeEvent(a, "attached a debugger")
+	// A debug session is not an idle person.
+	stop := make(chan struct{})
+	go func() {
+		tick := time.NewTicker(20 * time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-tick.C:
+				t.touch(a)
+			case <-stop:
+				return
+			}
+		}
+	}()
+	var once sync.Once
+	return conn, sctx, func() {
+		once.Do(func() {
+			close(stop)
+			give()
+			done()
+			t.mu.Lock()
+			t.debugger = ""
+			t.mu.Unlock()
+			t.probeEvent(a, "detached the debugger")
+		})
+	}, nil
+}
+
+// ServeDebugger attaches a person's debugger, whose connection is client,
+// to the probe and carries bytes both ways until either side closes, the
+// person loses control or ctx ends. It closes client.
+func (t *Target) ServeDebugger(ctx context.Context, a Actor, client io.ReadWriteCloser) error {
+	defer client.Close()
+	server, sctx, release, err := t.AttachDebugger(ctx, a)
+	if err != nil {
+		return err
+	}
+	defer release()
+	done := make(chan struct{}, 2)
+	go func() { _, _ = io.Copy(server, client); done <- struct{}{} }()
+	go func() { _, _ = io.Copy(client, server); done <- struct{}{} }()
+	select {
+	case <-done:
+	case <-sctx.Done():
+	}
+	// Closing both ends stops the other copy.
+	_ = client.Close()
+	_ = server.Close()
+	return nil
 }

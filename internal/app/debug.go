@@ -1,0 +1,56 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"net"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/auth"
+	"github.com/lyx10101010/embedded-benchhub/internal/target"
+)
+
+// The first port tried for a device's GDB port, and how many are tried.
+const (
+	firstGDBPort = 3331
+	gdbPortTries = 64
+)
+
+// listenGDB opens the port on this machine where a person's GDB attaches
+// to a device's probe: want, or with 0 the first free port from
+// firstGDBPort up. It listens on loopback only. The GDB protocol has no
+// login and this port controls the chip, so other machines come through
+// the SSH server, which knows who they are.
+func listenGDB(want int) (net.Listener, error) {
+	if want > 0 {
+		return net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", want))
+	}
+	var err error
+	for port := firstGDBPort; port < firstGDBPort+gdbPortTries; port++ {
+		var ln net.Listener
+		if ln, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port)); err == nil {
+			return ln, nil
+		}
+	}
+	return nil, err
+}
+
+// serveGDB hands every connection on ln to the device's probe as the
+// debugger of the person at this machine, until ctx ends.
+func (a *App) serveGDB(ctx context.Context, t *target.Target, ln net.Listener) {
+	t.SetDebugPort(ln.Addr().(*net.TCPAddr).Port)
+	stop := context.AfterFunc(ctx, func() { _ = ln.Close() })
+	defer stop()
+	defer t.SetDebugPort(0)
+	local := target.Actor{Role: target.RoleHuman, Name: auth.LocalName}
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		go func() {
+			if err := t.ServeDebugger(ctx, local, conn); err != nil {
+				a.logger.Info("a debugger was turned away", "device", t.Name, "reason", err)
+			}
+		}()
+	}
+}

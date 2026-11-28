@@ -37,6 +37,15 @@ Tests use `fakedev.Relay`, a simulated LCUS board on a pseudo terminal that cuts
 
 A target's consoles are a list: a board's serial console and an SSH shell, or two serial ports, belong to one device and one control. The device dialog edits the list through one form: each console is a settings object, and switching consoles stores the form into its object first. The first console is the default for agents and the page. A console's ring buffer and saved passwords are carried over an edit by its name; when the dialog renames a console it sends the former name (`renamed_from`, never stored), so they follow the console. Two serial consoles of one device cannot name the same port.
 
+## A person's own debugger
+
+A probe's GDB server takes one debugger, and that is benchhub. `Probe.Attach` hands it over: benchhub closes its own connection, returns one for the person's GDB, and refuses every other probe operation with `ErrDebugger` until the release function reconnects it. `Target.ServeDebugger` wraps that in the control rules (attaching acquires control for a person, a viewer or agent is refused, losing control ends the session) and relays the bytes.
+
+Two ways lead there, and neither is an open port on the network, because the GDB protocol has no login and controls the chip:
+
+- a loopback port per connected device with a probe (`internal/app/debug.go`), for the person at the bench PC;
+- a `direct-tcpip` channel in `internal/sshserver`, for everyone else, as the actor they logged in as. The SSH server forwards to the host name `gdb` of the device named by the SSH user and rejects every other destination.
+
 ## Tool groups
 
 The MCP server is stateless, and `mcpserver.Handler` picks the server for each request: one per set of tool groups, built on first use. `internal/app` computes the set from the configuration (a group needs its hardware on some device and must not be in `mcp_tools_off`), so adding a device or changing the setting needs no restart. The instructions are assembled from the same groups. A tool that is not offered is not registered, so it cannot be called either.

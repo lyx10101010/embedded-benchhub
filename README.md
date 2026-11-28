@@ -112,6 +112,10 @@ benchhub drives the SEGGER J-Link software you install: it keeps a J-Link GDB Se
 
 Some boards ask for a user name and password on the serial console after every reboot. Tick **Log in on this console automatically** in the device's settings and say what the console shows and what to type (for example `login: $` → `root`, `Password: $` → the password, or just Enter). benchhub answers the moment the prompt appears, so an agent that reboots the board waits for its shell prompt instead of a login it knows nothing about. The password stays on the bench PC; agents and colleagues never see it.
 
+### Your own debugger
+
+When you want breakpoints and single steps, attach your own GDB or VS Code to the port on the **GDB** button (`target remote localhost:3331`), without disconnecting the device. benchhub steps aside while you are attached and takes the probe back when you leave; agents get `debugger_attached` meanwhile. From another computer the debugger comes through benchhub's SSH server, so nothing unauthenticated listens on the network. See [docs/debugging.md](docs/debugging.md).
+
 ### Power control (USB relay)
 
 A board that hangs, or whose network is gone, needs its plug pulled. Wire a cheap USB relay board (an LCUS-1 serial relay, or a USB HID relay) into the board's DC supply and tick **This board's power goes through a USB relay** in the device's settings. You get **Power cycle**, **Off** and **On** above the terminal; the agent gets `power_cycle`, which can also wait for "Hit any key to stop autoboot" and answer it inside the server, so it reaches the bootloader on its own. Switching needs control, like typing does. What to buy and how to wire it: [docs/power.md](docs/power.md).
@@ -168,8 +172,8 @@ A serial console is usually a root shell. benchhub protects it like one:
 
 ## Roadmap
 
-- **Done**: serial and SSH consoles, serial ports found by USB serial number, automatic login on serial consoles, a command-line client, a tray icon on Windows, an SSH server for your own terminal, power control with USB relays, Kermit and YMODEM file transfer to bootloaders, SEGGER J-Link (flash, erase, reset, halt, memory, registers, RTT console), control handover, web terminal, MCP and REST, token auth.
-- **P3**: OpenOCD / probe-rs for other probes, SWO trace, GDB access for people.
+- **Done**: serial and SSH consoles, serial ports found by USB serial number, automatic login on serial consoles, a command-line client, a tray icon on Windows, an SSH server for your own terminal, power control with USB relays, Kermit and YMODEM file transfer to bootloaders, GDB access for people, SEGGER J-Link (flash, erase, reset, halt, memory, registers, RTT console), control handover, web terminal, MCP and REST, token auth.
+- **P3**: other debug probes through OpenOCD (ST-Link, CMSIS-DAP, ESP32).
 
 ## License
 

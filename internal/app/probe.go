@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/jlink"
@@ -46,13 +47,29 @@ func mapProbeErr(err error) error {
 		return nil
 	case errors.Is(err, jlink.ErrNotReady):
 		return probeErr{err, target.ErrProbeNotReady}
+	case errors.Is(err, jlink.ErrDebugger):
+		return probeErr{err, target.ErrDebugger}
 	case errors.Is(err, jlink.ErrRunning):
 		return probeErr{err, target.ErrTargetRunning}
 	}
 	return err
 }
 
-func (j jlinkProbe) Status() target.ProbeStatus { return target.ProbeStatus(j.p.Status()) }
+func (j jlinkProbe) Status() target.ProbeStatus {
+	st := j.p.Status()
+	return target.ProbeStatus{
+		Driver: st.Driver, Device: st.Device, Interface: st.Interface, Serial: st.Serial, State: st.State, Run: st.Run,
+		Busy: st.Busy, LastError: st.LastError, Software: st.Software, Flasher: st.Flasher,
+	}
+}
+
+func (j jlinkProbe) Attach(ctx context.Context) (io.ReadWriteCloser, func(), error) {
+	conn, release, err := j.p.Attach(ctx)
+	if err != nil {
+		return nil, nil, mapProbeErr(err)
+	}
+	return conn, release, nil
+}
 
 func (j jlinkProbe) Halt(ctx context.Context) error { return mapProbeErr(j.p.Halt(ctx)) }
 

@@ -569,6 +569,10 @@
     if (state.probeBusy || p.busy) {
       text = state.probeBusy || p.busy.charAt(0).toUpperCase() + p.busy.slice(1) + "…";
       cls = "busy";
+    } else if (p.debugger) {
+      text = "Debugging";
+      cls = "halted";
+      title = `${p.debugger} has a debugger attached.`;
     } else if (!t.connected || p.state === "disconnected") {
       text = "Disconnected";
       cls = "";
@@ -593,16 +597,28 @@
     const viewer = state.you && state.you.role === "viewer";
     $("probe-actions").hidden = !!viewer;
     const blocked = heldByOther() ? `${who(state.control.holder)} has control` : "";
-    const ready = p.state === "ready" && !state.probeBusy && !p.busy;
+    const ready = p.state === "ready" && !state.probeBusy && !p.busy && !p.debugger;
     for (const id of ["probe-flash", "probe-reset", "probe-halt", "probe-go", "probe-erase"]) {
       const b = $(id);
       b.disabled = !ready || !!blocked;
       b.dataset.title ??= b.title;
-      b.title = blocked || (!t.connected ? "Connect the device first" : !ready ? "The J-Link is not ready" : b.dataset.title);
+      b.title = blocked || (!t.connected ? "Connect the device first" : p.debugger ? "A debugger is attached" : !ready ? "The J-Link is not ready" : b.dataset.title);
     }
     $("probe-halt").hidden = p.run === "halted";
     $("probe-go").hidden = p.run !== "halted";
-    $("probe-memory").disabled = p.state !== "ready";
+    $("probe-memory").disabled = p.state !== "ready" || !!p.debugger;
+    // A person's own GDB attaches to this port; clicking copies the command.
+    const gdb = $("probe-gdb");
+    gdb.hidden = !p.gdb_port || !!viewer;
+    if (p.gdb_port) {
+      gdb.textContent = p.debugger ? "Debugger attached" : `GDB :${p.gdb_port}`;
+      gdb.title = p.debugger
+        ? `${p.debugger} has a debugger attached. benchhub and agents get the probe back when it disconnects.`
+        : `Attach your own GDB: target remote localhost:${p.gdb_port} (click to copy). ` +
+          `From another computer, tunnel through benchhub's SSH server first: ssh -p <ssh port> -N -L ${p.gdb_port}:gdb:1 ${t.name}@<this PC>. ` +
+          "Attaching takes control; agents cannot use the probe meanwhile.";
+      gdb.onclick = () => copy(`target remote localhost:${p.gdb_port}`, gdb);
+    }
   }
 
   function probePath(t) {
@@ -949,6 +965,7 @@
     $("f-jtools").value = (p && p.tools_dir) || "";
     $("f-jflasher").value = (p && p.flasher) || "";
     $("f-nrfutil").value = (p && p.nrfutil) || "";
+    $("f-jgdb").value = (p && p.gdb_port) || "";
     syncProbeFields();
     const pw = cfg.power;
     $("f-power").checked = !!pw;
@@ -1368,6 +1385,7 @@
         tools_dir: $("f-jtools").value.trim(),
         flasher: $("f-jflasher").value,
         nrfutil: $("f-nrfutil").value.trim(),
+        gdb_port: Number($("f-jgdb").value) || 0,
       };
       if (!body.probe.device) return deviceError("probe", "Enter the target chip's J-Link name, for example nRF54L10_M33.");
       if (!(speed > 0)) return deviceError("probe", "Enter the J-Link speed in kHz.");
