@@ -176,12 +176,13 @@
     await loadPorts();
     fillPorts(sel === "__other" ? $("f-port").value.trim() : sel);
   };
+  for (const t of $("d-tabs").children) t.onclick = () => showDeviceTab(t.dataset.tab);
   $("f-cremove").onclick = removeConsole;
   $("f-cfirst").onclick = makeFirstConsole;
   $("f-cname").oninput = () => {
-    // The chip follows the name as it is typed.
-    const chip = $("f-consoles").children[state.conIndex];
-    if (chip) chip.querySelector("b").textContent = $("f-cname").value.trim() || "(no name)";
+    // The tab follows the name as it is typed.
+    const tab = $("f-consoles").querySelectorAll(".sub-tab")[state.conIndex];
+    if (tab) tab.querySelector("b").textContent = $("f-cname").value.trim() || "(no name)";
   };
   $("f-baud-select").onchange = () => ($("f-baud").hidden = $("f-baud-select").value !== "custom");
   $("f-prompt-preset").onchange = () => {
@@ -189,7 +190,6 @@
     if (PROMPTS[p]) $("f-prompt").value = PROMPTS[p];
     if (p === "none") $("f-prompt").value = "";
     if (p === "custom") {
-      $("console-more").open = true;
       $("f-prompt").focus();
     }
   };
@@ -237,6 +237,7 @@
     syncLoginFields();
   };
   $("f-lnopw").onchange = syncLoginFields;
+  for (const id of ["f-luser", "f-lwake"]) $(id).oninput = syncLoginFields;
   $("f-power").onchange = syncPowerFields;
   $("f-pdriver").onchange = syncPowerFields;
   $("power-cycle").onclick = () => {
@@ -961,6 +962,7 @@
     $("device-dialog").showModal();
     await loadPorts();
     syncPowerFields();
+    showDeviceTab("consoles");
     showConsole(state.consoles.length ? 0 : -1);
     if (!name) $("f-name").select();
   }
@@ -971,26 +973,52 @@
   // the one at state.conIndex. Switching stores the form into its object
   // first, so nothing typed is lost.
 
-  // renderConsoleList draws a chip per console and the two "add" buttons.
+  // showDeviceTab shows one page of the device dialog: consoles, probe or
+  // power.
+  function showDeviceTab(name) {
+    for (const t of $("d-tabs").children) t.setAttribute("aria-selected", String(t.dataset.tab === name));
+    for (const page of ["consoles", "probe", "power"]) $("d-" + page).hidden = page !== name;
+  }
+
+  // syncDeviceTabs shows on the tabs what the device has: how many consoles,
+  // and whether a J-Link and a power relay are turned on.
+  function syncDeviceTabs() {
+    $("d-count").textContent = state.consoles.length || "";
+    $("d-probe-on").hidden = !$("f-probe").checked;
+    $("d-power-on").hidden = !$("f-power").checked;
+  }
+
+  // deviceError shows a problem on the page of the dialog it belongs to.
+  function deviceError(tab, msg) {
+    showDeviceTab(tab);
+    formError("device-error", msg);
+  }
+
+  // renderConsoleList draws a tab per console and the two "add" buttons.
   function renderConsoleList() {
     const box = $("f-consoles");
     box.replaceChildren();
     state.consoles.forEach((c, i) => {
-      const chip = el("button", "console-chip");
-      chip.type = "button";
-      chip.setAttribute("role", "tab");
-      chip.setAttribute("aria-selected", String(i === state.conIndex));
-      chip.append(el("b", "", c.name || "(no name)"));
-      const where = c.driver === "ssh" ? `SSH · ${c.user || "?"}@${c.address || "?"}` : `Serial · ${c.port || "?"}${c.baud ? " " + c.baud : ""}`;
-      chip.append(el("small", "", where));
-      if (i === 0 && state.consoles.length > 1) chip.append(el("small", "first", "first console"));
-      chip.onclick = () => showConsole(i);
-      box.appendChild(chip);
+      const tab = el("button", "sub-tab");
+      tab.type = "button";
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-selected", String(i === state.conIndex));
+      tab.append(el("b", "", c.name || "(no name)"), el("span", "", c.driver === "ssh" ? "SSH" : "Serial"));
+      tab.title = c.driver === "ssh" ? `${c.user || "?"}@${c.address || "?"}` : `${c.port || "no port yet"}${c.baud ? " · " + c.baud + " baud" : ""}`;
+      if (i === 0 && state.consoles.length > 1) {
+        const first = el("i", "", "1");
+        first.title = "The first console: agents and the page use it unless another is named";
+        tab.prepend(first);
+      }
+      tab.onclick = () => showConsole(i);
+      box.appendChild(tab);
     });
-    for (const [driver, label] of [["serial", "+ Serial console"], ["ssh", "+ SSH console"]]) {
-      const add = el("button", "btn small", label);
+    box.appendChild(el("span", "spacer"));
+    for (const [driver, label] of [["serial", "+ Serial"], ["ssh", "+ SSH"]]) {
+      const add = el("button", "sub-add", label);
       add.type = "button";
       add.dataset.add = driver;
+      add.title = driver === "ssh" ? "Add a shell over the network" : "Add a serial console";
       add.onclick = () => {
         storeConsole();
         state.consoles.push(newConsole(driver));
@@ -1002,6 +1030,7 @@
     $("no-console").hidden = state.consoles.length > 0;
     $("console-editor").hidden = state.consoles.length === 0;
     $("f-cfirst").hidden = state.conIndex < 1;
+    syncDeviceTabs();
   }
 
   // showConsole stores the console in the form and shows console i (-1 for
@@ -1077,6 +1106,7 @@
     state.usbSerial = c.usb_serial || "";
     state.usbPort = c.port || "";
     state.followUsb = c.isNew && c.followUsb === undefined ? true : c.followUsb !== undefined ? c.followUsb : !!c.usb_serial;
+    $("login-box").open = false;
     setDriver(c.driver || "serial");
     fillPorts(c.port);
   }
@@ -1167,18 +1197,25 @@
     $("serial-fields").hidden = ssh;
     $("ssh-fields").hidden = !ssh;
     $("baud-field").hidden = ssh;
-    $("serial-advanced").hidden = ssh;
+    $("serial-line").hidden = ssh;
     $("login-toggle").hidden = ssh;
     syncLoginFields();
   }
 
   function syncLoginFields() {
-    $("login-fields").hidden = $("login-toggle").hidden || !$("f-login").checked;
+    const serial = !$("login-toggle").hidden;
+    const on = serial && $("f-login").checked;
+    $("login-box").hidden = !serial;
+    $("login-fields").hidden = !on;
     $("f-lpw").disabled = $("f-lnopw").checked;
+    // The folded section says in a line what it does.
+    const parts = [$("f-luser").value.trim() && `as ${$("f-luser").value.trim()}`, $("f-lwake").value.trim() && "presses Enter first"].filter(Boolean);
+    $("login-summary").textContent = on ? `on${parts.length ? ": " + parts.join(", ") : ""}` : "off";
   }
 
   function syncPowerFields() {
     const on = $("f-power").checked;
+    syncDeviceTabs();
     const hid = $("f-pdriver").value === "hid";
     $("power-fields").hidden = !on;
     $("f-pport-field").hidden = hid;
@@ -1214,6 +1251,7 @@
 
   function syncProbeFields() {
     const on = $("f-probe").checked;
+    syncDeviceTabs();
     $("probe-fields").hidden = !on;
     $("probe-advanced").hidden = !on;
     if (on && !$("f-jdevice").value) $("f-jdevice").focus();
@@ -1308,7 +1346,7 @@
       const problem = consoleError(c, state.consoles);
       if (problem) {
         showConsole(i);
-        return formError("device-error", problem);
+        return deviceError("consoles", problem);
       }
     }
     const body = {
@@ -1331,8 +1369,8 @@
         flasher: $("f-jflasher").value,
         nrfutil: $("f-nrfutil").value.trim(),
       };
-      if (!body.probe.device) return formError("device-error", "Enter the target chip's J-Link name, for example nRF54L10_M33.");
-      if (!(speed > 0)) return formError("device-error", "Enter the J-Link speed in kHz.");
+      if (!body.probe.device) return deviceError("probe", "Enter the target chip's J-Link name, for example nRF54L10_M33.");
+      if (!(speed > 0)) return deviceError("probe", "Enter the J-Link speed in kHz.");
     }
     if ($("f-power").checked) {
       const hid = $("f-pdriver").value === "hid";
@@ -1344,10 +1382,10 @@
         contact: $("f-pcontact").value,
         cycle_ms: Number($("f-pcycle").value),
       };
-      if (!hid && !body.power.port) return formError("device-error", "Enter the relay board's serial port.");
+      if (!hid && !body.power.port) return deviceError("power", "Enter the relay board's serial port.");
     }
     if (!body.name) return formError("device-error", "Give the device a name.");
-    if (!body.consoles.length && !body.probe) return formError("device-error", "Add a console, or tick the J-Link box.");
+    if (!body.consoles.length && !body.probe) return deviceError("consoles", "Add a console, or turn on J-Link in its tab.");
     for (const c of body.consoles) {
       if (c.driver === "ssh" && !c.password && !c.key_file && !c.password_set &&
           !confirm(`No password or key file is set for ${c.name}. benchhub will log in as ${c.user} without one, which works only if the board allows it.\n\nSave anyway?`)) return;
