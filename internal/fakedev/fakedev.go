@@ -106,6 +106,15 @@ func (d *Device) download(cmd string) string {
 	)
 	if strings.HasPrefix(cmd, "loadb") {
 		d.out("## Ready for binary (kermit) download to 0x80100000 at 57600 bps...\r\n")
+		// While U-Boot prints that line it does not read its UART, and
+		// what arrives meanwhile overruns the receive buffer.
+		for deaf := time.After(100 * time.Millisecond); deaf != nil; {
+			select {
+			case <-d.in:
+			case <-deaf:
+				deaf = nil
+			}
+		}
 		name, data, err = xfer.ReceiveKermit(ctx, d, !d.OldKermit)
 	} else {
 		d.out("## Ready for binary (ymodem) download to 0x80100000 at 57600 bps...\r\n")

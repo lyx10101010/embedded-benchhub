@@ -227,3 +227,22 @@ func TestSendFileIsRefused(t *testing.T) {
 		t.Fatalf("no receiver: %d %v", code, got)
 	}
 }
+
+// U-Boot is deaf for a moment after "loadb": a first packet sent at once
+// is lost, and the transfer then starts with a wait for the retry.
+func TestSendFileWaitsForTheReceiverToBeReady(t *testing.T) {
+	b := newBench(t)
+	b.inBootloader()
+	_, id := b.upload(humanSecret, "small.bin", image(500))
+	code, got := b.rest("POST", "/api/v1/targets/board-01/consoles/uart0/send", humanSecret,
+		map[string]any{"protocol": "kermit", "command": "loadb", "file_id": id})
+	if code != http.StatusOK {
+		t.Fatalf("send: %d %v", code, got)
+	}
+	if secs := got["seconds"].(float64); secs > 1.5 {
+		t.Fatalf("500 bytes took %.1f s: the first packet was lost", secs)
+	}
+	if _, data := b.dev.Loaded(); len(data) != 500 {
+		t.Fatalf("the board has %d bytes", len(data))
+	}
+}

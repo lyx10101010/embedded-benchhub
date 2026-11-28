@@ -88,6 +88,31 @@ func (l *ringLink) Next(ctx context.Context, wait time.Duration) (byte, error) {
 	return b, nil
 }
 
+// How long settle waits for the device to answer a command, and how long
+// the line must then be silent.
+const (
+	settleMax   = 2 * time.Second
+	settleQuiet = 200 * time.Millisecond
+)
+
+// settle waits until the device has answered a command typed at offset off
+// and has been silent for a moment, and returns the offset reached. It
+// gives up after settleMax: a device that prints nothing, or never stops,
+// still gets its file.
+func settle(ctx context.Context, ring *stream.Ring, off int64) int64 {
+	ctx, cancel := context.WithTimeout(ctx, settleMax)
+	defer cancel()
+	for wait := settleMax; ; wait = settleQuiet {
+		wctx, stop := context.WithTimeout(ctx, wait)
+		err := ring.WaitBeyond(wctx, off)
+		stop()
+		_, off = ring.Bounds()
+		if err != nil {
+			return off
+		}
+	}
+}
+
 // SendFile sends a file to the device over a console with a serial
 // transfer protocol, for a bootloader without network. The caller needs
 // control, as for typing; while the transfer runs, nothing else can be
@@ -115,11 +140,14 @@ func (t *Target) SendFile(ctx context.Context, a Actor, console string, opt Send
 	}
 	defer done()
 	name := spec.Console.Name()
+	// cmdOff is where the device's answer to the command starts.
+	var cmdOff int64
 	if opt.Command != "" {
 		nl := spec.Newline
 		if nl == "" {
 			nl = "\r"
 		}
+		_, cmdOff = spec.Console.Ring().Bounds()
 		if err := t.writer(spec, a)([]byte(opt.Command + nl)); err != nil {
 			return SendFileResult{}, err
 		}
@@ -141,9 +169,16 @@ func (t *Target) SendFile(ctx context.Context, a Actor, console string, opt Send
 	t.events.Add(Event{Kind: "transfer", Console: name, Actor: &a,
 		Detail: fmt.Sprintf("sending %s (%d bytes) with %s", opt.Name, total, opt.Protocol)})
 
-	_, end := spec.Console.Ring().Bounds()
-	link := &ringLink{console: spec.Console, off: end}
 	start := time.Now()
+	_, end := spec.Console.Ring().Bounds()
+	if opt.Command != "" && opt.Protocol == xfer.Kermit {
+		// U-Boot does not read its UART while it prints "Ready for
+		// binary download": a first packet sent now would be lost and
+		// cost a retry timeout. A YMODEM receiver speaks first, so there
+		// the sender waits anyway.
+		end = settle(sctx, spec.Console.Ring(), cmdOff)
+	}
+	link := &ringLink{console: spec.Console, off: end}
 	err = xfer.Send(sctx, opt.Protocol, link, opt.Name, opt.Data, func(sent, _ int64) {
 		t.mu.Lock()
 		spec.transfer.Sent = sent
