@@ -1,0 +1,217 @@
+//go:build !windows
+
+package openocd
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/fakejlink"
+	"github.com/lyx10101010/embedded-benchhub/internal/stream"
+)
+
+// TestMain lets this test binary stand in for OpenOCD: started under that
+// name with the fake mode set, it runs the simulated one.
+func TestMain(m *testing.M) {
+	if os.Getenv(fakejlink.EnvMode) != "" {
+		os.Exit(fakejlink.Main(os.Args))
+	}
+	os.Exit(m.Run())
+}
+
+// start runs a probe against the simulated OpenOCD.
+func start(t *testing.T, change func(*Config)) (*Probe, context.Context) {
+	t.Helper()
+	dir := t.TempDir()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(exe, filepath.Join(dir, "openocd")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir()) // a real OpenOCD on this machine stays out
+	t.Setenv(fakejlink.EnvMode, "1")
+	t.Setenv(fakejlink.EnvState, t.TempDir())
+	cfg := Config{Program: dir, Interface: "interface/stlink.cfg", Target: "target/stm32f4x.cfg", RTT: true}
+	if change != nil {
+		change(&cfg)
+	}
+	p, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { p.Run(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	return p, ctx
+}
+
+func wait(t *testing.T, p *Probe, state string) Status {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		st := p.Status()
+		if st.State == state {
+			return st
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the probe never reached %q: %+v\n%s", state, st, p.Log())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestRunControlMemoryAndRegisters(t *testing.T) {
+	p, ctx := start(t, func(c *Config) { c.Serial, c.Speed = "066DFF123", 1000 })
+	st := wait(t, p, StateReady)
+	// OpenOCD halts the CPU when a debugger attaches; benchhub must not
+	// leave a board stopped just because it connected.
+	if st.Run != RunRunning || !strings.Contains(st.Software, "Open On-Chip Debugger") {
+		t.Fatalf("after connecting: %+v", st)
+	}
+	if _, err := p.Registers(ctx); err == nil {
+		t.Fatal("registers were read from a CPU that should be running")
+	}
+	if err := p.WriteMemory(ctx, 0x20000010, []byte{1, 2, 3, 4}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := p.ReadMemory(ctx, 0x20000010, 4); err != nil || !bytes.Equal(got, []byte{1, 2, 3, 4}) {
+		t.Fatalf("memory: %v %v", got, err)
+	}
+	if err := p.Halt(ctx); err != nil || p.Status().Run != RunHalted {
+		t.Fatalf("halt: %v %+v", err, p.Status())
+	}
+	regs, err := p.Registers(ctx)
+	if err != nil || len(regs) < 16 {
+		t.Fatalf("registers: %v %v", regs, err)
+	}
+	if err := p.WriteRegister(ctx, "r3", 0xcafe); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Go(ctx); err != nil || p.Status().Run != RunRunning {
+		t.Fatalf("go: %v %+v", err, p.Status())
+	}
+	if err := p.Reset(ctx, true); err != nil || p.Status().Run != RunHalted {
+		t.Fatalf("reset halt: %v %+v", err, p.Status())
+	}
+	if err := p.Reset(ctx, false); err != nil || p.Status().Run != RunRunning {
+		t.Fatalf("reset run: %v %+v", err, p.Status())
+	}
+	// A command OpenOCD refuses comes back in OpenOCD's words.
+	if _, err := p.Monitor(ctx, "frobnicate"); err == nil || !strings.Contains(err.Error(), "invalid command name") {
+		t.Fatalf("unknown command: %v", err)
+	}
+	// Nothing of OpenOCD listens beyond this machine, and the adapter is
+	// the one asked for.
+	log, _ := os.ReadFile(fakejlink.LogPath())
+	for _, want := range []string{"bindto 127.0.0.1", "telnet_port disabled", "tcl_port disabled", "adapter serial 066DFF123", "adapter speed 1000",
+		"interface/stlink.cfg,target/stm32f4x.cfg", "openocd halt", "openocd reset halt"} {
+		if !strings.Contains(string(log), want) {
+			t.Errorf("OpenOCD was not given %q:\n%s", want, log)
+		}
+	}
+}
+
+func TestFlashAndErase(t *testing.T) {
+	p, ctx := start(t, nil)
+	wait(t, p, StateReady)
+	fw := filepath.Join(t.TempDir(), "my app.bin")
+	image := bytes.Repeat([]byte{0xA5, 0x5A, 0x01, 0x02}, 64)
+	if err := os.WriteFile(fw, image, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := p.Flash(ctx, fw, 0x8000)
+	if err != nil || !strings.Contains(out, "Verified OK") {
+		t.Fatalf("flash: %v\n%s", err, out)
+	}
+	if st := p.Status(); st.Run != RunRunning || st.Busy != "" {
+		t.Fatalf("after flashing: %+v", st)
+	}
+	if got, err := p.ReadMemory(ctx, 0x8000, len(image)); err != nil || !bytes.Equal(got, image) {
+		t.Fatalf("flash content: %v", err)
+	}
+	if _, err := p.Flash(ctx, filepath.Join(t.TempDir(), "missing.bin"), 0); err == nil || !strings.Contains(err.Error(), "couldn't open") {
+		t.Fatalf("a missing file: %v", err)
+	}
+	if _, err := p.Erase(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := p.ReadMemory(ctx, 0x8000, 4); !bytes.Equal(got, []byte{0xff, 0xff, 0xff, 0xff}) {
+		t.Fatalf("after erase: %x", got)
+	}
+	if st := p.Status(); st.Run != RunHalted {
+		t.Fatalf("after erase the CPU should stay halted: %+v", st)
+	}
+}
+
+func TestRTTAndDebugger(t *testing.T) {
+	p, ctx := start(t, nil)
+	wait(t, p, StateReady)
+	c := stream.NewConsole(stream.ConsoleOptions{Name: "rtt", Open: p.RTTOpener(), RetryInterval: 100 * time.Millisecond})
+	go c.Run(ctx)
+	ectx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if _, err := stream.Expect(ectx, c.Ring(), 0, regexp.MustCompile(`app: tick \d+`)); err != nil {
+		t.Fatalf("no RTT output: %v", err)
+	}
+	long := "a command line that is longer than the RTT buffer"
+	_, end := c.Ring().Bounds()
+	if err := c.Write([]byte(long + "\r")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Expect(ectx, c.Ring(), end, regexp.MustCompile(`rtt echo: `+regexp.QuoteMeta(long)+`\n`)); err != nil {
+		t.Fatalf("RTT input was cut: %v", err)
+	}
+
+	conn, release, err := p.Attach(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.ReadMemory(ctx, 0x20000000, 4); !errors.Is(err, ErrDebugger) {
+		t.Fatalf("read while a debugger is attached: %v", err)
+	}
+	if _, err := p.Flash(ctx, "x.bin", 0); !errors.Is(err, ErrDebugger) {
+		t.Fatalf("flash while a debugger is attached: %v", err)
+	}
+	_ = conn.Close()
+	release()
+	if _, err := p.ReadMemory(ctx, 0x20000000, 4); err != nil {
+		t.Fatalf("after the debugger left: %v", err)
+	}
+}
+
+func TestStartFailuresAreExplained(t *testing.T) {
+	if _, err := New(Config{Interface: "interface/stlink.cfg"}); err == nil {
+		t.Error("a probe without a target script was accepted")
+	}
+	if _, err := New(Config{Target: "target/x.cfg", Commands: []string{"init\nshutdown"}}); err == nil {
+		t.Error("a command with a line break was accepted")
+	}
+	p, _ := start(t, func(c *Config) { c.Target = "target/no_such_chip.cfg" })
+	if st := wait(t, p, StateError); !strings.Contains(st.LastError, "Can't find target/no_such_chip.cfg") {
+		t.Errorf("unknown target script: %+v", st)
+	}
+	p, _ = start(t, func(c *Config) { c.Interface = "interface/unplugged.cfg" })
+	if st := wait(t, p, StateError); !strings.Contains(st.LastError, "open failed") {
+		t.Errorf("adapter not plugged in: %+v", st)
+	}
+	p, _ = start(t, func(c *Config) { c.Program = t.TempDir() })
+	if st := wait(t, p, StateError); !strings.Contains(st.LastError, "OpenOCD not found") {
+		t.Errorf("no OpenOCD: %+v", st)
+	}
+	// ESP32 chips are flashed with Espressif's command.
+	esp, ctx := start(t, func(c *Config) { c.ESP = true })
+	wait(t, esp, StateReady)
+	if _, err := esp.Flash(ctx, "app.bin", 0x10000); err == nil || !strings.Contains(err.Error(), `invalid command name "program_esp"`) {
+		t.Errorf("the ESP flash command was not program_esp: %v", err)
+	}
+}

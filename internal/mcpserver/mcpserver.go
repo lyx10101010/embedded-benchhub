@@ -33,7 +33,7 @@ How to work:
 1. Call list_targets to see boards, consoles and who has control. A board
    with "connected": false has its ports closed: nothing reaches it and its
    consoles only show old output. To use it, acquire_control, then call
-   connect. Several boards may share a serial port or a J-Link (different
+   connect. Several boards may share a serial port or a probe (different
    profiles of one bench); connect fails with code "in_use" naming the
    board that has it. Pass take_over only when the human agreed to switch,
    and call disconnect when you are done with a board you connected.
@@ -261,7 +261,7 @@ func (t *tools) register(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "release_control",
 		Description: "Give control of a board back."}, t.release)
 	mcp.AddTool(s, &mcp.Tool{Name: "connect", Annotations: rw(),
-		Description: "Open a board's ports: its serial or SSH consoles and its J-Link (requires control). Boards start disconnected. Fails with code in_use when another connected board uses the same serial port or J-Link; take_over disconnects that board first."}, t.connect)
+		Description: "Open a board's ports: its serial or SSH consoles and its debug probe (requires control). Boards start disconnected. Fails with code in_use when another connected board uses the same serial port or J-Link; take_over disconnects that board first."}, t.connect)
 	mcp.AddTool(s, &mcp.Tool{Name: "disconnect", Annotations: rw(),
 		Description: "Close a board's ports so other boards or programs can use them (requires control). Old console output stays readable."}, t.disconnect)
 	mcp.AddTool(s, &mcp.Tool{Name: "console_read", Annotations: ro(),
@@ -336,7 +336,7 @@ func (t *tools) acquire(_ context.Context, req *mcp.CallToolRequest, in statusIn
 
 type connectIn struct {
 	Target   string `json:"target,omitempty" jsonschema:"target name; may be omitted when there is only one target"`
-	TakeOver bool   `json:"take_over,omitempty" jsonschema:"disconnect other boards that use the same serial port or J-Link first; only when the human agreed"`
+	TakeOver bool   `json:"take_over,omitempty" jsonschema:"disconnect other boards that use the same serial port or debug probe first; only when the human agreed"`
 }
 
 func (t *tools) connect(ctx context.Context, req *mcp.CallToolRequest, in connectIn) (*mcp.CallToolResult, any, error) {

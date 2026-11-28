@@ -35,7 +35,7 @@ func fakeJLink(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	names := []string{"JLinkGDBServerCLExe", "JLinkExe", "nrfutil"}
+	names := []string{"JLinkGDBServerCLExe", "JLinkExe", "nrfutil", "openocd"}
 	if runtime.GOOS == "windows" {
 		names = []string{"JLinkGDBServerCL.exe", "JLink.exe", "nrfutil.exe"}
 	}
@@ -280,5 +280,87 @@ func TestProbeConfigValidation(t *testing.T) {
 		if status, body := b.call("POST", "/api/v1/admin/targets", "", bad); status != 400 {
 			t.Errorf("%v accepted: %d %s", bad, status, body)
 		}
+	}
+}
+
+// A board with another probe than a J-Link (ST-Link, CMSIS-DAP, an ESP32's
+// built-in JTAG) goes through OpenOCD, with the same tools for the agent.
+func TestOpenOCDBoardFromTheWebUIToTheAgent(t *testing.T) {
+	tools := fakeJLink(t)
+	b := newEmptyBench(t)
+	settings := b.json("GET", "/api/v1/admin/settings", "", nil, 200)
+	agent, viewer := settings["agent_token"].(string), settings["viewer_token"].(string)
+	probe := map[string]any{"driver": "openocd", "adapter": "interface/stlink.cfg", "target": "target/stm32f4x.cfg", "openocd": tools}
+	b.json("POST", "/api/v1/admin/targets", "", map[string]any{"name": "stm-01", "consoles": []any{}, "probe": probe}, 201)
+	saved := b.savedTargets()[0].Probe
+	if saved.Driver != "openocd" || saved.Target != "target/stm32f4x.cfg" || saved.Device != "" || saved.Interface != "" {
+		t.Fatalf("saved probe: %+v", saved)
+	}
+	b.json("POST", "/api/v1/targets/stm-01/connect", "", nil, 200)
+	b.json("POST", "/api/v1/targets/stm-01/control/release", "", nil, 200)
+	tg, _ := b.app.Registry.Get("stm-01")
+	st := waitProbe(t, tg, "ready")
+	if st.Driver != "openocd" || st.Device != "stm32f4x" || st.Run != "running" || !strings.Contains(st.Software, "Open On-Chip Debugger") {
+		t.Fatalf("probe status: %+v", st)
+	}
+	if cs := tg.Status().Consoles; len(cs) != 1 || cs[0].Name != "rtt" || cs[0].Port != "RTT (stm32f4x)" {
+		t.Fatalf("RTT console: %+v", cs)
+	}
+	cs := (&bench{t: t, srv: b.srv, app: b.app}).mcp(agent)
+	if out, isErr := call(t, cs, "console_read", map[string]any{"target": "stm-01", "console": "rtt", "wait_ms": 3000}); isErr || !strings.Contains(out, "app: tick") {
+		t.Fatalf("RTT read: %s", out)
+	}
+	image := bytes.Repeat([]byte{0xDE, 0xAD, 0xBE, 0xEF}, 32)
+	flash := map[string]any{"target": "stm-01", "file_name": "app.bin", "address": "0x8000", "content_base64": base64.StdEncoding.EncodeToString(image)}
+	if out, isErr := call(t, cs, "probe_flash", flash); !isErr || !strings.Contains(out, "not_holder") {
+		t.Fatalf("flash without control: %s", out)
+	}
+	b.json("POST", "/api/v1/targets/stm-01/probe/erase", viewer, nil, 403)
+	if out, isErr := call(t, cs, "acquire_control", map[string]any{"target": "stm-01"}); isErr {
+		t.Fatal(out)
+	}
+	if out, isErr := call(t, cs, "probe_flash", flash); isErr || !strings.Contains(out, "Verified OK") {
+		t.Fatalf("flash: %s", out)
+	}
+	if out, isErr := call(t, cs, "probe_read_memory", map[string]any{"target": "stm-01", "address": "0x8000", "length": 8}); isErr || !strings.Contains(out, "de ad be ef de ad be ef") {
+		t.Fatalf("flashed memory: %s", out)
+	}
+	if out, isErr := call(t, cs, "probe_reset", map[string]any{"target": "stm-01", "halt": true}); isErr {
+		t.Fatal(out)
+	}
+	if out, isErr := call(t, cs, "probe_registers", map[string]any{"target": "stm-01"}); isErr || !strings.Contains(out, "pc") {
+		t.Fatalf("registers: %s", out)
+	}
+	if out, isErr := call(t, cs, "probe_go", map[string]any{"target": "stm-01"}); isErr {
+		t.Fatal(out)
+	}
+	if out, isErr := call(t, cs, "probe_monitor", map[string]any{"target": "stm-01", "command": "frobnicate"}); !isErr || !strings.Contains(out, "invalid command name") {
+		t.Fatalf("a command OpenOCD refuses: %s", out)
+	}
+	if out, isErr := call(t, cs, "probe_log", map[string]any{"target": "stm-01"}); isErr || !strings.Contains(out, "Listening on port") {
+		t.Fatalf("probe_log: %s", out)
+	}
+	// A person's own GDB attaches here too.
+	if st := tg.Status().Probe; st.GDBPort == 0 {
+		t.Fatalf("no GDB port: %+v", st)
+	}
+
+	// What the settings must and must not accept.
+	bad := []map[string]any{
+		{"driver": "openocd", "adapter": "interface/stlink.cfg"},
+		{"driver": "openocd", "target": "target/x.cfg", "commands": []string{"init\nshutdown"}},
+		{"driver": "probe-rs", "target": "x"},
+	}
+	for _, p := range bad {
+		if code, body := b.call("POST", "/api/v1/admin/targets", "", map[string]any{"name": "bad", "consoles": []any{}, "probe": p}); code != 400 {
+			t.Errorf("probe %v was accepted: %d %s", p, code, body)
+		}
+	}
+	// An ESP32 has no RTT unless asked for.
+	b.json("POST", "/api/v1/admin/targets", "", map[string]any{"name": "esp-01", "consoles": []any{},
+		"probe": map[string]any{"driver": "openocd", "target": "board/esp32c3-builtin.cfg", "openocd": tools}}, 201)
+	esp, _ := b.app.Registry.Get("esp-01")
+	if st := esp.Status(); len(st.Consoles) != 0 || st.Probe.Device != "esp32c3-builtin" {
+		t.Fatalf("ESP32 device: %+v %+v", st.Consoles, st.Probe)
 	}
 }

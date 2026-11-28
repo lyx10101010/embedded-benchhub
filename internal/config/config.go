@@ -133,9 +133,22 @@ const (
 	MaxRelayChannel = 8
 )
 
-// Probe is a debug probe. Only SEGGER J-Link exists today.
+// Probe is a debug probe: a SEGGER J-Link driven by SEGGER's software, or
+// any probe OpenOCD has an interface script for.
 type Probe struct {
+	// Driver is jlink (the default) or openocd.
 	Driver string `yaml:"driver" json:"driver"`
+	// Adapter and Target are OpenOCD's scripts for the probe and the chip,
+	// for example "interface/stlink.cfg" and "target/stm32f4x.cfg". A
+	// board script as Target ("board/esp32c3-builtin.cfg") names both;
+	// Adapter is then empty.
+	Adapter string `yaml:"adapter,omitempty" json:"adapter,omitempty"`
+	Target  string `yaml:"target,omitempty" json:"target,omitempty"`
+	// OpenOCD is the OpenOCD program or its folder; empty searches PATH.
+	// ESP32 chips need Espressif's build.
+	OpenOCD string `yaml:"openocd,omitempty" json:"openocd,omitempty"`
+	// Commands are extra OpenOCD commands, run before "init".
+	Commands []string `yaml:"commands,omitempty" json:"commands,omitempty"`
 	// Device is the J-Link device name, for example "nRF54L10_M33".
 	Device string `yaml:"device" json:"device"`
 	// Interface is SWD (default) or JTAG.
@@ -166,14 +179,38 @@ type Probe struct {
 	GDBPort int `yaml:"gdb_port,omitempty" json:"gdb_port,omitempty"`
 }
 
-// ProbeJLink is the J-Link probe driver.
-const ProbeJLink = "jlink"
+// Probe drivers.
+const (
+	ProbeJLink   = "jlink"
+	ProbeOpenOCD = "openocd"
+)
+
+// IsESP tells whether the probe is for an ESP32 chip, which is flashed
+// with other OpenOCD commands and has no RTT.
+func (p *Probe) IsESP() bool {
+	return p.Driver == ProbeOpenOCD && strings.Contains(strings.ToLower(p.Target), "esp32")
+}
+
+// Chip names the chip for people: the J-Link device name, or the OpenOCD
+// target script without its folder and extension.
+func (p *Probe) Chip() string {
+	if p.Driver != ProbeOpenOCD {
+		return p.Device
+	}
+	name := p.Target[strings.LastIndexAny(p.Target, `/\`)+1:]
+	return strings.TrimSuffix(name, ".cfg")
+}
 
 // RTTConsole is the name of the console a probe's RTT channel becomes.
 const RTTConsole = "rtt"
 
 // RTTEnabled reports whether the probe's RTT console is on.
-func (p *Probe) RTTEnabled() bool { return p.RTT == nil || *p.RTT }
+func (p *Probe) RTTEnabled() bool {
+	if p.RTT == nil {
+		return !p.IsESP()
+	}
+	return *p.RTT
+}
 
 // Console is one console resource of a target.
 type Console struct {
@@ -488,22 +525,43 @@ func NormalizeTarget(t *Target) error {
 		if p.Driver == "" {
 			p.Driver = ProbeJLink
 		}
-		if p.Driver != ProbeJLink {
-			return fmt.Errorf("target %q: unknown probe driver %q", t.Name, p.Driver)
-		}
+		p.Driver = strings.ToLower(strings.TrimSpace(p.Driver))
 		p.Device = strings.TrimSpace(p.Device)
 		p.Serial = strings.TrimSpace(p.Serial)
 		p.ToolsDir = strings.TrimSpace(p.ToolsDir)
-		if p.Device == "" {
-			return fmt.Errorf("target %q: the J-Link device name is required, for example nRF54L10_M33", t.Name)
-		}
-		switch strings.ToUpper(p.Interface) {
-		case "", "SWD":
-			p.Interface = "SWD"
-		case "JTAG":
-			p.Interface = "JTAG"
+		p.Adapter, p.Target, p.OpenOCD = strings.TrimSpace(p.Adapter), strings.TrimSpace(p.Target), strings.TrimSpace(p.OpenOCD)
+		switch p.Driver {
+		case ProbeJLink:
+			if p.Device == "" {
+				return fmt.Errorf("target %q: the J-Link device name is required, for example nRF54L10_M33", t.Name)
+			}
+			switch strings.ToUpper(p.Interface) {
+			case "", "SWD":
+				p.Interface = "SWD"
+			case "JTAG":
+				p.Interface = "JTAG"
+			default:
+				return fmt.Errorf("target %q: interface must be SWD or JTAG", t.Name)
+			}
+			p.Adapter, p.Target, p.OpenOCD, p.Commands = "", "", "", nil
+		case ProbeOpenOCD:
+			if p.Target == "" {
+				return fmt.Errorf("target %q: OpenOCD needs the chip's script, for example target/stm32f4x.cfg", t.Name)
+			}
+			var cmds []string
+			for _, c := range p.Commands {
+				if strings.ContainsAny(c, "\r\n") {
+					return fmt.Errorf("target %q: an OpenOCD command contains a line break", t.Name)
+				}
+				if c = strings.TrimSpace(c); c != "" {
+					cmds = append(cmds, c)
+				}
+			}
+			p.Commands = cmds
+			// These are the J-Link driver's.
+			p.Device, p.Interface, p.ToolsDir, p.Flasher, p.Nrfutil = "", "", "", "", ""
 		default:
-			return fmt.Errorf("target %q: interface must be SWD or JTAG", t.Name)
+			return fmt.Errorf("target %q: unknown probe driver %q (use jlink or openocd)", t.Name, p.Driver)
 		}
 		if p.Speed < 0 || p.Speed > 100000 {
 			return fmt.Errorf("target %q: invalid speed %d kHz", t.Name, p.Speed)

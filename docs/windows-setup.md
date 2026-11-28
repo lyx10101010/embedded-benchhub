@@ -43,16 +43,20 @@ benchhub never opens a port by itself, also not after a restart: every device st
 
 ### Boards with a J-Link
 
-1. Install the latest [J-Link Software and Documentation Pack](https://www.segger.com/downloads/jlink/) from SEGGER. Older versions do not know newer chips; for the nRF54L10 and nRF54L05, Nordic suggests V8.58 or later. It may be installed on any local disk: benchhub looks in `Program Files\SEGGER`, `Program Files (x86)\SEGGER`, `SEGGER` and the top folder of C:, D:, E: and so on, and in the folder the installer registered, and uses the newest version it finds. Hover the J-Link label in the bar under the header to see which one. Elsewhere, set **J-Link software folder** under **Advanced** in the J-Link tab; no environment variable is needed.
-2. For Nordic nRF chips, also install [nRF Util](https://www.nordicsemi.com/Products/Development-tools/nRF-Util) (`nrfutil`, then `nrfutil install device`) and make sure `nrfutil` runs from a new command prompt. benchhub then flashes and erases nRF chips with it; it works with older J-Links (for example a J-Link V9) that time out programming the nRF54L with J-Link Commander. If `nrfutil` is not on `PATH`, set **nrfutil program** under **Advanced** in the J-Link tab; **Flash and erase with** forces one tool.
+1. Install the latest [J-Link Software and Documentation Pack](https://www.segger.com/downloads/jlink/) from SEGGER. Older versions do not know newer chips; for the nRF54L10 and nRF54L05, Nordic suggests V8.58 or later. It may be installed on any local disk: benchhub looks in `Program Files\SEGGER`, `Program Files (x86)\SEGGER`, `SEGGER` and the top folder of C:, D:, E: and so on, and in the folder the installer registered, and uses the newest version it finds. Hover the J-Link label in the bar under the header to see which one. Elsewhere, set **J-Link software folder** under **Advanced** in the Debug probe tab; no environment variable is needed.
+2. For Nordic nRF chips, also install [nRF Util](https://www.nordicsemi.com/Products/Development-tools/nRF-Util) (`nrfutil`, then `nrfutil install device`) and make sure `nrfutil` runs from a new command prompt. benchhub then flashes and erases nRF chips with it; it works with older J-Links (for example a J-Link V9) that time out programming the nRF54L with J-Link Commander. If `nrfutil` is not on `PATH`, set **nrfutil program** under **Advanced** in the Debug probe tab; **Flash and erase with** forces one tool.
 3. Close J-Flash, Ozone, nRF Connect and other programs that use the J-Link: a probe serves one program at a time.
-4. Add the device (or edit an existing one), open the **J-Link** tab and tick **This board has a J-Link debug probe**.
+4. Add the device (or edit an existing one), open the **Debug probe** tab and tick **This board has a debug probe**; **SEGGER J-Link** is the kind chosen.
    - **Target chip** is the chip's J-Link name, for example `nRF54L10_M33`. Unsure of the exact name? Run `JLink.exe`, type `ExpDevList devices.txt`, then `q`, and search the file.
    - **Probe serial number** is printed on the probe; it is needed only when several J-Links are plugged in.
    - Choose **None** under **Connection** when the board has no serial console of its own.
 5. The bar under the header shows the probe: **Running**, **Halted**, or **Not connected** with the reason. **Flash…** programs a `.hex`, `.elf` or `.bin` and restarts the board; dropping the file on the terminal does the same. **Erase…** clears the chip. **Memory…** shows a hex dump of any address without halting the CPU; watch-only users can use it too.
-6. If the firmware uses SEGGER RTT, an `rtt` tab appears next to the serial console. If it stays silent, set the RTT control block address under **Advanced** in the J-Link tab (the address of `_SEGGER_RTT` in the firmware's map file).
+6. If the firmware uses SEGGER RTT, an `rtt` tab appears next to the serial console. If it stays silent, set the RTT control block address under **Advanced** in the Debug probe tab (the address of `_SEGGER_RTT` in the firmware's map file).
 7. To debug with your own GDB or VS Code, attach to the port on the **GDB :3331** button in the same bar; see [debugging.md](debugging.md). benchhub and agents get the probe back when you disconnect.
+
+### Boards with another debug probe (OpenOCD)
+
+For an ST-Link, a CMSIS-DAP probe or an ESP32's built-in JTAG, install OpenOCD and choose **OpenOCD** in the device's **Debug probe** tab. What to install, the drivers Windows needs and the settings for each probe are in [openocd.md](openocd.md).
 
 ### Boards with a power relay
 
@@ -101,7 +105,7 @@ If the PC has several network adapters, choose the address the other machines ca
 | benchhub stopped by itself (the icon is gone) | Open `logs\benchhub.log` next to `benchhub.yaml`. Its last lines say why benchhub stopped: `stopping reason=…` (Ctrl+C, the window closed, Windows signing out), `benchhub stopped error=…`, or the stack trace of a crash, which the window cannot show. Please attach the file to a bug report. |
 | `cannot listen on 0.0.0.0:7300` | benchhub is already running, or another program uses port 7300. Start with `-listen 0.0.0.0:7400`, then set that port in **Settings** to keep it. |
 | **Settings** or **Connect AI & people** says "The SSH server is not running: cannot listen on …" | Another program uses that port. Choose another SSH port in **Settings**. |
-| J-Link **Not connected**: "SEGGER J-Link software not found in …" | Install it, or set **J-Link software folder** under **Advanced** in the J-Link tab (the `JLink_V…` folder, or the `SEGGER` folder above it). |
+| J-Link **Not connected**: "SEGGER J-Link software not found in …" | Install it, or set **J-Link software folder** under **Advanced** in the Debug probe tab (the `JLink_V…` folder, or the `SEGGER` folder above it). |
 | J-Link **Not connected**: "J-Link V… does not know the device" | That J-Link is older than the chip, or the chip name is wrong. Install the latest J-Link software; benchhub switches to the newest installed version on its own. |
 | J-Link **Not connected**: "Could not connect to target" | The board is off, the SWD cable is loose, or the chip name is wrong. For nRF chips with access port protection, recover them once with `nrfutil device recover` (this erases them). |
 | Flashing fails: "Timeout while programming sector … RAMCode did not respond in time" | The J-Link's firmware is too old to program this chip (seen with a J-Link V9 and the nRF54L10). For nRF chips install nrfutil (step 2), otherwise use a newer J-Link. |

@@ -26,7 +26,6 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/audit"
 	"github.com/lyx10101010/embedded-benchhub/internal/auth"
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
-	"github.com/lyx10101010/embedded-benchhub/internal/drivers/jlink"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/relay"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/serial"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/sshconsole"
@@ -53,7 +52,7 @@ type App struct {
 	cfg      *config.Config
 	logs     map[string]*audit.Log
 	consoles map[string][]*stream.Console
-	probes   map[string]*jlink.Probe
+	probes   map[string]*probe
 	// switches are the power relays in use, by relayKey.
 	switches map[string]*relay.Switch
 	runners  map[string]*runner
@@ -97,7 +96,7 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 		cfg:      cfg,
 		logs:     make(map[string]*audit.Log),
 		consoles: make(map[string][]*stream.Console),
-		probes:   make(map[string]*jlink.Probe),
+		probes:   make(map[string]*probe),
 		switches: make(map[string]*relay.Switch),
 		runners:  make(map[string]*runner),
 		Registry: target.NewRegistry(),
@@ -166,7 +165,7 @@ func (a *App) build(tc config.Target, events *target.EventLog, lg *audit.Log, ri
 	var (
 		specs    []target.ConsoleSpec
 		consoles []*stream.Console
-		probe    *jlink.Probe
+		probe    *probe
 	)
 	for _, cc := range tc.Consoles {
 		spec, err := a.newConsole(tc.Name, cc, lg, events, rings[cc.Name], nil)
@@ -194,7 +193,7 @@ func (a *App) build(tc config.Target, events *target.EventLog, lg *audit.Log, ri
 	t := target.New(tc.Name, tc.Description, specs, events)
 	t.SetConnector(&connector{a: a, name: tc.Name})
 	if probe != nil {
-		t.SetProbe(jlinkProbe{probe})
+		t.SetProbe(probe)
 	}
 	if tc.Power != nil {
 		t.SetPower(relayPower{sw: a.relaySwitch(*tc.Power), driver: tc.Power.Driver}, time.Duration(tc.Power.CycleMS)*time.Millisecond)
@@ -213,7 +212,7 @@ func (a *App) build(tc config.Target, events *target.EventLog, lg *audit.Log, ri
 }
 
 // newConsole creates a console; probe is set for a probe's RTT console.
-func (a *App) newConsole(targetName string, cc config.Console, lg *audit.Log, events *target.EventLog, ring *stream.Ring, probe *jlink.Probe) (target.ConsoleSpec, error) {
+func (a *App) newConsole(targetName string, cc config.Console, lg *audit.Log, events *target.EventLog, ring *stream.Ring, probe *probe) (target.ConsoleSpec, error) {
 	fail := func(err error) (target.ConsoleSpec, error) {
 		return target.ConsoleSpec{}, fmt.Errorf("device %s console %s: %w", targetName, cc.Name, err)
 	}
@@ -226,8 +225,8 @@ func (a *App) newConsole(targetName string, cc config.Console, lg *audit.Log, ev
 	)
 	switch {
 	case probe != nil:
-		open = probe.RTTOpener()
-		where = "J-Link RTT (" + probe.Status().Device + ")"
+		open = probe.dev.RTTOpener()
+		where = probe.rttWhere
 		baud, logTarget = 0, where
 	case cc.Driver == config.DriverSSH:
 		consoleName := cc.Name
@@ -333,7 +332,7 @@ func (a *App) startTargetLocked(name string) {
 		r.wg.Add(1)
 		go func() {
 			defer r.wg.Done()
-			p.Run(ctx)
+			p.dev.Run(ctx)
 		}()
 	}
 	for _, c := range a.consoles[name] {

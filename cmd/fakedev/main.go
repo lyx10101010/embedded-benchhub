@@ -15,9 +15,9 @@
 //     wired into the board's supply; give the device a power switch on the
 //     printed path;
 //   - with -jlink DIR, a fake J-Link installation in DIR (links to this
-//     program, which then acts as the SEGGER tools and nrfutil); set a
-//     probe's J-Link software folder, and its nrfutil path for Nordic
-//     chips, to DIR. Its flash image and log live in DIR too.
+//     program, which then acts as the SEGGER tools, nrfutil and OpenOCD);
+//     set a probe's J-Link software folder, its nrfutil path for Nordic
+//     chips, or its OpenOCD program, to DIR. Its flash image and log live in DIR too.
 package main
 
 import (
@@ -35,7 +35,7 @@ import (
 )
 
 func main() {
-	if base := filepath.Base(os.Args[0]); strings.HasPrefix(base, "JLink") || base == "nrfutil" {
+	if base := filepath.Base(os.Args[0]); strings.HasPrefix(base, "JLink") || base == "nrfutil" || base == "openocd" {
 		if os.Getenv(fakejlink.EnvState) == "" {
 			exe, _ := os.Executable()
 			_ = os.Setenv(fakejlink.EnvState, filepath.Dir(exe))
@@ -106,7 +106,7 @@ func fakeJLink(dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	for _, name := range []string{"JLinkGDBServerCLExe", "JLinkExe", "nrfutil"} {
+	for _, name := range []string{"JLinkGDBServerCLExe", "JLinkExe", "nrfutil", "openocd"} {
 		link := filepath.Join(dir, name)
 		_ = os.Remove(link)
 		if err := os.Symlink(exe, link); err != nil {

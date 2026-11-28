@@ -30,11 +30,16 @@ Boards with a debug probe (list_targets shows "probe"):
   read and write it like any console.
 - probe_registers and probe_write_register need a halted CPU: call
   probe_halt first and probe_go afterwards.
-- probe_status shows which flasher programs the chip: nrfutil for Nordic
-  chips when it is installed, J-Link Commander otherwise.
-- When a probe operation fails, probe_log shows the J-Link GDB Server's own
-  messages. probe_monitor runs a J-Link monitor command (for example
-  "regs", "memU32 0x20000000", "reset 0") and needs control.
+- probe_status shows the probe's software ("driver": jlink or openocd) and,
+  for a J-Link, which flasher programs the chip.
+- When a probe operation fails, probe_log shows the probe software's own
+  messages. probe_monitor runs a command of that software and needs
+  control: J-Link GDB Server commands for a J-Link ("regs",
+  "memU32 0x20000000", "reset 0"), OpenOCD commands for OpenOCD
+  ("reset init", "flash info 0", "mdw 0x20000000 4").
+- With OpenOCD, probe_erase erases the first flash bank and leaves the CPU
+  halted. An ESP32 is flashed one .bin at a time, each with its address
+  (bootloader, partition table, application).
 - A person can attach their own debugger (GDB) to the probe. That takes
   control from you, and while it is attached every probe tool fails with
   code "debugger_attached" (probe_status shows who). Wait for the person;
@@ -79,9 +84,9 @@ func (t *tools) registerProbe(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "probe_write_register", Annotations: rw(),
 		Description: "Set a CPU register (r0-r12, sp, lr, pc, xpsr, ...). The CPU must be halted. Needs control."}, t.probeWriteRegister)
 	mcp.AddTool(s, &mcp.Tool{Name: "probe_monitor", Annotations: rw(),
-		Description: "Run a probe monitor command (J-Link GDB Server: \"regs\", \"memU32 0x20000000\", \"reset 0\", \"halt\", \"go\", ...) and return its output. Needs control."}, t.probeMonitor)
+		Description: "Run a command of the probe software (J-Link GDB Server: \"regs\", \"memU32 0x20000000\", \"reset 0\"; OpenOCD: \"reset init\", \"flash info 0\", ...) and return its output. Needs control."}, t.probeMonitor)
 	mcp.AddTool(s, &mcp.Tool{Name: "probe_log", Annotations: ro(),
-		Description: "Show the probe software's recent output (the J-Link GDB Server logs each request and its errors). Use it when a probe operation fails."}, t.probeLog)
+		Description: "Show the probe software's recent output (J-Link GDB Server or OpenOCD log what they do and why something failed). Use it when a probe operation fails."}, t.probeLog)
 }
 
 type monitorIn struct {

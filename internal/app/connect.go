@@ -131,7 +131,7 @@ func (a *App) conflictsLocked(tc config.Target) []conflict {
 // use is a port that only one device can have open at a time. SSH
 // consoles have none: a board accepts several sessions.
 type use struct {
-	kind     string // "serial" or "jlink"
+	kind     string // "serial", "jlink" or "openocd"
 	id       string // normalized port, or the probe's serial number
 	usb      string // serial number of a serial port's USB adapter, if it is found by that
 	resource string // for people, for example "COM5" or "the J-Link"
@@ -154,11 +154,16 @@ func usesOf(tc config.Target) []use {
 		}
 	}
 	if p := tc.Probe; p != nil {
-		res := "the J-Link"
-		if p.Serial != "" {
-			res = "the J-Link " + p.Serial
+		// Probes of the two drivers are different hardware, so they do not
+		// clash with each other.
+		kind, res := "jlink", "the J-Link"
+		if p.Driver == config.ProbeOpenOCD {
+			kind, res = "openocd", "the debug probe"
 		}
-		out = append(out, use{kind: "jlink", id: p.Serial, resource: res})
+		if p.Serial != "" {
+			res += " " + p.Serial
+		}
+		out = append(out, use{kind: kind, id: p.Serial, resource: res})
 	}
 	return out
 }
@@ -171,7 +176,7 @@ func (u use) clashes(o use) bool {
 	if u.kind != o.kind {
 		return false
 	}
-	if u.kind == "jlink" {
+	if u.kind != "serial" {
 		return u.id == "" || o.id == "" || u.id == o.id
 	}
 	// Two adapters are two ports, whatever names they had last. One adapter

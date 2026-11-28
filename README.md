@@ -46,7 +46,7 @@ It is probably not for you if the agent already runs on the machine with the ser
    ```
 
 2. Run it. Double-click `benchhub-windows-amd64.exe` on Windows, or run `benchhub` on Linux or macOS. On first start it writes `benchhub.yaml` next to the program and opens your browser. On Windows, allow the firewall prompt for private networks; benchhub then sits behind an icon in the notification area, where **Quit benchhub** stops it.
-3. In the browser, pick your serial port under **Add your first device**, set the baud rate and click **Add device**, then **Connect**. The console appears. A device can have several consoles: click **+ SSH** in its settings to add a shell over the network next to the serial console (address, user and password or key file, or neither for a board without a password), or **+ Serial** for a second serial port. They are one device under one control, with a tab per console. For a board with a SEGGER J-Link, open the **J-Link** tab, tick **This board has a J-Link debug probe** and enter the chip, for example `nRF54L10_M33` (install the [J-Link software](https://www.segger.com/downloads/jlink/) first).
+3. In the browser, pick your serial port under **Add your first device**, set the baud rate and click **Add device**, then **Connect**. The console appears. A device can have several consoles: click **+ SSH** in its settings to add a shell over the network next to the serial console (address, user and password or key file, or neither for a board without a password), or **+ Serial** for a second serial port. They are one device under one control, with a tab per console. For a board with a SEGGER J-Link, open the **Debug probe** tab, tick **This board has a debug probe** and enter the chip, for example `nRF54L10_M33` (install the [J-Link software](https://www.segger.com/downloads/jlink/) first).
 
    benchhub never opens a port on its own: devices start disconnected, and **Connect** / **Disconnect** open and close all of a device's ports (serial or SSH console, J-Link). So you can keep several device profiles that share one COM port or J-Link and connect the one you need; benchhub offers to switch when the port is taken.
 4. Click **Connect AI & people**, copy the `claude mcp add …` command and run it where your agent runs. The same dialog has a share link for colleagues and a watch-only link.
@@ -104,13 +104,15 @@ Full reference: [docs/mcp-tools.md](docs/mcp-tools.md). Every tool also has a RE
 
 An agent is offered only the tools that are of use: those for a debug probe or a power switch appear when a device has one, and **Settings** lets you turn groups off, because every tool takes room in the agent's context.
 
-### Debug probe (J-Link)
+### Debug probe (J-Link, or OpenOCD)
 
 benchhub drives the SEGGER J-Link software you install: it keeps a J-Link GDB Server running for the probe and uses J-Link Commander to flash and erase. Nordic nRF chips are flashed with Nordic's [nrfutil](https://www.nordicsemi.com/Products/Development-tools/nRF-Util) when it is installed, which also works with older J-Links that cannot program the nRF54L themselves. The firmware's RTT output becomes a console named `rtt`, readable by you and the agent like a serial port. The agent sends firmware with `probe_flash` (small files inline, larger ones uploaded over HTTP first); you can flash from the browser too, by dropping the file on the terminal, and read memory there. Flashing, erasing, halting and register writes need control, like typing does.
 
 ### Automatic login on the console
 
 Some boards ask for a user name and password on the serial console after every reboot. Tick **Log in on this console automatically** in the device's settings and say what the console shows and what to type (for example `login: $` → `root`, `Password: $` → the password, or just Enter). benchhub answers the moment the prompt appears, so an agent that reboots the board waits for its shell prompt instead of a login it knows nothing about. The password stays on the bench PC; agents and colleagues never see it.
+
+Other probes go through [OpenOCD](https://openocd.org/), which you install as well: ST-Link, CMSIS-DAP / DAPLink, the JTAG built into ESP32-C3 and -S3 chips (with Espressif's OpenOCD), and whatever else OpenOCD has a script for. Choose **OpenOCD** in the device's **Debug probe** tab and name the adapter and the chip's script, for example `target/stm32f4x.cfg`. The tools, the buttons and RTT are the same. This driver is new and has so far run against a simulated OpenOCD only; see [docs/openocd.md](docs/openocd.md).
 
 ### Your own debugger
 
@@ -172,8 +174,8 @@ A serial console is usually a root shell. benchhub protects it like one:
 
 ## Roadmap
 
-- **Done**: serial and SSH consoles, serial ports found by USB serial number, automatic login on serial consoles, a command-line client, a tray icon on Windows, an SSH server for your own terminal, power control with USB relays, Kermit and YMODEM file transfer to bootloaders, GDB access for people, SEGGER J-Link (flash, erase, reset, halt, memory, registers, RTT console), control handover, web terminal, MCP and REST, token auth.
-- **P3**: other debug probes through OpenOCD (ST-Link, CMSIS-DAP, ESP32).
+- **Done**: serial and SSH consoles, serial ports found by USB serial number, automatic login on serial consoles, a command-line client, a tray icon on Windows, an SSH server for your own terminal, power control with USB relays, Kermit and YMODEM file transfer to bootloaders, GDB access for people, other probes through OpenOCD (experimental), SEGGER J-Link (flash, erase, reset, halt, memory, registers, RTT console), control handover, web terminal, MCP and REST, token auth.
+- **P3**: OpenOCD on real hardware: ST-Link, CMSIS-DAP, ESP32.
 
 ## License
 

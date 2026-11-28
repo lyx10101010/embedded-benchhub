@@ -26,6 +26,15 @@ type Client struct {
 	r     *bufio.Reader
 	noAck bool
 	regs  []Register // register layout from the target description
+	reply time.Duration
+}
+
+// SetReplyTimeout sets how long a reply may take (default one minute). A
+// monitor command that programs flash can be silent for longer.
+func (c *Client) SetReplyTimeout(d time.Duration) {
+	c.mu.Lock()
+	c.reply = d
+	c.mu.Unlock()
 }
 
 // Register is one CPU register as described by the target.
@@ -111,7 +120,11 @@ func (c *Client) send(payload string) error {
 
 // recv reads one packet, verifies it and expands run-length encoding.
 func (c *Client) recv() (string, error) {
-	_ = c.conn.SetDeadline(time.Now().Add(60 * time.Second))
+	wait := c.reply
+	if wait <= 0 {
+		wait = 60 * time.Second
+	}
+	_ = c.conn.SetDeadline(time.Now().Add(wait))
 	for {
 		b, err := c.r.ReadByte()
 		if err != nil {

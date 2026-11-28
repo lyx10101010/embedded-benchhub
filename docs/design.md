@@ -16,7 +16,7 @@ A **target** is one board on the bench. A target owns **resources**:
 | Kind | Interface | Drivers |
 |---|---|---|
 | Console | `stream.Port` (read, write, optional break / DTR / RTS / baud) | serial; SSH (a shell on the board over the network, host key pinned on first use); J-Link RTT channel 0 |
-| Debug probe | `target.Probe` (flash, erase, reset, halt, go, memory, registers) | SEGGER J-Link |
+| Debug probe | `target.Probe` (flash, erase, reset, halt, go, memory, registers) | SEGGER J-Link; OpenOCD (ST-Link, CMSIS-DAP, ESP32 and others) |
 | Power | `target.Power` (on, off; the target adds cycle) | USB relay boards: LCUS serial relays, USB HID relays |
 
 Control is held per target. Whoever holds a board may write to any of its resources. Nobody else may write to any of them. That rules out an agent flashing a chip, or cutting its power, while a human types on its console.
@@ -82,6 +82,17 @@ The J-Link driver (`internal/drivers/jlink`) runs the SEGGER programs the user i
 - **Firmware files** arrive over `POST …/probe/files` or inline in `probe_flash`. They are stored by content hash under `uploads/` next to the configuration; the 30 most recent are kept.
 
 Probe operations follow the console rules: agents need control; people take it on the fly when the board is free; viewers can only read memory, registers and the status. Every change (flash, erase, halt, register and memory writes) goes into the timeline.
+
+### OpenOCD
+
+`internal/drivers/openocd` is the second probe driver, built the same way: it keeps an OpenOCD running as a GDB server and talks to it with `internal/drivers/gdbrsp`. What differs:
+
+- **Start-up.** OpenOCD gets the adapter's and the chip's scripts and one `-c` per command: `bindto 127.0.0.1`, a free `gdb_port`, the telnet and Tcl ports disabled, then `init`. Nothing of it listens beyond the machine.
+- **It halts on attach.** OpenOCD halts the CPU when a GDB client connects; the driver resumes it at once, so connecting a device does not stop the board.
+- **Everything goes through the one connection.** Reset, flashing (`program`, or `program_esp` for ESP32 chips) and erasing are OpenOCD commands sent as GDB monitor commands, so OpenOCD is not stopped for flashing as the J-Link GDB Server is.
+- **RTT** comes from OpenOCD's own RTT server and is not offered for ESP32 chips.
+
+Both drivers have the same operations; `internal/app` holds either behind one small interface and adapts it to `target.Probe`.
 
 Tests use `internal/fakejlink`: the test binary, started under the SEGGER program names, acts as a GDB server with RAM, flash and registers, an RTT port, and a Commander that writes the flash image the server serves.
 

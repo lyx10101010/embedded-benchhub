@@ -196,6 +196,8 @@
   $("connect-address").onchange = renderConnect;
   document.querySelectorAll('input[name="driver"]').forEach((r) => (r.onchange = () => setDriver(currentDriver())));
   $("f-probe").onchange = syncProbeFields;
+  $("f-pkind").onchange = syncProbeFields;
+  $("f-oadapter").onchange = syncProbeFields;
   $("f-jspeed").onchange = () => ($("f-jspeed-custom").hidden = $("f-jspeed").value !== "custom");
   $("probe-flash").onclick = () => $("probe-file").click();
   $("probe-file").onchange = onFlashFile;
@@ -380,9 +382,9 @@
       const dot = el("span", "dot" + (!t.connected ? " off" : ok ? " ok" : ""));
       dot.title = !t.connected ? "Disconnected"
         : c ? (open.length ? (open.length === t.consoles.length ? "Port open" : `Open: ${open.map((x) => x.name).join(", ")}`) : c.last_error || "Port closed")
-          : ok ? "J-Link connected" : (p && p.last_error) || "J-Link not connected";
+          : ok ? "Probe connected" : (p && p.last_error) || "Probe not connected";
       const more = real.length > 1 ? ` +${real.length - 1}` : "";
-      const sub = [real[0] && connectionText(real[0], false) + more, p && "J-Link " + p.device].filter(Boolean).join(" · ");
+      const sub = [real[0] && connectionText(real[0], false) + more, p && probeName(p) + " " + p.device].filter(Boolean).join(" · ");
       b.append(dot, el("span", "name", t.name), controlBadge(t.control), el("span", "sub", sub));
       b.onclick = () => {
         select(t.name);
@@ -559,9 +561,14 @@
     }
   }
 
+  // probeName is what the probe's software is called.
+  function probeName(p) {
+    return p.driver === "openocd" ? "OpenOCD" : "J-Link";
+  }
+
   function renderProbe(t, p) {
     const label = $("probe-label");
-    label.replaceChildren("J-Link ", el("b", "", p.device));
+    label.replaceChildren(probeName(p) + " ", el("b", "", p.device));
     label.title = [p.interface, p.serial && "S/N " + p.serial, p.software, p.flasher && "Flashes with " + p.flasher]
       .filter(Boolean).join(" · ");
     const pill = $("probe-state");
@@ -576,7 +583,7 @@
     } else if (!t.connected || p.state === "disconnected") {
       text = "Disconnected";
       cls = "";
-      title = "Connect the device to use the J-Link. While disconnected, other programs may use it.";
+      title = "Connect the device to use the probe. While disconnected, other programs may use it.";
     } else if (p.state === "ready") {
       text = p.run === "halted" ? "Halted" : p.run === "running" ? "Running" : "Connected";
       cls = p.run === "halted" ? "halted" : "ok";
@@ -602,7 +609,7 @@
       const b = $(id);
       b.disabled = !ready || !!blocked;
       b.dataset.title ??= b.title;
-      b.title = blocked || (!t.connected ? "Connect the device first" : p.debugger ? "A debugger is attached" : !ready ? "The J-Link is not ready" : b.dataset.title);
+      b.title = blocked || (!t.connected ? "Connect the device first" : p.debugger ? "A debugger is attached" : !ready ? "The probe is not ready" : b.dataset.title);
     }
     $("probe-halt").hidden = p.run === "halted";
     $("probe-go").hidden = p.run !== "halted";
@@ -966,6 +973,16 @@
     $("f-jflasher").value = (p && p.flasher) || "";
     $("f-nrfutil").value = (p && p.nrfutil) || "";
     $("f-jgdb").value = (p && p.gdb_port) || "";
+    const ocd = !!p && p.driver === "openocd";
+    $("f-pkind").value = ocd ? "openocd" : "jlink";
+    const adapter = ocd ? p.adapter || "" : "interface/stlink.cfg";
+    const listed = [...$("f-oadapter").options].some((o) => o.value === adapter);
+    $("f-oadapter").value = listed ? adapter : "custom";
+    $("f-oadapter-custom").value = listed ? "" : adapter;
+    $("f-otarget").value = ocd ? p.target || "" : "";
+    $("f-ospeed").value = (ocd && p.speed) || "";
+    $("f-oprogram").value = (ocd && p.openocd) || "";
+    $("f-ocommands").value = ocd ? (p.commands || []).join("\n") : "";
     syncProbeFields();
     const pw = cfg.power;
     $("f-power").checked = !!pw;
@@ -1267,10 +1284,15 @@
 
   function syncProbeFields() {
     const on = $("f-probe").checked;
+    const ocd = $("f-pkind").value === "openocd";
+    for (const n of $("probe-fields").querySelectorAll(".jl-only")) n.hidden = ocd;
+    for (const n of $("probe-fields").querySelectorAll(".ocd-only")) n.hidden = !ocd;
+    $("f-oadapter-custom").hidden = $("f-oadapter").value !== "custom";
     syncDeviceTabs();
     $("probe-fields").hidden = !on;
     $("probe-advanced").hidden = !on;
-    if (on && !$("f-jdevice").value) $("f-jdevice").focus();
+    const first = ocd ? $("f-otarget") : $("f-jdevice");
+    if (on && !first.value) first.focus();
   }
 
   function suggestName() {
@@ -1372,7 +1394,23 @@
       consoles: state.consoles.map(({ isNew, followUsb, savedAs, ...c }) =>
         savedAs && savedAs !== c.name ? { ...c, renamed_from: savedAs } : c),
     };
-    if ($("f-probe").checked) {
+    if ($("f-probe").checked && $("f-pkind").value === "openocd") {
+      const adapter = $("f-oadapter").value === "custom" ? $("f-oadapter-custom").value.trim() : $("f-oadapter").value;
+      body.probe = {
+        driver: "openocd",
+        adapter,
+        target: $("f-otarget").value.trim(),
+        serial: $("f-jserial").value.trim(),
+        speed: Number($("f-ospeed").value) || 0,
+        openocd: $("f-oprogram").value.trim(),
+        commands: $("f-ocommands").value.split("\n").map((l) => l.trim()).filter(Boolean),
+        rtt: $("f-jrtt").checked,
+        rtt_address: $("f-jrttaddr").value.trim(),
+        gdb_port: Number($("f-jgdb").value) || 0,
+      };
+      if (!body.probe.target) return deviceError("probe", "Enter the chip's OpenOCD script, for example target/stm32f4x.cfg.");
+      if ($("f-oadapter").value === "custom" && !adapter) return deviceError("probe", "Enter the adapter's OpenOCD script, or choose one from the list.");
+    } else if ($("f-probe").checked) {
       const speed = $("f-jspeed").value === "custom" ? Number($("f-jspeed-custom").value) : Number($("f-jspeed").value);
       body.probe = {
         driver: "jlink",
@@ -1403,7 +1441,7 @@
       if (!hid && !body.power.port) return deviceError("power", "Enter the relay board's serial port.");
     }
     if (!body.name) return formError("device-error", "Give the device a name.");
-    if (!body.consoles.length && !body.probe) return deviceError("consoles", "Add a console, or turn on J-Link in its tab.");
+    if (!body.consoles.length && !body.probe) return deviceError("consoles", "Add a console, or turn on the debug probe in its tab.");
     for (const c of body.consoles) {
       if (c.driver === "ssh" && !c.password && !c.key_file && !c.password_set &&
           !confirm(`No password or key file is set for ${c.name}. benchhub will log in as ${c.user} without one, which works only if the board allows it.\n\nSave anyway?`)) return;
@@ -1532,7 +1570,7 @@
   const TOOL_GROUPS = {
     line: "Serial line: break, DTR/RTS, baud rate",
     transfer: "Send files to a bootloader over the console",
-    probe: "Debug probe (J-Link): flash, erase, reset, memory, registers",
+    probe: "Debug probe: flash, erase, reset, memory, registers",
     power: "Power switch (USB relay)",
     log: "Session log",
   };
@@ -1623,7 +1661,7 @@
     if (!t) return;
     if (!t.consoles.length) {
       term.reset();
-      term.write("\x1b[2mThis device has no console. Use the J-Link controls above.\x1b[0m\r\n");
+      term.write("\x1b[2mThis device has no console. Use the probe controls above.\x1b[0m\r\n");
       loadEvents(t.name);
       return;
     }

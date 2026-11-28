@@ -1,0 +1,82 @@
+# Other debug probes through OpenOCD
+
+A SEGGER J-Link is driven by SEGGER's software. Every other probe goes through [OpenOCD](https://openocd.org/): ST-Link, CMSIS-DAP / DAPLink, the JTAG built into newer ESP32 chips, and whatever else OpenOCD has an interface script for. benchhub starts the OpenOCD you installed, as it starts the J-Link GDB Server, and offers the same buttons and the same tools for agents.
+
+> **Status.** This driver is new. It has run against a simulated OpenOCD only, not yet against real hardware. The commands it sends are OpenOCD's documented ones, but expect rough edges, and please report what you find with the output of **probe_log**.
+
+## What to install
+
+benchhub ships no OpenOCD. On the bench PC:
+
+| For | Install | Notes |
+|---|---|---|
+| STM32, RP2040 and other Arm chips | A current OpenOCD, for example the [xPack OpenOCD](https://xpack-dev-tools.github.io/openocd-xpack/) build | Old distribution packages lack newer chips. |
+| ESP32 | Espressif's build, [openocd-esp32](https://github.com/espressif/openocd-esp32) (ESP-IDF installs it) | The mainline OpenOCD cannot flash ESP32 chips. |
+
+`openocd` must run from a new command prompt, or set **OpenOCD program** under **Advanced** in the device's **Debug probe** tab to the program or its folder.
+
+Windows also needs a driver for some probes:
+
+- **ST-Link**: ST's ST-Link driver.
+- **CMSIS-DAP**: none for most probes.
+- **ESP32 built-in JTAG**: Espressif's USB JTAG driver (ESP-IDF's installer offers it), or WinUSB set with Zadig for the "USB JTAG/serial debug unit" interface.
+
+## Setting up a device
+
+In the device's settings open **Debug probe**, tick **This board has a debug probe** and choose **OpenOCD**.
+
+| Setting | What to enter |
+|---|---|
+| **Adapter** | The probe: ST-Link, CMSIS-DAP, or "named by the board script" for an ESP32's built-in JTAG. **Other script…** takes any interface script of your OpenOCD. |
+| **Chip or board script** | The script for the chip, as you would pass it after `-f`: `target/stm32f4x.cfg`, `target/rp2040.cfg`, `board/esp32c3-builtin.cfg`, … |
+| **Probe serial number** | Only with several probes of the same kind attached. |
+| **Speed (kHz)** | Empty keeps the script's default. Lower it for long or poor wiring. |
+| **Extra OpenOCD commands** (Advanced) | One per line, run before `init`, for example `transport select swd`. |
+
+Examples:
+
+| Board | Adapter | Script |
+|---|---|---|
+| ST Nucleo (ST-Link on board) | ST-Link | `target/stm32f4x.cfg`, or the script of the chip's family |
+| A board on a CMSIS-DAP probe | CMSIS-DAP / DAPLink | the chip's script, for example `target/rp2040.cfg` |
+| ESP32-C3 or -S3 with its own USB port | Named by the board script | `board/esp32c3-builtin.cfg`, `board/esp32s3-builtin.cfg` |
+
+In `benchhub.yaml`:
+
+```yaml
+targets:
+  - name: nucleo-01
+    consoles:
+      - {name: uart0, driver: serial, port: COM9, baud: 115200}
+    probe:
+      driver: openocd
+      adapter: interface/stlink.cfg
+      target: target/stm32f4x.cfg
+      # openocd: C:\tools\openocd      # the program or its folder
+      # serial: 066DFF…                 # with several probes attached
+      # commands: ["transport select swd"]
+```
+
+## What works how
+
+- **Reset, halt, run, memory, registers**: as with a J-Link. OpenOCD halts the CPU when benchhub connects to it; benchhub lets it run again at once.
+- **Flash**: a `.hex`, `.elf` or `.bin` is programmed, verified and started (`program … verify reset`). A `.bin` needs its address.
+- **ESP32**: flashed one `.bin` at a time with its address, as the build prints them (for example the bootloader at `0x0` or `0x1000`, the partition table at `0x8000`, the application at `0x10000`). The chip's USB port is also its serial console: add a serial console on that port to the same device.
+- **Erase**: erases the first flash bank and leaves the CPU halted.
+- **RTT**: the `rtt` console, as with a J-Link, when the firmware uses SEGGER RTT. If it stays silent, set the RTT control block address under **Advanced**. Not offered for ESP32 chips.
+- **Monitor commands** (`probe_monitor`) are OpenOCD commands: `reset init`, `flash info 0`, `mdw 0x20000000 4`.
+- **Your own GDB** attaches as described in [debugging.md](debugging.md).
+
+OpenOCD's ports stay on the bench PC: benchhub starts it bound to `127.0.0.1` with its telnet and Tcl ports off.
+
+## When it does not connect
+
+The probe bar shows **Not connected** with OpenOCD's own reason; `probe_log` has the whole output.
+
+| Reason shown | Cause |
+|---|---|
+| "OpenOCD not found" | Install it, or set **OpenOCD program**. |
+| "Can't find target/…cfg" | The script is not part of this OpenOCD. Check the name, or use a newer build (Espressif's for ESP32). |
+| "open failed", "unable to find a matching CMSIS-DAP device", "No J-Link device found" | The probe is not plugged in, another program has it, or its Windows driver is missing. |
+| "init mode failed", "Error connecting DP", "Examination failed" | The probe is fine but the chip does not answer: board off, wiring, wrong script, or a speed that is too high. |
+| "Target not halted" on erase or flash | Try **Reset** first; some chips need `reset init` (send it with `probe_monitor`). |

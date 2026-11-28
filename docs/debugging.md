@@ -16,7 +16,7 @@ While a device with a debug probe is connected, the bar under the header shows *
 
 Use the GDB for your chip: `arm-none-eabi-gdb` for Cortex-M, or `gdb-multiarch`.
 
-The port is chosen when the device connects: the first free one from 3331 up. To fix it, set **GDB port for people** under **Advanced** in the device's J-Link tab; `-1` turns it off. It listens on the bench PC only (`127.0.0.1`).
+The port is chosen when the device connects: the first free one from 3331 up. To fix it, set **GDB port for people** under **Advanced** in the device's Debug probe tab; `-1` turns it off. It listens on the bench PC only (`127.0.0.1`).
 
 ## From another computer
 

@@ -50,13 +50,16 @@ const (
 )
 
 // Main dispatches on the program name: names containing "GDBServer" run the
-// GDB server, "nrfutil" runs nrfutil, other names run the commander. It
+// J-Link GDB server, "openocd" runs OpenOCD, "nrfutil" runs nrfutil, other
+// names run the commander. It
 // returns the exit code.
 func Main(args []string) int {
 	name := filepath.Base(args[0])
 	switch {
 	case strings.Contains(name, "GDBServer"):
 		return gdbServer(args[1:])
+	case strings.HasPrefix(strings.ToLower(name), "openocd"):
+		return openocd(args[1:])
 	case strings.HasPrefix(strings.ToLower(name), "nrfutil"):
 		return nrfutil(args[1:])
 	}
@@ -265,7 +268,10 @@ func nrfutil(args []string) int {
 // ---- J-Link GDB Server -----------------------------------------------------
 
 type cpu struct {
-	mu      sync.Mutex
+	mu sync.Mutex
+	// openocd makes the GDB server behave like OpenOCD's: it halts the
+	// CPU when a debugger attaches and takes OpenOCD's commands.
+	openocd bool
 	running bool
 	regs    [26]uint32
 	flash   []byte
@@ -336,9 +342,11 @@ func (c *cpu) serveRTT(conn net.Conn) {
 	defer conn.Close()
 	// The real banner can arrive in pieces: the process line came on its
 	// own, after the first read, on a J-Link V9 with V9.96a.
-	fmt.Fprintf(conn, "SEGGER J-Link V8.00 - Real time terminal output\r\nJ-Link (fake), SN=000000123\r\n")
-	time.Sleep(700 * time.Millisecond)
-	fmt.Fprintf(conn, "Process: JLinkGDBServerCL.exe\r\n\r\n")
+	if !c.openocd {
+		fmt.Fprintf(conn, "SEGGER J-Link V8.00 - Real time terminal output\r\nJ-Link (fake), SN=000000123\r\n")
+		time.Sleep(700 * time.Millisecond)
+		fmt.Fprintf(conn, "Process: JLinkGDBServerCL.exe\r\n\r\n")
+	}
 	done := make(chan struct{})
 	// The firmware's RTT down buffer is 16 bytes, of which 15 can be used,
 	// and the firmware empties it every 10 ms. What the host sends while
@@ -421,6 +429,13 @@ const profileXML = `<?xml version="1.0"?>
 
 func (c *cpu) serveGDB(conn net.Conn) {
 	defer conn.Close()
+	if c.openocd {
+		c.mu.Lock()
+		c.running = false
+		c.mu.Unlock()
+		fmt.Println("Info : accepting 'gdb' connection")
+		fmt.Println("target halted due to debug-request, current mode: Thread")
+	}
 	r := bufio.NewReader(conn)
 	noAck := false
 	reply := func(s string) {
@@ -558,6 +573,9 @@ func (c *cpu) monitor(cmd string, reply func(string)) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	out := func(s string) { reply("O" + hex.EncodeToString([]byte(s))) }
+	if c.openocd {
+		return c.openocdCommand(strings.TrimSpace(cmd), out)
+	}
 	switch strings.ToLower(strings.TrimSpace(cmd)) {
 	case "halt":
 		c.running = false
@@ -603,4 +621,152 @@ func (c *cpu) write(addr uint64, b []byte) bool {
 		return true
 	}
 	return false // flash is written by the commander only
+}
+
+// ---- OpenOCD -----------------------------------------------------------------
+
+// openocd acts as OpenOCD started the way benchhub starts it: scripts with
+// -f, then one command per -c.
+func openocd(args []string) int {
+	var scripts, cmds []string
+	for i := 0; i+1 < len(args); i += 2 {
+		switch args[i] {
+		case "-f":
+			scripts = append(scripts, args[i+1])
+		case "-c":
+			cmds = append(cmds, args[i+1])
+		}
+	}
+	fmt.Println("Open On-Chip Debugger 0.12.0 (fake)")
+	c := &cpu{openocd: true, running: true, flash: loadImage(), ram: make([]byte, ramSize)}
+	for i := range c.regs {
+		c.regs[i] = uint32(i)
+	}
+	c.regs[15] = 0x1000
+	for _, f := range scripts {
+		switch {
+		case strings.Contains(f, "no_such"):
+			fmt.Printf("Error: Can't find %s\n", f)
+			return 1
+		case strings.Contains(f, "unplugged"):
+			fmt.Println("Error: open failed")
+			return 1
+		}
+	}
+	var gdbPort, rttPort string
+	for _, cmd := range cmds {
+		f := strings.Fields(cmd)
+		switch {
+		case len(f) == 2 && f[0] == "gdb_port":
+			gdbPort = f[1]
+		case len(f) == 5 && f[0] == "rtt" && f[1] == "server" && f[2] == "start":
+			rttPort = f[3]
+		case len(f) == 2 && f[0] == "bindto" && f[1] != "127.0.0.1":
+			fmt.Println("Error: expected bindto 127.0.0.1")
+			return 1
+		}
+	}
+	logf("openocd start scripts=%s commands=%s", strings.Join(scripts, ","), strings.Join(cmds, ";"))
+	if gdbPort == "" {
+		fmt.Println("Error: no gdb_port given")
+		return 1
+	}
+	gdb, err := net.Listen("tcp", "127.0.0.1:"+gdbPort)
+	if err != nil {
+		fmt.Println("Error: couldn't bind gdb to socket:", err)
+		return 1
+	}
+	if rttPort != "" {
+		rtt, err := net.Listen("tcp", "127.0.0.1:"+rttPort)
+		if err != nil {
+			fmt.Println("Error: couldn't bind rtt to socket:", err)
+			return 1
+		}
+		go func() {
+			for {
+				conn, err := rtt.Accept()
+				if err != nil {
+					return
+				}
+				go c.serveRTT(conn)
+			}
+		}()
+	}
+	fmt.Printf("Info : Listening on port %s for gdb connections\n", gdbPort)
+	go func() {
+		for {
+			conn, err := gdb.Accept()
+			if err != nil {
+				return
+			}
+			go c.serveGDB(conn)
+		}
+	}()
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt)
+	<-sig
+	return 0
+}
+
+// openocdCommand runs one "monitor" command as OpenOCD would. The caller
+// holds c.mu.
+func (c *cpu) openocdCommand(cmd string, out func(string)) string {
+	f := strings.Fields(cmd)
+	fail := func(msg string) string {
+		out(msg + "\n")
+		fmt.Println("Error:", msg)
+		return "E0E"
+	}
+	switch {
+	case cmd == "halt":
+		c.running = false
+		logf("openocd halt")
+	case cmd == "resume":
+		c.running = true
+		logf("openocd resume")
+	case cmd == "reset run", cmd == "reset halt", cmd == "reset init":
+		c.running = cmd == "reset run"
+		c.regs[15] = 0x1000
+		c.ticks = 0
+		logf("openocd %s", cmd)
+	case len(f) >= 2 && f[0] == "program":
+		// program {file} verify reset [address]
+		// The file is a braced Tcl word and may contain spaces.
+		path := f[1]
+		if a, b := strings.Index(cmd, "{"), strings.LastIndex(cmd, "}"); a >= 0 && b > a {
+			path = cmd[a+1 : b]
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return fail("couldn't open " + path)
+		}
+		addr := uint64(0)
+		if last := f[len(f)-1]; strings.HasPrefix(last, "0x") {
+			addr, _ = strconv.ParseUint(last[2:], 16, 32)
+		}
+		if strings.EqualFold(filepath.Ext(path), ".hex") {
+			return fail("the fake OpenOCD takes .bin files only")
+		}
+		if addr+uint64(len(data)) > flashSize {
+			return fail("no flash bank found for address")
+		}
+		copy(c.flash[addr:], data)
+		_ = os.WriteFile(imagePath(), c.flash, 0o644)
+		c.running = true
+		logf("openocd program %s at 0x%x (%d bytes)", filepath.Base(path), addr, len(data))
+		out("** Programming Started **\n** Programming Finished **\n** Verified OK **\n** Resetting Target **\n")
+	case cmd == "flash erase_sector 0 0 last":
+		if c.running {
+			return fail("Target not halted")
+		}
+		for i := range c.flash {
+			c.flash[i] = 0xff
+		}
+		_ = os.WriteFile(imagePath(), c.flash, 0o644)
+		logf("openocd erase")
+		out("erased sectors 0 through 63 on flash bank 0\n")
+	default:
+		return fail("invalid command name \"" + f[0] + "\"")
+	}
+	return "OK"
 }
