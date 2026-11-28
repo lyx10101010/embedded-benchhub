@@ -64,22 +64,43 @@ func CheckName(name string) (string, error) {
 	if !allowed[ext] {
 		return "", fmt.Errorf("unsupported firmware file %q: use .hex, .elf, .bin or .srec", name)
 	}
-	clean := strings.Map(func(r rune) rune {
+	return cleanName(name), nil
+}
+
+// cleanName keeps the last path element of name and replaces characters
+// that are awkward in file names.
+func cleanName(name string) string {
+	name = filepath.Base(strings.ReplaceAll(name, "\\", "/"))
+	return strings.Map(func(r rune) rune {
 		switch {
 		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '-', r == '_':
 			return r
 		}
 		return '_'
 	}, name)
-	return clean, nil
 }
 
-// Save stores the content read from r under name.
+// Save stores the content read from r under name, which must be a
+// firmware file a debug probe can load.
 func (s *Store) Save(name string, r io.Reader) (File, error) {
 	clean, err := CheckName(name)
 	if err != nil {
 		return File{}, err
 	}
+	return s.save(clean, r)
+}
+
+// SaveAny stores the content read from r under name, whatever kind of
+// file it is: an image sent to a bootloader has no fixed extension.
+func (s *Store) SaveAny(name string, r io.Reader) (File, error) {
+	clean := cleanName(name)
+	if strings.Trim(clean, "._") == "" {
+		return File{}, errors.New("give the file a name")
+	}
+	return s.save(clean, r)
+}
+
+func (s *Store) save(clean string, r io.Reader) (File, error) {
 	tmp, err := os.CreateTemp(s.dir, ".upload-*")
 	if err != nil {
 		return File{}, err

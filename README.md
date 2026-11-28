@@ -91,6 +91,7 @@ More in [docs/design.md](docs/design.md).
 | `console_expect_send` | Wait for a pattern and reply **from inside the server** the moment it appears. This catches a 2-second "Hit any key to stop autoboot". |
 | `console_write` | Send raw keys: `\r`, `\x03` (Ctrl-C), … |
 | `console_break`, `console_set_lines`, `console_config` | Line break, DTR/RTS, baud rate. |
+| `console_send_file` | Send a file to a bootloader over the serial line: Kermit (U-Boot `loadb`) or YMODEM (`loady`). |
 | `acquire_control`, `release_control`, `list_targets`, `get_log` | Control and inspection. |
 | `connect`, `disconnect` | Open or close a board's ports (it starts disconnected); `take_over` switches a shared port from another board. |
 | `probe_flash`, `probe_erase` | Program a `.hex`, `.elf`, `.bin` or `.srec`, then reset and run it; erase the chip. |
@@ -108,6 +109,10 @@ benchhub drives the SEGGER J-Link software you install: it keeps a J-Link GDB Se
 ### Power control (USB relay)
 
 A board that hangs, or whose network is gone, needs its plug pulled. Wire a cheap USB relay board (an LCUS-1 serial relay, or a USB HID relay) into the board's DC supply and tick **This board's power goes through a USB relay** in the device's settings. You get **Power cycle**, **Off** and **On** above the terminal; the agent gets `power_cycle`, which can also wait for "Hit any key to stop autoboot" and answer it inside the server, so it reaches the bootloader on its own. Switching needs control, like typing does. What to buy and how to wire it: [docs/power.md](docs/power.md).
+
+### Files for a bootloader without network
+
+When a board's network is gone, its bootloader can still take a new image over the serial line. **Send file…** in the header (or dropping a file on the terminal) sends it with Kermit for U-Boot's `loadb` or YMODEM for `loady`; agents use `console_send_file`, scripts `benchhub send`. It is slow, about 5 KB/s at 57600 baud, and it only loads the file into the board's memory. Details: [docs/file-transfer.md](docs/file-transfer.md).
 
 ### Browser terminal and timeline
 
@@ -131,6 +136,7 @@ benchhub take router-01               # take control
 benchhub exec router-01 uname -a      # run a command, print its output
 benchhub read router-01               # the newest console output
 benchhub attach router-01             # the console in this terminal; Ctrl+] then q quits
+benchhub send -command loadb router-01 uImage.bin   # a file to the bootloader, over the console
 benchhub power router-01 cycle        # pull the plug and put it back (with a USB relay)
 benchhub release router-01
 ```
@@ -156,8 +162,7 @@ A serial console is usually a root shell. benchhub protects it like one:
 
 ## Roadmap
 
-- **Done**: serial and SSH consoles, serial ports found by USB serial number, a command-line client, a tray icon on Windows, an SSH server for your own terminal, power control with USB relays, SEGGER J-Link (flash, erase, reset, halt, memory, registers, RTT console), control handover, web terminal, MCP and REST, token auth.
-- **P2**: YMODEM/Kermit file transfer for bootloaders.
+- **Done**: serial and SSH consoles, serial ports found by USB serial number, a command-line client, a tray icon on Windows, an SSH server for your own terminal, power control with USB relays, Kermit and YMODEM file transfer to bootloaders, SEGGER J-Link (flash, erase, reset, halt, memory, registers, RTT console), control handover, web terminal, MCP and REST, token auth.
 - **P3**: OpenOCD / probe-rs for other probes, SWO trace, GDB access for people.
 
 ## License

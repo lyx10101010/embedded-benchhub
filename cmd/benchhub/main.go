@@ -49,6 +49,9 @@ bench machine no token is needed.
   benchhub connect | disconnect DEVICE
                                      open or close the device's ports
   benchhub take | release DEVICE     take control, or give it back
+  benchhub send DEVICE FILE          send a file to a bootloader over the
+                                     console (-protocol kermit|ymodem,
+                                     -command "loadb")
   benchhub power DEVICE [on | off | cycle | status]
                                      switch the device's power supply
   benchhub attach DEVICE             open the console in this terminal

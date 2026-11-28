@@ -7,6 +7,9 @@ package fakedev
 
 import (
 	"bytes"
+	"context"
+	"fmt"
+	"hash/crc32"
 	"io"
 	"os"
 	"strings"
@@ -15,6 +18,8 @@ import (
 
 	"github.com/creack/pty"
 	"golang.org/x/term"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/xfer"
 )
 
 // Prompts printed by the simulated board.
@@ -45,6 +50,74 @@ type Device struct {
 	off  bool
 	cut  chan struct{}
 	back chan struct{}
+	// loaded is the file the bootloader received last, and its name.
+	loaded     []byte
+	loadedName string
+	// OldKermit makes loadb refuse long packets, as U-Boot 1.1.3 does.
+	OldKermit bool
+}
+
+// Loaded returns the file the bootloader received last (loadb, loady).
+func (d *Device) Loaded() (name string, data []byte) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.loadedName, d.loaded
+}
+
+// Write sends bytes to the host; with Next it makes the board an
+// xfer.Link for the bootloader's download commands.
+func (d *Device) Write(p []byte) (int, error) { return d.master.Write(p) }
+
+// Next returns the next byte from the host.
+func (d *Device) Next(ctx context.Context, wait time.Duration) (byte, error) {
+	select {
+	case b := <-d.in:
+		return b, nil
+	default:
+	}
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case b := <-d.in:
+		return b, nil
+	case <-t.C:
+		return 0, xfer.ErrTimeout
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+}
+
+// download runs loadb or loady until the file is in or the host gives up.
+func (d *Device) download(cmd string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	go func() {
+		select {
+		case <-d.done:
+		case <-d.supply():
+		case <-ctx.Done():
+		}
+		cancel()
+	}()
+	var (
+		name string
+		data []byte
+		err  error
+	)
+	if strings.HasPrefix(cmd, "loadb") {
+		d.out("## Ready for binary (kermit) download to 0x80100000 at 57600 bps...\r\n")
+		name, data, err = xfer.ReceiveKermit(ctx, d, !d.OldKermit)
+	} else {
+		d.out("## Ready for binary (ymodem) download to 0x80100000 at 57600 bps...\r\n")
+		name, data, err = xfer.ReceiveYmodem(ctx, d)
+	}
+	if err != nil {
+		return "## Binary download aborted\r\n"
+	}
+	d.mu.Lock()
+	d.loaded, d.loadedName = data, name
+	d.mu.Unlock()
+	return fmt.Sprintf("## Total Size      = 0x%08x = %d Bytes\r\n## Start Addr      = 0x80100000\r\n", len(data), len(data))
 }
 
 // New opens a pseudo terminal and returns the device. Call Start to power it
@@ -285,6 +358,11 @@ func (d *Device) answer(mode, cmd string) bool {
 		return true
 	case mode == "uboot" && cmd == "printenv":
 		reply.WriteString("bootcmd=tftp\r\nbootdelay=2\r\nbaudrate=57600\r\nipaddr=10.0.0.1\r\n\r\nEnvironment size: 64/4092 bytes\r\n")
+	case mode == "uboot" && (cmd == "loadb" || cmd == "loady" || strings.HasPrefix(cmd, "loadb ") || strings.HasPrefix(cmd, "loady ")):
+		reply.WriteString(d.download(cmd))
+	case mode == "uboot" && strings.HasPrefix(cmd, "crc32"):
+		_, data := d.Loaded()
+		fmt.Fprintf(&reply, "CRC32 for 80100000 ... %08x ==> %08x\r\n", 0x80100000+max(len(data), 1)-1, crc32.ChecksumIEEE(data))
 	case mode == "uboot" && cmd == "version":
 		reply.WriteString("U-Boot 1.1.3 (fake)\r\n")
 	case mode == "shell" && cmd == "uname -a":

@@ -57,6 +57,9 @@ func newDisconnectedBench(t *testing.T, setup ...func(*config.Config, *fakedev.D
 	}
 	t.Cleanup(func() { _ = dev.Close() })
 	cfg := &config.Config{
+		// Uploads live next to the configuration; keep them out of the
+		// source tree.
+		Path:   filepath.Join(t.TempDir(), "benchhub.yaml"),
 		Listen: "127.0.0.1:0",
 		LogDir: filepath.Join(t.TempDir(), "logs"),
 		Tokens: []config.Token{

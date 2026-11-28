@@ -65,6 +65,24 @@ type Console struct {
 	Port      string `json:"port,omitempty"`
 	Baud      int    `json:"baud,omitempty"`
 	LastError string `json:"last_error,omitempty"`
+	// Transfer is the file transfer running on the console, if any.
+	Transfer *Transfer `json:"transfer,omitempty"`
+}
+
+// Transfer is the progress of a file transfer.
+type Transfer struct {
+	Name     string `json:"name"`
+	Protocol string `json:"protocol"`
+	Sent     int64  `json:"sent"`
+	Total    int64  `json:"total"`
+}
+
+// SendResult says how a file transfer went.
+type SendResult struct {
+	Bytes   int64   `json:"bytes"`
+	Seconds float64 `json:"seconds"`
+	// Next is the console offset after the transfer.
+	Next int64 `json:"next"`
 }
 
 // Power is the state of a device's power switch.
@@ -270,6 +288,50 @@ func (c *Client) Power(ctx context.Context, target, op string, off time.Duration
 		return out, c.do(ctx, "POST", path+"/cycle", map[string]any{"off_ms": off.Milliseconds()}, &out)
 	}
 	return out, fmt.Errorf("unknown power operation %q: use on, off, cycle or status", op)
+}
+
+// Upload stores a file on the server for a later SendFile and returns its
+// id.
+func (c *Client) Upload(ctx context.Context, target, name string, r io.Reader) (string, error) {
+	u := strings.TrimRight(c.URL, "/") + "/api/v1/targets/" + url.PathEscape(target) + "/files?name=" + url.QueryEscape(name)
+	req, err := http.NewRequestWithContext(ctx, "POST", u, r)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/octet-stream")
+	c.authorize(req.Header)
+	resp, err := c.http().Do(req)
+	if err != nil {
+		return "", fmt.Errorf("cannot reach benchhub at %s: %w", c.URL, err)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(resp.Body)
+	var out struct {
+		ID    string `json:"id"`
+		Error string `json:"error"`
+		Code  string `json:"code"`
+	}
+	_ = json.Unmarshal(data, &out)
+	if resp.StatusCode >= 300 {
+		msg := out.Error
+		if msg == "" {
+			msg = resp.Status
+		}
+		return "", &Error{Status: resp.StatusCode, Code: out.Code, Message: msg}
+	}
+	return out.ID, nil
+}
+
+// SendFile sends an uploaded file to the device over a console with
+// "kermit" or "ymodem". command, if not empty, is typed first to start the
+// device's receiver. The call returns when the transfer is over.
+func (c *Client) SendFile(ctx context.Context, target, console, protocol, fileID, command string) (SendResult, error) {
+	var out SendResult
+	body := map[string]any{"protocol": protocol, "file_id": fileID}
+	if command != "" {
+		body["command"] = command
+	}
+	return out, c.do(ctx, "POST", consolePath(target, console)+"/send", body, &out)
 }
 
 // Session is a live connection to one console: output arrives as it is

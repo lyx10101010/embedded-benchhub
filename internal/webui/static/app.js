@@ -44,6 +44,7 @@
     extraConsoles: [], // consoles of the edited device the dialog does not show
     probeBusy: "",
     powerBusy: "",
+    sendAbort: null,
     connBusy: "",
     control: { state: "free" },
     ws: null,
@@ -200,6 +201,20 @@
       probeAction("erase", undefined, "Chip erased", "Erasing…");
     }
   };
+  $("send-file").onclick = () => openSend();
+  $("send-form").addEventListener("submit", onSendFile);
+  $("s-file").onchange = sendEstimate;
+  $("s-protocol").onchange = () => {
+    $("s-command").value = $("s-protocol").value === "ymodem" ? "loady" : "loadb";
+  };
+  $("s-cancel").onclick = () => {
+    if (state.sendAbort) state.sendAbort.abort();
+    else $("send-dialog").close();
+  };
+  $("send-dialog").addEventListener("cancel", (e) => {
+    // Esc must not hide a transfer that keeps running.
+    if (state.sendAbort) e.preventDefault();
+  });
   $("f-power").onchange = syncPowerFields;
   $("f-pdriver").onchange = syncPowerFields;
   $("power-cycle").onclick = () => {
@@ -415,6 +430,7 @@
     $("key-cluster").hidden = !t.consoles.length;
     $("port-state").hidden = !t.consoles.length || !t.connected;
     $("break").hidden = c.driver === "rtt";
+    $("send-file").hidden = c.driver !== "serial";
     if (t.consoles.length) setPort(c);
     renderConnection(t);
     setControl(t.control, true);
@@ -599,12 +615,18 @@
     window.addEventListener("dragover", (e) => e.preventDefault());
     window.addEventListener("drop", (e) => e.preventDefault());
     const hint = $("drop-hint");
+    // A board with a debug probe is flashed; one with only a serial console
+    // gets the file through its bootloader.
+    const serialOnly = (t) => !t.probe && (currentConsole(t) || {}).driver === "serial";
     $("stage").addEventListener("dragover", (e) => {
       const t = currentTarget();
       const viewer = state.you && state.you.role === "viewer";
-      if (!t || !t.probe || viewer || !e.dataTransfer.types.includes("Files")) return;
+      if (!t || !(t.probe || serialOnly(t)) || viewer || !e.dataTransfer.types.includes("Files")) return;
       e.preventDefault();
       e.dataTransfer.dropEffect = "copy";
+      hint.textContent = t.probe
+        ? "Drop the firmware to flash it (.hex, .elf, .bin or .srec)"
+        : "Drop the file to send it to the bootloader over this console";
       hint.hidden = false;
     });
     hint.addEventListener("dragleave", () => (hint.hidden = true));
@@ -613,12 +635,90 @@
       hint.hidden = true;
       const file = e.dataTransfer.files[0];
       const t = currentTarget();
+      if (file && t && serialOnly(t)) return openSend(e.dataTransfer.files);
       if (!file || !t || !t.probe) return;
       if (!FIRMWARE.test(file.name)) return toast(`${file.name} is not a firmware file (.hex, .elf, .bin or .srec)`, "error");
       if ($("probe-flash").disabled) return toast($("probe-flash").title, "error");
       if (!confirm(`Flash ${file.name} to ${t.name}?`)) return;
       flashFile(file);
     });
+  }
+
+  // openSend shows the dialog that sends a file to a bootloader. files is
+  // set when a file was dropped on the terminal.
+  function openSend(files) {
+    if (state.sendAbort) return $("send-dialog").showModal();
+    $("send-error").hidden = true;
+    $("s-progress").hidden = true;
+    $("s-status").hidden = true;
+    $("s-file").value = "";
+    if (files) $("s-file").files = files;
+    setSending(false);
+    sendEstimate();
+    $("send-dialog").showModal();
+  }
+
+  // sendEstimate says how long the chosen file takes at the console's baud
+  // rate: ten bits per byte, and a little protocol overhead.
+  function sendEstimate() {
+    const file = $("s-file").files[0];
+    const c = currentConsole(currentTarget()) || {};
+    const p = $("s-estimate");
+    p.hidden = !file || !c.baud;
+    if (p.hidden) return;
+    const secs = Math.ceil((file.size * 11.5) / c.baud);
+    const time = secs < 90 ? `${secs} s` : `${Math.round(secs / 60)} min`;
+    p.textContent = `${file.name}: ${file.size.toLocaleString()} bytes, about ${time} at ${c.baud} baud.`;
+  }
+
+  function setSending(on) {
+    for (const id of ["s-file", "s-protocol", "s-command", "s-go"]) $(id).disabled = on;
+    $("s-cancel").textContent = on ? "Stop" : "Close";
+  }
+
+  async function onSendFile(e) {
+    e.preventDefault();
+    const t = currentTarget();
+    const c = currentConsole(t);
+    const file = $("s-file").files[0];
+    if (!t || !c || !file || state.sendAbort) return;
+    $("send-error").hidden = true;
+    const abort = (state.sendAbort = new AbortController());
+    setSending(true);
+    const status = $("s-status");
+    status.hidden = false;
+    status.textContent = "Uploading to benchhub…";
+    $("s-bar").style.width = "0";
+    $("s-progress").hidden = false;
+    const base = `/api/v1/targets/${encodeURIComponent(t.name)}`;
+    // The transfer is one long request; the progress comes from the
+    // device's status.
+    const poll = setInterval(async () => {
+      try {
+        const now = await api("GET", base);
+        const tr = (now.consoles.find((x) => x.name === c.name) || {}).transfer;
+        if (!tr || !tr.total) return;
+        $("s-bar").style.width = `${(tr.sent * 100) / tr.total}%`;
+        status.textContent = `${tr.sent.toLocaleString()} of ${tr.total.toLocaleString()} bytes`;
+      } catch (_) {}
+    }, 1000);
+    try {
+      const up = await api("POST", `${base}/files?name=${encodeURIComponent(file.name)}`, file, abort.signal);
+      status.textContent = "Waiting for the device…";
+      const r = await api("POST", `${base}/consoles/${encodeURIComponent(c.name)}/send`,
+        { protocol: $("s-protocol").value, file_id: up.id, command: $("s-command").value.trim() }, abort.signal);
+      $("s-bar").style.width = "100%";
+      status.textContent = `Sent ${r.bytes.toLocaleString()} bytes in ${r.seconds < 10 ? r.seconds.toFixed(1) : Math.round(r.seconds)} s (${Math.round(r.bytes / Math.max(r.seconds, 0.001)).toLocaleString()} bytes/s).`;
+      toast(`Sent ${file.name}`);
+    } catch (err) {
+      status.hidden = true;
+      formError("send-error", err.name === "AbortError" ? "Stopped. The bootloader was told to give up; press Enter in the terminal to see its prompt." : err.message);
+    } finally {
+      clearInterval(poll);
+      state.sendAbort = null;
+      setSending(false);
+      term.focus();
+    }
   }
 
   function openMemory() {
@@ -1406,7 +1506,7 @@
     $("take").hidden = viewer || mine;
     $("release").hidden = viewer || !mine;
     $("release").textContent = state.you && state.you.role === "agent" ? "Release" : "Hand to AI";
-    for (const id of ["key-esc", "key-ctrlc", "break"]) $(id).disabled = viewer;
+    for (const id of ["key-esc", "key-ctrlc", "break", "send-file"]) $(id).disabled = viewer;
     if (heldByOther() && !viewer) {
       showBanner(`${who(state.control.holder)} has control.`);
     } else {
@@ -1458,13 +1558,13 @@
 
   // ---- helpers --------------------------------------------------------------
 
-  async function api(method, path, body) {
+  async function api(method, path, body, signal) {
     const headers = {};
     if (state.mode === "token") headers.Authorization = "Bearer " + state.token;
     else headers["X-Benchhub-Local"] = "1";
     const raw = body instanceof Blob;
     if (body !== undefined) headers["Content-Type"] = raw ? "application/octet-stream" : "application/json";
-    const res = await fetch(path, { method, headers, body: body === undefined || raw ? body : JSON.stringify(body) });
+    const res = await fetch(path, { method, headers, signal, body: body === undefined || raw ? body : JSON.stringify(body) });
     let data = null;
     if (res.status !== 204) {
       try {

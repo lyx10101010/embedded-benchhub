@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -29,7 +30,7 @@ const (
 // clientCommands are the subcommands that talk to a running benchhub.
 var clientCommands = map[string]bool{
 	"list": true, "status": true, "read": true, "exec": true, "take": true, "release": true, "attach": true,
-	"connect": true, "disconnect": true, "power": true,
+	"connect": true, "disconnect": true, "power": true, "send": true,
 }
 
 // escapeKey opens the attach menu: Ctrl+], as in telnet and benchhub's SSH
@@ -57,6 +58,7 @@ func (c *cli) run(cmd string, args []string) int {
 		prompt    = new(string)
 		bytes     = new(int)
 		wait      = new(time.Duration)
+		command   = new(string)
 	)
 	switch cmd {
 	case "exec":
@@ -65,6 +67,9 @@ func (c *cli) run(cmd string, args []string) int {
 		prompt = fs.String("prompt", "", "prompt regexp (default: the console's configured one)")
 	case "connect":
 		interrupt = fs.Bool("take-over", false, "disconnect the device that uses the same port first")
+	case "send":
+		prompt = fs.String("protocol", "kermit", "kermit (U-Boot loadb) or ymodem (U-Boot loady)")
+		command = fs.String("command", "", "typed first to start the device's receiver, for example \"loadb\"")
 	case "power":
 		timeout = fs.Duration("off", 0, "how long a cycle keeps the device off (default: the device's setting)")
 	case "read":
@@ -158,6 +163,12 @@ func (c *cli) run(cmd string, args []string) int {
 		}
 		fmt.Fprintf(c.stdout, "%s: %s\n", t.Name, map[bool]string{true: "connected", false: "disconnected"}[t.Connected])
 		return exitOK
+
+	case "send":
+		if !need(2, "DEVICE FILE") {
+			return exitUsage
+		}
+		return c.send(ctx, cl, rest[0], *console, rest[1], *prompt, *command, *asJSON)
 
 	case "power":
 		if !need(1, "DEVICE [on|off|cycle|status]") {
@@ -256,6 +267,65 @@ func (c *cli) run(cmd string, args []string) int {
 	return exitUsage
 }
 
+// send uploads a file and sends it to the device over a console, showing
+// the progress on standard error.
+func (c *cli) send(ctx context.Context, cl *client.Client, device, console, path, protocol, command string, asJSON bool) int {
+	f, err := os.Open(path)
+	if err != nil {
+		fmt.Fprintln(c.stderr, "benchhub:", err)
+		return exitError
+	}
+	defer f.Close()
+	name, err := cl.Console(ctx, device, console)
+	if err != nil {
+		return c.fail(err)
+	}
+	id, err := cl.Upload(ctx, device, filepath.Base(path), f)
+	if err != nil {
+		return c.fail(err)
+	}
+	done := make(chan struct{})
+	shown := make(chan struct{})
+	go func() {
+		defer close(shown)
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-tick.C:
+			}
+			t, err := cl.Target(ctx, device)
+			if err != nil || asJSON {
+				continue
+			}
+			for _, con := range t.Consoles {
+				if tr := con.Transfer; con.Name == name && tr != nil && tr.Total > 0 {
+					fmt.Fprintf(c.stderr, "\r%3d%%  %d of %d bytes", tr.Sent*100/tr.Total, tr.Sent, tr.Total)
+				}
+			}
+		}
+	}()
+	res, err := cl.SendFile(ctx, device, name, protocol, id, command)
+	close(done)
+	<-shown
+	if !asJSON {
+		fmt.Fprint(c.stderr, "\r\x1b[K")
+	}
+	if err != nil {
+		return c.fail(err)
+	}
+	if asJSON {
+		b, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Fprintln(c.stdout, string(b))
+		return exitOK
+	}
+	fmt.Fprintf(c.stdout, "sent %s: %d bytes in %s (%.0f bytes/s)\n", filepath.Base(path), res.Bytes,
+		time.Duration(res.Seconds*float64(time.Second)).Round(100*time.Millisecond), float64(res.Bytes)/max(res.Seconds, 0.001))
+	return exitOK
+}
+
 // fail prints an error and picks the exit code for it.
 func (c *cli) fail(err error) int {
 	fmt.Fprintln(c.stderr, "benchhub:", err)
@@ -266,7 +336,7 @@ func (c *cli) fail(err error) int {
 	switch e.Code {
 	case "timeout":
 		return exitTimeout
-	case "held", "not_holder", "revoked", "read_only", "console_busy", "continuation_prompt", "in_use":
+	case "held", "not_holder", "revoked", "read_only", "console_busy", "continuation_prompt", "in_use", "transfer_running":
 		return exitRefused
 	case "unauthorized":
 		fmt.Fprintln(c.stderr, "benchhub: set BENCHHUB_TOKEN to the token of a share link, or run this on the bench machine")

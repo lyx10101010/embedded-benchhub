@@ -7,6 +7,7 @@ import (
 	"context"
 	"io"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -63,6 +64,9 @@ func newCLIBench(t *testing.T) *cliBench {
 	}
 	t.Cleanup(func() { _ = relay.Close() })
 	cfg := &config.Config{
+		// Uploads live next to the configuration; keep them out of the
+		// source tree.
+		Path:   filepath.Join(t.TempDir(), "benchhub.yaml"),
 		Listen: "127.0.0.1:0",
 		LogDir: filepath.Join(t.TempDir(), "logs"),
 		Tokens: []config.Token{
@@ -265,5 +269,53 @@ func TestPowerCommand(t *testing.T) {
 	}
 	if code, out, _ := b.run(agentToken, "power", "board-01", "on"); code != exitOK || !strings.Contains(out, "power on") {
 		t.Fatalf("on: %d %q", code, out)
+	}
+}
+
+func TestSendCommand(t *testing.T) {
+	b := newCLIBench(t)
+	b.run(humanToken, "connect", "board-01")
+	b.waitShell()
+	file := filepath.Join(t.TempDir(), "uImage.bin")
+	want := bytes.Repeat([]byte{0x00, 0x01, 0x0D, '#', 0xFF, 'x'}, 2000)
+	if err := os.WriteFile(file, want, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := b.run(viewerToken, "send", "board-01", file); code != exitRefused {
+		t.Fatalf("a viewer sent a file: %d %q", code, errOut)
+	}
+	if code, _, errOut := b.run(agentToken, "send", "-command", "loadb", "board-01", file); code != exitRefused || !strings.Contains(errOut, "control") {
+		t.Fatalf("an agent without control: %d %q", code, errOut)
+	}
+	if code, _, errOut := b.run(agentToken, "send", "board-01", filepath.Join(t.TempDir(), "missing.bin")); code != exitError || !strings.Contains(errOut, "missing.bin") {
+		t.Fatalf("a missing file: %d %q", code, errOut)
+	}
+	if code, _, _ := b.run(agentToken, "send", "board-01"); code != exitUsage {
+		t.Fatalf("no file: %d", code)
+	}
+	// Into the bootloader: restart the board and answer the countdown.
+	b.run(agentToken, "take", "board-01")
+	b.dev.SetPower(false)
+	b.dev.SetPower(true)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, out, _ := b.run(agentToken, "read", "-bytes", "200", "board-01")
+		if strings.HasSuffix(strings.TrimRight(out, " \n"), "MT7628 #") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no bootloader prompt: %q", out)
+		}
+		b.run(agentToken, "exec", "-timeout", "50ms", "-prompt", "never", "board-01", "4")
+	}
+	code, out, errOut := b.run(agentToken, "send", "-protocol", "ymodem", "-command", "loady", "board-01", file)
+	if code != exitOK || !strings.Contains(out, "sent uImage.bin: 12000 bytes") {
+		t.Fatalf("send: %d %q %q", code, out, errOut)
+	}
+	if name, got := b.dev.Loaded(); name != "uImage.bin" || !bytes.Equal(got, want) {
+		t.Fatalf("the board has %q with %d bytes", name, len(got))
+	}
+	if code, out, errOut := b.run(agentToken, "send", "-json", "-command", "loadb", "board-01", file); code != exitOK || !strings.Contains(out, `"bytes": 12000`) {
+		t.Fatalf("send -json: %d %q %q", code, out, errOut)
 	}
 }

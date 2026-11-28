@@ -91,6 +91,7 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
 | `console_expect_send` | 等到匹配就**在服务端**立即回复，赶得上只有 2 秒的 "Hit any key to stop autoboot" |
 | `console_write` | 发原始按键：`\r`、`\x03`（Ctrl-C）…… |
 | `console_break`、`console_set_lines`、`console_config` | Break、DTR/RTS、波特率 |
+| `console_send_file` | 通过串口把文件发给 bootloader：Kermit（U-Boot 的 `loadb`）或 YMODEM（`loady`） |
 | `acquire_control`、`release_control`、`list_targets`、`get_log` | 控制权和查看状态 |
 | `connect`、`disconnect` | 打开或关闭板子的端口（默认断开）；`take_over` 把共用的端口从另一块板子切过来 |
 | `probe_flash`、`probe_erase` | 烧录 `.hex`、`.elf`、`.bin`、`.srec`，烧完复位运行；整片擦除 |
@@ -108,6 +109,10 @@ benchhub 调用你自己安装的 SEGGER J-Link 软件：为调试器常驻一�
 ### 电源控制（USB 继电器）
 
 板子死机了，或者网络不通了，就得拔一下电源。把一块便宜的 USB 继电器（串口型的 LCUS-1，或者免驱的 USB HID 继电器）串进板子的直流供电线，再在设备设置里勾上 **This board's power goes through a USB relay**。终端上方会出现 **Power cycle**、**Off**、**On**；agent 则多了 `power_cycle`，它还能等到 "Hit any key to stop autoboot" 并在服务端内部立刻回应，所以 agent 自己就能进 bootloader。开关电源和敲键一样，需要控制权。买什么、怎么接线见 [docs/power.md](docs/power.md)。
+
+### 没有网络时给 bootloader 传文件
+
+板子的网络不通了，bootloader 还能从串口收新固件。点顶栏的 **Send file…**（或把文件拖到终端上），就会用 Kermit（对应 U-Boot 的 `loadb`）或 YMODEM（对应 `loady`）发过去；agent 用 `console_send_file`，脚本用 `benchhub send`。串口很慢，57600 波特率下大约每秒 5 KB，而且文件只是载入板子的内存，不会写 flash。详见 [docs/file-transfer.md](docs/file-transfer.md)。
 
 ### 网页终端和时间线
 
@@ -131,6 +136,7 @@ benchhub take router-01               # 拿控制权
 benchhub exec router-01 uname -a      # 执行一条命令，打印输出
 benchhub read router-01               # 控制台最新的输出
 benchhub attach router-01             # 在当前终端里打开控制台；Ctrl+] 再按 q 退出
+benchhub send -command loadb router-01 uImage.bin   # 通过串口把文件发给 bootloader
 benchhub power router-01 cycle        # 断电再上电（需要 USB 继电器）
 benchhub release router-01
 ```
@@ -156,8 +162,7 @@ benchhub release router-01
 
 ## 路线图
 
-- **已完成**：串口和 SSH 控制台，按 USB 序列号认串口，命令行客户端，Windows 托盘图标，给自己的终端用的 SSH 服务，USB 继电器电源控制，SEGGER J-Link（烧录、擦除、复位、暂停、读写内存和寄存器、RTT 控制台），控制权交接，网页终端，MCP 和 REST，令牌鉴权。
-- **P2**：YMODEM/Kermit 传文件给 bootloader。
+- **已完成**：串口和 SSH 控制台，按 USB 序列号认串口，命令行客户端，Windows 托盘图标，给自己的终端用的 SSH 服务，USB 继电器电源控制，给 bootloader 传文件（Kermit、YMODEM），SEGGER J-Link（烧录、擦除、复位、暂停、读写内存和寄存器、RTT 控制台），控制权交接，网页终端，MCP 和 REST，令牌鉴权。
 - **P3**：OpenOCD / probe-rs 支持其它调试器，SWO trace，给人用的 GDB 接入。
 
 ## 许可证

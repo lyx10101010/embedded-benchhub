@@ -16,6 +16,7 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/stream"
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 	"github.com/lyx10101010/embedded-benchhub/internal/uploads"
+	"github.com/lyx10101010/embedded-benchhub/internal/xfer"
 )
 
 // Server wires the HTTP handlers together.
@@ -69,6 +70,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST "+c+"/config", s.config)
 	s.probeRoutes(api)
 	s.powerRoutes(api)
+	s.transferRoutes(api)
 	if s.Manager != nil {
 		s.adminRoutes(api)
 	}
@@ -149,6 +151,15 @@ func Classify(err error) (int, ErrorBody) {
 	case errors.Is(err, stream.ErrUnsupported):
 		body.Code = "unsupported"
 		return http.StatusNotImplemented, body
+	case errors.Is(err, target.ErrTransfer):
+		body.Code = "transfer_running"
+		return http.StatusConflict, body
+	case errors.Is(err, xfer.ErrNoReceiver):
+		body.Code = "no_receiver"
+		return http.StatusConflict, body
+	case errors.Is(err, xfer.ErrRefused), errors.Is(err, xfer.ErrTooManyRetries):
+		body.Code = "transfer_failed"
+		return http.StatusConflict, body
 	case errors.Is(err, target.ErrNoPower):
 		body.Code = "no_power"
 		return http.StatusNotFound, body

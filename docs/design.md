@@ -33,6 +33,17 @@ A power switch is one relay of a USB relay board, wired into the board's supply 
 
 Tests use `fakedev.Relay`, a simulated LCUS board on a pseudo terminal that cuts the simulated board's supply.
 
+## File transfer to a bootloader
+
+`internal/xfer` sends a file over a console with Kermit (U-Boot `loadb`) or YMODEM (U-Boot `loady`); use and limits are in [file-transfer.md](file-transfer.md).
+
+- **Only a `Link`.** The package sees a writer and a byte reader with a timeout. `target.SendFile` makes one from a console: writes go to the port, reads come out of the ring buffer from the offset the transfer started at. So the transfer is visible to everyone watching, and needs no second reader on the port.
+- **Kermit as U-Boot takes it:** stop-and-wait, block check 1, `#` quoting of control characters, no 8th-bit or repeat prefixes, long packets only when the receiver offers them (U-Boot 1.1.3 does not).
+- **Owning the input.** A transfer takes the console's input for its duration: other writes fail with `transfer_running`. It runs under the holder's context, so a person taking control back stops it, and the receiver is told to give up (Ctrl-C for Kermit, CAN for YMODEM).
+- **Not in the session log.** The file's bytes bypass the TX log; the timeline records the file, its size and the speed.
+
+The receiving sides (`ReceiveKermit`, `ReceiveYmodem`) behave like U-Boot's and serve the simulated board's `loadb` and `loady`.
+
 ## Debug probes
 
 The J-Link driver (`internal/drivers/jlink`) runs the SEGGER programs the user installed; benchhub ships no SEGGER files. They are found in the configured folder, on `PATH`, or in the usual install folders (newest version first).
@@ -143,7 +154,8 @@ Other measures:
 | `internal/drivers/sshconsole` | a shell on the board over SSH |
 | `internal/drivers/jlink` | SEGGER J-Link: GDB Server supervisor, GDB remote protocol client, Commander scripts, RTT console |
 | `internal/drivers/relay` | USB relay boards as power switches: LCUS serial relays, USB HID relays |
-| `internal/uploads` | firmware files for flashing |
+| `internal/xfer` | Kermit and YMODEM senders (and bootloader-style receivers for the simulated board) |
+| `internal/uploads` | uploaded files: firmware for flashing, images for a bootloader |
 | `internal/sshserver` | SSH access to consoles for people's own terminals |
 | `internal/client` | REST and WebSocket client for the `benchhub` command's client subcommands (`list`, `exec`, `attach`, ...); no rules of its own |
 | `internal/auth` | bearer tokens and WebSocket tickets |

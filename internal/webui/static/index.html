@@ -78,6 +78,7 @@
           <button id="key-esc" type="button" class="btn key" title="Send Escape (works even when a browser extension such as Vimium takes the Esc key)">Esc</button>
           <button id="key-ctrlc" type="button" class="btn key" title="Send Ctrl-C">Ctrl-C</button>
           <button id="break" type="button" class="btn key" title="Send a serial line break">Break</button>
+          <button id="send-file" type="button" class="btn key" title="Send a file to the bootloader over this serial line (Kermit or YMODEM)" hidden>Send file…</button>
         </div>
         <div class="cluster" id="view-cluster" hidden>
           <button id="edit-device" type="button" class="icon-btn admin-only" title="Device settings" aria-label="Device settings">
@@ -132,7 +133,7 @@
             <span id="offline-text">This device is disconnected. Earlier output is shown below.</span>
             <button id="offline-connect" type="button" class="btn small primary">Connect</button>
           </div>
-          <div id="drop-hint" class="drop-hint" hidden>Drop the firmware to flash it (.hex, .elf, .bin or .srec)</div>
+          <div id="drop-hint" class="drop-hint" hidden></div>
         </section>
         <aside id="activity" class="activity" aria-label="Activity">
           <div class="activity-head">Activity</div>
@@ -412,6 +413,33 @@
         <p id="memory-error" class="form-error" hidden></p>
       </div>
       <footer><div class="spacer"></div><button type="button" class="btn" data-close>Close</button><button type="submit" class="btn primary">Read</button></footer>
+    </form>
+  </dialog>
+
+  <!-- Send a file to a bootloader -->
+  <dialog id="send-dialog" class="dialog">
+    <form id="send-form" method="dialog">
+      <header><h2>Send a file over the console</h2></header>
+      <div class="dialog-body">
+        <p class="hint">For a bootloader without network. Stop the board in its bootloader first; the file is loaded into the board's memory, nothing is written to flash.</p>
+        <label class="field"><span>File</span>
+          <input id="s-file" type="file" required></label>
+        <div class="grid2">
+          <label class="field"><span>Protocol</span>
+            <select id="s-protocol">
+              <option value="kermit">Kermit (U-Boot loadb)</option>
+              <option value="ymodem">YMODEM (U-Boot loady)</option>
+            </select></label>
+          <label class="field"><span>Type first</span>
+            <input id="s-command" autocomplete="off" spellcheck="false" value="loadb">
+            <small>The bootloader's receive command. Empty if it already waits.</small></label>
+        </div>
+        <p id="s-estimate" class="hint" hidden></p>
+        <div id="s-progress" class="progress" hidden><div id="s-bar"></div></div>
+        <p id="s-status" class="hint" hidden></p>
+        <p id="send-error" class="form-error" hidden></p>
+      </div>
+      <footer><div class="spacer"></div><button id="s-cancel" type="button" class="btn">Close</button><button id="s-go" type="submit" class="btn primary">Send</button></footer>
     </form>
   </dialog>
 

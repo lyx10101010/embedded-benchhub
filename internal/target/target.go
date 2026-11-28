@@ -88,6 +88,9 @@ type ConsoleSpec struct {
 	// exec is what Exec remembers between calls (the last prompt, a command
 	// that has not returned), guarded by the target's mutex.
 	exec stream.ExecState
+	// transfer is the file transfer that owns the console's input, if one
+	// runs; guarded by the target's mutex.
+	transfer *TransferStatus
 }
 
 // ConsoleInfo is a console's live status plus how it is connected.
@@ -96,6 +99,8 @@ type ConsoleInfo struct {
 	Driver string `json:"driver,omitempty"`
 	Port   string `json:"port,omitempty"`
 	Baud   int    `json:"baud,omitempty"`
+	// Transfer is the file transfer running on the console, if any.
+	Transfer *TransferStatus `json:"transfer,omitempty"`
 }
 
 // Target is one board and its resources.
@@ -188,6 +193,13 @@ func (t *Target) SetTXHook(f func(console string, a Actor, p []byte)) {
 // reports the bytes to the TX hook.
 func (t *Target) writer(spec *ConsoleSpec, a Actor) func(p []byte) error {
 	return func(p []byte) error {
+		t.mu.Lock()
+		busy := spec.transfer != nil
+		t.mu.Unlock()
+		if busy {
+			// Keys typed into a running transfer would corrupt it.
+			return ErrTransfer
+		}
 		if err := spec.Console.Write(p); err != nil {
 			return err
 		}
@@ -409,8 +421,13 @@ func (t *Target) Status() Status {
 		spec := t.consoles[n]
 		t.mu.Lock()
 		port := spec.Port
+		var tr *TransferStatus
+		if spec.transfer != nil {
+			c := *spec.transfer
+			tr = &c
+		}
 		t.mu.Unlock()
-		st.Consoles = append(st.Consoles, ConsoleInfo{ConsoleStatus: spec.Console.Status(), Driver: spec.Driver, Port: port, Baud: spec.Baud})
+		st.Consoles = append(st.Consoles, ConsoleInfo{ConsoleStatus: spec.Console.Status(), Driver: spec.Driver, Port: port, Baud: spec.Baud, Transfer: tr})
 	}
 	return st
 }

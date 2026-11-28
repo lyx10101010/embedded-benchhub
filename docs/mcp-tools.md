@@ -25,6 +25,7 @@ All tools accept `target` and `console`. Both can be omitted when there is only 
 | `console_expect_send` | yes | Wait for a regexp and send a reply from inside the server the moment it matches. |
 | `console_exec` | yes | Send a command line, skip the echo, wait for the prompt, return the output. Shells limit the length of a line (busybox to about 510 characters) and run what they keep; when the device echoes only part of the command, the result carries a `warning` saying so. Split long commands. A command may span several lines, such as a here-document that writes a script: the echo of every line is skipped and `output` holds what all of them printed. It writes nothing while an earlier command has not returned to the prompt (`console_busy`) or the shell shows its `>` continuation prompt (`continuation_prompt`); `interrupt: true` sends Ctrl-C first. A command that leaves the shell at `>` fails as soon as the output settles there, not at the timeout. |
 | `console_break` | yes | Send a line break (`ms`, default 250, max 5000). |
+| `console_send_file` | yes | Send a file to a bootloader over the serial line: `protocol` `kermit` (U-Boot `loadb`) or `ymodem` (U-Boot `loady`); `command` is typed first to start the receiver; `file_id` from an upload to `POST /api/v1/targets/<target>/files?name=…`, or `content_base64` with `file_name`. The call lasts as long as the transfer. See [file-transfer.md](file-transfer.md). |
 | `console_set_lines` | yes | Set DTR and/or RTS. |
 | `console_config` | yes | Change the baud rate. |
 | `get_log` | no | Session log for a day: output, keys sent and by whom, control changes. |
@@ -100,6 +101,9 @@ For boards whose supply runs through a USB relay (`list_targets` shows `power`);
 | `unsupported` | The port lacks the feature (for example break). | — |
 | `not_found` | Unknown target or console, or an unknown upload id. | Check `list_targets`; upload the file again. |
 | `no_probe` | The board has no debug probe. | — |
+| `transfer_running` | A file is being sent on this console; nothing else can be typed until it ends. | Wait for it. |
+| `no_receiver` | `console_send_file`: the device never answered. | Stop in the bootloader and pass its receive command as `command`. |
+| `transfer_failed` | `console_send_file`: too many retries, or the device cancelled. | Read the console; try a lower baud rate. |
 | `no_power` | The board has no power switch. | Reboot it another way (`reboot`, `probe_reset`), or ask the human. |
 | `probe_not_ready` | The J-Link is not connected (yet). The message has the reason, for example the J-Link software is missing or the board is off. | Check `probe_status`; ask the human. |
 | `target_running` | Registers need a halted CPU. | `probe_halt` first. |
@@ -136,6 +140,7 @@ Every tool has a REST endpoint under `/api/v1/targets/{target}`:
 | `POST …/consoles/{console}/break` | `{"ms": 250}` |
 | `POST …/consoles/{console}/lines` | `{"dtr": false, "rts": true}` |
 | `POST …/consoles/{console}/config` | `{"baud": 115200}` |
+| `POST …/files?name=uImage.bin` (body: the file), `POST …/consoles/{console}/send` | `{"protocol": "kermit", "file_id": "…", "command": "loadb"}` → `{"bytes", "seconds", "next"}` |
 | `GET …/power`, `POST …/power/on`, `POST …/power/off`, `POST …/power/cycle` | `{"off_ms": 2000}` (cycle, optional) → the switch's state |
 | `GET …/events?since=`, `GET …/log?day=&console=&limit=` | |
 | `GET …/probe` | |
