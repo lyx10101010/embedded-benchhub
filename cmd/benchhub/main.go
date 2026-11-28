@@ -31,7 +31,7 @@ var version = "dev"
 const usage = `benchhub - share bench hardware between humans and AI agents
 
 Usage:
-  benchhub [serve] [-config FILE] [-listen ADDR] [-no-browser]
+  benchhub [serve] [-config FILE] [-listen ADDR] [-no-browser] [-no-tray]
                          run the server (the default). The configuration is
                          created on first start; add devices in the web UI.
   benchhub ports         list serial ports on this machine
@@ -152,6 +152,7 @@ func runServe(args []string) error {
 	path := fs.String("config", defaultConfigPath(), "configuration file (created if missing)")
 	listen := fs.String("listen", "", "override the listen address, for example 127.0.0.1:7300")
 	noBrowser := fs.Bool("no-browser", false, "do not open the web UI in a browser")
+	noTray := fs.Bool("no-tray", false, "Windows: no icon in the notification area; keep the console window")
 	_ = fs.Parse(args)
 
 	cfg, created, err := config.LoadOrCreate(*path)
@@ -159,11 +160,15 @@ func runServe(args []string) error {
 		return err
 	}
 	var logOut io.Writer = os.Stderr
+	logFile := ""
 	if runLog, err := openRunLog(cfg.ResolvedLogDir()); err != nil {
 		fmt.Fprintln(os.Stderr, "benchhub: no log file:", err)
 	} else {
 		defer runLog.Close()
-		logOut = io.MultiWriter(os.Stderr, runLog)
+		logOut = io.MultiWriter(bestEffort{os.Stderr}, runLog)
+		if abs, err := filepath.Abs(runLog.Name()); err == nil {
+			logFile = abs
+		}
 		// A crash prints its stack trace and closes a double-clicked
 		// window at once; keep a copy in the log file.
 		_ = debug.SetCrashOutput(runLog, debug.CrashOptions{})
@@ -199,7 +204,8 @@ func runServe(args []string) error {
 	a.Start(ctx)
 
 	st := a.Settings()
-	local := fmt.Sprintf("http://localhost:%d/", st.Port)
+	localURL := func() string { return fmt.Sprintf("http://localhost:%d/", a.Settings().Port) }
+	local := localURL()
 	fmt.Printf("benchhub %s\n", version)
 	if created {
 		fmt.Printf("  created %s\n", cfg.Path)
@@ -225,6 +231,13 @@ func runServe(args []string) error {
 	fmt.Println("Press Ctrl+C to stop.")
 	if !*noBrowser {
 		openBrowser(local)
+	}
+	if !*noTray {
+		stopTray := startTray(trayOptions{URL: localURL, LogFile: logFile, Quit: func() {
+			logger.Info("stopping", "reason", "Quit in the tray menu")
+			cancel()
+		}})
+		defer stopTray()
 	}
 	if err := a.Serve(ctx); err != nil {
 		logger.Error("benchhub stopped", "error", err)

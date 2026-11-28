@@ -16,7 +16,12 @@ Copy the `.exe` into a folder of its own on the Windows PC, for example `C:\benc
 
 Close any terminal program (PuTTY, SecureCRT, MobaXterm) that has the board's COM port open: a COM port can be opened by only one program.
 
-Double-click `benchhub-windows-amd64.exe`. A console window shows the addresses, and the browser opens `http://localhost:7300/`.
+Double-click `benchhub-windows-amd64.exe`. The browser opens `http://localhost:7300/`, and benchhub puts an icon in the notification area (click the `^` next to the clock if it is not shown). Click the icon to open the web page again. Right-click it for the menu:
+
+- **Open log file** opens `logs\benchhub.log` with benchhub's messages. The black console window closes by itself once the icon is there, so nothing is left to close by accident.
+- **Quit benchhub** closes every port and stops the program.
+
+Started from a command prompt, benchhub leaves that window alone. `-no-tray` starts it without the icon and keeps the console window.
 
 The first time, Windows Defender Firewall asks whether benchhub may communicate on networks. Allow **private networks** so agents on other machines can connect. This covers port 7300 for the web UI and MCP, and port 7322 for SSH once you turn it on. Never forward them to the internet.
 
@@ -76,12 +81,13 @@ If the PC has several network adapters, choose the address the other machines ca
 
 | Symptom | Cause |
 |---|---|
-| "Port closed" in the header, `Access is denied` in the console window | Another program has the COM port open. |
-| The COM number changed after replugging | Windows assigned a new number; edit the device (USB serial matching is planned). |
+| "Port closed" in the header, `Access is denied` in the log file | Another program has the COM port open. |
+| The COM number changed after replugging | The adapter has no USB serial number, or the device was saved before benchhub looked for one. Edit the device, choose the port again and keep **Find this adapter by its USB serial number** ticked if it is offered. |
+| The window with benchhub's messages is gone | It closes on purpose once the icon is in the notification area. Right-click the icon and choose **Open log file**, or open `logs\benchhub.log`. |
 | Garbage characters | Wrong baud rate. |
 | Keys stop reaching the board after pressing Esc (for example vi will not quit); a "Keys are not going to the terminal" hint appears | A browser extension with Vim-style keys (Vimium, Vimium C, Surfingkeys, …) takes Esc and moves focus out of the terminal. Exclude the benchhub address in the extension, or use the **Esc** button in the header. |
 | The agent cannot connect | Check the firewall prompt was allowed for the network the agent is on, that the address in **Connect AI & people** is reachable from the agent's machine, and that the agent uses the current token. |
-| The benchhub window closed by itself | Open `logs\benchhub.log` next to `benchhub.yaml`. Its last lines say why benchhub stopped: `stopping reason=…` (Ctrl+C, the window closed, Windows signing out), `benchhub stopped error=…`, or the stack trace of a crash, which the window cannot show. Please attach the file to a bug report. |
+| benchhub stopped by itself (the icon is gone) | Open `logs\benchhub.log` next to `benchhub.yaml`. Its last lines say why benchhub stopped: `stopping reason=…` (Ctrl+C, the window closed, Windows signing out), `benchhub stopped error=…`, or the stack trace of a crash, which the window cannot show. Please attach the file to a bug report. |
 | `cannot listen on 0.0.0.0:7300` | benchhub is already running, or another program uses port 7300. Start with `-listen 0.0.0.0:7400`, then set that port in **Settings** to keep it. |
 | **Settings** or **Connect AI & people** says "The SSH server is not running: cannot listen on …" | Another program uses that port. Choose another SSH port in **Settings**. |
 | J-Link **Not connected**: "SEGGER J-Link software not found in …" | Install it, or set **J-Link software folder** under **Advanced** (the `JLink_V…` folder, or the `SEGGER` folder above it). |

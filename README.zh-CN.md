@@ -45,7 +45,7 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
    make windows      # dist/benchhub-windows-amd64.exe（或 make build、make linux）
    ```
 
-2. 运行它。Windows 上双击 `benchhub-windows-amd64.exe`，Linux、macOS 上直接运行 `benchhub`。第一次启动会在程序旁边生成 `benchhub.yaml`，并自动打开浏览器。Windows 会弹出防火墙提示，允许专用网络即可。
+2. 运行它。Windows 上双击 `benchhub-windows-amd64.exe`，Linux、macOS 上直接运行 `benchhub`。第一次启动会在程序旁边生成 `benchhub.yaml`，并自动打开浏览器。Windows 会弹出防火墙提示，允许专用网络即可；之后 benchhub 收在通知区域的图标后面，菜单里的 **Quit benchhub** 用来停止它。
 3. 在网页的 **Add your first device** 里选中串口、设好波特率，点 **Add device**，再点 **Connect**，控制台就出来了。板子联网的话也可以选 **SSH**，填地址、用户，以及密码或密钥文件（板子不要密码的话两个都可以不填）。板子接了 SEGGER J-Link 的，勾上 **This board has a J-Link debug probe**，填芯片名，比如 `nRF54L10_M33`（先装好 [J-Link 软件](https://www.segger.com/downloads/jlink/)）。
 
    benchhub 不会自己打开任何端口：设备默认是断开的，点 **Connect** / **Disconnect** 打开或关闭这个设备的全部端口（串口或 SSH 控制台、J-Link）。所以你可以给共用同一个 COM 口或 J-Link 的不同板子各建一个设备配置，用哪个连哪个；端口被占用时 benchhub 会问你要不要切换过去。
@@ -150,8 +150,7 @@ benchhub release router-01
 
 ## 路线图
 
-- **已完成**：串口和 SSH 控制台，按 USB 序列号认串口，命令行客户端，给自己的终端用的 SSH 服务，SEGGER J-Link（烧录、擦除、复位、暂停、读写内存和寄存器、RTT 控制台），控制权交接，网页终端，MCP 和 REST，令牌鉴权。
-- **P1**：托盘图标，给 PuTTY 用的 raw TCP 口。
+- **已完成**：串口和 SSH 控制台，按 USB 序列号认串口，命令行客户端，Windows 托盘图标，给自己的终端用的 SSH 服务，SEGGER J-Link（烧录、擦除、复位、暂停、读写内存和寄存器、RTT 控制台），控制权交接，网页终端，MCP 和 REST，令牌鉴权。
 - **P2**：桌面窗口（Wails），USB 继电器控制上电断电，YMODEM/Kermit 传文件给 bootloader。
 - **P3**：OpenOCD / probe-rs 支持其它调试器，SWO trace，给人用的 GDB 接入。
 

@@ -1,6 +1,9 @@
 package main
 
 import (
+	"bytes"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -36,5 +39,22 @@ func TestRunLogAppendsAndKeepsOneOldCopy(t *testing.T) {
 	}
 	if st, _ := os.Stat(path); st.Size() != 0 {
 		t.Fatalf("new log has %d bytes", st.Size())
+	}
+}
+
+type brokenWriter struct{}
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("no console") }
+
+// Once the console window is gone, writes to it fail. The log file must
+// still get every message.
+func TestLogSurvivesALostConsole(t *testing.T) {
+	var file bytes.Buffer
+	w := io.MultiWriter(bestEffort{brokenWriter{}}, &file)
+	if _, err := w.Write([]byte("stopping\n")); err != nil {
+		t.Fatal(err)
+	}
+	if file.String() != "stopping\n" {
+		t.Fatalf("log file got %q", file.String())
 	}
 }

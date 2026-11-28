@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -23,6 +24,17 @@ func openRunLog(dir string) (*os.File, error) {
 		_ = os.Rename(path, path+".1")
 	}
 	return os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+}
+
+// bestEffort is a writer whose failures do not matter: the console, which
+// is gone once a double-clicked benchhub sits behind its tray icon. Without
+// it, io.MultiWriter would stop before the log file.
+type bestEffort struct{ w io.Writer }
+
+// Write always reports success.
+func (b bestEffort) Write(p []byte) (int, error) {
+	_, _ = b.w.Write(p)
+	return len(p), nil
 }
 
 // stopReason describes the signal that stops benchhub.

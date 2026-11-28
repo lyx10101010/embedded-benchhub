@@ -45,7 +45,7 @@ It is probably not for you if the agent already runs on the machine with the ser
    make windows      # dist/benchhub-windows-amd64.exe   (or: make build, make linux)
    ```
 
-2. Run it. Double-click `benchhub-windows-amd64.exe` on Windows, or run `benchhub` on Linux or macOS. On first start it writes `benchhub.yaml` next to the program and opens your browser. On Windows, allow the firewall prompt for private networks.
+2. Run it. Double-click `benchhub-windows-amd64.exe` on Windows, or run `benchhub` on Linux or macOS. On first start it writes `benchhub.yaml` next to the program and opens your browser. On Windows, allow the firewall prompt for private networks; benchhub then sits behind an icon in the notification area, where **Quit benchhub** stops it.
 3. In the browser, pick your serial port under **Add your first device**, set the baud rate and click **Add device**, then **Connect**. The console appears. A board that is on the network can be added over **SSH** instead: address, user and password or key file (or neither, for a board without a password). For a board with a SEGGER J-Link, tick **This board has a J-Link debug probe** and enter the chip, for example `nRF54L10_M33` (install the [J-Link software](https://www.segger.com/downloads/jlink/) first).
 
    benchhub never opens a port on its own: devices start disconnected, and **Connect** / **Disconnect** open and close all of a device's ports (serial or SSH console, J-Link). So you can keep several device profiles that share one COM port or J-Link and connect the one you need; benchhub offers to switch when the port is taken.
@@ -150,8 +150,7 @@ A serial console is usually a root shell. benchhub protects it like one:
 
 ## Roadmap
 
-- **Done**: serial and SSH consoles, serial ports found by USB serial number, a command-line client, an SSH server for your own terminal, SEGGER J-Link (flash, erase, reset, halt, memory, registers, RTT console), control handover, web terminal, MCP and REST, token auth.
-- **P1**: tray icon, a raw TCP port for PuTTY.
+- **Done**: serial and SSH consoles, serial ports found by USB serial number, a command-line client, a tray icon on Windows, an SSH server for your own terminal, SEGGER J-Link (flash, erase, reset, halt, memory, registers, RTT console), control handover, web terminal, MCP and REST, token auth.
 - **P2**: desktop window (Wails), USB relay power control, YMODEM/Kermit file transfer for bootloaders.
 - **P3**: OpenOCD / probe-rs for other probes, SWO trace, GDB access for people.
 
