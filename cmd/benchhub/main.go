@@ -39,6 +39,19 @@ Usage:
                          write a configuration without starting the server
   benchhub version       print the version
 
+Client commands talk to a running benchhub (-url, or $BENCHHUB_URL; default
+http://localhost:7300) with a token ($BENCHHUB_TOKEN, or -token). On the
+bench machine no token is needed.
+  benchhub list                      list the devices
+  benchhub status DEVICE             a device's consoles and who holds control
+  benchhub read DEVICE               print the newest console output
+  benchhub exec DEVICE COMMAND...    run a command and print its output
+  benchhub connect | disconnect DEVICE
+                                     open or close the device's ports
+  benchhub take | release DEVICE     take control, or give it back
+  benchhub attach DEVICE             open the console in this terminal
+Add -h after a command for its flags, for example -console NAME and -json.
+
 The configuration defaults to benchhub.yaml next to the executable (or in
 the current directory if one exists there).
 `
@@ -48,6 +61,10 @@ func main() {
 	cmd := "serve"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		cmd, args = args[0], args[1:]
+	}
+	if clientCommands[cmd] {
+		c := &cli{stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr, getenv: os.Getenv}
+		os.Exit(c.run(cmd, args))
 	}
 	var err error
 	switch cmd {

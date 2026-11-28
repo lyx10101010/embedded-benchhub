@@ -112,6 +112,25 @@ The web UI is embedded in the binary, so there is nothing to install. Devices ar
 
 Prefer PuTTY or `ssh`? Turn on SSH in **Settings** first (it is off until you do). Then `ssh -p 7322 <device>@<bench-pc>` attaches to a device's console. The password is the share link's token, or the watch-only token to only watch; public keys listed in **Settings** log in without one. The control rules are the browser's, and <kbd>Ctrl</kbd>+<kbd>]</kbd> opens a menu: take control, hand to AI, break, connect, disconnect, quit. The exact command is under **Connect AI & people**.
 
+### From the command line
+
+The same program is also a client for a running benchhub, for scripts and for people who live in a terminal:
+
+```sh
+export BENCHHUB_URL=http://<bench-pc>:7300
+export BENCHHUB_TOKEN=<the share link's token>   # not needed on the bench PC itself
+
+benchhub list                         # devices, who holds control
+benchhub connect router-01            # open its ports
+benchhub take router-01               # take control
+benchhub exec router-01 uname -a      # run a command, print its output
+benchhub read router-01               # the newest console output
+benchhub attach router-01             # the console in this terminal; Ctrl+] then q quits
+benchhub release router-01
+```
+
+The rules are the server's: a watch-only token cannot type, and `exec` needs control. Exit codes tell scripts why a command failed: `3` when it was refused (someone else holds control, a watch-only token, a busy console) and `124` when a command did not return in time, with what it printed so far on standard output. `-json` prints the server's reply, `-console NAME` picks another console than the first.
+
 ### Session log
 
 Everything received, everything sent (with who sent it) and every control change goes to `logs/<target>/<date>.jsonl`. benchhub's own messages go to `logs/benchhub.log`, including why it stopped and the stack trace if it ever crashes.
@@ -131,8 +150,8 @@ A serial console is usually a root shell. benchhub protects it like one:
 
 ## Roadmap
 
-- **Done**: serial and SSH consoles, serial ports found by USB serial number, an SSH server for your own terminal, SEGGER J-Link (flash, erase, reset, halt, memory, registers, RTT console), control handover, web terminal, MCP and REST, token auth.
-- **P1**: tray icon, a CLI client, a raw TCP port for PuTTY.
+- **Done**: serial and SSH consoles, serial ports found by USB serial number, a command-line client, an SSH server for your own terminal, SEGGER J-Link (flash, erase, reset, halt, memory, registers, RTT console), control handover, web terminal, MCP and REST, token auth.
+- **P1**: tray icon, a raw TCP port for PuTTY.
 - **P2**: desktop window (Wails), USB relay power control, YMODEM/Kermit file transfer for bootloaders.
 - **P3**: OpenOCD / probe-rs for other probes, SWO trace, GDB access for people.
 

@@ -112,6 +112,25 @@ benchhub 调用你自己安装的 SEGGER J-Link 软件：为调试器常驻一�
 
 习惯用 PuTTY 或 `ssh`？先在 **Settings** 里打开 SSH（默认关闭），然后执行 `ssh -p 7322 <设备名>@<工作台电脑>`，就直接进入该设备的控制台。密码是分享链接里的令牌；只想看的话用只读链接的令牌。也可以把公钥填进 **Settings**，用密钥登录就不用输密码。控制权规则和网页一样，<kbd>Ctrl</kbd>+<kbd>]</kbd> 弹出菜单，可以拿控制权、交给 AI、发 Break、连接、断开、退出。具体命令在 **Connect AI & people** 里。
 
+### 命令行
+
+同一个程序也是客户端，可以连到正在运行的 benchhub，方便写脚本，也方便习惯待在终端里的人：
+
+```sh
+export BENCHHUB_URL=http://<工作台电脑>:7300
+export BENCHHUB_TOKEN=<分享链接里的令牌>   # 在工作台电脑本机上不需要
+
+benchhub list                         # 设备列表，谁在控制
+benchhub connect router-01            # 打开它的端口
+benchhub take router-01               # 拿控制权
+benchhub exec router-01 uname -a      # 执行一条命令，打印输出
+benchhub read router-01               # 控制台最新的输出
+benchhub attach router-01             # 在当前终端里打开控制台；Ctrl+] 再按 q 退出
+benchhub release router-01
+```
+
+规则以服务端为准：只读令牌不能敲键，`exec` 要先有控制权。退出码告诉脚本失败的原因：被拒绝是 `3`（别人持有控制权、只读令牌、控制台正忙），命令没有按时返回是 `124`，此时已经打印出来的内容照样写到标准输出。`-json` 输出服务端的原始应答，`-console 名字` 选第一个以外的控制台。
+
 ### 会话日志
 
 收到的内容、发出的内容（记下是谁发的）、控制权变化，都写进 `logs/<target>/<date>.jsonl`。benchhub 自己的运行日志在 `logs/benchhub.log`，包括它为什么停止，万一崩溃还有调用栈。
@@ -131,8 +150,8 @@ benchhub 调用你自己安装的 SEGGER J-Link 软件：为调试器常驻一�
 
 ## 路线图
 
-- **已完成**：串口和 SSH 控制台，按 USB 序列号认串口，给自己的终端用的 SSH 服务，SEGGER J-Link（烧录、擦除、复位、暂停、读写内存和寄存器、RTT 控制台），控制权交接，网页终端，MCP 和 REST，令牌鉴权。
-- **P1**：托盘图标，命令行客户端，给 PuTTY 用的 raw TCP 口。
+- **已完成**：串口和 SSH 控制台，按 USB 序列号认串口，命令行客户端，给自己的终端用的 SSH 服务，SEGGER J-Link（烧录、擦除、复位、暂停、读写内存和寄存器、RTT 控制台），控制权交接，网页终端，MCP 和 REST，令牌鉴权。
+- **P1**：托盘图标，给 PuTTY 用的 raw TCP 口。
 - **P2**：桌面窗口（Wails），USB 继电器控制上电断电，YMODEM/Kermit 传文件给 bootloader。
 - **P3**：OpenOCD / probe-rs 支持其它调试器，SWO trace，给人用的 GDB 接入。
 

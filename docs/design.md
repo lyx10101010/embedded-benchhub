@@ -132,6 +132,7 @@ Other measures:
 | `internal/drivers/jlink` | SEGGER J-Link: GDB Server supervisor, GDB remote protocol client, Commander scripts, RTT console |
 | `internal/uploads` | firmware files for flashing |
 | `internal/sshserver` | SSH access to consoles for people's own terminals |
+| `internal/client` | REST and WebSocket client for the `benchhub` command's client subcommands (`list`, `exec`, `attach`, ...); no rules of its own |
 | `internal/auth` | bearer tokens and WebSocket tickets |
 | `internal/audit` | session logs |
 | `internal/api` | REST and WebSocket |

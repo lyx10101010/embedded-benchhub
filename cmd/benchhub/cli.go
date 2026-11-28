@@ -1,0 +1,415 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"golang.org/x/term"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/client"
+)
+
+// Exit codes of the client commands, so scripts can tell why one failed.
+const (
+	exitOK      = 0
+	exitError   = 1
+	exitUsage   = 2
+	exitRefused = 3   // someone else holds control, a watch-only token, a busy console
+	exitTimeout = 124 // as timeout(1): the command did not return in time
+)
+
+// clientCommands are the subcommands that talk to a running benchhub.
+var clientCommands = map[string]bool{
+	"list": true, "status": true, "read": true, "exec": true, "take": true, "release": true, "attach": true,
+	"connect": true, "disconnect": true,
+}
+
+// escapeKey opens the attach menu: Ctrl+], as in telnet and benchhub's SSH
+// server.
+const escapeKey = 0x1d
+
+// cli is one run of a client command.
+type cli struct {
+	stdin          io.Reader
+	stdout, stderr io.Writer
+	getenv         func(string) string
+}
+
+// run runs a client command and returns its exit code.
+func (c *cli) run(cmd string, args []string) int {
+	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
+	fs.SetOutput(c.stderr)
+	url := fs.String("url", c.getenv("BENCHHUB_URL"), "address of benchhub (default http://localhost:7300, or $BENCHHUB_URL)")
+	token := fs.String("token", "", "access token (better: $BENCHHUB_TOKEN, which other users of this machine cannot see)")
+	asJSON := fs.Bool("json", false, "print the server's reply as JSON")
+	console := fs.String("console", "", "console name (default: the device's first console)")
+	var (
+		timeout   = new(time.Duration)
+		interrupt = new(bool) // also -take-over of connect
+		prompt    = new(string)
+		bytes     = new(int)
+		wait      = new(time.Duration)
+	)
+	switch cmd {
+	case "exec":
+		timeout = fs.Duration("timeout", 0, "how long to wait for the prompt (default: the server's)")
+		interrupt = fs.Bool("interrupt", false, "send Ctrl-C first when the console is busy")
+		prompt = fs.String("prompt", "", "prompt regexp (default: the console's configured one)")
+	case "connect":
+		interrupt = fs.Bool("take-over", false, "disconnect the device that uses the same port first")
+	case "read":
+		bytes = fs.Int("bytes", 0, "how much of the newest output to print (default: the server's)")
+		wait = fs.Duration("wait", 0, "wait this long for new output when there is none")
+	}
+	if err := fs.Parse(args); err != nil {
+		return exitUsage
+	}
+	if *url == "" {
+		*url = "http://localhost:7300"
+	}
+	if !strings.Contains(*url, "://") {
+		*url = "http://" + *url
+	}
+	if *token == "" {
+		*token = c.getenv("BENCHHUB_TOKEN")
+	}
+	cl := &client.Client{URL: *url, Token: *token}
+	ctx := context.Background()
+	rest := fs.Args()
+	need := func(n int, what string) bool {
+		if len(rest) >= n {
+			return true
+		}
+		fmt.Fprintf(c.stderr, "usage: benchhub %s [flags] %s\n", cmd, what)
+		return false
+	}
+	printJSON := func(v any) int {
+		b, _ := json.MarshalIndent(v, "", "  ")
+		fmt.Fprintln(c.stdout, string(b))
+		return exitOK
+	}
+
+	switch cmd {
+	case "list":
+		ts, err := cl.Targets(ctx)
+		if err != nil {
+			return c.fail(err)
+		}
+		if *asJSON {
+			return printJSON(ts)
+		}
+		tw := tabwriter.NewWriter(c.stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(tw, "DEVICE\tCONNECTED\tCONTROL\tCONSOLES")
+		for _, t := range ts {
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", t.Name, yesNo(t.Connected), controlText(t.Control), consolesText(t.Consoles))
+		}
+		_ = tw.Flush()
+		return exitOK
+
+	case "status":
+		if !need(1, "DEVICE") {
+			return exitUsage
+		}
+		t, err := cl.Target(ctx, rest[0])
+		if err != nil {
+			return c.fail(err)
+		}
+		if *asJSON {
+			return printJSON(t)
+		}
+		fmt.Fprintf(c.stdout, "%s: %s, control: %s\n", t.Name, map[bool]string{true: "connected", false: "disconnected"}[t.Connected], controlText(t.Control))
+		for _, con := range t.Consoles {
+			state := "closed"
+			if con.Connected {
+				state = "open"
+			} else if con.LastError != "" {
+				state = "closed: " + con.LastError
+			}
+			fmt.Fprintf(c.stdout, "  %s  %s  %s\n", con.Name, connectionText(con), state)
+		}
+		return exitOK
+
+	case "connect", "disconnect":
+		if !need(1, "DEVICE") {
+			return exitUsage
+		}
+		var t client.Target
+		var err error
+		if cmd == "connect" {
+			t, err = cl.Connect(ctx, rest[0], *interrupt)
+		} else {
+			t, err = cl.Disconnect(ctx, rest[0])
+		}
+		if err != nil {
+			return c.fail(err)
+		}
+		if *asJSON {
+			return printJSON(t)
+		}
+		fmt.Fprintf(c.stdout, "%s: %s\n", t.Name, map[bool]string{true: "connected", false: "disconnected"}[t.Connected])
+		return exitOK
+
+	case "take", "release":
+		if !need(1, "DEVICE") {
+			return exitUsage
+		}
+		op := cl.Acquire
+		if cmd == "release" {
+			op = cl.Release
+		}
+		ctl, err := op(ctx, rest[0])
+		if err != nil {
+			return c.fail(err)
+		}
+		if *asJSON {
+			return printJSON(ctl)
+		}
+		fmt.Fprintf(c.stdout, "%s: control: %s\n", rest[0], controlText(ctl))
+		return exitOK
+
+	case "read":
+		if !need(1, "DEVICE") {
+			return exitUsage
+		}
+		name, err := cl.Console(ctx, rest[0], *console)
+		if err != nil {
+			return c.fail(err)
+		}
+		res, err := cl.Read(ctx, rest[0], name, *bytes, *wait)
+		if err != nil {
+			return c.fail(err)
+		}
+		if *asJSON {
+			return printJSON(res)
+		}
+		writeText(c.stdout, res.Data)
+		return exitOK
+
+	case "exec":
+		if !need(2, "DEVICE COMMAND...") {
+			return exitUsage
+		}
+		name, err := cl.Console(ctx, rest[0], *console)
+		if err != nil {
+			return c.fail(err)
+		}
+		res, err := cl.Exec(ctx, rest[0], name, strings.Join(rest[1:], " "), *prompt, *timeout, *interrupt)
+		if err != nil {
+			var e *client.Error
+			if errors.As(err, &e) && e.Partial != "" && !*asJSON {
+				writeText(c.stdout, e.Partial)
+			}
+			return c.fail(err)
+		}
+		if *asJSON {
+			return printJSON(res)
+		}
+		writeText(c.stdout, res.Output)
+		if res.Warning != "" {
+			fmt.Fprintln(c.stderr, "benchhub: warning:", res.Warning)
+		}
+		return exitOK
+
+	case "attach":
+		if !need(1, "DEVICE") {
+			return exitUsage
+		}
+		name, err := cl.Console(ctx, rest[0], *console)
+		if err != nil {
+			return c.fail(err)
+		}
+		return c.attach(ctx, cl, rest[0], name)
+	}
+	return exitUsage
+}
+
+// fail prints an error and picks the exit code for it.
+func (c *cli) fail(err error) int {
+	fmt.Fprintln(c.stderr, "benchhub:", err)
+	var e *client.Error
+	if !errors.As(err, &e) {
+		return exitError
+	}
+	switch e.Code {
+	case "timeout":
+		return exitTimeout
+	case "held", "not_holder", "revoked", "read_only", "console_busy", "continuation_prompt", "in_use":
+		return exitRefused
+	case "unauthorized":
+		fmt.Fprintln(c.stderr, "benchhub: set BENCHHUB_TOKEN to the token of a share link, or run this on the bench machine")
+	}
+	return exitError
+}
+
+// attach joins a console like a terminal program: output is printed as it
+// arrives and keys go to the device. Ctrl+] opens a one-key menu.
+func (c *cli) attach(ctx context.Context, cl *client.Client, device, console string) int {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	s, err := cl.Attach(ctx, device, console)
+	if err != nil {
+		return c.fail(err)
+	}
+	defer s.Close()
+
+	// In raw mode the terminal does not turn "\n" into a new line itself.
+	nl := "\n"
+	if f, ok := c.stdin.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+		if old, err := term.MakeRaw(int(f.Fd())); err == nil {
+			defer func() { _ = term.Restore(int(f.Fd()), old) }()
+			nl = "\r\n"
+		}
+		enableVT()
+	}
+	notice := func(format string, args ...any) {
+		fmt.Fprintf(c.stderr, nl+"[benchhub] "+format+nl, args...)
+	}
+	notice("%s/%s: Ctrl+] then q quits, t takes control, r releases it, b sends a break", device, console)
+
+	keys := make(chan error, 1)
+	go func() { keys <- c.sendKeys(ctx, s) }()
+	out := make(chan error, 1)
+	go func() {
+		holder := ""
+		for {
+			data, m, err := s.Next(ctx)
+			if err != nil {
+				out <- err
+				return
+			}
+			switch {
+			case data != nil:
+				_, _ = c.stdout.Write(data)
+			case m.Type == "error":
+				notice("%s", m.Error)
+			case m.Type == "lost":
+				notice("%d bytes of output were lost", m.Lost)
+			case m.Control != nil:
+				// Sent with every control event, also the old ones replayed
+				// at the start: say it only when it changes.
+				if now := controlText(*m.Control); now != holder {
+					holder = now
+					notice("control: %s", now)
+				}
+			}
+		}
+	}()
+	select {
+	case err = <-keys:
+	case err = <-out:
+	}
+	cancel()
+	if err != nil && !client.IsClosed(err) {
+		notice("connection lost: %v", err)
+		return exitError
+	}
+	notice("detached")
+	return exitOK
+}
+
+// sendKeys forwards the keyboard until the user quits or stdin ends.
+func (c *cli) sendKeys(ctx context.Context, s *client.Session) error {
+	buf := make([]byte, 1024)
+	menu := false
+	for {
+		n, err := c.stdin.Read(buf)
+		var pending []byte
+		flush := func() error {
+			if len(pending) == 0 {
+				return nil
+			}
+			err := s.Input(ctx, pending)
+			pending = nil
+			return err
+		}
+		for _, b := range buf[:n] {
+			var opErr error
+			switch {
+			case menu:
+				menu = false
+				switch b {
+				case 'q', 'Q':
+					return flush()
+				case 't', 'T':
+					opErr = s.Take(ctx)
+				case 'r', 'R':
+					opErr = s.Release(ctx)
+				case 'b', 'B':
+					opErr = s.Break(ctx)
+				case escapeKey:
+					pending = append(pending, b)
+				}
+			case b == escapeKey:
+				opErr = flush()
+				menu = true
+			default:
+				pending = append(pending, b)
+			}
+			if opErr != nil {
+				return opErr
+			}
+		}
+		if ferr := flush(); ferr != nil {
+			return ferr
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				// Piped input: leave time for the output of what was sent.
+				select {
+				case <-ctx.Done():
+				case <-time.After(time.Second):
+				}
+				return nil
+			}
+			return err
+		}
+	}
+}
+
+func yesNo(b bool) string {
+	if b {
+		return "yes"
+	}
+	return "no"
+}
+
+func controlText(c client.Control) string {
+	if c.Holder == nil {
+		return "free"
+	}
+	return c.Holder.Role + " " + c.Holder.Name
+}
+
+func connectionText(c client.Console) string {
+	if c.Baud > 0 {
+		return fmt.Sprintf("%s %d", c.Port, c.Baud)
+	}
+	return c.Port
+}
+
+func consolesText(cs []client.Console) string {
+	parts := make([]string, 0, len(cs))
+	for _, c := range cs {
+		parts = append(parts, c.Name+" ("+connectionText(c)+")")
+	}
+	return strings.Join(parts, ", ")
+}
+
+// writeText prints console text and ends it with a newline.
+func writeText(w io.Writer, s string) {
+	if s == "" {
+		return
+	}
+	if !strings.HasSuffix(s, "\n") {
+		s += "\n"
+	}
+	_, _ = io.WriteString(w, s)
+}

@@ -1,0 +1,335 @@
+// Package client talks to a running benchhub over its REST API and
+// WebSocket. It is what the benchhub command's client subcommands use; it
+// holds no logic of its own, so the rules stay those of the server.
+package client
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/auth"
+)
+
+// Client is a connection to one benchhub.
+type Client struct {
+	// URL is the server's address, for example http://localhost:7300.
+	URL string
+	// Token is a share-link or agent token. Without one the client asks as
+	// the bench machine itself, which the server accepts only over
+	// loopback.
+	Token string
+	// HTTP is the client used for requests (default: one without proxies,
+	// because a bench is on the local network).
+	HTTP *http.Client
+}
+
+// Error is an error reply from the server.
+type Error struct {
+	Status  int
+	Code    string
+	Message string
+	// Partial is the output seen before a timeout.
+	Partial string
+}
+
+func (e *Error) Error() string { return e.Message }
+
+// Actor is who an operation is done as.
+type Actor struct {
+	Role string `json:"role"`
+	Name string `json:"name"`
+}
+
+// Control says who may type.
+type Control struct {
+	State  string `json:"state"`
+	Holder *Actor `json:"holder,omitempty"`
+}
+
+// Console is the status of one console.
+type Console struct {
+	Name      string `json:"name"`
+	Connected bool   `json:"connected"`
+	Driver    string `json:"driver,omitempty"`
+	Port      string `json:"port,omitempty"`
+	Baud      int    `json:"baud,omitempty"`
+	LastError string `json:"last_error,omitempty"`
+}
+
+// Target is the status of one device.
+type Target struct {
+	Name        string    `json:"name"`
+	Description string    `json:"description,omitempty"`
+	Connected   bool      `json:"connected"`
+	Control     Control   `json:"control"`
+	Consoles    []Console `json:"consoles"`
+}
+
+// ReadResult is a slice of console output.
+type ReadResult struct {
+	Data string `json:"data"`
+	From int64  `json:"from"`
+	Next int64  `json:"next"`
+	Lost int64  `json:"lost,omitempty"`
+	More bool   `json:"more,omitempty"`
+}
+
+// ExecResult is the output of one command.
+type ExecResult struct {
+	Output    string `json:"output"`
+	Prompt    string `json:"prompt"`
+	Next      int64  `json:"next"`
+	Truncated bool   `json:"truncated,omitempty"`
+	Warning   string `json:"warning,omitempty"`
+}
+
+func (c *Client) http() *http.Client {
+	if c.HTTP != nil {
+		return c.HTTP
+	}
+	return &http.Client{Transport: &http.Transport{Proxy: nil}}
+}
+
+func (c *Client) authorize(h http.Header) {
+	if c.Token != "" {
+		h.Set("Authorization", "Bearer "+c.Token)
+	} else {
+		h.Set(auth.LocalHeader, "1")
+	}
+}
+
+// do sends one request and decodes the JSON reply into out, which may be nil.
+func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(c.URL, "/")+path, rd)
+	if err != nil {
+		return err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	c.authorize(req.Header)
+	resp, err := c.http().Do(req)
+	if err != nil {
+		return fmt.Errorf("cannot reach benchhub at %s: %w", c.URL, err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode >= 300 {
+		e := &Error{Status: resp.StatusCode}
+		var eb struct {
+			Error   string `json:"error"`
+			Code    string `json:"code"`
+			Partial string `json:"partial"`
+		}
+		if json.Unmarshal(data, &eb) == nil && eb.Error != "" {
+			e.Message, e.Code, e.Partial = eb.Error, eb.Code, eb.Partial
+		} else {
+			e.Message = strings.TrimSpace(string(data))
+		}
+		if e.Message == "" {
+			e.Message = resp.Status
+		}
+		return e
+	}
+	if out == nil {
+		return nil
+	}
+	return json.Unmarshal(data, out)
+}
+
+func consolePath(target, console string) string {
+	return "/api/v1/targets/" + url.PathEscape(target) + "/consoles/" + url.PathEscape(console)
+}
+
+// Targets lists the devices.
+func (c *Client) Targets(ctx context.Context) ([]Target, error) {
+	var out []Target
+	return out, c.do(ctx, "GET", "/api/v1/targets", nil, &out)
+}
+
+// Target returns the status of one device.
+func (c *Client) Target(ctx context.Context, name string) (Target, error) {
+	var out Target
+	return out, c.do(ctx, "GET", "/api/v1/targets/"+url.PathEscape(name), nil, &out)
+}
+
+// Console returns the name of the console to use: console itself, or the
+// device's first console when it is empty.
+func (c *Client) Console(ctx context.Context, target, console string) (string, error) {
+	if console != "" {
+		return console, nil
+	}
+	t, err := c.Target(ctx, target)
+	if err != nil {
+		return "", err
+	}
+	if len(t.Consoles) == 0 {
+		return "", fmt.Errorf("device %s has no console", target)
+	}
+	return t.Consoles[0].Name, nil
+}
+
+// Read returns the newest output of a console: at most maxBytes of it (0
+// for the server's default), after waiting up to wait for something new.
+func (c *Client) Read(ctx context.Context, target, console string, maxBytes int, wait time.Duration) (ReadResult, error) {
+	q := url.Values{}
+	if maxBytes > 0 {
+		q.Set("max_bytes", strconv.Itoa(maxBytes))
+	}
+	if wait > 0 {
+		q.Set("wait_ms", strconv.FormatInt(wait.Milliseconds(), 10))
+	}
+	var out ReadResult
+	return out, c.do(ctx, "GET", consolePath(target, console)+"/read?"+q.Encode(), nil, &out)
+}
+
+// Exec runs one command and waits for the prompt. prompt may be empty to
+// use the console's configured one. On a timeout the error is an *Error
+// with the output so far in Partial.
+func (c *Client) Exec(ctx context.Context, target, console, cmd, prompt string, timeout time.Duration, interrupt bool) (ExecResult, error) {
+	body := map[string]any{"cmd": cmd, "interrupt": interrupt}
+	if prompt != "" {
+		body["prompt"] = prompt
+	}
+	if timeout > 0 {
+		body["timeout_ms"] = timeout.Milliseconds()
+	}
+	var out ExecResult
+	return out, c.do(ctx, "POST", consolePath(target, console)+"/exec", body, &out)
+}
+
+// Connect opens the ports of a device. With takeOver, a device that uses
+// the same port is disconnected first.
+func (c *Client) Connect(ctx context.Context, target string, takeOver bool) (Target, error) {
+	var out Target
+	return out, c.do(ctx, "POST", "/api/v1/targets/"+url.PathEscape(target)+"/connect", map[string]any{"take_over": takeOver}, &out)
+}
+
+// Disconnect closes the ports of a device.
+func (c *Client) Disconnect(ctx context.Context, target string) (Target, error) {
+	var out Target
+	return out, c.do(ctx, "POST", "/api/v1/targets/"+url.PathEscape(target)+"/disconnect", nil, &out)
+}
+
+// Acquire takes control of a device.
+func (c *Client) Acquire(ctx context.Context, target string) (Control, error) {
+	var out Control
+	return out, c.do(ctx, "POST", "/api/v1/targets/"+url.PathEscape(target)+"/control/acquire", nil, &out)
+}
+
+// Release gives control of a device back.
+func (c *Client) Release(ctx context.Context, target string) (Control, error) {
+	var out Control
+	return out, c.do(ctx, "POST", "/api/v1/targets/"+url.PathEscape(target)+"/control/release", nil, &out)
+}
+
+// Session is a live connection to one console: output arrives as it is
+// printed, and keys can be sent.
+type Session struct {
+	conn *websocket.Conn
+}
+
+// Message is a notice from the server during a session.
+type Message struct {
+	Type    string   `json:"type"`
+	Control *Control `json:"control,omitempty"`
+	Error   string   `json:"error,omitempty"`
+	Code    string   `json:"code,omitempty"`
+	Lost    int64    `json:"lost,omitempty"`
+}
+
+// Attach opens a session on a console. It starts with the recent history.
+func (c *Client) Attach(ctx context.Context, target, console string) (*Session, error) {
+	var ticket struct {
+		Ticket string `json:"ticket"`
+	}
+	if err := c.do(ctx, "POST", "/api/v1/ws-ticket", nil, &ticket); err != nil {
+		return nil, err
+	}
+	u, err := url.Parse(strings.TrimRight(c.URL, "/"))
+	if err != nil {
+		return nil, err
+	}
+	u.Path += "/ws/targets/" + url.PathEscape(target) + "/consoles/" + url.PathEscape(console)
+	u.RawQuery = url.Values{"ticket": {ticket.Ticket}}.Encode()
+	conn, resp, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{HTTPClient: c.http()})
+	if err != nil {
+		if resp != nil && resp.StatusCode == http.StatusNotFound {
+			return nil, fmt.Errorf("no console %s on device %s", console, target)
+		}
+		return nil, err
+	}
+	conn.SetReadLimit(4 << 20)
+	return &Session{conn: conn}, nil
+}
+
+// Next returns the next thing the server sent: console output, or a
+// message. Exactly one of the two is set.
+func (s *Session) Next(ctx context.Context) ([]byte, *Message, error) {
+	typ, data, err := s.conn.Read(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if typ == websocket.MessageBinary {
+		return data, nil, nil
+	}
+	var m Message
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, nil, err
+	}
+	return nil, &m, nil
+}
+
+func (s *Session) send(ctx context.Context, m map[string]any) error {
+	b, _ := json.Marshal(m)
+	return s.conn.Write(ctx, websocket.MessageText, b)
+}
+
+// Input types data on the console. The server takes control for a person
+// who types while the device is free, as it does in the browser.
+func (s *Session) Input(ctx context.Context, data []byte) error {
+	return s.send(ctx, map[string]any{"type": "input", "data": string(data)})
+}
+
+// Take asks for control.
+func (s *Session) Take(ctx context.Context) error { return s.send(ctx, map[string]any{"type": "take"}) }
+
+// Release gives control back.
+func (s *Session) Release(ctx context.Context) error {
+	return s.send(ctx, map[string]any{"type": "release"})
+}
+
+// Break sends a serial break.
+func (s *Session) Break(ctx context.Context) error {
+	return s.send(ctx, map[string]any{"type": "break", "ms": 250})
+}
+
+// Close ends the session.
+func (s *Session) Close() { _ = s.conn.Close(websocket.StatusNormalClosure, "") }
+
+// IsClosed tells whether err only says that the session ended.
+func IsClosed(err error) bool {
+	return errors.Is(err, context.Canceled) || websocket.CloseStatus(err) != -1 || errors.Is(err, io.EOF)
+}

@@ -1,0 +1,226 @@
+//go:build linux || darwin
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/app"
+	"github.com/lyx10101010/embedded-benchhub/internal/config"
+	"github.com/lyx10101010/embedded-benchhub/internal/fakedev"
+)
+
+const (
+	humanToken  = "human-secret-0123456789"
+	agentToken  = "agent-secret-0123456789"
+	viewerToken = "viewer-secret-0123456789"
+)
+
+// syncBuffer is a buffer that the command writes and the test reads.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// cliBench is a benchhub with one simulated board, and a way to run client
+// commands against it.
+type cliBench struct {
+	t   *testing.T
+	url string
+}
+
+func newCLIBench(t *testing.T) *cliBench {
+	t.Helper()
+	dev, err := fakedev.New(300 * time.Millisecond)
+	if err != nil {
+		t.Skipf("no pty: %v", err)
+	}
+	t.Cleanup(func() { _ = dev.Close() })
+	cfg := &config.Config{
+		Listen: "127.0.0.1:0",
+		LogDir: filepath.Join(t.TempDir(), "logs"),
+		Tokens: []config.Token{
+			{Name: "alice", Role: "human", Secret: humanToken},
+			{Name: "claude", Role: "agent", Secret: agentToken},
+			{Name: "watcher", Role: "viewer", Secret: viewerToken},
+		},
+		Targets: []config.Target{{
+			Name: "board-01",
+			Consoles: []config.Console{{
+				Name: "uart0", Driver: "serial", Port: dev.Path, Baud: 57600, Newline: `\r`,
+				Prompt: `(\S+@[^:\s]+:[^#$]*[#$] |[\w.-]+ # )$`,
+			}},
+		}},
+	}
+	a, err := app.New(cfg, "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.Close)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	a.Start(ctx)
+	srv := httptest.NewServer(a.Handler())
+	t.Cleanup(srv.Close)
+	dev.Start()
+	return &cliBench{t: t, url: srv.URL}
+}
+
+// run runs one client command; token "" is the bench machine itself.
+func (b *cliBench) run(token string, args ...string) (code int, stdout, stderr string) {
+	b.t.Helper()
+	var out, errOut syncBuffer
+	c := &cli{stdin: strings.NewReader(""), stdout: &out, stderr: &errOut, getenv: func(k string) string {
+		return map[string]string{"BENCHHUB_URL": b.url, "BENCHHUB_TOKEN": token}[k]
+	}}
+	code = c.run(args[0], args[1:])
+	return code, out.String(), errOut.String()
+}
+
+func (b *cliBench) waitShell() {
+	b.t.Helper()
+	deadline := time.Now().Add(8 * time.Second)
+	for {
+		_, out, _ := b.run(viewerToken, "read", "-wait", "200ms", "board-01")
+		if strings.Contains(out, "root@OpenWrt:/#") {
+			return
+		}
+		if time.Now().After(deadline) {
+			b.t.Fatalf("shell never came up: %q", out)
+		}
+	}
+}
+
+func TestClientCommands(t *testing.T) {
+	b := newCLIBench(t)
+
+	code, out, _ := b.run("", "list")
+	if code != exitOK || !strings.Contains(out, "board-01") || !strings.Contains(out, "uart0") {
+		t.Fatalf("list: %d %q", code, out)
+	}
+	if code, out, errOut := b.run(humanToken, "connect", "board-01"); code != exitOK || !strings.Contains(out, "board-01: connected") {
+		t.Fatalf("connect: %d %q %q", code, out, errOut)
+	}
+	b.waitShell()
+
+	// Denials keep the server's reasons and get their own exit code.
+	if code, _, errOut := b.run(agentToken, "exec", "board-01", "uname", "-a"); code != exitRefused || !strings.Contains(errOut, "control") {
+		t.Fatalf("exec without control: %d %q", code, errOut)
+	}
+	if code, _, errOut := b.run(viewerToken, "take", "board-01"); code != exitRefused {
+		t.Fatalf("watch-only token took control: %d %q", code, errOut)
+	}
+	if code, _, errOut := b.run("wrong-token", "list"); code != exitError || !strings.Contains(errOut, "BENCHHUB_TOKEN") {
+		t.Fatalf("wrong token: %d %q", code, errOut)
+	}
+	if code, _, errOut := b.run(agentToken, "status", "no-such-board"); code != exitError || !strings.Contains(errOut, "no-such-board") {
+		t.Fatalf("unknown device: %d %q", code, errOut)
+	}
+	if code, _, _ := b.run(agentToken, "exec", "board-01"); code != exitUsage {
+		t.Fatalf("exec without a command: %d", code)
+	}
+
+	if code, out, errOut := b.run(agentToken, "take", "board-01"); code != exitOK || !strings.Contains(out, "agent claude") {
+		t.Fatalf("take: %d %q %q", code, out, errOut)
+	}
+	if code, out, errOut := b.run(agentToken, "exec", "board-01", "uname", "-a"); code != exitOK || !strings.HasPrefix(out, "Linux OpenWrt") || !strings.HasSuffix(out, "\n") {
+		t.Fatalf("exec: %d %q %q", code, out, errOut)
+	}
+	if code, out, _ := b.run(agentToken, "exec", "-json", "-console", "uart0", "board-01", "printf abc"); code != exitOK || !strings.Contains(out, `"output": "abc"`) {
+		t.Fatalf("exec -json: %d %q", code, out)
+	}
+	if code, out, _ := b.run(viewerToken, "status", "board-01"); code != exitOK || !strings.Contains(out, "control: agent claude") || !strings.Contains(out, "open") {
+		t.Fatalf("status: %d %q", code, out)
+	}
+	// A command that does not return in time: what it printed is shown.
+	// The board takes longer than this to boot again.
+	code, out, errOut := b.run(agentToken, "exec", "-timeout", "100ms", "board-01", "reboot")
+	if code != exitTimeout || !strings.Contains(out, "Restarting system") {
+		t.Fatalf("timeout: %d %q %q", code, out, errOut)
+	}
+	if code, out, _ := b.run(agentToken, "release", "board-01"); code != exitOK || !strings.Contains(out, "free") {
+		t.Fatalf("release: %d %q", code, out)
+	}
+}
+
+// TestAttach types into a console like a terminal program and leaves with
+// the menu key.
+func TestAttach(t *testing.T) {
+	b := newCLIBench(t)
+	b.run(humanToken, "connect", "board-01")
+	b.waitShell()
+
+	keys, keyboard := io.Pipe()
+	var out, errOut syncBuffer
+	c := &cli{stdin: keys, stdout: &out, stderr: &errOut, getenv: func(k string) string {
+		return map[string]string{"BENCHHUB_URL": b.url, "BENCHHUB_TOKEN": humanToken}[k]
+	}}
+	done := make(chan int, 1)
+	go func() { done <- c.run("attach", []string{"board-01"}) }()
+	waitFor := func(buf *syncBuffer, want string) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for !strings.Contains(buf.String(), want) {
+			if time.Now().After(deadline) {
+				t.Fatalf("never saw %q in %q (notices: %q)", want, buf.String(), errOut.String())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	waitFor(&out, ":/# ") // the history, as the device printed it
+	_, _ = keyboard.Write([]byte("echo typed-$((1))\r"))
+	waitFor(&out, "typed-$((1))\r\ntyped-")
+	// Typing took control for the person, as in the browser.
+	waitFor(&errOut, "control: human alice")
+	_, _ = keyboard.Write([]byte{escapeKey, 'r'})
+	waitFor(&errOut, "control: free")
+	_, _ = keyboard.Write([]byte{escapeKey, 'q'})
+	select {
+	case code := <-done:
+		if code != exitOK {
+			t.Fatalf("attach exit code %d: %q", code, errOut.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("attach did not quit")
+	}
+
+	// A watch-only token sees the output and cannot type.
+	keys, keyboard = io.Pipe()
+	var out2, errOut2 syncBuffer
+	c = &cli{stdin: keys, stdout: &out2, stderr: &errOut2, getenv: func(k string) string {
+		return map[string]string{"BENCHHUB_URL": b.url, "BENCHHUB_TOKEN": viewerToken}[k]
+	}}
+	go func() { done <- c.run("attach", []string{"board-01"}) }()
+	waitFor(&out2, "typed-")
+	_, _ = keyboard.Write([]byte("x"))
+	waitFor(&errOut2, "[benchhub] ")
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(strings.ToLower(errOut2.String()), "watch") && !strings.Contains(errOut2.String(), "read") {
+		if time.Now().After(deadline) {
+			t.Fatalf("viewer typing was not refused: %q", errOut2.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	_ = keyboard.Close()
+	<-done
+}
