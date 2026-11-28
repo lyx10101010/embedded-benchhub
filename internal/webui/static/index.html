@@ -166,12 +166,22 @@
           <small>Letters, digits, '.', '_' and '-'. Agents use this name.</small>
         </label>
         <div class="field">
-          <span>Connection</span>
-          <div class="segmented" role="radiogroup" aria-label="Connection">
-            <label><input type="radio" name="driver" value="serial" checked> Serial port</label>
-            <label><input type="radio" name="driver" value="ssh"> SSH (network)</label>
-            <label><input type="radio" name="driver" value="none"> None</label>
+          <span>Consoles</span>
+          <div class="console-list" id="f-consoles" role="tablist" aria-label="Consoles"></div>
+          <small>A board can have several: its serial console and an SSH shell, or two serial ports. Agents use the first unless they name another.</small>
+        </div>
+        <p id="no-console" class="hint" hidden>This device has no console. Add one, or tick the J-Link box below for a board that is reached only through its debug probe.</p>
+        <div id="console-editor" class="console-editor">
+        <div class="type-row">
+          <div class="field">
+            <span>Type</span>
+            <div class="segmented" role="radiogroup" aria-label="Console type">
+              <label><input type="radio" name="driver" value="serial" checked> Serial port</label>
+              <label><input type="radio" name="driver" value="ssh"> SSH</label>
+            </div>
           </div>
+          <label class="field"><span>Console name</span>
+            <input id="f-cname" maxlength="32" autocomplete="off" spellcheck="false" placeholder="uart0"></label>
         </div>
         <div id="serial-fields">
           <label class="field">
@@ -254,6 +264,30 @@
             <input id="f-lwake" autocomplete="off" spellcheck="false" placeholder="Please press Enter to activate this console">
             <small>Leave empty if the board asks for the user name right away.</small></label>
         </div>
+        <details class="advanced" id="console-more">
+          <summary>More for this console</summary>
+          <div class="grid3" id="serial-advanced">
+            <label class="field"><span>Data bits</span>
+              <select id="f-databits"><option>8</option><option>7</option><option>6</option><option>5</option></select></label>
+            <label class="field"><span>Parity</span>
+              <select id="f-parity"><option value="none">None</option><option value="even">Even</option><option value="odd">Odd</option><option value="mark">Mark</option><option value="space">Space</option></select></label>
+            <label class="field"><span>Stop bits</span>
+              <select id="f-stopbits"><option>1</option><option>1.5</option><option>2</option></select></label>
+          </div>
+          <div id="console-advanced">
+          <label class="field"><span>Enter key sends</span>
+            <select id="f-newline"><option value="\r">CR (\r) — most consoles</option><option value="\n">LF (\n)</option><option value="\r\n">CR LF (\r\n)</option></select></label>
+          <label class="field"><span>Prompt pattern (regular expression)</span>
+            <input id="f-prompt" autocomplete="off" spellcheck="false">
+            <small>Used by agents' <code>console_exec</code> to tell when a command has finished.</small></label>
+          </div>
+        </details>
+        <div class="row console-actions">
+          <button id="f-cfirst" type="button" class="btn small" title="Agents and the page use the first console unless another is named">Make it the first console</button>
+          <div class="spacer"></div>
+          <button id="f-cremove" type="button" class="btn small danger">Remove this console</button>
+        </div>
+        </div>
         <div class="field probe-toggle">
           <label class="check"><input type="checkbox" id="f-probe"> <span>This board has a J-Link debug probe</span></label>
         </div>
@@ -315,14 +349,6 @@
         </div>
         <details class="advanced">
           <summary>Advanced</summary>
-          <div class="grid3" id="serial-advanced">
-            <label class="field"><span>Data bits</span>
-              <select id="f-databits"><option>8</option><option>7</option><option>6</option><option>5</option></select></label>
-            <label class="field"><span>Parity</span>
-              <select id="f-parity"><option value="none">None</option><option value="even">Even</option><option value="odd">Odd</option><option value="mark">Mark</option><option value="space">Space</option></select></label>
-            <label class="field"><span>Stop bits</span>
-              <select id="f-stopbits"><option>1</option><option>1.5</option><option>2</option></select></label>
-          </div>
           <div id="probe-advanced" hidden>
             <div class="grid2">
               <label class="field"><span>RTT control block address</span>
@@ -341,13 +367,6 @@
                 <input id="f-nrfutil" autocomplete="off" spellcheck="false" placeholder="Found on PATH">
                 <small>For example C:\nordic\nrfutil.exe, or its folder.</small></label>
             </div>
-          </div>
-          <div id="console-advanced">
-          <label class="field"><span>Enter key sends</span>
-            <select id="f-newline"><option value="\r">CR (\r) — most consoles</option><option value="\n">LF (\n)</option><option value="\r\n">CR LF (\r\n)</option></select></label>
-          <label class="field"><span>Prompt pattern (regular expression)</span>
-            <input id="f-prompt" autocomplete="off" spellcheck="false">
-            <small>Used by agents' <code>console_exec</code> to tell when a command has finished.</small></label>
           </div>
           <label class="field"><span>Description</span>
             <input id="f-description" maxlength="200" autocomplete="off"></label>

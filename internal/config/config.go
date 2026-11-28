@@ -522,6 +522,7 @@ func NormalizeTarget(t *Target) error {
 			return err
 		}
 	}
+	serialPorts := map[string]string{}
 	for j := range t.Consoles {
 		con := &t.Consoles[j]
 		if con.Name == "" {
@@ -547,6 +548,12 @@ func NormalizeTarget(t *Target) error {
 			}
 			if con.Baud < 0 || con.Baud > 20_000_000 {
 				return fmt.Errorf("target %q console %q: invalid baud rate %d", t.Name, con.Name, con.Baud)
+			}
+			if con.Port != "" {
+				if other, taken := serialPorts[strings.ToLower(con.Port)]; taken {
+					return fmt.Errorf("target %q: consoles %q and %q both use %s; a serial port serves one console", t.Name, other, con.Name, con.Port)
+				}
+				serialPorts[strings.ToLower(con.Port)] = con.Name
 			}
 			if err := normalizeLogin(con); err != nil {
 				return fmt.Errorf("target %q console %q: %w", t.Name, con.Name, err)

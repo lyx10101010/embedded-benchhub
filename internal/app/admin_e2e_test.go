@@ -487,3 +487,92 @@ func TestSerialPortFoundByUSBSerialNumber(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// One board, two ways in: its serial console and an SSH shell. They are one
+// device, under one control, not two profiles to switch between.
+func TestOneDeviceWithSerialAndSSHConsoles(t *testing.T) {
+	b := newEmptyBench(t)
+	dev, err := fakedev.New(200 * time.Millisecond)
+	if err != nil {
+		t.Skipf("no pty: %v", err)
+	}
+	defer dev.Close()
+	dev.Start()
+	srv, err := fakessh.Start("root", "board-pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	st := b.json("GET", "/api/v1/admin/settings", "", nil, 200)
+	agent, human := st["agent_token"].(string), st["share_token"].(string)
+	prompt := `(\S+@[^:\s]+:[^#$]*[#$] |[\w.-]+ # |=> )$`
+	serial := map[string]any{"name": "uart0", "driver": "serial", "port": dev.Path, "baud": 57600, "prompt": prompt}
+	ssh := map[string]any{"name": "shell", "driver": "ssh", "address": srv.Addr, "user": "root", "password": "board-pw", "prompt": prompt}
+	b.json("POST", "/api/v1/admin/targets", "", map[string]any{"name": "gw-01", "consoles": []any{serial, ssh}}, 201)
+
+	base := "/api/v1/targets/gw-01"
+	b.json("POST", base+"/control/acquire", agent, nil, 200)
+	b.json("POST", base+"/connect", agent, nil, 200)
+	tg, _ := b.app.Registry.Get("gw-01")
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		cs := tg.Status().Consoles
+		if len(cs) == 2 && cs[0].Connected && cs[1].Connected {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("both consoles should be open: %+v", cs)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	b.json("POST", base+"/consoles/uart0/expect", agent, map[string]any{"pattern": "root@OpenWrt:/# $", "since": 0, "timeout_ms": 5000}, 200)
+	// The first console is the default; the other is named.
+	if out := b.json("POST", base+"/consoles/uart0/exec", agent, map[string]any{"cmd": "uname -a"}, 200); !strings.Contains(out["output"].(string), "Linux OpenWrt") {
+		t.Fatalf("serial console: %v", out)
+	}
+	if out := b.json("POST", base+"/consoles/shell/exec", agent, map[string]any{"cmd": "uname -a"}, 200); !strings.Contains(out["output"].(string), "Linux sshdev") {
+		t.Fatalf("ssh console: %v", out)
+	}
+	// One control covers both: a person who takes the board takes both.
+	b.json("POST", base+"/control/acquire", human, nil, 200)
+	for _, c := range []string{"uart0", "shell"} {
+		if code, _ := b.call("POST", base+"/consoles/"+c+"/write", agent, map[string]any{"data": "x"}); code != http.StatusConflict {
+			t.Fatalf("the agent typed on %s while a person held the board: %d", c, code)
+		}
+	}
+	b.json("POST", base+"/control/release", human, nil, 200)
+
+	// Editing one console as the web UI does (no password sent) keeps the
+	// other's password, and both histories.
+	cfg := b.json("GET", "/api/v1/admin/targets/gw-01", "", nil, 200)
+	cons := cfg["consoles"].([]any)
+	cons[0].(map[string]any)["baud"] = 115200
+	b.json("PUT", "/api/v1/admin/targets/gw-01", "", map[string]any{"name": "gw-01", "consoles": cons}, 200)
+	saved := b.savedTargets()[0].Consoles
+	if len(saved) != 2 || saved[0].Baud != 115200 || saved[1].Password != "board-pw" {
+		t.Fatalf("after the edit: %+v", saved)
+	}
+	if out := b.json("GET", base+"/consoles/shell/read?since=0", agent, nil, 200); !strings.Contains(out["data"].(string), "Linux sshdev") {
+		t.Fatalf("the ssh console lost its history: %v", out)
+	}
+
+	// Removing the SSH console leaves the serial one, with its history.
+	b.json("PUT", "/api/v1/admin/targets/gw-01", "", map[string]any{"name": "gw-01", "consoles": cons[:1]}, 200)
+	tg, _ = b.app.Registry.Get("gw-01")
+	if cs := tg.Status().Consoles; len(cs) != 1 || cs[0].Name != "uart0" {
+		t.Fatalf("consoles after removing one: %+v", cs)
+	}
+	if out := b.json("GET", base+"/consoles/uart0/read?since=0", agent, nil, 200); !strings.Contains(out["data"].(string), "Linux OpenWrt") {
+		t.Fatalf("the serial console lost its history: %v", out)
+	}
+
+	// Two consoles cannot share one serial port or one name.
+	twin := map[string]any{"name": "uart1", "driver": "serial", "port": dev.Path}
+	if code, body := b.call("PUT", "/api/v1/admin/targets/gw-01", "", map[string]any{"name": "gw-01", "consoles": []any{cons[0], twin}}); code != http.StatusBadRequest || !strings.Contains(string(body), "both use") {
+		t.Fatalf("two consoles on one port: %d %s", code, body)
+	}
+	twin["name"], twin["port"] = "uart0", "/dev/ttyUSB9"
+	if code, _ := b.call("PUT", "/api/v1/admin/targets/gw-01", "", map[string]any{"name": "gw-01", "consoles": []any{cons[0], twin}}); code != http.StatusBadRequest {
+		t.Fatalf("two consoles with one name: %d", code)
+	}
+}

@@ -33,6 +33,10 @@ A power switch is one relay of a USB relay board, wired into the board's supply 
 
 Tests use `fakedev.Relay`, a simulated LCUS board on a pseudo terminal that cuts the simulated board's supply.
 
+## Several consoles on one device
+
+A target's consoles are a list: a board's serial console and an SSH shell, or two serial ports, belong to one device and one control. The device dialog edits the list through one form: each console is a settings object, and switching consoles stores the form into its object first. The first console is the default for agents and the page. A console's name is its identity (its ring buffer and saved password are kept by name when the device is edited), so the dialog lets a saved console keep its name. Two serial consoles of one device cannot name the same port.
+
 ## Tool groups
 
 The MCP server is stateless, and `mcpserver.Handler` picks the server for each request: one per set of tool groups, built on first use. `internal/app` computes the set from the configuration (a group needs its hardware on some device and must not be in `mcp_tools_off`), so adding a device or changing the setting needs no restart. The instructions are assembled from the same groups. A tool that is not offered is not registered, so it cannot be called either.
