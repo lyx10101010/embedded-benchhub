@@ -340,15 +340,47 @@ func (c *cpu) serveRTT(conn net.Conn) {
 	time.Sleep(700 * time.Millisecond)
 	fmt.Fprintf(conn, "Process: JLinkGDBServerCL.exe\r\n\r\n")
 	done := make(chan struct{})
+	// The firmware's RTT down buffer is 16 bytes, of which 15 can be used,
+	// and the firmware empties it every 10 ms. What the host sends while
+	// it is full is lost, as with the real J-Link software.
+	var (
+		mu   sync.Mutex
+		down []byte
+	)
 	go func() {
-		defer close(done)
-		r := bufio.NewReader(conn)
+		buf := make([]byte, 256)
 		for {
-			line, err := r.ReadString('\r')
+			n, err := conn.Read(buf)
+			mu.Lock()
+			down = append(down, buf[:min(n, 15-len(down))]...)
+			mu.Unlock()
 			if err != nil {
 				return
 			}
-			fmt.Fprintf(conn, "rtt echo: %s\n", strings.TrimSpace(line))
+		}
+	}()
+	go func() {
+		defer close(done)
+		var line []byte
+		for {
+			time.Sleep(10 * time.Millisecond)
+			mu.Lock()
+			got := down
+			down = nil
+			mu.Unlock()
+			for _, b := range got {
+				if b != '\r' {
+					line = append(line, b)
+					continue
+				}
+				if _, err := fmt.Fprintf(conn, "rtt echo: %s\n", strings.TrimSpace(string(line))); err != nil {
+					return
+				}
+				line = line[:0]
+			}
+			if _, err := conn.Write(nil); err != nil {
+				return
+			}
 		}
 	}()
 	t := time.NewTicker(200 * time.Millisecond)

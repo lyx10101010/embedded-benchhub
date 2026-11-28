@@ -173,6 +173,27 @@ func TestRTTConsole(t *testing.T) {
 	}
 	if _, err := stream.Expect(ectx, c.Ring(), end, regexp.MustCompile(`rtt echo: hello`)); err != nil {
 		t.Fatalf("RTT input not delivered: %v", err)
+	} // The firmware's RTT down buffer takes 15 bytes at a time. A command
+	// line longer than that, written in one go, must still arrive whole.
+	long := "lw join --devaddr 26011BDA --datarate 5 --confirmed"
+	_, end = c.Ring().Bounds()
+	if err := c.Write([]byte(long + "\r")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Expect(ectx, c.Ring(), end, regexp.MustCompile(`rtt echo: `+regexp.QuoteMeta(long)+`\n`)); err != nil {
+		data, _, _ := c.Ring().ReadFrom(end, 0)
+		t.Fatalf("a long line over RTT was cut: got %q", data)
+	}
+	// Two writes in a row are one burst to the buffer, too.
+	_, end = c.Ring().Bounds()
+	for _, part := range []string{"node info --verbose ", "--format json\r"} {
+		if err := c.Write([]byte(part)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := stream.Expect(ectx, c.Ring(), end, regexp.MustCompile(`rtt echo: node info --verbose --format json\n`)); err != nil {
+		data, _, _ := c.Ring().ReadFrom(end, 0)
+		t.Fatalf("two writes in a row over RTT were cut: got %q", data)
 	}
 }
 

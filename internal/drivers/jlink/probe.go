@@ -820,10 +820,45 @@ func (p *Probe) RTTOpener() stream.Opener {
 // on every connection.
 type rttPort struct {
 	net.Conn
-	head    []byte    // an incomplete line held back while filtering
-	pending []byte    // filtered output that did not fit the caller's buffer
-	until   time.Time // the banner is filtered until then
-	started bool      // the banner is over
+	wmu      sync.Mutex
+	nextSend time.Time // when the firmware's buffer has room again
+	head     []byte    // an incomplete line held back while filtering
+	pending  []byte    // filtered output that did not fit the caller's buffer
+	until    time.Time // the banner is filtered until then
+	started  bool      // the banner is over
+}
+
+// The firmware's RTT down buffer is small: SEGGER's default, which Zephyr
+// keeps, is 16 bytes, of which 15 can be used. The J-Link software drops
+// what does not fit, so a command line written in one go arrived cut after
+// 15 characters, without its Enter. Writes are therefore sent a few bytes
+// at a time, with time for the firmware to take them (it polls about every
+// 10 ms). That is about 250 bytes a second: slow for a file, fine for
+// commands.
+const (
+	rttChunk = 8
+	rttPause = 30 * time.Millisecond
+)
+
+// Write sends p to the firmware in pieces that fit its RTT buffer.
+func (r *rttPort) Write(p []byte) (int, error) {
+	r.wmu.Lock()
+	defer r.wmu.Unlock()
+	for sent := 0; sent < len(p); {
+		// The pause also separates one Write from the next: two quick
+		// writes fill the buffer like one long one.
+		if wait := time.Until(r.nextSend); wait > 0 {
+			time.Sleep(wait)
+		}
+		n := min(rttChunk, len(p)-sent)
+		if _, err := r.Conn.Write(p[sent : sent+n]); err != nil {
+			return sent, err
+		}
+		sent += n
+		// A single key waits only its share, so typing stays immediate.
+		r.nextSend = time.Now().Add(rttPause * time.Duration(n) / rttChunk)
+	}
+	return len(p), nil
 }
 
 var bannerPrefixes = []string{"SEGGER J-Link", "J-Link ", "Process:"}
