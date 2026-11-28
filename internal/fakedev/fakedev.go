@@ -100,6 +100,18 @@ func (d *Device) Next(ctx context.Context, wait time.Duration) (byte, error) {
 	}
 }
 
+// deaf drops what the host sends for a while, as a bootloader that is busy
+// printing does.
+func (d *Device) deaf(t time.Duration) {
+	for end := time.After(t); ; {
+		select {
+		case <-d.in:
+		case <-end:
+			return
+		}
+	}
+}
+
 // download runs loadb or loady until the file is in or the host gives up.
 func (d *Device) download(cmd string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -121,13 +133,7 @@ func (d *Device) download(cmd string) string {
 		d.out("## Ready for binary (kermit) download to 0x80100000 at 57600 bps...\r\n")
 		// While U-Boot prints that line it does not read its UART, and
 		// what arrives meanwhile overruns the receive buffer.
-		for deaf := time.After(100 * time.Millisecond); deaf != nil; {
-			select {
-			case <-d.in:
-			case <-deaf:
-				deaf = nil
-			}
-		}
+		d.deaf(100 * time.Millisecond)
 		name, data, err = xfer.ReceiveKermit(ctx, d, !d.OldKermit)
 	} else {
 		d.out("## Ready for binary (ymodem) download to 0x80100000 at 57600 bps...\r\n")
@@ -139,6 +145,9 @@ func (d *Device) download(cmd string) string {
 	d.mu.Lock()
 	d.loaded, d.loadedName = data, name
 	d.mu.Unlock()
+	// U-Boot is deaf again while it prints the result: a command typed
+	// right after the last packet is lost.
+	d.deaf(100 * time.Millisecond)
 	return fmt.Sprintf("## Total Size      = 0x%08x = %d Bytes\r\n## Start Addr      = 0x80100000\r\n", len(data), len(data))
 }
 

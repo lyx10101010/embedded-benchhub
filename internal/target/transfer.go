@@ -206,6 +206,10 @@ func (t *Target) SendFile(ctx context.Context, a Actor, console string, opt Send
 			Detail: fmt.Sprintf("sending %s stopped after %d of %d bytes: %v", opt.Name, sent, total, err)})
 		return SendFileResult{Bytes: sent, Duration: took, Seconds: took.Seconds(), Next: next}, err
 	}
+	// The receiver now prints what it got and does not read meanwhile: a
+	// command typed at once would be lost, and its prompt would be taken
+	// for the answer. Return when the line is silent again.
+	settle(sctx, spec.Console.Ring(), next)
 	rate := float64(total) / max(took.Seconds(), 0.001)
 	t.events.Add(Event{Kind: "transfer", Console: name, Actor: &a,
 		Detail: fmt.Sprintf("sent %s (%d bytes) in %s, %.0f bytes/s", opt.Name, total, took.Round(100*time.Millisecond), rate)})
