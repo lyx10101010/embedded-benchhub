@@ -65,7 +65,7 @@
     cursorBlink: true,
     scrollback: 10000,
     fontFamily: 'ui-monospace, "Cascadia Mono", "SF Mono", Consolas, "DejaVu Sans Mono", monospace',
-    fontSize: 14,
+    fontSize: 13,
     // The terminal stays dark in both page themes: serial output's colours
     // are made for a dark background. Keep in step with --term-bg in app.css.
     theme: { background: "#18181c", foreground: "#e7e7ec", cursor: "#a5b4fc", cursorAccent: "#18181c", selectionBackground: "#3a3b5e" },
