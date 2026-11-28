@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lyx10101010/embedded-benchhub/internal/drivers/gdbrsp"
 	"github.com/lyx10101010/embedded-benchhub/internal/firmware"
 	"github.com/lyx10101010/embedded-benchhub/internal/stream"
 )
@@ -75,6 +76,9 @@ const (
 	RunUnknown = "unknown"
 )
 
+// Register is one CPU register.
+type Register = gdbrsp.Register
+
 // Status is a snapshot of a probe.
 type Status struct {
 	Driver    string `json:"driver"`
@@ -121,7 +125,7 @@ type Probe struct {
 	sw      string // see Status.Software
 	flasher string // see Status.Flasher
 	log     *tail  // the GDB Server's output over all its runs
-	client  *rsp
+	client  *gdbrsp.Client
 	// debugger is set while a person's debugger has the GDB Server
 	// instead of client.
 	debugger bool
@@ -364,9 +368,9 @@ func (p *Probe) Attach(ctx context.Context) (conn net.Conn, release func(), err 
 	_ = c.Close()
 	back := func() {
 		// The server may need a moment to notice that the debugger left.
-		var mine *rsp
+		var mine *gdbrsp.Client
 		for try := 0; try < 50; try++ {
-			if mine, err = dialRSP(addr, time.Second); err == nil {
+			if mine, err = gdbrsp.Dial(addr, time.Second); err == nil {
 				break
 			}
 			time.Sleep(100 * time.Millisecond)
@@ -410,7 +414,7 @@ func (p *Probe) Attach(ctx context.Context) (conn net.Conn, release func(), err 
 }
 
 // connect waits for the server's GDB port and attaches to it.
-func (p *Probe) connect(ctx context.Context, exited <-chan struct{}, waitErr func() error, out *tail) (*rsp, error) {
+func (p *Probe) connect(ctx context.Context, exited <-chan struct{}, waitErr func() error, out *tail) (*gdbrsp.Client, error) {
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(p.gdbPort))
 	deadline := time.Now().Add(20 * time.Second)
 	for {
@@ -421,7 +425,7 @@ func (p *Probe) connect(ctx context.Context, exited <-chan struct{}, waitErr fun
 			return nil, ctx.Err()
 		default:
 		}
-		c, err := dialRSP(addr, time.Second)
+		c, err := gdbrsp.Dial(addr, time.Second)
 		if err == nil {
 			return c, nil
 		}
@@ -484,7 +488,7 @@ func (p *Probe) resume(ctx context.Context) error {
 	}
 }
 
-func (p *Probe) ready() (*rsp, error) {
+func (p *Probe) ready() (*gdbrsp.Client, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.debugger {

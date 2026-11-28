@@ -1,4 +1,7 @@
-package jlink
+// Package gdbrsp is a small client for the GDB remote serial protocol:
+// enough to drive a probe's GDB server (J-Link GDB Server, OpenOCD) with
+// monitor commands, memory and register access. It runs no debugger.
+package gdbrsp
 
 import (
 	"bufio"
@@ -16,9 +19,8 @@ import (
 	"time"
 )
 
-// rsp is a minimal client for the GDB remote serial protocol, enough to
-// drive J-Link GDB Server: monitor commands, memory and registers.
-type rsp struct {
+// Client is one connection to a GDB server.
+type Client struct {
 	mu    sync.Mutex
 	conn  net.Conn
 	r     *bufio.Reader
@@ -35,15 +37,16 @@ type Register struct {
 	Missing bool   `json:"-"`
 }
 
-// errUnsupported means the stub answered with an empty packet.
-var errUnsupported = errors.New("not supported by the GDB server")
+// ErrUnsupported means the stub answered with an empty packet.
+var ErrUnsupported = errors.New("not supported by the GDB server")
 
-func dialRSP(addr string, timeout time.Duration) (*rsp, error) {
+// Dial connects to the GDB server at addr and does the opening handshake.
+func Dial(addr string, timeout time.Duration) (*Client, error) {
 	conn, err := net.DialTimeout("tcp", addr, timeout)
 	if err != nil {
 		return nil, err
 	}
-	c := &rsp{conn: conn, r: bufio.NewReader(conn)}
+	c := &Client{conn: conn, r: bufio.NewReader(conn)}
 	if err := c.handshake(); err != nil {
 		_ = conn.Close()
 		return nil, err
@@ -51,9 +54,10 @@ func dialRSP(addr string, timeout time.Duration) (*rsp, error) {
 	return c, nil
 }
 
-func (c *rsp) Close() error { return c.conn.Close() }
+// Close ends the connection.
+func (c *Client) Close() error { return c.conn.Close() }
 
-func (c *rsp) handshake() error {
+func (c *Client) handshake() error {
 	sup, err := c.request("qSupported:multiprocess-;swbreak+;hwbreak+;qRelocInsn-;xmlRegisters=arm")
 	if err != nil {
 		return fmt.Errorf("gdb handshake: %w", err)
@@ -79,7 +83,7 @@ func checksum(b []byte) byte {
 }
 
 // send writes one packet and waits for its acknowledgement.
-func (c *rsp) send(payload string) error {
+func (c *Client) send(payload string) error {
 	pkt := fmt.Sprintf("$%s#%02x", payload, checksum([]byte(payload)))
 	for attempt := 0; attempt < 3; attempt++ {
 		_ = c.conn.SetDeadline(time.Now().Add(30 * time.Second))
@@ -106,7 +110,7 @@ func (c *rsp) send(payload string) error {
 }
 
 // recv reads one packet, verifies it and expands run-length encoding.
-func (c *rsp) recv() (string, error) {
+func (c *Client) recv() (string, error) {
 	_ = c.conn.SetDeadline(time.Now().Add(60 * time.Second))
 	for {
 		b, err := c.r.ReadByte()
@@ -159,7 +163,7 @@ func expandRLE(b []byte) string {
 	return string(out)
 }
 
-func (c *rsp) request(payload string) (string, error) {
+func (c *Client) request(payload string) (string, error) {
 	if err := c.send(payload); err != nil {
 		return "", err
 	}
@@ -168,7 +172,7 @@ func (c *rsp) request(payload string) (string, error) {
 
 func replyErr(r string) error {
 	if r == "" {
-		return errUnsupported
+		return ErrUnsupported
 	}
 	if len(r) == 3 && r[0] == 'E' {
 		return fmt.Errorf("gdb server error %s", r)
@@ -177,7 +181,7 @@ func replyErr(r string) error {
 }
 
 // Monitor runs a "monitor" command and returns its console output.
-func (c *rsp) Monitor(cmd string) (string, error) {
+func (c *Client) Monitor(cmd string) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := c.send("qRcmd," + hex.EncodeToString([]byte(cmd))); err != nil {
@@ -212,7 +216,7 @@ func (c *rsp) Monitor(cmd string) (string, error) {
 const maxChunk = 1024
 
 // ReadMemory reads n bytes at addr.
-func (c *rsp) ReadMemory(addr uint64, n int) ([]byte, error) {
+func (c *Client) ReadMemory(addr uint64, n int) ([]byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	out := make([]byte, 0, n)
@@ -235,7 +239,7 @@ func (c *rsp) ReadMemory(addr uint64, n int) ([]byte, error) {
 }
 
 // WriteMemory writes data at addr.
-func (c *rsp) WriteMemory(addr uint64, data []byte) error {
+func (c *Client) WriteMemory(addr uint64, data []byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for off := 0; off < len(data); off += maxChunk {
@@ -269,7 +273,7 @@ var fallbackRegs = func() []Register {
 }()
 
 // layout returns the register layout, reading the target description once.
-func (c *rsp) layout() []Register {
+func (c *Client) layout() []Register {
 	if c.regs != nil {
 		return c.regs
 	}
@@ -302,7 +306,7 @@ type xmlReg struct {
 
 // targetRegisters reads an annex of the target description and the files
 // it includes, numbering registers the way GDB does.
-func (c *rsp) targetRegisters(annex string, seen map[string]bool) ([]Register, error) {
+func (c *Client) targetRegisters(annex string, seen map[string]bool) ([]Register, error) {
 	if seen[annex] {
 		return nil, nil
 	}
@@ -368,7 +372,7 @@ func (c *rsp) targetRegisters(annex string, seen map[string]bool) ([]Register, e
 // Like GDB, it reads them all with one "g" packet, which lists the
 // described registers in register-number order, and uses "p" only for
 // registers the "g" reply does not cover.
-func (c *rsp) Registers() ([]Register, error) {
+func (c *Client) Registers() ([]Register, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	layout := append([]Register(nil), c.layout()...)
@@ -415,7 +419,7 @@ func (c *rsp) Registers() ([]Register, error) {
 }
 
 // WriteRegister sets a register by name. The target must be halted.
-func (c *rsp) WriteRegister(name string, value uint64) error {
+func (c *Client) WriteRegister(name string, value uint64) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, reg := range c.layout() {

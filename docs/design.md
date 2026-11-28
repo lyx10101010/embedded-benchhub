@@ -180,6 +180,7 @@ Other measures:
 | `internal/target` | targets, control arbitration, timeline, device operations |
 | `internal/drivers/serial` | serial ports via go.bug.st/serial |
 | `internal/drivers/sshconsole` | a shell on the board over SSH |
+| `internal/drivers/gdbrsp` | client for the GDB remote protocol, shared by the probe drivers |
 | `internal/drivers/jlink` | SEGGER J-Link: GDB Server supervisor, GDB remote protocol client, Commander scripts, RTT console |
 | `internal/drivers/relay` | USB relay boards as power switches: LCUS serial relays, USB HID relays |
 | `internal/xfer` | Kermit and YMODEM senders (and bootloader-style receivers for the simulated board) |
