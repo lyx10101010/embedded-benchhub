@@ -7,6 +7,8 @@ claude mcp add --transport http benchhub http://<bench-pc>:7300/mcp \
   --header "Authorization: Bearer <agent secret>"
 ```
 
+The server keeps no session between requests. It speaks MCP `2026-07-28`, where a client asks without a handshake (`server/discover`, then `tools/list` and `tools/call` that carry the version themselves), and the versions before it back to `2024-11-05`, where a client starts with `initialize`.
+
 All tools accept `target` and `console`. Both can be omitted when there is only one target, and the console defaults to the target's first one. Errors start with a stable code in brackets, for example `[held]`.
 
 ## Which tools an agent is offered
