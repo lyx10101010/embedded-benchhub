@@ -12,6 +12,7 @@ import (
 func (s *Server) transferRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/targets/{target}/files", s.upload)
 	mux.HandleFunc("POST /api/v1/targets/{target}/consoles/{console}/send", s.sendFile)
+	mux.HandleFunc("POST /api/v1/targets/{target}/consoles/{console}/flash", s.serialFlash)
 }
 
 // upload stores a file of any kind for a later transfer to the device.
@@ -81,6 +82,65 @@ func (s *Server) sendFile(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// SerialFlashRequest is the body of the serial flash endpoint.
+type SerialFlashRequest struct {
+	// Files are uploaded files and the flash offsets they go to.
+	Files []SerialFlashFile `json:"files"`
+	// EraseAll erases the whole flash first; alone, it only erases.
+	EraseAll bool `json:"erase_all,omitempty"`
+}
+
+// SerialFlashFile is one file of a serial flash.
+type SerialFlashFile struct {
+	FileID  string `json:"file_id"`
+	Address Addr   `json:"address"`
+}
+
+// FlashParts looks up the uploaded files of a serial flash.
+func FlashParts(store *uploads.Store, files []SerialFlashFile) ([]target.FlashPart, error) {
+	if store == nil {
+		return nil, errors.New("uploads are not available")
+	}
+	parts := make([]target.FlashPart, 0, len(files))
+	for _, f := range files {
+		up, err := store.Get(f.FileID)
+		if err != nil {
+			return nil, notFound{err}
+		}
+		parts = append(parts, target.FlashPart{File: up.Path, Name: up.Name, Address: uint64(f.Address)})
+	}
+	return parts, nil
+}
+
+func (s *Server) serialFlash(w http.ResponseWriter, r *http.Request) {
+	t, err := s.target(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if !s.agentMayUse(w, r, groupSerialFlash) {
+		return
+	}
+	var req SerialFlashRequest
+	if err := decode(r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	parts, err := FlashParts(s.Uploads, req.Files)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	res, err := t.SerialFlash(r.Context(), actor(r), r.PathValue("console"), parts, req.EraseAll)
+	if err != nil {
+		status, body := Classify(err)
+		body.Partial = res.Log
+		writeJSON(w, status, body)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)

@@ -1,0 +1,119 @@
+package mcpserver
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/api"
+)
+
+// serialFlashInstructions extend Instructions for chips that are flashed
+// over their serial port.
+const serialFlashInstructions = `
+
+Flashing a chip over its serial console (list_targets shows "flasher" on
+the console; Espressif chips with esptool):
+- serial_flash writes one or more files, each at its flash offset. An
+  ESP-IDF build has three: bootloader.bin, partition-table.bin and the
+  application; the offsets are in the build's flasher_args.json. A merged
+  image goes to offset "0x0".
+- Upload each file over HTTP first (POST
+  /api/v1/targets/<target>/files?name=app.bin with your token, body =
+  file; it returns "id") and pass file_id, or pass small files as
+  content_base64 + file_name.
+- The console is closed while the tool runs and reads fail with
+  "not_connected". Afterwards the chip is reset and the result names the
+  offset to read the new firmware's boot log from. If it says the chip
+  could not be reset, ask the human to press the board's reset button.
+- A failed flash returns the tool's own output: read it before trying
+  again. "erase_all" wipes everything on the chip, settings included.`
+
+func (t *tools) registerSerialFlash(s *mcp.Server) {
+	mcp.AddTool(s, &mcp.Tool{Name: "serial_flash", Annotations: rw(),
+		Description: "Program a chip through its serial console with the console's flashing tool (esptool for Espressif chips), then reset it. Needs control. Each file is file_id from an HTTP upload, or content_base64 with file_name, plus the flash offset \"address\"."}, t.serialFlash)
+}
+
+type serialFlashFile struct {
+	FileID        string `json:"file_id,omitempty" jsonschema:"id returned by the HTTP upload"`
+	ContentBase64 string `json:"content_base64,omitempty" jsonschema:"the file, base64-encoded (for small files)"`
+	FileName      string `json:"file_name,omitempty" jsonschema:"file name; required with content_base64"`
+	Address       string `json:"address" jsonschema:"flash offset, like \"0x10000\""`
+}
+
+type serialFlashIn struct {
+	where
+	Files    []serialFlashFile `json:"files,omitempty" jsonschema:"the files to write, each with its flash offset"`
+	EraseAll bool              `json:"erase_all,omitempty" jsonschema:"erase the whole flash first; without files, only erase"`
+}
+
+func (t *tools) serialFlash(ctx context.Context, req *mcp.CallToolRequest, in serialFlashIn) (*mcp.CallToolResult, any, error) {
+	a, err := actorFrom(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	tg, err := t.target(in.where)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	if t.opts.Uploads == nil {
+		return nil, nil, errors.New("uploads are not available on this server")
+	}
+	files := make([]api.SerialFlashFile, 0, len(in.Files))
+	for i, f := range in.Files {
+		addr, err := api.ParseAddr(f.Address)
+		if err != nil {
+			return nil, nil, fmt.Errorf("files[%d]: address is required, like \"0x10000\": %v", i, err)
+		}
+		id := f.FileID
+		switch {
+		case id != "" && f.ContentBase64 != "":
+			return nil, nil, fmt.Errorf("files[%d]: give either file_id or content_base64, not both", i)
+		case f.ContentBase64 != "":
+			if f.FileName == "" {
+				return nil, nil, fmt.Errorf("files[%d]: file_name is required with content_base64", i)
+			}
+			data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(f.ContentBase64))
+			if err != nil {
+				return nil, nil, fmt.Errorf("files[%d]: content_base64 is not valid base64: %v", i, err)
+			}
+			up, err := t.opts.Uploads.SaveAny(f.FileName, bytes.NewReader(data))
+			if err != nil {
+				return nil, nil, toolErr(err, "")
+			}
+			id = up.ID
+		case id == "":
+			return nil, nil, fmt.Errorf("files[%d]: give file_id (from the HTTP upload) or content_base64 with file_name", i)
+		}
+		files = append(files, api.SerialFlashFile{FileID: id, Address: api.Addr(addr)})
+	}
+	parts, err := api.FlashParts(t.opts.Uploads, files)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	res, err := tg.SerialFlash(ctx, a, in.Console, parts, in.EraseAll)
+	if err != nil {
+		return nil, nil, toolErr(err, flasherOutput(res.Log, 30))
+	}
+	var b strings.Builder
+	if len(parts) == 0 {
+		b.WriteString("flash erased")
+	} else {
+		b.WriteString("flashed")
+		for _, p := range parts {
+			fmt.Fprintf(&b, " %s at 0x%x;", p.Name, p.Address)
+		}
+	}
+	if res.Reset {
+		fmt.Fprintf(&b, "\nthe chip was reset; its output starts at since=%d", res.Next)
+	} else {
+		fmt.Fprintf(&b, "\nNOT reset: %s (output continues at since=%d)", res.ResetNote, res.Next)
+	}
+	b.WriteString(flasherOutput(res.Log, 30))
+	return text(b.String()), nil, nil
+}

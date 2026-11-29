@@ -1,0 +1,168 @@
+package target
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// ErrNoFlasher means the console has no flashing tool configured.
+var ErrNoFlasher = errors.New("this console has no flashing tool: set one in the device's settings (serial consoles only)")
+
+// MaxFlashParts caps the files of one serial flash.
+const MaxFlashParts = 16
+
+// FlashPart is one file to program and the flash offset it goes to.
+type FlashPart struct {
+	// File is the path on this machine; Name is what people call it.
+	File    string
+	Name    string
+	Address uint64
+}
+
+// Flasher programs a chip through the serial port of its console with an
+// external tool, such as Espressif's esptool. The tool needs the port to
+// itself, so the console lets go of it while Flash runs.
+type Flasher interface {
+	// Tool names the program, for messages and the timeline.
+	Tool() string
+	// Flash writes the parts, after erasing the whole flash when
+	// eraseAll is set; without parts it only erases. It returns the
+	// tool's output and leaves the chip waiting for Reset.
+	Flash(ctx context.Context, parts []FlashPart, eraseAll bool) (string, error)
+	// Reset starts the new firmware through the modem lines of the
+	// reopened port.
+	Reset(set func(dtr, rts *bool) error) error
+}
+
+// SerialFlashResult says how a serial flash went.
+type SerialFlashResult struct {
+	// Log is what the tool printed.
+	Log string `json:"log"`
+	// Reset says benchhub restarted the chip; ResetNote says why not.
+	Reset     bool   `json:"reset"`
+	ResetNote string `json:"reset_note,omitempty"`
+	// Next is the console offset where the output of the new firmware
+	// starts.
+	Next int64 `json:"next"`
+}
+
+// reopenWait is how long SerialFlash waits for the console's port to open
+// again once the tool is done.
+var reopenWait = 10 * time.Second
+
+// SerialFlash programs the chip behind a serial console with the
+// console's flashing tool. The caller needs control. The console's port
+// is closed while the tool runs, and nothing can be typed; afterwards the
+// port is opened again and the chip is reset, so the new firmware's
+// output is read from the console like any other. Taking control back
+// stops the tool.
+func (t *Target) SerialFlash(ctx context.Context, a Actor, console string, parts []FlashPart, eraseAll bool) (SerialFlashResult, error) {
+	spec, err := t.liveSpec(console)
+	if err != nil {
+		return SerialFlashResult{}, err
+	}
+	if spec.Flasher == nil {
+		return SerialFlashResult{}, ErrNoFlasher
+	}
+	if len(parts) == 0 && !eraseAll {
+		return SerialFlashResult{}, errors.New("nothing to flash: give at least one file")
+	}
+	if len(parts) > MaxFlashParts {
+		return SerialFlashResult{}, fmt.Errorf("more than %d files", MaxFlashParts)
+	}
+	sctx, done, err := t.Session(ctx, a, a.Role == RoleHuman)
+	if err != nil {
+		return SerialFlashResult{}, err
+	}
+	defer done()
+	name, tool := spec.Console.Name(), spec.Flasher.Tool()
+	what := describeParts(parts, eraseAll)
+
+	// The tool owns the line like a file transfer does: keys typed now
+	// would go nowhere.
+	t.mu.Lock()
+	if spec.transfer != nil {
+		t.mu.Unlock()
+		return SerialFlashResult{}, ErrTransfer
+	}
+	spec.transfer = &TransferStatus{Name: what, Protocol: tool}
+	t.mu.Unlock()
+	defer func() {
+		t.mu.Lock()
+		spec.transfer = nil
+		t.mu.Unlock()
+	}()
+
+	resume, err := spec.Console.Suspend(sctx, "the port is with "+tool)
+	if err != nil {
+		return SerialFlashResult{}, err
+	}
+	t.events.Add(Event{Kind: "flash", Console: name, Actor: &a, Detail: fmt.Sprintf("%s: %s", tool, what)})
+	// A long flash is not an idle person.
+	stop := make(chan struct{})
+	go func() {
+		tick := time.NewTicker(5 * time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+				t.touch(a)
+			}
+		}
+	}()
+	start := time.Now()
+	log, ferr := spec.Flasher.Flash(sctx, parts, eraseAll)
+	close(stop)
+	resume()
+	res := SerialFlashResult{Log: log}
+
+	// The port comes back whether the tool worked or not. Wait with the
+	// caller's context: losing control must not leave this half done.
+	deadline := time.Now().Add(reopenWait)
+	for !spec.Console.Status().Connected && time.Now().Before(deadline) && ctx.Err() == nil {
+		time.Sleep(20 * time.Millisecond)
+	}
+	_, res.Next = spec.Console.Ring().Bounds()
+	if ferr != nil {
+		t.events.Add(Event{Kind: "flash", Console: name, Actor: &a, Detail: fmt.Sprintf("%s failed: %v", tool, ferr)})
+		return res, ferr
+	}
+	switch {
+	case !spec.Console.Status().Connected:
+		res.ResetNote = "the serial port did not open again: " + spec.Console.Status().LastError
+	default:
+		if err := spec.Flasher.Reset(spec.Console.SetLines); err != nil {
+			res.ResetNote = fmt.Sprintf("the chip could not be reset through DTR/RTS (%v): reset it another way", err)
+		} else {
+			res.Reset = true
+		}
+	}
+	detail := fmt.Sprintf("%s done in %s", tool, time.Since(start).Round(100*time.Millisecond))
+	if !res.Reset {
+		detail += "; " + res.ResetNote
+	}
+	t.events.Add(Event{Kind: "flash", Console: name, Actor: &a, Detail: detail})
+	return res, nil
+}
+
+func describeParts(parts []FlashPart, eraseAll bool) string {
+	if len(parts) == 0 {
+		return "erase the whole flash"
+	}
+	var b strings.Builder
+	for i, p := range parts {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		fmt.Fprintf(&b, "%s at 0x%x", p.Name, p.Address)
+	}
+	if eraseAll {
+		b.WriteString(" (after erasing the whole flash)")
+	}
+	return b.String()
+}

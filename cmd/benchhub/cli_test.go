@@ -51,7 +51,7 @@ type cliBench struct {
 	dev *fakedev.Device
 }
 
-func newCLIBench(t *testing.T) *cliBench {
+func newCLIBench(t *testing.T, setup ...func(*config.Config)) *cliBench {
 	t.Helper()
 	dev, err := fakedev.New(300 * time.Millisecond)
 	if err != nil {
@@ -82,6 +82,9 @@ func newCLIBench(t *testing.T) *cliBench {
 			}},
 			Power: &config.Power{Driver: config.PowerLCUS, Port: relay.Path, CycleMS: 200},
 		}},
+	}
+	for _, f := range setup {
+		f(cfg)
 	}
 	a, err := app.New(cfg, "test", nil)
 	if err != nil {
@@ -317,5 +320,72 @@ func TestSendCommand(t *testing.T) {
 	}
 	if code, out, errOut := b.run(agentToken, "send", "-json", "-command", "loadb", "board-01", file); code != exitOK || !strings.Contains(out, `"bytes": 12000`) {
 		t.Fatalf("send -json: %d %q %q", code, out, errOut)
+	}
+}
+
+// TestMain lets this test binary stand in for esptool.
+func TestMain(m *testing.M) {
+	if os.Getenv(fakedev.EnvEsptool) != "" && strings.HasPrefix(filepath.Base(os.Args[0]), "esptool") {
+		os.Exit(fakedev.Esptool(os.Args[1:]))
+	}
+	os.Exit(m.Run())
+}
+
+func TestFlashCommand(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prog := filepath.Join(t.TempDir(), "esptool")
+	if err := os.Symlink(exe, prog); err != nil {
+		t.Fatal(err)
+	}
+	state := t.TempDir()
+	t.Setenv(fakedev.EnvEsptool, state)
+	b := newCLIBench(t, func(cfg *config.Config) {
+		cfg.Targets[0].Consoles[0].Flash = &config.Flash{Tool: config.FlashEsptool, Program: prog}
+	})
+	if code, _, errOut := b.run("", "connect", "board-01"); code != exitOK {
+		t.Fatalf("connect: %d %q", code, errOut)
+	}
+	b.run("", "release", "board-01")
+	boot, appBin := filepath.Join(t.TempDir(), "bootloader.bin"), filepath.Join(t.TempDir(), "app.bin")
+	for f, data := range map[string]string{boot: "BOOT", appBin: "APP"} {
+		if err := os.WriteFile(f, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, bad := range [][]string{
+		{"flash", "board-01"},
+		{"flash", "board-01", "0x0"},
+		{"flash", "board-01", "0x0", boot, "0x10000"},
+	} {
+		if code, _, _ := b.run(humanToken, bad...); code != exitUsage {
+			t.Fatalf("%v: exit code %d", bad, code)
+		}
+	}
+	if code, _, errOut := b.run(viewerToken, "flash", "board-01", "0x0", boot); code != exitRefused {
+		t.Fatalf("a viewer flashed: %d %q", code, errOut)
+	}
+	// Agents may not flash until the bench's owner allows it.
+	b.run(agentToken, "take", "board-01")
+	if code, _, errOut := b.run(agentToken, "flash", "board-01", "0x0", boot); code != exitRefused || !strings.Contains(errOut, "Settings") {
+		t.Fatalf("an agent flashed while it is off: %d %q", code, errOut)
+	}
+	b.run(agentToken, "release", "board-01")
+	// A person takes control by flashing, as by typing.
+	if code, _, errOut := b.run(humanToken, "flash", "board-01", "0x0", filepath.Join(t.TempDir(), "missing.bin")); code != exitError || !strings.Contains(errOut, "missing.bin") {
+		t.Fatalf("a missing file: %d %q", code, errOut)
+	}
+	code, out, errOut := b.run(humanToken, "flash", "board-01", "0x0", boot, "0x10000", appBin)
+	if code != exitOK || !strings.Contains(out, "Hash of data verified.") || !strings.Contains(out, "flashed") {
+		t.Fatalf("flash: %d %q %q", code, out, errOut)
+	}
+	if got, _ := os.ReadFile(filepath.Join(state, "flash-0x10000.bin")); string(got) != "APP" {
+		t.Fatalf("flashed %q", got)
+	}
+	t.Setenv(fakedev.EnvEsptoolFail, "No serial data received.")
+	if code, _, errOut := b.run(humanToken, "flash", "-erase-all", "board-01"); code != exitError || !strings.Contains(errOut, "No serial data received.") {
+		t.Fatalf("a failed flash: %d %q", code, errOut)
 	}
 }

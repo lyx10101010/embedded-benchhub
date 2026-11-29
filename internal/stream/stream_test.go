@@ -878,3 +878,73 @@ func TestExecWarnsWhenALaterLineIsCut(t *testing.T) {
 		t.Fatalf("warning = %q", res.Warning)
 	}
 }
+
+// A flashing tool needs the serial port to itself: Suspend must close the
+// port, keep it closed, and Run must open it again right after resume.
+func TestConsoleSuspendLendsThePort(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		ports []*pipePort
+	)
+	opened := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(ports)
+	}
+	open := func() (Port, error) {
+		pr, _ := io.Pipe()
+		p := &pipePort{in: pr, closeCh: make(chan struct{})}
+		mu.Lock()
+		ports = append(ports, p)
+		mu.Unlock()
+		return p, nil
+	}
+	// A long retry interval: resuming must not wait for it.
+	c := NewConsole(ConsoleOptions{Name: "uart0", Open: open, RetryInterval: time.Hour})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go c.Run(ctx)
+	waitFor(t, func() bool { return c.Status().Connected })
+
+	resume, err := c.Suspend(ctx, "the port is with the flashing tool")
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ports[0].closeCh:
+	default:
+		t.Fatal("Suspend returned before the port was closed")
+	}
+	if st := c.Status(); st.Connected || st.LastError != "the port is with the flashing tool" {
+		t.Fatalf("status while lent: %+v", st)
+	}
+	if err := c.Write([]byte("x")); !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("write while lent: %v", err)
+	}
+	if _, err := c.Suspend(ctx, "again"); err == nil {
+		t.Fatal("the port was lent twice")
+	}
+	time.Sleep(50 * time.Millisecond)
+	if n := opened(); n != 1 {
+		t.Fatalf("the port was opened %d times while lent", n)
+	}
+	resume()
+	resume() // harmless
+	waitFor(t, func() bool { return c.Status().Connected })
+	if st := c.Status(); st.LastError != "" || opened() != 2 {
+		t.Fatalf("after resume: %+v, opened %d", st, opened())
+	}
+
+	// A console that is not running cannot let go of anything.
+	idle := NewConsole(ConsoleOptions{Open: open})
+	short, stop := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer stop()
+	if _, err := idle.Suspend(short, "x"); err == nil {
+		t.Fatal("Suspend on a console that does not run returned no error")
+	}
+	again, stop2 := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer stop2()
+	if _, err := idle.Suspend(again, "x"); err == nil || strings.Contains(err.Error(), "already lent") {
+		t.Fatalf("a failed Suspend left the console lent: %v", err)
+	}
+}

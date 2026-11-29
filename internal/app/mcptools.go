@@ -11,11 +11,12 @@ import (
 // toolGroups says for each group of MCP tools whether the owner left it on
 // and whether the bench has the hardware it is for.
 func toolGroups(cfg *config.Config) []api.ToolGroup {
-	var serial, probe, power bool
+	var serial, probe, power, serialFlash bool
 	for _, t := range cfg.Targets {
 		for _, c := range t.Consoles {
 			if c.Driver == "" || c.Driver == config.DriverSerial {
 				serial = true
+				serialFlash = serialFlash || c.Flash != nil
 			}
 		}
 		probe = probe || t.Probe != nil
@@ -25,12 +26,13 @@ func toolGroups(cfg *config.Config) []api.ToolGroup {
 		have bool
 		why  string
 	}{
-		mcpserver.GroupLine:     {serial, "no device has a serial console"},
-		mcpserver.GroupTransfer: {serial, "no device has a serial console"},
-		mcpserver.GroupProbe:    {probe, "no device has a debug probe"},
-		mcpserver.GroupFlash:    {probe, "no device has a debug probe"},
-		mcpserver.GroupPower:    {power, "no device has a power switch"},
-		mcpserver.GroupLog:      {true, ""},
+		mcpserver.GroupLine:        {serial, "no device has a serial console"},
+		mcpserver.GroupTransfer:    {serial, "no device has a serial console"},
+		mcpserver.GroupProbe:       {probe, "no device has a debug probe"},
+		mcpserver.GroupFlash:       {probe, "no device has a debug probe"},
+		mcpserver.GroupSerialFlash: {serialFlash, "no serial console has a flashing tool"},
+		mcpserver.GroupPower:       {power, "no device has a power switch"},
+		mcpserver.GroupLog:         {true, ""},
 	}
 	out := make([]api.ToolGroup, 0, len(mcpserver.Groups))
 	for _, g := range mcpserver.Groups {
@@ -65,9 +67,9 @@ func groupOn(cfg *config.Config, group string) bool {
 	return !slices.Contains(cfg.MCPToolsOff, group)
 }
 
-// agentsMayFlash says whether agents may program and erase chips.
-func (a *App) agentsMayFlash() bool {
+// agentsMayUse says whether the owner lets agents use a group of tools.
+func (a *App) agentsMayUse(group string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return groupOn(a.cfg, mcpserver.GroupFlash)
+	return groupOn(a.cfg, group)
 }

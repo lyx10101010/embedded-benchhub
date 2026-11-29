@@ -79,6 +79,7 @@
           <button id="key-ctrlc" type="button" class="btn key" title="Send Ctrl-C">Ctrl-C</button>
           <button id="break" type="button" class="btn key" title="Send a serial line break">Break</button>
           <button id="send-file" type="button" class="btn key" title="Send a file to the bootloader over this serial line (Kermit or YMODEM)" hidden>Send file…</button>
+          <button id="flash-chip" type="button" class="btn key" title="Program the chip through this serial port with the console's flashing tool" hidden>Flash…</button>
         </div>
         <div class="cluster" id="view-cluster" hidden>
           <button id="edit-device" type="button" class="icon-btn admin-only" title="Device settings" aria-label="Device settings">
@@ -297,6 +298,27 @@
             <input id="f-lwake" autocomplete="off" spellcheck="false" placeholder="Please press Enter to activate this console">
             <small>Leave empty if the board asks for the user name right away.</small></label>
         </div>
+        </details>
+        <details class="advanced" id="flash-box">
+          <summary>Flashing over this port <small id="flash-summary"></small></summary>
+          <p class="hint">For chips that are programmed through their serial port, without a debug probe. benchhub closes the console, runs the tool, opens the console again and resets the chip. Install the tool yourself.</p>
+          <div class="grid2">
+            <label class="field"><span>Tool</span>
+              <select id="f-ftool">
+                <option value="">None</option>
+                <option value="esptool">esptool (Espressif ESP32, ESP8266)</option>
+              </select></label>
+            <label class="field ftool-on"><span>Chip</span>
+              <input id="f-fchip" autocomplete="off" spellcheck="false" placeholder="auto">
+              <small>esptool's name for it, such as <code>esp32c3</code>. Empty: detect.</small></label>
+          </div>
+          <div class="grid2 ftool-on">
+            <label class="field"><span>Speed while flashing</span>
+              <input id="f-fbaud" type="number" min="0" step="1" placeholder="460800"></label>
+            <label class="field"><span>Program</span>
+              <input id="f-fprogram" autocomplete="off" spellcheck="false" placeholder="Found on PATH">
+              <small>Full path of esptool, if it is not on PATH.</small></label>
+          </div>
         </details>
         <div class="row console-actions">
           <button id="f-cfirst" type="button" class="btn small" title="Agents and the page use the first console unless another is named">Make it the first console</button>
@@ -536,6 +558,28 @@
         <p id="send-error" class="form-error" hidden></p>
       </div>
       <footer><div class="spacer"></div><button id="s-cancel" type="button" class="btn">Close</button><button id="s-go" type="submit" class="btn primary">Send</button></footer>
+    </form>
+  </dialog>
+
+  <dialog id="flash-dialog" class="dialog">
+    <form id="flash-form" method="dialog">
+      <header><h2>Flash the chip over the serial port</h2></header>
+      <div class="dialog-body">
+        <p class="hint">Each file goes to its flash offset. An ESP-IDF build lists them in <code>flasher_args.json</code>: bootloader, partition table, application. A merged image goes to <code>0x0</code>. The console is closed while the tool runs.</p>
+        <div id="fl-rows">
+          <div class="grid2 fl-row"><label class="field"><span>Offset</span><input class="fl-addr" autocomplete="off" spellcheck="false" placeholder="0x0"></label>
+            <label class="field"><span>File</span><input class="fl-file" type="file"></label></div>
+          <div class="grid2 fl-row"><label class="field"><span>Offset</span><input class="fl-addr" autocomplete="off" spellcheck="false" placeholder="0x8000"></label>
+            <label class="field"><span>File</span><input class="fl-file" type="file"></label></div>
+          <div class="grid2 fl-row"><label class="field"><span>Offset</span><input class="fl-addr" autocomplete="off" spellcheck="false" placeholder="0x10000"></label>
+            <label class="field"><span>File</span><input class="fl-file" type="file"></label></div>
+        </div>
+        <label class="check"><input type="checkbox" id="fl-erase"> <span>Erase the whole flash first (settings stored on the chip are lost)</span></label>
+        <p id="fl-status" class="hint" hidden></p>
+        <pre id="fl-log" class="tool-log" hidden></pre>
+        <p id="flash-error" class="form-error" hidden></p>
+      </div>
+      <footer><div class="spacer"></div><button id="fl-cancel" type="button" class="btn">Close</button><button id="fl-go" type="submit" class="btn primary">Flash</button></footer>
     </form>
   </dialog>
 

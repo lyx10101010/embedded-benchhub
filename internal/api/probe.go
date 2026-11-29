@@ -186,7 +186,7 @@ func (s *Server) probeFlash(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.agentMayFlash(w, r) {
+	if !s.agentMayUse(w, r, groupFlash) {
 		return
 	}
 	var req FlashRequest
@@ -218,7 +218,7 @@ func (s *Server) probeErase(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.agentMayFlash(w, r) {
+	if !s.agentMayUse(w, r, groupFlash) {
 		return
 	}
 	log, err := t.ProbeErase(r.Context(), actor(r))

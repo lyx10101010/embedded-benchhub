@@ -61,7 +61,7 @@ targets:
 
 - **Reset, halt, run, memory, registers**: as with a J-Link. OpenOCD halts the CPU when benchhub connects to it; benchhub lets it run again at once.
 - **Flash**: a `.hex`, `.elf` or `.bin` is programmed, verified and started (`program … verify reset`). A `.bin` needs its address.
-- **ESP32**: flashed one `.bin` at a time with its address, as the build prints them (for example the bootloader at `0x0` or `0x1000`, the partition table at `0x8000`, the application at `0x10000`). The chip's USB port is also its serial console: add a serial console on that port to the same device.
+- **ESP32**: flashed one `.bin` at a time with its address, as the build prints them (for example the bootloader at `0x0` or `0x1000`, the partition table at `0x8000`, the application at `0x10000`). The chip's USB port is also its serial console: add a serial console on that port to the same device. Without a probe, the same chips are flashed through that serial port with esptool: see [esp32.md](esp32.md).
 - **Erase**: erases the first flash bank and leaves the CPU halted.
 - **RTT**: the `rtt` console, as with a J-Link, when the firmware uses SEGGER RTT. If it stays silent, set the RTT control block address under **Advanced**. Not offered for ESP32 chips.
 - **Monitor commands** (`probe_monitor`) are OpenOCD commands: `reset init`, `flash info 0`, `mdw 0x20000000 4`.

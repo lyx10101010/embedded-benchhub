@@ -4,7 +4,7 @@ Guidance for AI coding agents (and humans) working in this repository.
 
 ## What this is
 
-**embedded-benchhub** (binary and MCP server name: `benchhub`) is an open-source Go program that runs on the PC next to the hardware and shares it between humans in a browser and AI agents over MCP. Serial and SSH consoles, debug probes (J-Link, and others through OpenOCD) and power switches (USB relays) are implemented. Read `docs/design.md` before changing behaviour.
+**embedded-benchhub** (binary and MCP server name: `benchhub`) is an open-source Go program that runs on the PC next to the hardware and shares it between humans in a browser and AI agents over MCP. Serial and SSH consoles, debug probes (J-Link, and others through OpenOCD), flashing over a serial port (esptool) and power switches (USB relays) are implemented. Read `docs/design.md` before changing behaviour.
 
 ## Language
 

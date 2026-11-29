@@ -334,6 +334,31 @@ func (c *Client) SendFile(ctx context.Context, target, console, protocol, fileID
 	return out, c.do(ctx, "POST", consolePath(target, console)+"/send", body, &out)
 }
 
+// FlashFile is one uploaded file of a serial flash and its flash offset,
+// such as "0x10000".
+type FlashFile struct {
+	FileID  string `json:"file_id"`
+	Address string `json:"address"`
+}
+
+// FlashResult says how a serial flash went.
+type FlashResult struct {
+	// Log is what the flashing tool printed.
+	Log       string `json:"log"`
+	Reset     bool   `json:"reset"`
+	ResetNote string `json:"reset_note,omitempty"`
+	// Next is the console offset where the new firmware's output starts.
+	Next int64 `json:"next"`
+}
+
+// SerialFlash programs the chip behind a serial console with the
+// console's flashing tool, from files uploaded with Upload.
+func (c *Client) SerialFlash(ctx context.Context, target, console string, files []FlashFile, eraseAll bool) (FlashResult, error) {
+	var out FlashResult
+	body := map[string]any{"files": files, "erase_all": eraseAll}
+	return out, c.do(ctx, "POST", consolePath(target, console)+"/flash", body, &out)
+}
+
 // Session is a live connection to one console: output arrives as it is
 // printed, and keys can be sent.
 type Session struct {

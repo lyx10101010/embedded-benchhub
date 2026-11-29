@@ -95,6 +95,7 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
 | `acquire_control`、`release_control`、`list_targets`、`get_log` | 控制权和查看状态 |
 | `connect`、`disconnect` | 打开或关闭板子的端口（默认断开）；`take_over` 把共用的端口从另一块板子切过来 |
 | `probe_flash`、`probe_erase` | 烧录 `.hex`、`.elf`、`.bin`、`.srec`，烧完复位运行；整片擦除。默认关闭，在 **Settings** 里打开 |
+| `serial_flash` | 通过串口控制台用 esptool 烧录芯片（ESP32），烧完复位。默认关闭，在 **Settings** 里打开 |
 | `probe_reset`、`probe_halt`、`probe_go`、`probe_status` | 复位、暂停、继续、看状态 |
 | `probe_read_memory`、`probe_write_memory`、`probe_registers`、`probe_write_register` | 读写内存和寄存器。读内存时 benchhub 不会让 CPU 停下 |
 | `probe_monitor`、`probe_log` | 执行 J-Link 的 monitor 命令；出错时看 J-Link GDB Server 自己的输出 |
@@ -125,6 +126,10 @@ benchhub 调用你自己安装的 SEGGER J-Link 软件：为调试器常驻一�
 ### 没有网络时给 bootloader 传文件
 
 板子的网络不通了，bootloader 还能从串口收新固件。点顶栏的 **Send file…**（或把文件拖到终端上），就会用 Kermit（对应 U-Boot 的 `loadb`）或 YMODEM（对应 `loady`）发过去；agent 用 `console_send_file`，脚本用 `benchhub send`。串口很慢，57600 波特率下大约每秒 5 KB，而且文件只是载入板子的内存，不会写 flash。详见 [docs/file-transfer.md](docs/file-transfer.md)。
+
+### 没有调试器的 ESP32 板
+
+大多数 ESP32 板是通过 USB 串口烧录的。给板子的串口控制台配上烧录工具（设备设置里的 **Flashing over this port**；[esptool](https://github.com/espressif/esptool) 需要你自己安装），终端上方就会出现 **Flash…**：benchhub 关闭控制台、运行 esptool、重新打开控制台并复位芯片，所以启动日志从第一行起都在。agent 用 `serial_flash`（要先在 **Settings** 里允许），脚本用 `benchhub flash`。还没有在真实硬件上验证。详见 [docs/esp32.md](docs/esp32.md)。
 
 ### 网页终端和时间线
 
@@ -174,8 +179,8 @@ benchhub release router-01
 
 ## 路线图
 
-- **已完成**：串口和 SSH 控制台，按 USB 序列号认串口，串口自动登录，命令行客户端，Windows 托盘图标，给自己的终端用的 SSH 服务，USB 继电器电源控制，给 bootloader 传文件（Kermit、YMODEM），给人用的 GDB 接入，通过 OpenOCD 支持其它调试器（实验性），SEGGER J-Link（烧录、擦除、复位、暂停、读写内存和寄存器、RTT 控制台），控制权交接，网页终端，MCP 和 REST，令牌鉴权。
-- **P3**：OpenOCD 在真实硬件上验证：ST-Link、CMSIS-DAP、ESP32。
+- **已完成**：串口和 SSH 控制台，按 USB 序列号认串口，串口自动登录，命令行客户端，Windows 托盘图标，给自己的终端用的 SSH 服务，USB 继电器电源控制，给 bootloader 传文件（Kermit、YMODEM），给人用的 GDB 接入，通过 OpenOCD 支持其它调试器（实验性），用 esptool 通过串口烧录 ESP32（实验性），SEGGER J-Link（烧录、擦除、复位、暂停、读写内存和寄存器、RTT 控制台），控制权交接，网页终端，MCP 和 REST，令牌鉴权。
+- **P3**：OpenOCD 在真实硬件上验证：ST-Link、CMSIS-DAP、ESP32。esptool 烧录在真实硬件上验证。
 
 ## 许可证
 

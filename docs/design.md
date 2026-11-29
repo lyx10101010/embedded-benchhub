@@ -50,7 +50,7 @@ Two ways lead there, and neither is an open port on the network, because the GDB
 
 The MCP server is stateless, and `mcpserver.Handler` picks the server for each request: one per set of tool groups, built on first use. `internal/app` computes the set from the configuration (a group needs its hardware on some device and must not be in `mcp_tools_off`), so adding a device or changing the setting needs no restart. The instructions are assembled from the same groups. A tool that is not offered is not registered, so it cannot be called either.
 
-Most groups only save context, so turning one off leaves the REST API alone. The flash group (`probe_flash`, `probe_erase`) is a safeguard instead: it is off unless listed in `mcp_tools_on`, and while it is off `internal/api` refuses an agent's token on the flash and erase routes with `tool_off`. Otherwise an agent could reach around the missing tool with its token.
+Most groups only save context, so turning one off leaves the REST API alone. The flash groups (`flash`: `probe_flash`, `probe_erase`; `serial_flash`) are a safeguard instead: each is off unless listed in `mcp_tools_on`, and while it is off `internal/api` refuses an agent's token on its routes with `tool_off`. Otherwise an agent could reach around the missing tool with its token.
 
 ## Automatic login
 
@@ -62,6 +62,15 @@ A serial console may carry a `login` section: up to three regular expressions wi
 - **It gives up.** After three logins within a minute it stops and says so in the timeline; a wrong password would otherwise hammer the board or lock the account.
 - **The password stays on the bench.** It is in `benchhub.yaml` like an SSH console's password, is never sent to the web UI (only `password_set`), and is not written to the timeline or the session log's sent bytes; the board does not echo it either.
 - It stays out of a running file transfer.
+
+## Flashing over a serial port
+
+Chips that are programmed through their UART (Espressif's, with esptool) have no probe to hang a driver on, so the flashing tool belongs to a serial console: `target.ConsoleSpec.Flasher`. Use is in [esp32.md](esp32.md).
+
+- **The tool needs the port to itself.** `stream.Console.Suspend` closes the port and keeps `Run` from reopening it until the tool is done; `target.SerialFlash` marks the console as busy the way a file transfer does, so nothing can be typed meanwhile, and gives the port back whether the tool worked or not.
+- **benchhub resets the chip, not the tool.** The tool is told to leave the chip in its bootloader. Once the port is open again, the `Flasher` pulses the modem lines, so the boot log is in the ring from its first line.
+- **`target` does not know esptool.** It sees the `Flasher` interface; `internal/app` builds one from `internal/drivers/esptool`, which only finds the program, builds its arguments and collects its output.
+- **Control as for typing**: the caller needs control, and taking it back stops the tool. The tools for it are in a group of their own that is off by default, as flashing through a probe is.
 
 ## File transfer to a bootloader
 

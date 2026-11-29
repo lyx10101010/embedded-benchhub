@@ -3,6 +3,7 @@ package stream
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"time"
@@ -83,6 +84,16 @@ type Console struct {
 	lastErr   string
 	rx, tx    int64
 	writeLock sync.Mutex
+	// pause is set while the port is lent to another program.
+	pause *pause
+}
+
+// pause is one Suspend: Run closes parked when it has let go of the port,
+// and waits for resume.
+type pause struct {
+	reason string
+	parked chan struct{}
+	resume chan struct{}
 }
 
 // NewConsole creates a console. Call Run to start talking to the device.
@@ -119,10 +130,83 @@ func (c *Console) Status() ConsoleStatus {
 	}
 }
 
+// Suspend closes the port and keeps Run from opening it again until the
+// returned function is called, so another program can use the device: a
+// flashing tool needs the serial port to itself. It returns when the port
+// is closed. The reason shows as the console's last error meanwhile.
+func (c *Console) Suspend(ctx context.Context, reason string) (resume func(), err error) {
+	p := &pause{reason: reason, parked: make(chan struct{}), resume: make(chan struct{})}
+	c.mu.Lock()
+	if c.pause != nil {
+		c.mu.Unlock()
+		return nil, errors.New("the port is already lent to another program")
+	}
+	c.pause = p
+	port := c.port
+	c.mu.Unlock()
+	if port != nil {
+		_ = port.Close() // wakes Run's read
+	}
+	var once sync.Once
+	resume = func() {
+		once.Do(func() {
+			c.mu.Lock()
+			c.pause = nil
+			c.mu.Unlock()
+			close(p.resume)
+		})
+	}
+	select {
+	case <-p.parked:
+		return resume, nil
+	case <-ctx.Done():
+		resume()
+		return nil, fmt.Errorf("the port was not released: %w", context.Cause(ctx))
+	}
+}
+
+// park waits out a Suspend, if there is one. It reports whether ctx is
+// still alive.
+func (c *Console) park(ctx context.Context) bool {
+	c.mu.Lock()
+	p := c.pause
+	c.mu.Unlock()
+	if p == nil {
+		return ctx.Err() == nil
+	}
+	c.setState(nil, errors.New(p.reason))
+	select {
+	case <-p.parked:
+	default:
+		close(p.parked)
+	}
+	select {
+	case <-p.resume:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// paused reports whether the port is lent out right now.
+func (c *Console) paused() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.pause != nil
+}
+
 // Run keeps the port open until ctx is done, reopening it after errors.
 func (c *Console) Run(ctx context.Context) {
 	for ctx.Err() == nil {
+		if !c.park(ctx) {
+			return
+		}
 		port, err := c.opts.Open()
+		if err == nil && c.paused() {
+			// Suspended while opening: give the port back at once.
+			_ = port.Close()
+			continue
+		}
 		if err != nil {
 			c.setState(nil, err)
 			if !sleep(ctx, c.opts.RetryInterval) {
@@ -136,6 +220,11 @@ func (c *Console) Run(ctx context.Context) {
 		if ctx.Err() != nil {
 			c.setState(nil, nil)
 			return
+		}
+		if c.paused() {
+			// Closed on purpose: no error, and no pause before the port
+			// is opened again.
+			continue
 		}
 		c.setState(nil, err)
 		if !sleep(ctx, c.opts.RetryInterval) {

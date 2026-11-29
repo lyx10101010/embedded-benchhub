@@ -95,6 +95,7 @@ More in [docs/design.md](docs/design.md).
 | `acquire_control`, `release_control`, `list_targets`, `get_log` | Control and inspection. |
 | `connect`, `disconnect` | Open or close a board's ports (it starts disconnected); `take_over` switches a shared port from another board. |
 | `probe_flash`, `probe_erase` | Program a `.hex`, `.elf`, `.bin` or `.srec`, then reset and run it; erase the chip. Off until you turn them on in **Settings**. |
+| `serial_flash` | Program a chip over its serial console with esptool (ESP32), then reset it. Off until you turn it on in **Settings**. |
 | `probe_reset`, `probe_halt`, `probe_go`, `probe_status` | Run control. |
 | `probe_read_memory`, `probe_write_memory`, `probe_registers`, `probe_write_register` | Look inside the chip. Memory reads do not halt the CPU. |
 | `probe_monitor`, `probe_log` | Run a J-Link monitor command; read the J-Link GDB Server's own output when something fails. |
@@ -125,6 +126,10 @@ A board that hangs, or whose network is gone, needs its plug pulled. Wire a chea
 ### Files for a bootloader without network
 
 When a board's network is gone, its bootloader can still take a new image over the serial line. **Send file…** in the header (or dropping a file on the terminal) sends it with Kermit for U-Boot's `loadb` or YMODEM for `loady`; agents use `console_send_file`, scripts `benchhub send`. It is slow, about 5 KB/s at 57600 baud, and it only loads the file into the board's memory. Details: [docs/file-transfer.md](docs/file-transfer.md).
+
+### ESP32 boards without a debug probe
+
+Most ESP32 boards are programmed through their USB serial port. Give the board's serial console a flashing tool (**Flashing over this port** in the device's settings; you install [esptool](https://github.com/espressif/esptool)) and **Flash…** appears above the terminal: benchhub closes the console, runs esptool, opens the console again and resets the chip, so the boot log is there from its first line. Agents use `serial_flash` once you allow it in **Settings**, scripts `benchhub flash`. Not yet tried on real hardware. Details: [docs/esp32.md](docs/esp32.md).
 
 ### Browser terminal and timeline
 
@@ -174,8 +179,8 @@ A serial console is usually a root shell. benchhub protects it like one:
 
 ## Roadmap
 
-- **Done**: serial and SSH consoles, serial ports found by USB serial number, automatic login on serial consoles, a command-line client, a tray icon on Windows, an SSH server for your own terminal, power control with USB relays, Kermit and YMODEM file transfer to bootloaders, GDB access for people, other probes through OpenOCD (experimental), SEGGER J-Link (flash, erase, reset, halt, memory, registers, RTT console), control handover, web terminal, MCP and REST, token auth.
-- **P3**: OpenOCD on real hardware: ST-Link, CMSIS-DAP, ESP32.
+- **Done**: serial and SSH consoles, serial ports found by USB serial number, automatic login on serial consoles, a command-line client, a tray icon on Windows, an SSH server for your own terminal, power control with USB relays, Kermit and YMODEM file transfer to bootloaders, GDB access for people, other probes through OpenOCD (experimental), flashing ESP32 boards over the serial port with esptool (experimental), SEGGER J-Link (flash, erase, reset, halt, memory, registers, RTT console), control handover, web terminal, MCP and REST, token auth.
+- **P3**: OpenOCD on real hardware: ST-Link, CMSIS-DAP, ESP32. esptool flashing on real hardware.
 
 ## License
 

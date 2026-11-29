@@ -18,6 +18,9 @@
 //     program, which then acts as the SEGGER tools, nrfutil and OpenOCD);
 //     set a probe's J-Link software folder, its nrfutil path for Nordic
 //     chips, or its OpenOCD program, to DIR. Its flash image and log live in DIR too.
+//   - with -esptool DIR, a fake esptool in DIR (a link to this program);
+//     set it as the program of the serial console's flashing tool. What
+//     it "flashes" is copied to DIR.
 package main
 
 import (
@@ -42,6 +45,14 @@ func main() {
 		}
 		os.Exit(fakejlink.Main(os.Args))
 	}
+	if strings.HasPrefix(filepath.Base(os.Args[0]), "esptool") {
+		if os.Getenv(fakedev.EnvEsptool) == "" {
+			// The folder of the link benchhub ran, not of this program.
+			dir, _ := filepath.Abs(filepath.Dir(os.Args[0]))
+			_ = os.Setenv(fakedev.EnvEsptool, dir)
+		}
+		os.Exit(fakedev.Esptool(os.Args[1:]))
+	}
 	countdown := flag.Duration("countdown", 2*time.Second, "autoboot countdown")
 	delay := flag.Duration("delay", 2*time.Second, "wait before powering on, so benchhub can open the port")
 	withSSH := flag.Bool("ssh", false, "also start an SSH login on localhost")
@@ -49,7 +60,15 @@ func main() {
 	withRelay := flag.Bool("relay", false, "also start a relay board that switches the board's power")
 	login := flag.String("login", "", "make the board ask for a login after every boot: USER or USER:PASSWORD")
 	jlinkDir := flag.String("jlink", "", "create a fake J-Link installation in this folder")
+	esptoolDir := flag.String("esptool", "", "create a fake esptool in this folder")
 	flag.Parse()
+	if *esptoolDir != "" {
+		if err := linkTools(*esptoolDir, "esptool"); err != nil {
+			fmt.Fprintln(os.Stderr, "fakedev esptool:", err)
+			os.Exit(1)
+		}
+		fmt.Printf("esptool program %s\n", filepath.Join(*esptoolDir, "esptool"))
+	}
 	if *jlinkDir != "" {
 		if err := fakeJLink(*jlinkDir); err != nil {
 			fmt.Fprintln(os.Stderr, "fakedev jlink:", err)
@@ -99,6 +118,11 @@ func main() {
 
 // fakeJLink links the SEGGER tool names and nrfutil in dir to this program.
 func fakeJLink(dir string) error {
+	return linkTools(dir, "JLinkGDBServerCLExe", "JLinkExe", "nrfutil", "openocd")
+}
+
+// linkTools links the given program names in dir to this program.
+func linkTools(dir string, names ...string) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -106,7 +130,7 @@ func fakeJLink(dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	for _, name := range []string{"JLinkGDBServerCLExe", "JLinkExe", "nrfutil", "openocd"} {
+	for _, name := range names {
 		link := filepath.Join(dir, name)
 		_ = os.Remove(link)
 		if err := os.Symlink(exe, link); err != nil {

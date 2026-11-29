@@ -13,13 +13,14 @@ All tools accept `target` and `console`. Both can be omitted when there is only 
 
 ## Which tools an agent is offered
 
-Every tool an agent is offered takes room in its context, whether it uses the tool or not: all 32 tools are about 5000 tokens, plus about 1400 for the instructions. So benchhub offers only what is of use:
+Every tool an agent is offered takes room in its context, whether it uses the tool or not: all 33 tools are about 5300 tokens, plus about 1600 for the instructions. So benchhub offers only what is of use:
 
 | Group | Tools | Offered when |
 |---|---|---|
 | Basic | `list_targets`, `status`, `acquire_control`, `release_control`, `connect`, `disconnect`, `console_read`, `console_write`, `console_expect`, `console_expect_send`, `console_exec` | always |
 | Serial line | `console_break`, `console_set_lines`, `console_config` | a device has a serial console |
 | File transfer | `console_send_file` | a device has a serial console |
+| Serial flash | `serial_flash` | a serial console has a flashing tool **and the owner turned the group on** |
 | Debug probe | the ten `probe_*` tools that do not rewrite flash | a device has a debug probe |
 | Flash | `probe_flash`, `probe_erase` | a device has a debug probe **and the owner turned the group on** |
 | Power | the four `power_*` tools | a device has a power switch |
@@ -29,9 +30,9 @@ The bench's owner can turn every group except the basic one off under **Settings
 
 A change shows the next time an agent lists the tools, which most clients do when they connect.
 
-The **Flash** group is off until the owner turns it on, because what it writes to a chip is not undone by a reset. While it is off, the REST API refuses an agent's token as well, with code `tool_off`; hiding the tools alone would leave that way around them. People can always flash from the web UI or with their own token.
+The **Flash** and **Serial flash** groups are off until the owner turns them on, because what they write to a chip is not undone by a reset. While one is off, the REST API refuses an agent's token as well, with code `tool_off`; hiding the tools alone would leave that way around them. People can always flash from the web UI or with their own token.
 
-In `benchhub.yaml` the settings are `mcp_tools_off: [probe, log]` and `mcp_tools_on: [flash]`.
+In `benchhub.yaml` the settings are `mcp_tools_off: [probe, log]` and `mcp_tools_on: [flash, serial_flash]`.
 
 ## Tools
 
@@ -50,6 +51,7 @@ In `benchhub.yaml` the settings are `mcp_tools_off: [probe, log]` and `mcp_tools
 | `console_exec` | yes | Send a command line, skip the echo, wait for the prompt, return the output. Shells limit the length of a line (busybox to about 510 characters) and run what they keep; when the device echoes only part of the command, the result carries a `warning` saying so. Split long commands. A command may span several lines, such as a here-document that writes a script: the echo of every line is skipped and `output` holds what all of them printed. It writes nothing while an earlier command has not returned to the prompt (`console_busy`) or the shell shows its `>` continuation prompt (`continuation_prompt`); `interrupt: true` sends Ctrl-C first. A command that leaves the shell at `>` fails as soon as the output settles there, not at the timeout. |
 | `console_break` | yes | Send a line break (`ms`, default 250, max 5000). |
 | `console_send_file` | yes | Send a file to a bootloader over the serial line: `protocol` `kermit` (U-Boot `loadb`) or `ymodem` (U-Boot `loady`); `command` is typed first to start the receiver; `file_id` from an upload to `POST /api/v1/targets/<target>/files?name=…`, or `content_base64` with `file_name`. The call lasts as long as the transfer. See [file-transfer.md](file-transfer.md). |
+| `serial_flash` (Serial flash group) | yes | Program a chip through its serial console with the console's flashing tool (esptool for ESP32), then reset it. `files`: each with `file_id` (or `content_base64` and `file_name`) and the flash offset `address`; `erase_all` wipes the flash first, or alone only erases. The console is closed while the tool runs; the result names the offset of the new firmware's output. See [esp32.md](esp32.md). |
 | `console_set_lines` | yes | Set DTR and/or RTS. |
 | `console_config` | yes | Change the baud rate. |
 | `get_log` | no | Session log for a day: output, keys sent and by whom, control changes. |
@@ -125,7 +127,8 @@ For boards whose supply runs through a USB relay (`list_targets` shows `power`);
 | `unsupported` | The port lacks the feature (for example break). | — |
 | `not_found` | Unknown target or console, or an unknown upload id. | Check `list_targets`; upload the file again. |
 | `no_probe` | The board has no debug probe. | — |
-| `tool_off` | REST only: the owner has not turned on the Flash group for agents. Over MCP the tools are not offered at all. | Ask the owner to turn on **Flash** under Settings. |
+| `tool_off` | REST only: the owner has not turned on flashing for agents. Over MCP the tools are not offered at all. | Ask the owner to turn it on under Settings. |
+| `no_flasher` | `serial_flash`: the console has no flashing tool. | Use a console that `list_targets` shows with `flasher`, or ask the human to set one. |
 | `transfer_running` | A file is being sent on this console; nothing else can be typed until it ends. | Wait for it. |
 | `no_receiver` | `console_send_file`: the device never answered. | Stop in the bootloader and pass its receive command as `command`. |
 | `transfer_failed` | `console_send_file`: too many retries, or the device cancelled. | Read the console; try a lower baud rate. |
@@ -178,6 +181,7 @@ Every tool has a REST endpoint under `/api/v1/targets/{target}`:
 | `POST …/consoles/{console}/lines` | `{"dtr": false, "rts": true}` |
 | `POST …/consoles/{console}/config` | `{"baud": 115200}` |
 | `POST …/files?name=uImage.bin` (body: the file), `POST …/consoles/{console}/send` | `{"protocol": "kermit", "file_id": "…", "command": "loadb"}` → `{"bytes", "seconds", "next"}` |
+| `POST …/consoles/{console}/flash` | `{"files": [{"file_id": "…", "address": "0x10000"}], "erase_all": false}` → `{"log", "reset", "reset_note", "next"}`; files are uploaded with `POST …/files` |
 | `GET …/power`, `POST …/power/on`, `POST …/power/off`, `POST …/power/cycle` | `{"off_ms": 2000}` (cycle, optional) → the switch's state |
 | `GET …/events?since=`, `GET …/log?day=&console=&limit=` | |
 | `GET …/probe` | |

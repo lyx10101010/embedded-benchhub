@@ -216,6 +216,14 @@
     }
   };
   $("send-file").onclick = () => openSend();
+  $("flash-chip").onclick = openFlash;
+  $("flash-form").addEventListener("submit", onFlash);
+  $("fl-cancel").onclick = () => {
+    if (state.flashAbort) state.flashAbort.abort();
+    else $("flash-dialog").close();
+  };
+  $("f-ftool").onchange = syncFlashFields;
+  $("f-fchip").oninput = syncFlashFields;
   $("send-form").addEventListener("submit", onSendFile);
   $("s-file").onchange = sendEstimate;
   $("s-protocol").onchange = () => {
@@ -460,6 +468,7 @@
     $("port-state").hidden = !t.consoles.length || !t.connected;
     $("break").hidden = c.driver === "rtt";
     $("send-file").hidden = c.driver !== "serial";
+    $("flash-chip").hidden = !c.flasher;
     if (t.consoles.length) setPort(c);
     renderConnection(t);
     setControl(t.control, true);
@@ -769,6 +778,71 @@
       setSending(false);
       term.focus();
     }
+  }
+
+  function openFlash() {
+    if (state.flashAbort) return $("flash-dialog").showModal();
+    for (const id of ["flash-error", "fl-status", "fl-log"]) $(id).hidden = true;
+    setFlashing(false);
+    $("flash-dialog").showModal();
+  }
+
+  function setFlashing(on) {
+    for (const el of $("flash-form").querySelectorAll("input")) el.disabled = on;
+    $("fl-go").disabled = on;
+    $("fl-cancel").textContent = on ? "Stop" : "Close";
+  }
+
+  async function onFlash(e) {
+    e.preventDefault();
+    const t = currentTarget();
+    const c = currentConsole(t);
+    if (!t || !c || state.flashAbort) return;
+    $("flash-error").hidden = true;
+    $("fl-log").hidden = true;
+    const rows = [];
+    for (const row of $("fl-rows").querySelectorAll(".fl-row")) {
+      const file = row.querySelector(".fl-file").files[0];
+      const addr = row.querySelector(".fl-addr").value.trim();
+      if (!file) continue;
+      if (!/^(0x[0-9a-f]+|\d+)$/i.test(addr)) return formError("flash-error", `Give ${file.name} its flash offset, for example 0x10000.`);
+      rows.push({ file, addr });
+    }
+    const eraseAll = $("fl-erase").checked;
+    if (!rows.length && !eraseAll) return formError("flash-error", "Choose at least one file.");
+    if (eraseAll && !confirm(`Erase the whole flash of ${t.name} first? Everything stored on the chip is lost.`)) return;
+    const abort = (state.flashAbort = new AbortController());
+    setFlashing(true);
+    const status = $("fl-status");
+    status.hidden = false;
+    const base = `/api/v1/targets/${encodeURIComponent(t.name)}`;
+    try {
+      const files = [];
+      for (const r of rows) {
+        status.textContent = `Uploading ${r.file.name} to benchhub…`;
+        const up = await api("POST", `${base}/files?name=${encodeURIComponent(r.file.name)}`, r.file, abort.signal);
+        files.push({ file_id: up.id, address: r.addr });
+      }
+      status.textContent = `Running ${c.flasher}… the console is closed meanwhile.`;
+      const res = await api("POST", `${base}/consoles/${encodeURIComponent(c.name)}/flash`, { files, erase_all: eraseAll }, abort.signal);
+      status.textContent = res.reset ? "Done. The chip was reset; its output is in the terminal." : `Done, but the chip was not reset: ${res.reset_note}`;
+      showFlashLog(res.log);
+      toast(rows.length ? "Flashed" : "Flash erased");
+    } catch (err) {
+      status.hidden = true;
+      showFlashLog(err.partial);
+      formError("flash-error", err.name === "AbortError" ? "Stopped. The chip may hold half an image: flash it again." : err.message);
+    } finally {
+      state.flashAbort = null;
+      setFlashing(false);
+      term.focus();
+    }
+  }
+
+  function showFlashLog(log) {
+    $("fl-log").hidden = !log;
+    $("fl-log").textContent = log || "";
+    $("fl-log").scrollTop = $("fl-log").scrollHeight;
   }
 
   function openMemory() {
@@ -1127,6 +1201,12 @@
     $("f-lpw").value = (lg && lg.password) || "";
     $("f-lpw").placeholder = lg && lg.password_set ? "Saved — leave empty to keep it" : "";
     $("f-lnopw").checked = !!lg && !!lg.password_prompt && !lg.password_set && !lg.password;
+    const fl = c.flash;
+    $("f-ftool").value = (fl && fl.tool) || "";
+    $("f-fchip").value = (fl && fl.chip) || "";
+    $("f-fbaud").value = (fl && fl.baud) || "";
+    $("f-fprogram").value = (fl && fl.program) || "";
+    $("flash-box").open = false;
     $("f-address").value = c.address || "";
     $("f-user").value = c.user || "";
     $("f-password").value = c.password || "";
@@ -1190,6 +1270,9 @@
         password_set: !none && saved && !$("f-lpw").value,
       };
     }
+    if ($("f-ftool").value) {
+      c.flash = { tool: $("f-ftool").value, chip: $("f-fchip").value.trim(), baud: Number($("f-fbaud").value) || 0, program: $("f-fprogram").value.trim() };
+    }
     return c;
   }
 
@@ -1235,10 +1318,18 @@
     syncLoginFields();
   }
 
+  function syncFlashFields() {
+    const tool = $("f-ftool").value;
+    for (const el of $("flash-box").querySelectorAll(".ftool-on")) el.hidden = !tool;
+    $("flash-summary").textContent = tool ? `${tool}${$("f-fchip").value.trim() ? ", " + $("f-fchip").value.trim() : ""}` : "off";
+  }
+
   function syncLoginFields() {
     const serial = !$("login-toggle").hidden;
     const on = serial && $("f-login").checked;
     $("login-box").hidden = !serial;
+    $("flash-box").hidden = !serial;
+    syncFlashFields();
     $("login-fields").hidden = !on;
     $("f-lpw").disabled = $("f-lnopw").checked;
     // The folded section says in a line what it does.
@@ -1570,8 +1661,9 @@
   const TOOL_GROUPS = {
     line: "Serial line: break, DTR/RTS, baud rate",
     transfer: "Send files to a bootloader over the console",
+    serial_flash: "Flash over the serial port (esptool)",
     probe: "Debug probe: reset, halt, memory, registers",
-    flash: "Flash: program and erase the chip",
+    flash: "Flash through the debug probe: program and erase",
     power: "Power switch (USB relay)",
     log: "Session log",
   };
@@ -1831,7 +1923,7 @@
     $("take").hidden = viewer || mine;
     $("release").hidden = viewer || !mine;
     $("release").textContent = state.you && state.you.role === "agent" ? "Release" : "Hand to AI";
-    for (const id of ["key-esc", "key-ctrlc", "break", "send-file"]) $(id).disabled = viewer;
+    for (const id of ["key-esc", "key-ctrlc", "break", "send-file", "flash-chip"]) $(id).disabled = viewer;
     if (heldByOther() && !viewer) {
       showBanner(`${who(state.control.holder)} has control.`);
     } else {
@@ -1901,6 +1993,7 @@
       err.status = res.status;
       err.code = data && data.code;
       err.device = data && data.device;
+      err.partial = data && data.partial;
       throw err;
     }
     return data;

@@ -26,6 +26,7 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/audit"
 	"github.com/lyx10101010/embedded-benchhub/internal/auth"
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
+	"github.com/lyx10101010/embedded-benchhub/internal/drivers/esptool"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/relay"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/serial"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/sshconsole"
@@ -123,14 +124,14 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 	a.Auth = auth.New(tokensOf(cfg))
 
 	srv := &api.Server{
-		Registry:       a.Registry,
-		Auth:           a.Auth,
-		LogFor:         a.LogFor,
-		ListPorts:      func() (any, error) { return listPorts() },
-		ListRelays:     func() (any, error) { return relay.ListHID() },
-		Manager:        a,
-		Uploads:        a.uploads,
-		AgentsMayFlash: a.agentsMayFlash,
+		Registry:     a.Registry,
+		Auth:         a.Auth,
+		LogFor:       a.LogFor,
+		ListPorts:    func() (any, error) { return listPorts() },
+		ListRelays:   func() (any, error) { return relay.ListHID() },
+		Manager:      a,
+		Uploads:      a.uploads,
+		AgentsMayUse: a.agentsMayUse,
 		MCP: mcpserver.Handler(mcpserver.Options{
 			Registry: a.Registry, Auth: a.Auth, LogFor: a.LogFor, Uploads: a.uploads, Version: version,
 			Groups: a.mcpGroups,
@@ -308,6 +309,9 @@ func (a *App) newConsole(targetName string, cc config.Console, lg *audit.Log, ev
 			}
 		}
 		spec.Login = login
+	}
+	if f := cc.Flash; f != nil && probe == nil && cc.Driver != config.DriverSSH {
+		spec.Flasher = &espFlasher{cfg: esptool.Config{Program: f.Program, Chip: f.Chip, Baud: f.Baud}, port: cc.Port, usbSerial: cc.USBSerial}
 	}
 	return spec, nil
 }

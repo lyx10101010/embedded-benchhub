@@ -30,7 +30,7 @@ const (
 // clientCommands are the subcommands that talk to a running benchhub.
 var clientCommands = map[string]bool{
 	"list": true, "status": true, "read": true, "exec": true, "take": true, "release": true, "attach": true,
-	"connect": true, "disconnect": true, "power": true, "send": true,
+	"connect": true, "disconnect": true, "power": true, "send": true, "flash": true,
 }
 
 // escapeKey opens the attach menu: Ctrl+], as in telnet and benchhub's SSH
@@ -70,6 +70,8 @@ func (c *cli) run(cmd string, args []string) int {
 	case "send":
 		prompt = fs.String("protocol", "kermit", "kermit (U-Boot loadb) or ymodem (U-Boot loady)")
 		command = fs.String("command", "", "typed first to start the device's receiver, for example \"loadb\"")
+	case "flash":
+		interrupt = fs.Bool("erase-all", false, "erase the whole flash first; without files, only erase")
 	case "power":
 		timeout = fs.Duration("off", 0, "how long a cycle keeps the device off (default: the device's setting)")
 	case "read":
@@ -170,6 +172,13 @@ func (c *cli) run(cmd string, args []string) int {
 		}
 		return c.send(ctx, cl, rest[0], *console, rest[1], *prompt, *command, *asJSON)
 
+	case "flash":
+		if !need(1, "DEVICE [ADDRESS FILE]...") || len(rest)%2 != 1 || (len(rest) == 1 && !*interrupt) {
+			fmt.Fprintln(c.stderr, "give each file after its flash offset, for example: benchhub flash board 0x0 bootloader.bin 0x10000 app.bin")
+			return exitUsage
+		}
+		return c.flash(ctx, cl, rest[0], *console, rest[1:], *interrupt, *asJSON)
+
 	case "power":
 		if !need(1, "DEVICE [on|off|cycle|status]") {
 			return exitUsage
@@ -269,6 +278,52 @@ func (c *cli) run(cmd string, args []string) int {
 
 // send uploads a file and sends it to the device over a console, showing
 // the progress on standard error.
+// flash programs a chip through its serial console: pairs holds flash
+// offsets and files, alternating.
+func (c *cli) flash(ctx context.Context, cl *client.Client, device, console string, pairs []string, eraseAll, asJSON bool) int {
+	name, err := cl.Console(ctx, device, console)
+	if err != nil {
+		return c.fail(err)
+	}
+	var files []client.FlashFile
+	for i := 0; i < len(pairs); i += 2 {
+		f, err := os.Open(pairs[i+1])
+		if err != nil {
+			fmt.Fprintln(c.stderr, "benchhub:", err)
+			return exitError
+		}
+		id, err := cl.Upload(ctx, device, filepath.Base(pairs[i+1]), f)
+		f.Close()
+		if err != nil {
+			return c.fail(err)
+		}
+		files = append(files, client.FlashFile{FileID: id, Address: pairs[i]})
+	}
+	if !asJSON {
+		fmt.Fprintln(c.stderr, "flashing; the console is closed meanwhile...")
+	}
+	res, err := cl.SerialFlash(ctx, device, name, files, eraseAll)
+	if err != nil {
+		var e *client.Error
+		if errors.As(err, &e) && e.Partial != "" {
+			fmt.Fprintln(c.stderr, e.Partial)
+		}
+		return c.fail(err)
+	}
+	if asJSON {
+		b, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Fprintln(c.stdout, string(b))
+		return exitOK
+	}
+	fmt.Fprintln(c.stdout, res.Log)
+	if res.Reset {
+		fmt.Fprintf(c.stdout, "%s: flashed and reset\n", device)
+	} else {
+		fmt.Fprintf(c.stdout, "%s: flashed, but not reset: %s\n", device, res.ResetNote)
+	}
+	return exitOK
+}
+
 func (c *cli) send(ctx context.Context, cl *client.Client, device, console, path, protocol, command string, asJSON bool) int {
 	f, err := os.Open(path)
 	if err != nil {
@@ -336,7 +391,7 @@ func (c *cli) fail(err error) int {
 	switch e.Code {
 	case "timeout":
 		return exitTimeout
-	case "held", "not_holder", "revoked", "read_only", "console_busy", "continuation_prompt", "in_use", "transfer_running":
+	case "held", "not_holder", "revoked", "read_only", "console_busy", "continuation_prompt", "in_use", "transfer_running", "tool_off":
 		return exitRefused
 	case "unauthorized":
 		fmt.Fprintln(c.stderr, "benchhub: set BENCHHUB_TOKEN to the token of a share link, or run this on the bench machine")

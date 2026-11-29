@@ -84,8 +84,12 @@ const (
 	GroupTransfer = "transfer"
 	// GroupProbe is the debug probe, without what GroupFlash holds.
 	GroupProbe = "probe"
-	// GroupFlash rewrites a chip's flash: programming and erasing.
+	// GroupFlash rewrites a chip's flash through the debug probe:
+	// programming and erasing.
 	GroupFlash = "flash"
+	// GroupSerialFlash rewrites a chip's flash through its serial port,
+	// with a tool such as esptool.
+	GroupSerialFlash = "serial_flash"
 	// GroupPower is the power switch.
 	GroupPower = "power"
 	// GroupLog reads the session log.
@@ -93,11 +97,11 @@ const (
 )
 
 // Groups lists the tool groups in the order they are shown.
-var Groups = []string{GroupLine, GroupTransfer, GroupProbe, GroupFlash, GroupPower, GroupLog}
+var Groups = []string{GroupLine, GroupTransfer, GroupSerialFlash, GroupProbe, GroupFlash, GroupPower, GroupLog}
 
 // DefaultOff lists the groups an agent gets only after the bench's owner
 // turned them on: what they do to a board is not undone by a reset.
-var DefaultOff = []string{GroupFlash}
+var DefaultOff = []string{GroupFlash, GroupSerialFlash}
 
 // GroupTools names the tools of each group, for the settings page.
 var GroupTools = map[string][]string{
@@ -105,9 +109,10 @@ var GroupTools = map[string][]string{
 	GroupTransfer: {"console_send_file"},
 	GroupProbe: {"probe_status", "probe_reset", "probe_halt", "probe_go", "probe_read_memory",
 		"probe_write_memory", "probe_registers", "probe_write_register", "probe_monitor", "probe_log"},
-	GroupFlash: {"probe_flash", "probe_erase"},
-	GroupPower: {"power_status", "power_cycle", "power_off", "power_on"},
-	GroupLog:   {"get_log"},
+	GroupFlash:       {"probe_flash", "probe_erase"},
+	GroupSerialFlash: {"serial_flash"},
+	GroupPower:       {"power_status", "power_cycle", "power_off", "power_on"},
+	GroupLog:         {"get_log"},
 }
 
 // Options configure the MCP server.
@@ -192,6 +197,9 @@ func NewServer(opts Options, groups ...string) *mcp.Server {
 	if on(GroupTransfer) {
 		instructions += transferInstructions
 	}
+	if on(GroupSerialFlash) {
+		instructions += serialFlashInstructions
+	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "benchhub", Version: opts.Version},
 		&mcp.ServerOptions{Instructions: instructions})
 	s.AddReceivingMiddleware(keepWaiting)
@@ -208,6 +216,9 @@ func NewServer(opts Options, groups ...string) *mcp.Server {
 	}
 	if on(GroupFlash) {
 		t.registerFlash(s)
+	}
+	if on(GroupSerialFlash) {
+		t.registerSerialFlash(s)
 	}
 	if on(GroupPower) {
 		t.registerPower(s)

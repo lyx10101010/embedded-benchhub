@@ -86,6 +86,8 @@ type ConsoleSpec struct {
 	Baud   int
 	// Login answers the console's login prompts, if set.
 	Login *Login
+	// Flasher programs the chip through this console's port, if set.
+	Flasher Flasher
 
 	// exec is what Exec remembers between calls (the last prompt, a command
 	// that has not returned), guarded by the target's mutex.
@@ -103,6 +105,9 @@ type ConsoleInfo struct {
 	Baud   int    `json:"baud,omitempty"`
 	// Transfer is the file transfer running on the console, if any.
 	Transfer *TransferStatus `json:"transfer,omitempty"`
+	// Flasher names the tool that programs the chip through this
+	// console's port, if one is configured.
+	Flasher string `json:"flasher,omitempty"`
 	// AutoLogin says benchhub answers this console's login prompts
 	// itself, for example after a reboot.
 	AutoLogin bool `json:"auto_login,omitempty"`
@@ -440,7 +445,11 @@ func (t *Target) Status() Status {
 		}
 		auto := spec.Login != nil
 		t.mu.Unlock()
-		st.Consoles = append(st.Consoles, ConsoleInfo{ConsoleStatus: spec.Console.Status(), Driver: spec.Driver, Port: port, Baud: spec.Baud, Transfer: tr, AutoLogin: auto})
+		flasher := ""
+		if spec.Flasher != nil {
+			flasher = spec.Flasher.Tool()
+		}
+		st.Consoles = append(st.Consoles, ConsoleInfo{ConsoleStatus: spec.Console.Status(), Driver: spec.Driver, Port: port, Baud: spec.Baud, Transfer: tr, AutoLogin: auto, Flasher: flasher})
 	}
 	return st
 }

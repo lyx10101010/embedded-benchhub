@@ -1,0 +1,107 @@
+package esptool
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestArgs(t *testing.T) {
+	c := Config{Port: "COM7"}
+	parts := []Part{{File: "boot.bin", Address: 0}, {File: "app.bin", Address: 0x10000}}
+	for _, tc := range []struct {
+		name  string
+		cfg   Config
+		parts []Part
+		erase bool
+		want  string
+	}{
+		{"defaults", c, parts, false, "--chip auto --port COM7 --baud 460800 --before default_reset --after no_reset write_flash 0x0 boot.bin 0x10000 app.bin"},
+		{"chip, speed and erase", Config{Port: "/dev/ttyACM0", Chip: "esp32s3", Baud: 921600}, parts[1:], true,
+			"--chip esp32s3 --port /dev/ttyACM0 --baud 921600 --before default_reset --after no_reset write_flash --erase-all 0x10000 app.bin"},
+		{"erase only", c, nil, true, "--chip auto --port COM7 --baud 460800 --before default_reset --after no_reset erase_flash"},
+	} {
+		got, err := tc.cfg.Args(tc.parts, tc.erase)
+		if err != nil || strings.Join(got, " ") != tc.want {
+			t.Errorf("%s:\n got %s (%v)\nwant %s", tc.name, strings.Join(got, " "), err, tc.want)
+		}
+	}
+	// The chip must be left for benchhub to reset: it does so once the
+	// console is open again, so the boot log starts at its first line.
+	for name, bad := range map[string]func() ([]string, error){
+		"no port":      func() ([]string, error) { return Config{}.Args(parts, false) },
+		"nothing":      func() ([]string, error) { return c.Args(nil, false) },
+		"file no path": func() ([]string, error) { return c.Args([]Part{{Address: 4}}, false) },
+	} {
+		if _, err := bad(); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}
+
+func TestFind(t *testing.T) {
+	old := lookPath
+	t.Cleanup(func() { lookPath = old })
+	lookPath = func(name string) (string, error) {
+		if name == "esptool.py" || name == "python3" {
+			return "/opt/bin/" + name, nil
+		}
+		return "", errors.New("not found")
+	}
+	if got, err := Find(""); err != nil || strings.Join(got, " ") != "/opt/bin/esptool.py" {
+		t.Fatalf("from PATH: %v, %v", got, err)
+	}
+	dir := t.TempDir()
+	exe, script := filepath.Join(dir, "esptool"), filepath.Join(dir, "esptool.py")
+	for _, f := range []string{exe, script} {
+		if err := os.WriteFile(f, nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := Find(exe); err != nil || len(got) != 1 || got[0] != exe {
+		t.Fatalf("configured program: %v, %v", got, err)
+	}
+	if got, err := Find(script); err != nil || strings.Join(got, " ") != "/opt/bin/python3 "+script {
+		t.Fatalf("configured script: %v, %v", got, err)
+	}
+	if _, err := Find(filepath.Join(dir, "missing")); err == nil {
+		t.Fatal("a missing program was accepted")
+	}
+	lookPath = func(string) (string, error) { return "", errors.New("not found") }
+	if _, err := Find(""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("nothing installed: %v", err)
+	}
+}
+
+func TestCleanKeepsTheLastStateOfRedrawnLines(t *testing.T) {
+	in := "Connecting....\r\nWriting at 0x00010000... (50 %)\rWriting at 0x00010000... (100 %)\rWrote 1024 bytes\r\nHash of data verified.\r\n"
+	want := "Connecting....\nWrote 1024 bytes\nHash of data verified."
+	if got := clean(in); got != want {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// esptool's hard reset: pulse RTS with DTR released.
+func TestReset(t *testing.T) {
+	var seen []string
+	set := func(dtr, rts *bool) error {
+		s := ""
+		if dtr != nil {
+			s += map[bool]string{true: "DTR", false: "dtr"}[*dtr]
+		}
+		if rts != nil {
+			s += map[bool]string{true: "RTS", false: "rts"}[*rts]
+		}
+		seen = append(seen, s)
+		return nil
+	}
+	if err := Reset(set); err != nil || strings.Join(seen, ",") != "dtrRTS,dtrrts" {
+		t.Fatalf("lines %v, %v", seen, err)
+	}
+	boom := errors.New("no modem lines")
+	if err := Reset(func(_, _ *bool) error { return boom }); !errors.Is(err, boom) {
+		t.Fatalf("got %v", err)
+	}
+}

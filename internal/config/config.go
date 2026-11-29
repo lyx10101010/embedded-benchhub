@@ -259,6 +259,54 @@ type Console struct {
 	// Login makes benchhub answer the login prompts of a serial console
 	// by itself, for a board that asks after every reboot.
 	Login *Login `yaml:"login,omitempty" json:"login,omitempty"`
+
+	// Flash names the tool that programs the chip through this serial
+	// port, for chips that are flashed over their UART.
+	Flash *Flash `yaml:"flash,omitempty" json:"flash,omitempty"`
+}
+
+// FlashEsptool is Espressif's esptool, for ESP32 and ESP8266 chips.
+const FlashEsptool = "esptool"
+
+// Flash is a flashing tool that works through a console's serial port.
+type Flash struct {
+	// Tool is the program: "esptool".
+	Tool string `yaml:"tool" json:"tool"`
+	// Chip is the tool's chip name (esptool: esp32, esp32c3, esp32s3,
+	// ...); empty lets the tool detect it.
+	Chip string `yaml:"chip,omitempty" json:"chip,omitempty"`
+	// Baud is the speed while flashing (esptool: 460800 by default). It
+	// is independent of the console's own speed.
+	Baud int `yaml:"baud,omitempty" json:"baud,omitempty"`
+	// Program is the tool's path; empty searches PATH.
+	Program string `yaml:"program,omitempty" json:"program,omitempty"`
+}
+
+// normalizeFlash validates a console's flashing tool and drops an empty
+// one.
+func normalizeFlash(con *Console) error {
+	f := con.Flash
+	if f == nil {
+		return nil
+	}
+	f.Tool, f.Chip, f.Program = strings.ToLower(strings.TrimSpace(f.Tool)), strings.ToLower(strings.TrimSpace(f.Chip)), strings.TrimSpace(f.Program)
+	if f.Tool == "" || f.Tool == "none" {
+		con.Flash = nil
+		return nil
+	}
+	if f.Tool != FlashEsptool {
+		return fmt.Errorf("unknown flashing tool %q: use %s", f.Tool, FlashEsptool)
+	}
+	if f.Chip == "auto" {
+		f.Chip = ""
+	}
+	if strings.ContainsAny(f.Chip, " \t/\\") {
+		return fmt.Errorf("invalid chip name %q: use the tool's name for it, such as esp32c3", f.Chip)
+	}
+	if f.Baud < 0 || f.Baud > 4_000_000 {
+		return fmt.Errorf("invalid flashing speed %d", f.Baud)
+	}
+	return nil
 }
 
 // Login is an automatic login on a serial console. The prompts are regular
@@ -631,7 +679,13 @@ func NormalizeTarget(t *Target) error {
 			if err := normalizeLogin(con); err != nil {
 				return fmt.Errorf("target %q console %q: %w", t.Name, con.Name, err)
 			}
+			if err := normalizeFlash(con); err != nil {
+				return fmt.Errorf("target %q console %q: %w", t.Name, con.Name, err)
+			}
 		case DriverSSH:
+			if con.Flash != nil {
+				return fmt.Errorf("target %q console %q: a flashing tool needs a serial console", t.Name, con.Name)
+			}
 			if con.Login != nil {
 				return fmt.Errorf("target %q console %q: automatic login is for serial consoles; an SSH console logs in with its user and password", t.Name, con.Name)
 			}

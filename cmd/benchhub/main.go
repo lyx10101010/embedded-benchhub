@@ -52,6 +52,10 @@ bench machine no token is needed.
   benchhub send DEVICE FILE          send a file to a bootloader over the
                                      console (-protocol kermit|ymodem,
                                      -command "loadb")
+  benchhub flash DEVICE [ADDRESS FILE]...
+                                     program a chip over its serial console
+                                     with the console's tool (esptool);
+                                     -erase-all wipes the flash first
   benchhub power DEVICE [on | off | cycle | status]
                                      switch the device's power supply
   benchhub attach DEVICE             open the console in this terminal

@@ -19,12 +19,17 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
+	"github.com/lyx10101010/embedded-benchhub/internal/fakedev"
 	"github.com/lyx10101010/embedded-benchhub/internal/fakejlink"
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
 
-// TestMain lets this test binary stand in for the SEGGER programs.
+// TestMain lets this test binary stand in for the SEGGER programs and for
+// esptool.
 func TestMain(m *testing.M) {
+	if os.Getenv(fakedev.EnvEsptool) != "" && strings.HasPrefix(filepath.Base(os.Args[0]), "esptool") {
+		os.Exit(fakedev.Esptool(os.Args[1:]))
+	}
 	if os.Getenv(fakejlink.EnvMode) != "" {
 		os.Exit(fakejlink.Main(os.Args))
 	}

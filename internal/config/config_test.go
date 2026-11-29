@@ -207,3 +207,31 @@ func TestExamplesParse(t *testing.T) {
 		}
 	}
 }
+
+func TestFlashToolOfAConsole(t *testing.T) {
+	bad := []Console{
+		{Driver: DriverSSH, Address: "10.0.0.1", User: "root", Flash: &Flash{Tool: "esptool"}},
+		{Port: "x", Flash: &Flash{Tool: "avrdude"}},
+		{Port: "x", Flash: &Flash{Tool: "esptool", Chip: "esp32 c3"}},
+		{Port: "x", Flash: &Flash{Tool: "esptool", Baud: -1}},
+	}
+	for i, c := range bad {
+		tc := Target{Name: "ok", Consoles: []Console{c}}
+		if err := NormalizeTarget(&tc); err == nil {
+			t.Errorf("case %d: expected an error for %+v", i, c.Flash)
+		}
+	}
+	good := Target{Name: "ok", Consoles: []Console{
+		{Name: "a", Port: "x", Flash: &Flash{Tool: " ESPTOOL ", Chip: "Auto"}},
+		{Name: "b", Port: "y", Flash: &Flash{Tool: "none", Chip: "esp32"}},
+	}}
+	if err := NormalizeTarget(&good); err != nil {
+		t.Fatal(err)
+	}
+	if f := good.Consoles[0].Flash; f == nil || f.Tool != FlashEsptool || f.Chip != "" {
+		t.Fatalf("normalized %+v", f)
+	}
+	if good.Consoles[1].Flash != nil {
+		t.Fatal("a console without a tool kept its flash settings")
+	}
+}
