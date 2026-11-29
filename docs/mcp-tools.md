@@ -20,7 +20,8 @@ Every tool an agent is offered takes room in its context, whether it uses the to
 | Basic | `list_targets`, `status`, `acquire_control`, `release_control`, `connect`, `disconnect`, `console_read`, `console_write`, `console_expect`, `console_expect_send`, `console_exec` | always |
 | Serial line | `console_break`, `console_set_lines`, `console_config` | a device has a serial console |
 | File transfer | `console_send_file` | a device has a serial console |
-| Debug probe | the twelve `probe_*` tools | a device has a debug probe |
+| Debug probe | the ten `probe_*` tools that do not rewrite flash | a device has a debug probe |
+| Flash | `probe_flash`, `probe_erase` | a device has a debug probe **and the owner turned the group on** |
 | Power | the four `power_*` tools | a device has a power switch |
 | Log | `get_log` | always |
 
@@ -28,7 +29,9 @@ The bench's owner can turn every group except the basic one off under **Settings
 
 A change shows the next time an agent lists the tools, which most clients do when they connect.
 
-In `benchhub.yaml` the setting is `mcp_tools_off: [probe, log]`.
+The **Flash** group is off until the owner turns it on, because what it writes to a chip is not undone by a reset. While it is off, the REST API refuses an agent's token as well, with code `tool_off`; hiding the tools alone would leave that way around them. People can always flash from the web UI or with their own token.
+
+In `benchhub.yaml` the settings are `mcp_tools_off: [probe, log]` and `mcp_tools_on: [flash]`.
 
 ## Tools
 
@@ -69,8 +72,8 @@ For boards with a J-Link (`list_targets` shows `probe`). They take `target` only
 | Tool | Needs control | What it does |
 |---|---|---|
 | `probe_status` | no | Probe state (`starting`, `ready`, `busy`, `error`), CPU state (`running`, `halted`, `unknown`), last error, the J-Link software in use and the flasher. |
-| `probe_flash` | yes | Program firmware, then reset and run it. Pass `file_id` from an HTTP upload, or `content_base64` with `file_name`. A `.bin` needs `address`. Nordic chips go through nrfutil when it is installed (files are converted to Intel HEX for it), others through J-Link Commander. The reply ends with what the flasher reported: one line per nrfutil task, or the end of J-Link Commander's output. |
-| `probe_erase` | yes | Erase the whole chip. |
+| `probe_flash` (Flash group) | yes | Program firmware, then reset and run it. Pass `file_id` from an HTTP upload, or `content_base64` with `file_name`. A `.bin` needs `address`. Nordic chips go through nrfutil when it is installed (files are converted to Intel HEX for it), others through J-Link Commander. The reply ends with what the flasher reported: one line per nrfutil task, or the end of J-Link Commander's output. |
+| `probe_erase` (Flash group) | yes | Erase the whole chip. |
 | `probe_reset` | yes | Reset; the CPU runs again unless `halt` is true. |
 | `probe_halt`, `probe_go` | yes | Halt or resume the CPU. |
 | `probe_read_memory` | no | `address`, `length` (up to 64 KiB). Returns a hex dump. benchhub does not halt the CPU for it; if the probe refuses (`gdb server error E01`), check `probe_log`. |
@@ -122,6 +125,7 @@ For boards whose supply runs through a USB relay (`list_targets` shows `power`);
 | `unsupported` | The port lacks the feature (for example break). | — |
 | `not_found` | Unknown target or console, or an unknown upload id. | Check `list_targets`; upload the file again. |
 | `no_probe` | The board has no debug probe. | — |
+| `tool_off` | REST only: the owner has not turned on the Flash group for agents. Over MCP the tools are not offered at all. | Ask the owner to turn on **Flash** under Settings. |
 | `transfer_running` | A file is being sent on this console; nothing else can be typed until it ends. | Wait for it. |
 | `no_receiver` | `console_send_file`: the device never answered. | Stop in the bootloader and pass its receive command as `command`. |
 | `transfer_failed` | `console_send_file`: too many retries, or the device cancelled. | Read the console; try a lower baud rate. |

@@ -28,12 +28,14 @@ func toolGroups(cfg *config.Config) []api.ToolGroup {
 		mcpserver.GroupLine:     {serial, "no device has a serial console"},
 		mcpserver.GroupTransfer: {serial, "no device has a serial console"},
 		mcpserver.GroupProbe:    {probe, "no device has a debug probe"},
+		mcpserver.GroupFlash:    {probe, "no device has a debug probe"},
 		mcpserver.GroupPower:    {power, "no device has a power switch"},
 		mcpserver.GroupLog:      {true, ""},
 	}
 	out := make([]api.ToolGroup, 0, len(mcpserver.Groups))
 	for _, g := range mcpserver.Groups {
-		tg := api.ToolGroup{Name: g, Tools: mcpserver.GroupTools[g], On: !slices.Contains(cfg.MCPToolsOff, g), Available: need[g].have}
+		tg := api.ToolGroup{Name: g, Tools: mcpserver.GroupTools[g], On: groupOn(cfg, g), Available: need[g].have,
+			DefaultOff: slices.Contains(mcpserver.DefaultOff, g)}
 		if !tg.Available {
 			tg.Why = need[g].why
 		}
@@ -53,4 +55,19 @@ func (a *App) mcpGroups() []string {
 		}
 	}
 	return out
+}
+
+// groupOn says whether the owner lets agents use a group of tools.
+func groupOn(cfg *config.Config, group string) bool {
+	if slices.Contains(mcpserver.DefaultOff, group) {
+		return slices.Contains(cfg.MCPToolsOn, group)
+	}
+	return !slices.Contains(cfg.MCPToolsOff, group)
+}
+
+// agentsMayFlash says whether agents may program and erase chips.
+func (a *App) agentsMayFlash() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return groupOn(a.cfg, mcpserver.GroupFlash)
 }

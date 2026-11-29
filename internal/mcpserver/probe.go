@@ -21,11 +21,6 @@ const probeInstructions = `
 Boards with a debug probe (list_targets shows "probe"):
 - The probe needs control like a console write; reading memory, registers
   and probe_status does not.
-- To flash: either upload the file over HTTP first
-  (POST /api/v1/targets/<target>/probe/files?name=app.hex with your token,
-  body = file; it returns "id") and call probe_flash with file_id, or pass
-  small files directly as content_base64 + file_name. Use .hex or .elf;
-  a .bin needs "address". Flashing resets and starts the new firmware.
 - If the board has an "rtt" console, it is the firmware's RTT channel 0:
   read and write it like any console.
 - probe_registers and probe_write_register need a halted CPU: call
@@ -37,14 +32,28 @@ Boards with a debug probe (list_targets shows "probe"):
   control: J-Link GDB Server commands for a J-Link ("regs",
   "memU32 0x20000000", "reset 0"), OpenOCD commands for OpenOCD
   ("reset init", "flash info 0", "mdw 0x20000000 4").
-- With OpenOCD, probe_erase erases the first flash bank and leaves the CPU
-  halted. An ESP32 is flashed one .bin at a time, each with its address
-  (bootloader, partition table, application).
 - A person can attach their own debugger (GDB) to the probe. That takes
   control from you, and while it is attached every probe tool fails with
   code "debugger_attached" (probe_status shows who). Wait for the person;
   the consoles stay readable.
 - Addresses and values are strings like "0x20000000".`
+
+// flashInstructions extend probeInstructions when agents may flash.
+const flashInstructions = `
+- To flash: either upload the file over HTTP first
+  (POST /api/v1/targets/<target>/probe/files?name=app.hex with your token,
+  body = file; it returns "id") and call probe_flash with file_id, or pass
+  small files directly as content_base64 + file_name. Use .hex or .elf;
+  a .bin needs "address". Flashing resets and starts the new firmware.
+- With OpenOCD, probe_erase erases the first flash bank and leaves the CPU
+  halted. An ESP32 is flashed one .bin at a time, each with its address
+  (bootloader, partition table, application).`
+
+// noFlashInstructions say why the flash tools are missing.
+const noFlashInstructions = `
+- Flashing and erasing are turned off for agents on this bench (the REST
+  API answers with code "tool_off"). When the task needs new firmware, ask
+  the bench's owner to turn on "Flash" under Settings.`
 
 type probeIn struct {
 	Target string `json:"target,omitempty" jsonschema:"target name; may be omitted when there is only one target"`
@@ -62,13 +71,16 @@ func (t *tools) probeTarget(name string) (*target.Target, target.Probe, error) {
 	return tg, p, nil
 }
 
-func (t *tools) registerProbe(s *mcp.Server) {
-	mcp.AddTool(s, &mcp.Tool{Name: "probe_status", Annotations: ro(),
-		Description: "Show the board's debug probe: connection state, whether the CPU runs or is halted, the last error."}, t.probeStatus)
+func (t *tools) registerFlash(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "probe_flash", Annotations: rw(),
 		Description: "Program firmware (.hex, .elf, .srec or .bin) through the debug probe, then reset and start it. Needs control. Give file_id from an HTTP upload, or content_base64 with file_name."}, t.probeFlash)
 	mcp.AddTool(s, &mcp.Tool{Name: "probe_erase", Annotations: rw(),
 		Description: "Erase the whole chip through the debug probe. Needs control."}, t.probeErase)
+}
+
+func (t *tools) registerProbe(s *mcp.Server) {
+	mcp.AddTool(s, &mcp.Tool{Name: "probe_status", Annotations: ro(),
+		Description: "Show the board's debug probe: connection state, whether the CPU runs or is halted, the last error."}, t.probeStatus)
 	mcp.AddTool(s, &mcp.Tool{Name: "probe_reset", Annotations: rw(),
 		Description: "Reset the CPU through the debug probe; it runs again unless halt is true. Needs control."}, t.probeReset)
 	mcp.AddTool(s, &mcp.Tool{Name: "probe_halt", Annotations: rw(),
@@ -78,7 +90,7 @@ func (t *tools) registerProbe(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "probe_read_memory", Annotations: ro(),
 		Description: "Read target memory (works while the CPU runs). Returns a hex dump."}, t.probeReadMemory)
 	mcp.AddTool(s, &mcp.Tool{Name: "probe_write_memory", Annotations: rw(),
-		Description: "Write bytes to RAM or peripheral registers. Flash is written with probe_flash. Needs control."}, t.probeWriteMemory)
+		Description: "Write bytes to RAM or peripheral registers, not to flash. Needs control."}, t.probeWriteMemory)
 	mcp.AddTool(s, &mcp.Tool{Name: "probe_registers", Annotations: ro(),
 		Description: "Read the CPU registers. The CPU must be halted."}, t.probeRegisters)
 	mcp.AddTool(s, &mcp.Tool{Name: "probe_write_register", Annotations: rw(),

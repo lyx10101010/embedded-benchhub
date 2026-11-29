@@ -1570,7 +1570,8 @@
   const TOOL_GROUPS = {
     line: "Serial line: break, DTR/RTS, baud rate",
     transfer: "Send files to a bootloader over the console",
-    probe: "Debug probe: flash, erase, reset, memory, registers",
+    probe: "Debug probe: reset, halt, memory, registers",
+    flash: "Flash: program and erase the chip",
     power: "Power switch (USB relay)",
     log: "Session log",
   };
@@ -1588,9 +1589,11 @@
       cb.type = "checkbox";
       cb.checked = g.on;
       cb.dataset.group = g.name;
+      if (g.default_off) cb.dataset.defaultOff = "1";
       cb.onchange = () => countTools(groups);
       row.append(cb, el("span", "", TOOL_GROUPS[g.name] || g.name));
       row.append(el("small", "", g.tools.join(", ")));
+      if (g.default_off) row.append(el("small", "why", "Off unless you turn it on: what these tools write to a chip is not undone by a reset."));
       if (!g.available) row.append(el("small", "why", `Not offered now: ${g.why}.`));
       box.appendChild(row);
     }
@@ -1599,6 +1602,11 @@
 
   function toolsOff() {
     return [...$("s-tools").querySelectorAll("input")].filter((cb) => !cb.checked).map((cb) => cb.dataset.group);
+  }
+
+  // toolsOn lists the checked groups among those that are off by default.
+  function toolsOn() {
+    return [...$("s-tools").querySelectorAll("input")].filter((cb) => cb.checked && cb.dataset.defaultOff).map((cb) => cb.dataset.group);
   }
 
   function countTools(groups) {
@@ -1619,7 +1627,7 @@
     if (ssh && sshPort === port) return formError("settings-error", "The SSH port must differ from the web page port.");
     const moving = before.port && port !== before.port;
     if (moving && !confirm(`Move the web page to port ${port}?\n\nAI agents and share links set up with port ${before.port} stop working. Set them up again from Connect AI & people.`)) return;
-    const body = { idle_release: $("s-idle").value, port, ssh, mcp_tools_off: toolsOff() };
+    const body = { idle_release: $("s-idle").value, port, ssh, mcp_tools_off: toolsOff(), mcp_tools_on: toolsOn() };
     if (ssh) {
       body.ssh_port = sshPort;
       body.ssh_authorized_keys = $("s-ssh-keys").value.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));

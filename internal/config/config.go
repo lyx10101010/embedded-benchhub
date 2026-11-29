@@ -68,6 +68,9 @@ type Config struct {
 	// offered: line, transfer, probe, power, log. Groups for hardware the
 	// bench does not have are left out anyway.
 	MCPToolsOff []string `yaml:"mcp_tools_off,omitempty"`
+	// MCPToolsOn names the groups that are off unless listed here: flash
+	// (programming and erasing a chip).
+	MCPToolsOn []string `yaml:"mcp_tools_on,omitempty"`
 	// Tokens grant access to everyone except the local administrator.
 	Tokens []Token `yaml:"tokens"`
 	// Targets are the boards (devices) on this bench.

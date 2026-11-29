@@ -123,13 +123,14 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 	a.Auth = auth.New(tokensOf(cfg))
 
 	srv := &api.Server{
-		Registry:   a.Registry,
-		Auth:       a.Auth,
-		LogFor:     a.LogFor,
-		ListPorts:  func() (any, error) { return listPorts() },
-		ListRelays: func() (any, error) { return relay.ListHID() },
-		Manager:    a,
-		Uploads:    a.uploads,
+		Registry:       a.Registry,
+		Auth:           a.Auth,
+		LogFor:         a.LogFor,
+		ListPorts:      func() (any, error) { return listPorts() },
+		ListRelays:     func() (any, error) { return relay.ListHID() },
+		Manager:        a,
+		Uploads:        a.uploads,
+		AgentsMayFlash: a.agentsMayFlash,
 		MCP: mcpserver.Handler(mcpserver.Options{
 			Registry: a.Registry, Auth: a.Auth, LogFor: a.LogFor, Uploads: a.uploads, Version: version,
 			Groups: a.mcpGroups,
@@ -957,12 +958,26 @@ func (a *App) UpdateSettings(u api.SettingsUpdate) (api.Settings, error) {
 			if !slices.Contains(mcpserver.Groups, g) {
 				return api.Settings{}, errConfig{fmt.Errorf("unknown tool group %q: use %s", g, strings.Join(mcpserver.Groups, ", "))}
 			}
-			if !slices.Contains(off, g) {
+			// A group that is off by default is turned on, not off.
+			if !slices.Contains(off, g) && !slices.Contains(mcpserver.DefaultOff, g) {
 				off = append(off, g)
 			}
 		}
 		slices.Sort(off)
 		next.MCPToolsOff = off
+	}
+	if u.MCPToolsOn != nil {
+		on := []string{}
+		for _, g := range *u.MCPToolsOn {
+			if !slices.Contains(mcpserver.DefaultOff, g) {
+				return api.Settings{}, errConfig{fmt.Errorf("tool group %q is not off by default: only %s can be turned on", g, strings.Join(mcpserver.DefaultOff, ", "))}
+			}
+			if !slices.Contains(on, g) {
+				on = append(on, g)
+			}
+		}
+		slices.Sort(on)
+		next.MCPToolsOn = on
 	}
 	move, err := a.planPortsLocked(next, u)
 	if err != nil {

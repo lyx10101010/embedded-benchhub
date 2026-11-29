@@ -94,7 +94,7 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
 | `console_send_file` | 通过串口把文件发给 bootloader：Kermit（U-Boot 的 `loadb`）或 YMODEM（`loady`） |
 | `acquire_control`、`release_control`、`list_targets`、`get_log` | 控制权和查看状态 |
 | `connect`、`disconnect` | 打开或关闭板子的端口（默认断开）；`take_over` 把共用的端口从另一块板子切过来 |
-| `probe_flash`、`probe_erase` | 烧录 `.hex`、`.elf`、`.bin`、`.srec`，烧完复位运行；整片擦除 |
+| `probe_flash`、`probe_erase` | 烧录 `.hex`、`.elf`、`.bin`、`.srec`，烧完复位运行；整片擦除。默认关闭，在 **Settings** 里打开 |
 | `probe_reset`、`probe_halt`、`probe_go`、`probe_status` | 复位、暂停、继续、看状态 |
 | `probe_read_memory`、`probe_write_memory`、`probe_registers`、`probe_write_register` | 读写内存和寄存器。读内存时 benchhub 不会让 CPU 停下 |
 | `probe_monitor`、`probe_log` | 执行 J-Link 的 monitor 命令；出错时看 J-Link GDB Server 自己的输出 |
@@ -102,7 +102,7 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
 
 完整说明见 [docs/mcp-tools.md](docs/mcp-tools.md)。每个工具都有对应的 REST 接口。
 
-agent 只会看到用得上的工具：有设备带调试器或电源开关时，对应的工具才出现；**Settings** 里还可以按组关掉，因为每个工具都要占 agent 的上下文。
+agent 只会看到用得上的工具：有设备带调试器或电源开关时，对应的工具才出现；**Settings** 里还可以按组关掉，因为每个工具都要占 agent 的上下文。烧录和擦除默认不给 agent，要在那里打开。
 
 ### 调试器（J-Link，或 OpenOCD）
 

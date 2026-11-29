@@ -50,6 +50,8 @@ Two ways lead there, and neither is an open port on the network, because the GDB
 
 The MCP server is stateless, and `mcpserver.Handler` picks the server for each request: one per set of tool groups, built on first use. `internal/app` computes the set from the configuration (a group needs its hardware on some device and must not be in `mcp_tools_off`), so adding a device or changing the setting needs no restart. The instructions are assembled from the same groups. A tool that is not offered is not registered, so it cannot be called either.
 
+Most groups only save context, so turning one off leaves the REST API alone. The flash group (`probe_flash`, `probe_erase`) is a safeguard instead: it is off unless listed in `mcp_tools_on`, and while it is off `internal/api` refuses an agent's token on the flash and erase routes with `tool_off`. Otherwise an agent could reach around the missing tool with its token.
+
 ## Automatic login
 
 A serial console may carry a `login` section: up to three regular expressions with the answer to each (`wake_prompt` → Enter, `user_prompt` → the user name, `password_prompt` → the password). `target.RunLogin` runs next to a connected device's consoles, follows each such console's ring buffer and types the answer when a pattern matches the output since it last typed. Boards that ask for a login after every reboot then need nobody to type, and an agent that reboots a board just waits for its shell prompt.

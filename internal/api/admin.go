@@ -67,8 +67,12 @@ type Settings struct {
 type ToolGroup struct {
 	Name  string   `json:"name"`
 	Tools []string `json:"tools"`
-	// On says the owner has not turned the group off.
+	// On says agents may use the group: the owner has not turned it off
+	// or, for a group that is off by default, has turned it on.
 	On bool `json:"on"`
+	// DefaultOff marks a group that agents get only when the owner
+	// turns it on.
+	DefaultOff bool `json:"default_off,omitempty"`
 	// Available says the bench has the hardware the group is for; Why
 	// says what is missing when it has not. Agents are offered a group
 	// that is both on and available.
@@ -105,6 +109,9 @@ type SettingsUpdate struct {
 	SSHKeys *[]string `json:"ssh_authorized_keys,omitempty"`
 	// MCPToolsOff replaces the tool groups that agents are not offered.
 	MCPToolsOff *[]string `json:"mcp_tools_off,omitempty"`
+	// MCPToolsOn replaces the groups, among those that are off by
+	// default, that agents are offered.
+	MCPToolsOn *[]string `json:"mcp_tools_on,omitempty"`
 }
 
 func (s *Server) adminRoutes(mux *http.ServeMux) {

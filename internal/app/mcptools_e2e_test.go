@@ -19,7 +19,13 @@ import (
 // instructions it gets.
 func (b *bench) toolNames() (names []string, instructions string) {
 	b.t.Helper()
-	cs := b.mcp(agentSecret)
+	return b.toolNamesAs(agentSecret)
+}
+
+// toolNamesAs is toolNames for a given token.
+func (b *bench) toolNamesAs(secret string) (names []string, instructions string) {
+	b.t.Helper()
+	cs := b.mcp(secret)
 	res, err := cs.ListTools(context.Background(), nil)
 	if err != nil {
 		b.t.Fatal(err)

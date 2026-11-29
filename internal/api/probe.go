@@ -186,6 +186,9 @@ func (s *Server) probeFlash(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !s.agentMayFlash(w, r) {
+		return
+	}
 	var req FlashRequest
 	if err := decode(r, &req); err != nil {
 		writeErr(w, err)
@@ -213,6 +216,9 @@ func (s *Server) probeFlash(w http.ResponseWriter, r *http.Request) {
 func (s *Server) probeErase(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.probeTarget(w, r)
 	if !ok {
+		return
+	}
+	if !s.agentMayFlash(w, r) {
 		return
 	}
 	log, err := t.ProbeErase(r.Context(), actor(r))

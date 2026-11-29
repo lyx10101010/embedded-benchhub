@@ -4,6 +4,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -15,6 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/config"
 	"github.com/lyx10101010/embedded-benchhub/internal/fakejlink"
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
@@ -70,6 +74,7 @@ func TestJLinkBoardFromTheWebUIToTheAgent(t *testing.T) {
 	b := newEmptyBench(t)
 	settings := b.json("GET", "/api/v1/admin/settings", "", nil, 200)
 	agent, viewer := settings["agent_token"].(string), settings["viewer_token"].(string)
+	b.json("PATCH", "/api/v1/admin/settings", "", map[string]any{"mcp_tools_on": []string{"flash"}}, 200)
 
 	device := map[string]any{"name": "nrf-01", "consoles": []any{},
 		"probe": map[string]any{"device": "nRF54L10_M33", "tools_dir": tools}}
@@ -290,6 +295,7 @@ func TestOpenOCDBoardFromTheWebUIToTheAgent(t *testing.T) {
 	b := newEmptyBench(t)
 	settings := b.json("GET", "/api/v1/admin/settings", "", nil, 200)
 	agent, viewer := settings["agent_token"].(string), settings["viewer_token"].(string)
+	b.json("PATCH", "/api/v1/admin/settings", "", map[string]any{"mcp_tools_on": []string{"flash"}}, 200)
 	probe := map[string]any{"driver": "openocd", "adapter": "interface/stlink.cfg", "target": "target/stm32f4x.cfg", "openocd": tools}
 	b.json("POST", "/api/v1/admin/targets", "", map[string]any{"name": "stm-01", "consoles": []any{}, "probe": probe}, 201)
 	saved := b.savedTargets()[0].Probe
@@ -363,4 +369,118 @@ func TestOpenOCDBoardFromTheWebUIToTheAgent(t *testing.T) {
 	if st := esp.Status(); len(st.Consoles) != 0 || st.Probe.Device != "esp32c3-builtin" {
 		t.Fatalf("ESP32 device: %+v %+v", st.Consoles, st.Probe)
 	}
+}
+
+// Programming and erasing a chip is not undone by a reset, so an agent
+// gets those tools only after the bench's owner turned them on. Hiding
+// the MCP tools is not enough: the REST API must refuse the agent too.
+func TestAgentsFlashOnlyWhenTheOwnerAllows(t *testing.T) {
+	tools := fakeJLink(t)
+	b := newEmptyBench(t)
+	const settingsPath = "/api/v1/admin/settings"
+	settings := b.json("GET", settingsPath, "", nil, 200)
+	agent, share := settings["agent_token"].(string), settings["share_token"].(string)
+	b.json("POST", "/api/v1/admin/targets", "", map[string]any{"name": "nrf-01", "consoles": []any{},
+		"probe": map[string]any{"device": "nRF54L10_M33", "tools_dir": tools}}, 201)
+	b.json("POST", "/api/v1/targets/nrf-01/connect", "", nil, 200)
+	b.json("POST", "/api/v1/targets/nrf-01/control/release", "", nil, 200)
+	tg, _ := b.app.Registry.Get("nrf-01")
+	waitProbe(t, tg, "ready")
+	mb := &bench{t: t, srv: b.srv, app: b.app}
+	group := func() map[string]any {
+		for _, g := range b.json("GET", settingsPath, "", nil, 200)["mcp_tools"].([]any) {
+			if m := g.(map[string]any); m["name"] == "flash" {
+				return m
+			}
+		}
+		t.Fatal("no flash group in the settings")
+		return nil
+	}
+	upload := func(secret string) string {
+		req, _ := http.NewRequest("POST", b.srv.URL+"/api/v1/targets/nrf-01/probe/files?name=app.bin", strings.NewReader("FIRMWARE"))
+		req.Header.Set("Authorization", "Bearer "+secret)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		m := map[string]any{}
+		_ = json.NewDecoder(resp.Body).Decode(&m)
+		id, _ := m["id"].(string)
+		if id == "" {
+			t.Fatalf("upload: %d %v", resp.StatusCode, m)
+		}
+		return id
+	}
+
+	// As installed: off.
+	if g := group(); g["on"] != false || g["default_off"] != true || g["available"] != true {
+		t.Fatalf("flash group as installed: %v", g)
+	}
+	names, instructions := mb.toolNamesAs(agent)
+	if has(names, "probe_flash") || has(names, "probe_erase") {
+		t.Fatalf("flash tools are offered before the owner turned them on: %v", names)
+	}
+	if !has(names, "probe_halt") || !has(names, "probe_read_memory") {
+		t.Fatalf("the other probe tools are gone: %v", names)
+	}
+	if !strings.Contains(instructions, "turned off for agents") || strings.Contains(instructions, "call probe_flash") {
+		t.Errorf("the instructions do not say that flashing is off")
+	}
+	cs := mb.mcp(agent)
+	if _, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "probe_erase", Arguments: map[string]any{"target": "nrf-01"}}); err == nil {
+		t.Error("probe_erase could be called while it is off")
+	}
+	call(t, cs, "acquire_control", map[string]any{"target": "nrf-01"})
+	id := upload(agent)
+	if got := b.json("POST", "/api/v1/targets/nrf-01/probe/flash", agent, map[string]any{"file_id": id, "address": "0x2000"}, 403); got["code"] != "tool_off" {
+		t.Fatalf("agent flash over REST: %v", got)
+	}
+	if got := b.json("POST", "/api/v1/targets/nrf-01/probe/erase", agent, nil, 403); got["code"] != "tool_off" {
+		t.Fatalf("agent erase over REST: %v", got)
+	}
+	mem := b.json("GET", "/api/v1/targets/nrf-01/probe/memory?address=0x2000&length=8", agent, nil, 200)
+	if mem["hex"] == "4649524d57415245" {
+		t.Fatal("the refused flash reached the chip")
+	}
+	// The rest of the probe still works for the agent.
+	if out, isErr := call(t, cs, "probe_halt", map[string]any{"target": "nrf-01"}); isErr {
+		t.Fatalf("halt: %s", out)
+	}
+	call(t, cs, "probe_go", map[string]any{"target": "nrf-01"})
+	call(t, cs, "release_control", map[string]any{"target": "nrf-01"})
+
+	// People are not held back.
+	b.json("POST", "/api/v1/targets/nrf-01/control/acquire", share, nil, 200)
+	if got := b.json("POST", "/api/v1/targets/nrf-01/probe/flash", share, map[string]any{"file_id": upload(share), "address": "0x2000"}, 200); got["ok"] != true {
+		t.Fatalf("a person's flash: %v", got)
+	}
+	b.json("POST", "/api/v1/targets/nrf-01/control/release", share, nil, 200)
+
+	// Only the owner turns it on, and only groups that are off by default.
+	on := map[string]any{"mcp_tools_on": []string{"flash"}}
+	b.json("PATCH", settingsPath, agent, on, 403)
+	b.json("PATCH", settingsPath, share, on, 403)
+	b.json("PATCH", settingsPath, "", map[string]any{"mcp_tools_on": []string{"power"}}, 400)
+	b.json("PATCH", settingsPath, "", on, 200)
+	if g := group(); g["on"] != true {
+		t.Fatalf("flash group after turning it on: %v", g)
+	}
+	if saved, err := config.Load(b.path); err != nil || strings.Join(saved.MCPToolsOn, ",") != "flash" {
+		t.Fatalf("saved %v, %v", saved.MCPToolsOn, err)
+	}
+	names, instructions = mb.toolNamesAs(agent)
+	if !has(names, "probe_flash") || !has(names, "probe_erase") || !strings.Contains(instructions, "call probe_flash") {
+		t.Fatalf("flash tools after turning them on: %v", names)
+	}
+	call(t, cs, "acquire_control", map[string]any{"target": "nrf-01"})
+	if got := b.json("POST", "/api/v1/targets/nrf-01/probe/flash", agent, map[string]any{"file_id": id, "address": "0x2000"}, 200); got["ok"] != true {
+		t.Fatalf("agent flash once allowed: %v", got)
+	}
+	// Listing it among the groups to turn off does not turn it on.
+	b.json("PATCH", settingsPath, "", map[string]any{"mcp_tools_on": []string{}, "mcp_tools_off": []string{"flash"}}, 200)
+	if names, _ := mb.toolNamesAs(agent); has(names, "probe_flash") {
+		t.Fatalf("flash tools after turning them off again: %v", names)
+	}
+	b.json("POST", "/api/v1/targets/nrf-01/probe/erase", agent, nil, 403)
 }

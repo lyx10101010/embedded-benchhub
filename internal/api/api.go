@@ -35,6 +35,9 @@ type Server struct {
 	Manager Manager
 	// Uploads stores firmware files for flashing; may be nil.
 	Uploads *uploads.Store
+	// AgentsMayFlash says whether the bench's owner lets agents program
+	// and erase chips; nil means yes. People always may.
+	AgentsMayFlash func() bool
 	// MCP is mounted at /mcp when set. It does its own authentication.
 	MCP http.Handler
 	// Web serves the browser UI at / when set.
@@ -160,6 +163,9 @@ func Classify(err error) (int, ErrorBody) {
 	case errors.Is(err, xfer.ErrRefused), errors.Is(err, xfer.ErrTooManyRetries):
 		body.Code = "transfer_failed"
 		return http.StatusConflict, body
+	case errors.Is(err, ErrToolOff):
+		body.Code = "tool_off"
+		return http.StatusForbidden, body
 	case errors.Is(err, target.ErrNoPower):
 		body.Code = "no_power"
 		return http.StatusNotFound, body
@@ -190,6 +196,19 @@ func Classify(err error) (int, ErrorBody) {
 }
 
 var errNotFound = errors.New("not found")
+
+// ErrToolOff means the bench's owner keeps agents from this operation.
+var ErrToolOff = errors.New("flashing and erasing are turned off for agents on this bench; its owner can turn on \"Flash\" under Settings")
+
+// agentMayFlash refuses an agent when the owner has not turned the flash
+// tools on. Hiding the MCP tools alone would leave this way around them.
+func (s *Server) agentMayFlash(w http.ResponseWriter, r *http.Request) bool {
+	if actor(r).Role != target.RoleAgent || s.AgentsMayFlash == nil || s.AgentsMayFlash() {
+		return true
+	}
+	writeErr(w, ErrToolOff)
+	return false
+}
 
 type notFound struct{ error }
 

@@ -82,8 +82,10 @@ const (
 	GroupLine = "line"
 	// GroupTransfer sends files to a bootloader over a serial console.
 	GroupTransfer = "transfer"
-	// GroupProbe is the debug probe.
+	// GroupProbe is the debug probe, without what GroupFlash holds.
 	GroupProbe = "probe"
+	// GroupFlash rewrites a chip's flash: programming and erasing.
+	GroupFlash = "flash"
 	// GroupPower is the power switch.
 	GroupPower = "power"
 	// GroupLog reads the session log.
@@ -91,14 +93,19 @@ const (
 )
 
 // Groups lists the tool groups in the order they are shown.
-var Groups = []string{GroupLine, GroupTransfer, GroupProbe, GroupPower, GroupLog}
+var Groups = []string{GroupLine, GroupTransfer, GroupProbe, GroupFlash, GroupPower, GroupLog}
+
+// DefaultOff lists the groups an agent gets only after the bench's owner
+// turned them on: what they do to a board is not undone by a reset.
+var DefaultOff = []string{GroupFlash}
 
 // GroupTools names the tools of each group, for the settings page.
 var GroupTools = map[string][]string{
 	GroupLine:     {"console_break", "console_set_lines", "console_config"},
 	GroupTransfer: {"console_send_file"},
-	GroupProbe: {"probe_status", "probe_flash", "probe_erase", "probe_reset", "probe_halt", "probe_go", "probe_read_memory",
+	GroupProbe: {"probe_status", "probe_reset", "probe_halt", "probe_go", "probe_read_memory",
 		"probe_write_memory", "probe_registers", "probe_write_register", "probe_monitor", "probe_log"},
+	GroupFlash: {"probe_flash", "probe_erase"},
 	GroupPower: {"power_status", "power_cycle", "power_off", "power_on"},
 	GroupLog:   {"get_log"},
 }
@@ -173,6 +180,11 @@ func NewServer(opts Options, groups ...string) *mcp.Server {
 	instructions := Instructions
 	if on(GroupProbe) {
 		instructions += probeInstructions
+		if on(GroupFlash) {
+			instructions += flashInstructions
+		} else {
+			instructions += noFlashInstructions
+		}
 	}
 	if on(GroupPower) {
 		instructions += powerInstructions
@@ -193,6 +205,9 @@ func NewServer(opts Options, groups ...string) *mcp.Server {
 	}
 	if on(GroupProbe) {
 		t.registerProbe(s)
+	}
+	if on(GroupFlash) {
+		t.registerFlash(s)
 	}
 	if on(GroupPower) {
 		t.registerPower(s)

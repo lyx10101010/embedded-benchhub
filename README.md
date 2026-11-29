@@ -94,7 +94,7 @@ More in [docs/design.md](docs/design.md).
 | `console_send_file` | Send a file to a bootloader over the serial line: Kermit (U-Boot `loadb`) or YMODEM (`loady`). |
 | `acquire_control`, `release_control`, `list_targets`, `get_log` | Control and inspection. |
 | `connect`, `disconnect` | Open or close a board's ports (it starts disconnected); `take_over` switches a shared port from another board. |
-| `probe_flash`, `probe_erase` | Program a `.hex`, `.elf`, `.bin` or `.srec`, then reset and run it; erase the chip. |
+| `probe_flash`, `probe_erase` | Program a `.hex`, `.elf`, `.bin` or `.srec`, then reset and run it; erase the chip. Off until you turn them on in **Settings**. |
 | `probe_reset`, `probe_halt`, `probe_go`, `probe_status` | Run control. |
 | `probe_read_memory`, `probe_write_memory`, `probe_registers`, `probe_write_register` | Look inside the chip. Memory reads do not halt the CPU. |
 | `probe_monitor`, `probe_log` | Run a J-Link monitor command; read the J-Link GDB Server's own output when something fails. |
@@ -102,7 +102,7 @@ More in [docs/design.md](docs/design.md).
 
 Full reference: [docs/mcp-tools.md](docs/mcp-tools.md). Every tool also has a REST endpoint.
 
-An agent is offered only the tools that are of use: those for a debug probe or a power switch appear when a device has one, and **Settings** lets you turn groups off, because every tool takes room in the agent's context.
+An agent is offered only the tools that are of use: those for a debug probe or a power switch appear when a device has one, and **Settings** lets you turn groups off, because every tool takes room in the agent's context. Flashing and erasing are off for agents until you turn them on there.
 
 ### Debug probe (J-Link, or OpenOCD)
 
