@@ -518,6 +518,20 @@ kbd { font-family: var(--mono); font-size: var(--fs-xs); padding: 1px 5px; borde
 .tool-group.unavailable { opacity: .6; }
 .tool-group .why { font-family: inherit; font-style: italic; }
 
+/* What a Bluetooth scan found, to pick the board from. */
+.ble-found { border: 1px solid var(--line); border-radius: 8px; margin: 8px 0; max-height: 190px; overflow-y: auto; }
+.ble-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 0 12px; align-items: baseline;
+  width: 100%; padding: 6px 10px; border: 0; border-bottom: 1px solid var(--line-2); background: none;
+  color: var(--fg); font: inherit; text-align: left; cursor: pointer;
+}
+.ble-row:last-child { border-bottom: 0; }
+.ble-row:hover { background: var(--hover); }
+.ble-row.picked { background: var(--accent-soft); }
+.ble-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.ble-addr { font-family: var(--mono); color: var(--fg-2); }
+.ble-rssi { color: var(--muted); font-variant-numeric: tabular-nums; }
+
 /* ---- device dialog --------------------------------------------------------- */
 
 .dialog.device-dlg, #settings-dialog { width: min(720px, calc(100vw - 32px)); }

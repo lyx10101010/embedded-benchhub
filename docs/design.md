@@ -18,6 +18,7 @@ A **target** is one board on the bench. A target owns **resources**:
 | Console | `stream.Port` (read, write, optional break / DTR / RTS / baud) | serial; SSH (a shell on the board over the network, host key pinned on first use); J-Link RTT channel 0 |
 | Debug probe | `target.Probe` (flash, erase, reset, halt, go, memory, registers) | SEGGER J-Link; OpenOCD (ST-Link, CMSIS-DAP, ESP32 and others) |
 | Power | `target.Power` (on, off; the target adds cycle) | USB relay boards: LCUS serial relays, USB HID relays |
+| Bluetooth LE | `target.BLEPeer` (connect; the connection reads, writes, subscribes) | the PC's Bluetooth adapter as the central: WinRT on Windows, BlueZ on Linux |
 
 Control is held per target. Whoever holds a board may write to any of its resources. Nobody else may write to any of them. That rules out an agent flashing a chip, or cutting its power, while a human types on its console.
 
@@ -32,6 +33,19 @@ A power switch is one relay of a USB relay board, wired into the board's supply 
 - **Bootloaders.** The MCP tool `power_cycle` can wait for a pattern and reply inside the server (`expect`, `send`), because the autoboot window is shorter than the time until an agent's next call.
 
 Tests use `fakedev.Relay`, a simulated LCUS board on a pseudo terminal that cuts the simulated board's supply.
+
+## Bluetooth LE
+
+The bench PC's Bluetooth adapter is one more thing next to the board: benchhub uses it as a central, so an agent can do what a person does with a phone (`internal/drivers/ble`; setup in [ble.md](ble.md)).
+
+- **One adapter, many devices.** The adapter belongs to the bench, control belongs to a device. So a device's configuration names its own peripheral (`ble`: advertised name, address or both), and the connection is a resource of that device like its console.
+- **Only the bench's own boards.** A scan returns everything that advertises, with the device each result belongs to. Connecting takes no address: it goes to the peripheral the device is set up with. An agent cannot reach a stranger's phone or lock that happens to be in range.
+- **Rules.** Connecting, disconnecting, writing and subscribing follow the console rules and need a connected device. Scanning, reading a characteristic and reading notifications are open, as reading the console is.
+- **State lives in the server.** MCP is stateless, so the connection is held by the target, not by a caller: it survives a change of control and ends with the device. Notifications go into a bounded list (1000) with sequence numbers, read like console output with `since`; a reader that fell behind is told how many it lost.
+- **Disconnects are findings.** When the board ends the connection, the target forgets it, records why, and adds a timeline entry: next to the console output this shows a reset or a crash.
+- **Library.** `tinygo.org/x/bluetooth` reaches WinRT and BlueZ without cgo, so the Windows build still cross-compiles. Its calls cannot be cancelled; the driver waits for them in a goroutine and gives up waiting when the caller's context ends. It does not pair, so neither does benchhub. macOS would need cgo and gets a stub.
+
+Tests use `fakedev.Radio` and `fakedev.Peripheral`: an adapter and a board in memory, with a battery level, a UART-style service that echoes what is written as a notification, and a neighbour's device that must never be connected to.
 
 ## Several consoles on one device
 
@@ -205,6 +219,7 @@ Other measures:
 | `internal/drivers/gdbrsp`, `internal/drivers/proc` | client for the GDB remote protocol, and helpers for running a GDB server as a child process; shared by the probe drivers |
 | `internal/drivers/jlink` | SEGGER J-Link: GDB Server supervisor, GDB remote protocol client, Commander scripts, RTT console |
 | `internal/drivers/relay` | USB relay boards as power switches: LCUS serial relays, USB HID relays |
+| `internal/drivers/ble` | the PC's Bluetooth adapter as a Bluetooth LE central: scan, connect, GATT read, write, notifications |
 | `internal/xfer` | Kermit and YMODEM senders (and bootloader-style receivers for the simulated board) |
 | `internal/uploads` | uploaded files: firmware for flashing, images for a bootloader |
 | `internal/sshserver` | SSH access to consoles for people's own terminals |
@@ -215,5 +230,5 @@ Other measures:
 | `internal/mcpserver` | MCP tools (official Go SDK, stateless streamable HTTP) |
 | `internal/webui` | embedded browser UI |
 | `internal/app` | wiring from configuration to a running server |
-| `internal/fakedev` | simulated board and simulated relay board on pseudo terminals for tests and demos |
+| `internal/fakedev` | simulated board and simulated relay board on pseudo terminals, and a simulated Bluetooth adapter and peripheral, for tests and demos |
 | `internal/fakessh`, `internal/fakejlink` | simulated SSH board and J-Link tools for tests and demos |

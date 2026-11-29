@@ -290,6 +290,28 @@ func (c *Client) Power(ctx context.Context, target, op string, off time.Duration
 	return out, fmt.Errorf("unknown power operation %q: use on, off, cycle or status", op)
 }
 
+// BLEAdvert is a Bluetooth LE device heard in a scan.
+type BLEAdvert struct {
+	Address  string   `json:"address"`
+	Name     string   `json:"name,omitempty"`
+	RSSI     int      `json:"rssi"`
+	Services []string `json:"services,omitempty"`
+	// Target is the bench device this advertisement belongs to, if any.
+	Target string `json:"target,omitempty"`
+}
+
+// BLEScan listens for Bluetooth LE advertisements near the bench for
+// seconds (the server's default when zero) and returns the devices heard,
+// strongest first.
+func (c *Client) BLEScan(ctx context.Context, seconds int) ([]BLEAdvert, error) {
+	path := "/api/v1/ble/scan"
+	if seconds > 0 {
+		path += "?seconds=" + strconv.Itoa(seconds)
+	}
+	var out []BLEAdvert
+	return out, c.do(ctx, "GET", path, nil, &out)
+}
+
 // Upload stores a file on the server for a later SendFile and returns its
 // id.
 func (c *Client) Upload(ctx context.Context, target, name string, r io.Reader) (string, error) {

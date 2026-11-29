@@ -11,7 +11,7 @@ import (
 // toolGroups says for each group of MCP tools whether the owner left it on
 // and whether the bench has the hardware it is for.
 func toolGroups(cfg *config.Config) []api.ToolGroup {
-	var serial, probe, power, serialFlash bool
+	var serial, probe, power, serialFlash, bluetooth bool
 	for _, t := range cfg.Targets {
 		for _, c := range t.Consoles {
 			if c.Driver == "" || c.Driver == config.DriverSerial {
@@ -21,6 +21,7 @@ func toolGroups(cfg *config.Config) []api.ToolGroup {
 		}
 		probe = probe || t.Probe != nil
 		power = power || t.Power != nil
+		bluetooth = bluetooth || t.BLE != nil
 	}
 	need := map[string]struct {
 		have bool
@@ -32,6 +33,7 @@ func toolGroups(cfg *config.Config) []api.ToolGroup {
 		mcpserver.GroupFlash:       {probe, "no device has a debug probe"},
 		mcpserver.GroupSerialFlash: {serialFlash, "no serial console has a flashing tool"},
 		mcpserver.GroupPower:       {power, "no device has a power switch"},
+		mcpserver.GroupBLE:         {bluetooth, "no device has Bluetooth set up"},
 		mcpserver.GroupLog:         {true, ""},
 	}
 	out := make([]api.ToolGroup, 0, len(mcpserver.Groups))

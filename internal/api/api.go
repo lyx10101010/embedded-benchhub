@@ -3,6 +3,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,6 +40,9 @@ type Server struct {
 	// of tools that is off by default (programming and erasing chips); nil
 	// means yes. People always may.
 	AgentsMayUse func(group string) bool
+	// BLEScan listens for Bluetooth LE advertisements for d; name and
+	// target narrow the result. Nil when the bench has no adapter.
+	BLEScan func(ctx context.Context, d time.Duration, name, target string) (any, error)
 	// MCP is mounted at /mcp when set. It does its own authentication.
 	MCP http.Handler
 	// Web serves the browser UI at / when set.
@@ -73,6 +77,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST "+c+"/lines", s.lines)
 	api.HandleFunc("POST "+c+"/config", s.config)
 	s.probeRoutes(api)
+	s.bleRoutes(api)
 	s.powerRoutes(api)
 	s.transferRoutes(api)
 	if s.Manager != nil {
@@ -170,6 +175,12 @@ func Classify(err error) (int, ErrorBody) {
 	case errors.Is(err, target.ErrNoFlasher):
 		body.Code = "no_flasher"
 		return http.StatusNotFound, body
+	case errors.Is(err, target.ErrNoBLE):
+		body.Code = "no_ble"
+		return http.StatusNotFound, body
+	case errors.Is(err, target.ErrBLENotConnected):
+		body.Code = "ble_not_connected"
+		return http.StatusConflict, body
 	case errors.Is(err, target.ErrNoPower):
 		body.Code = "no_power"
 		return http.StatusNotFound, body

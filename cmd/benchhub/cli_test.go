@@ -16,6 +16,7 @@ import (
 
 	"github.com/lyx10101010/embedded-benchhub/internal/app"
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
+	"github.com/lyx10101010/embedded-benchhub/internal/drivers/ble"
 	"github.com/lyx10101010/embedded-benchhub/internal/fakedev"
 )
 
@@ -387,5 +388,34 @@ func TestFlashCommand(t *testing.T) {
 	t.Setenv(fakedev.EnvEsptoolFail, "No serial data received.")
 	if code, _, errOut := b.run(humanToken, "flash", "-erase-all", "board-01"); code != exitError || !strings.Contains(errOut, "No serial data received.") {
 		t.Fatalf("a failed flash: %d %q", code, errOut)
+	}
+}
+
+func TestBLEScanCommand(t *testing.T) {
+	radio := fakedev.NewRadio(fakedev.NewPeripheral("SimSensor", "C0:00:00:00:00:01"), fakedev.NewPeripheral("", "C0:00:00:00:00:02"))
+	old := app.BLEAdapter
+	app.BLEAdapter = func() ble.Adapter { return radio }
+	t.Cleanup(func() { app.BLEAdapter = old })
+	b := newCLIBench(t, func(cfg *config.Config) {
+		cfg.Targets[0].BLE = &config.BLE{Name: "SimSensor"}
+	})
+	code, out, errOut := b.run(viewerToken, "ble", "scan")
+	if code != exitOK || !strings.Contains(out, "C0:00:00:00:00:01   -48 dBm  SimSensor  (device board-01)") || !strings.Contains(out, "C0:00:00:00:00:02   -48 dBm\n") {
+		t.Fatalf("ble scan: %d %q %q", code, out, errOut)
+	}
+	if code, out, _ := b.run(viewerToken, "ble", "-json", "-seconds", "2", "scan"); code != exitOK || !strings.Contains(out, `"target": "board-01"`) {
+		t.Fatalf("ble scan -json: %d %q", code, out)
+	}
+	if code, _, _ := b.run(viewerToken, "ble"); code != exitUsage {
+		t.Fatalf("ble without a command: %d", code)
+	}
+	if code, _, errOut := b.run(viewerToken, "ble", "connect"); code != exitUsage || !strings.Contains(errOut, "use scan") {
+		t.Fatalf("ble connect: %d %q", code, errOut)
+	}
+	if code, _, _ := b.run("wrong-token-0123456789", "ble", "scan"); code == exitOK {
+		t.Fatal("ble scan with a wrong token worked")
+	}
+	if code, _, _ := b.run(viewerToken, "ble", "-seconds", "600", "scan"); code == exitOK {
+		t.Fatal("a ten-minute scan was accepted")
 	}
 }

@@ -235,3 +235,20 @@ func TestFlashToolOfAConsole(t *testing.T) {
 		t.Fatal("a console without a tool kept its flash settings")
 	}
 }
+
+func TestNormalizeBLE(t *testing.T) {
+	for _, b := range []BLE{{}, {Name: "  "}, {Address: "C0:11:22:33:44"}, {Address: "C0:11:22:33:44:GG"}, {Name: "x", Address: "nope"}} {
+		tc := Target{Name: "board", Consoles: []Console{{Port: "x"}}, BLE: &b}
+		if err := NormalizeTarget(&tc); err == nil {
+			t.Errorf("expected an error for %+v", b)
+		}
+	}
+	tc := Target{Name: "board", Consoles: []Console{{Port: "x"}}, BLE: &BLE{Name: " Sim ", Address: " c0-11-22-33-44-5f "}}
+	if err := NormalizeTarget(&tc); err != nil || tc.BLE.Name != "Sim" || tc.BLE.Address != "C0:11:22:33:44:5F" {
+		t.Fatalf("normalized %+v, %v", tc.BLE, err)
+	}
+	byName := Target{Name: "board", Consoles: []Console{{Port: "x"}}, BLE: &BLE{Name: "Sim"}}
+	if err := NormalizeTarget(&byName); err != nil {
+		t.Fatalf("a name alone: %v", err)
+	}
+}

@@ -109,6 +109,7 @@ func (t *Target) Disconnect(ctx context.Context, a Actor) error {
 		return nil
 	}
 	c.Disconnect()
+	t.bleClose()
 	t.events.Add(Event{Kind: "connection", Actor: &a, Detail: "disconnected"})
 	return nil
 }

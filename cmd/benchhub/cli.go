@@ -30,7 +30,7 @@ const (
 // clientCommands are the subcommands that talk to a running benchhub.
 var clientCommands = map[string]bool{
 	"list": true, "status": true, "read": true, "exec": true, "take": true, "release": true, "attach": true,
-	"connect": true, "disconnect": true, "power": true, "send": true, "flash": true,
+	"connect": true, "disconnect": true, "power": true, "send": true, "flash": true, "ble": true,
 }
 
 // escapeKey opens the attach menu: Ctrl+], as in telnet and benchhub's SSH
@@ -72,6 +72,8 @@ func (c *cli) run(cmd string, args []string) int {
 		command = fs.String("command", "", "typed first to start the device's receiver, for example \"loadb\"")
 	case "flash":
 		interrupt = fs.Bool("erase-all", false, "erase the whole flash first; without files, only erase")
+	case "ble":
+		bytes = fs.Int("seconds", 0, "how long to listen (default 5, at most 30)")
 	case "power":
 		timeout = fs.Duration("off", 0, "how long a cycle keeps the device off (default: the device's setting)")
 	case "read":
@@ -179,6 +181,32 @@ func (c *cli) run(cmd string, args []string) int {
 		}
 		return c.flash(ctx, cl, rest[0], *console, rest[1:], *interrupt, *asJSON)
 
+	case "ble":
+		if !need(1, "scan") || rest[0] != "scan" {
+			if len(rest) > 0 {
+				fmt.Fprintf(c.stderr, "benchhub: unknown Bluetooth command %q: use scan\n", rest[0])
+			}
+			return exitUsage
+		}
+		found, err := cl.BLEScan(ctx, *bytes)
+		if err != nil {
+			return c.fail(err)
+		}
+		if *asJSON {
+			return printJSON(found)
+		}
+		if len(found) == 0 {
+			fmt.Fprintln(c.stdout, "no Bluetooth LE device is advertising nearby")
+			return exitOK
+		}
+		for _, adv := range found {
+			line := fmt.Sprintf("%s  %4d dBm  %s", adv.Address, adv.RSSI, adv.Name)
+			if adv.Target != "" {
+				line += "  (device " + adv.Target + ")"
+			}
+			fmt.Fprintln(c.stdout, strings.TrimRight(line, " "))
+		}
+		return exitOK
 	case "power":
 		if !need(1, "DEVICE [on|off|cycle|status]") {
 			return exitUsage

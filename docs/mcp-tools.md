@@ -13,7 +13,7 @@ All tools accept `target` and `console`. Both can be omitted when there is only 
 
 ## Which tools an agent is offered
 
-Every tool an agent is offered takes room in its context, whether it uses the tool or not: all 33 tools are about 5300 tokens, plus about 1600 for the instructions. So benchhub offers only what is of use:
+Every tool an agent is offered takes room in its context, whether it uses the tool or not: all 40 tools are about 6400 tokens, plus about 1800 for the instructions. So benchhub offers only what is of use:
 
 | Group | Tools | Offered when |
 |---|---|---|
@@ -24,6 +24,7 @@ Every tool an agent is offered takes room in its context, whether it uses the to
 | Debug probe | the ten `probe_*` tools that do not rewrite flash | a device has a debug probe |
 | Flash | `probe_flash`, `probe_erase` | a device has a debug probe **and the owner turned the group on** |
 | Power | the four `power_*` tools | a device has a power switch |
+| Bluetooth LE | the seven `ble_*` tools | a device has Bluetooth set up |
 | Log | `get_log` | always |
 
 The bench's owner can turn every group except the basic one off under **Settings → Tools AI agents may use**, to save an agent's context or to keep agents away from, say, the power switch. A group that is off is neither listed nor callable, and the instructions leave it out; the REST API and the web UI are not affected. A bench with only serial consoles, with the serial line and log groups turned off, offers 12 tools in about 2200 tokens.
@@ -110,6 +111,22 @@ For boards whose supply runs through a USB relay (`list_targets` shows `power`);
 
 `power_on` and `power_cycle` say where the console output after them starts (`since=N`); pass it to `console_expect` or `console_read`.
 
+### Bluetooth LE tools
+
+For boards that are Bluetooth LE peripherals (`list_targets` shows `ble`): the bench PC's Bluetooth adapter connects to the board as a phone would; see [ble.md](ble.md). All but `ble_scan` take `target`. A characteristic is named by `characteristic`, its UUID (short like `2a19` for the standard ones, in full otherwise), and by `service` too when two services have it.
+
+| Tool | Needs control | What it does |
+|---|---|---|
+| `ble_scan` | no | Listens for `seconds` (default 5, at most 30) and lists what advertises nearby, strongest first: address, name, RSSI, service UUIDs, manufacturer and service data. `target` on a result marks one of the bench's own boards. `name` and `target` narrow the list. |
+| `ble_connect` | yes | Connects to the board the device is set up with and returns its services and characteristics, with what each allows (`read`, `write`, `write_without_response`, `notify`, `indicate`). Returns the open connection's list when already connected. There is no way to connect to any other device. |
+| `ble_disconnect` | yes | Closes the connection. |
+| `ble_read` | no | Reads a characteristic: `{"length", "hex", "text"}`; `text` only when the value is printable. |
+| `ble_write` | yes | Writes `hex` (for example `01ff`) or `text` (C escapes allowed); `no_response` writes without response. Says where the notifications after it start (`since=N`). |
+| `ble_subscribe` | yes | Turns the notifications (or indications) of a characteristic on, or off with `off`. |
+| `ble_notifications` | no | Returns the notifications received from sequence number `since` on: `{"items": [{"seq", "time", "characteristic", "hex", "text"}], "next", "lost"}`. With `timeout_ms` it waits for the first when none has arrived yet. The server keeps the last 1000; `lost` counts older ones that were asked for. |
+
+A board that resets drops the connection: `status` shows `"state": "disconnected"` with the reason, and `ble_connect` opens a new one. Subscriptions do not survive that.
+
 ## Error codes
 
 | Code | Meaning | What to do |
@@ -132,6 +149,8 @@ For boards whose supply runs through a USB relay (`list_targets` shows `power`);
 | `transfer_running` | A file is being sent on this console; nothing else can be typed until it ends. | Wait for it. |
 | `no_receiver` | `console_send_file`: the device never answered. | Stop in the bootloader and pass its receive command as `command`. |
 | `transfer_failed` | `console_send_file`: too many retries, or the device cancelled. | Read the console; try a lower baud rate. |
+| `no_ble` | The board has no Bluetooth set up. | Ask the human to set it up in the device's settings. |
+| `ble_not_connected` | No Bluetooth connection to the board is open (never opened, or the board reset). | `ble_connect`, then retry. |
 | `no_power` | The board has no power switch. | Reboot it another way (`reboot`, `probe_reset`), or ask the human. |
 | `probe_not_ready` | The J-Link is not connected (yet). The message has the reason, for example the J-Link software is missing or the board is off. | Check `probe_status`; ask the human. |
 | `debugger_attached` | A person's own debugger (GDB) has the probe. | Wait for the person; `probe_status` shows who. Consoles still work. |
@@ -183,6 +202,12 @@ Every tool has a REST endpoint under `/api/v1/targets/{target}`:
 | `POST …/files?name=uImage.bin` (body: the file), `POST …/consoles/{console}/send` | `{"protocol": "kermit", "file_id": "…", "command": "loadb"}` → `{"bytes", "seconds", "next"}` |
 | `POST …/consoles/{console}/flash` | `{"files": [{"file_id": "…", "address": "0x10000"}], "erase_all": false}` → `{"log", "reset", "reset_note", "next"}`; files are uploaded with `POST …/files` |
 | `GET …/power`, `POST …/power/on`, `POST …/power/off`, `POST …/power/cycle` | `{"off_ms": 2000}` (cycle, optional) → the switch's state |
+| `GET /api/v1/ble/scan?seconds=5&name=&target=` | → the advertising devices (not under a target) |
+| `GET …/ble`, `POST …/ble/connect`, `POST …/ble/disconnect` | → the link's state, with `services` when connected |
+| `GET …/ble/read?characteristic=2a19&service=` | → `{"length", "hex", "text"}` |
+| `POST …/ble/write` | `{"characteristic": "…", "hex": "01ff"}` or `"text"`, `"no_response"` → `{"ok", "written", "next"}` |
+| `POST …/ble/subscribe` | `{"characteristic": "…", "off": false}` |
+| `GET …/ble/notifications?since=0&timeout_ms=3000` | → `{"items", "next", "lost"}` |
 | `GET …/events?since=`, `GET …/log?day=&console=&limit=` | |
 | `GET …/probe` | |
 | `POST …/probe/files?name=app.hex` | the file itself → `{"id", "name", "size", "sha256"}` |

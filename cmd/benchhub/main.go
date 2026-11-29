@@ -58,6 +58,8 @@ bench machine no token is needed.
                                      -erase-all wipes the flash first
   benchhub power DEVICE [on | off | cycle | status]
                                      switch the device's power supply
+  benchhub ble scan                  list the Bluetooth LE devices that
+                                     advertise near the bench (-seconds N)
   benchhub attach DEVICE             open the console in this terminal
 Add -h after a command for its flags, for example -console NAME and -json.
 

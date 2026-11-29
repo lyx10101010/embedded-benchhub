@@ -92,12 +92,14 @@ const (
 	GroupSerialFlash = "serial_flash"
 	// GroupPower is the power switch.
 	GroupPower = "power"
+	// GroupBLE is Bluetooth LE: the bench's adapter as the central.
+	GroupBLE = "ble"
 	// GroupLog reads the session log.
 	GroupLog = "log"
 )
 
 // Groups lists the tool groups in the order they are shown.
-var Groups = []string{GroupLine, GroupTransfer, GroupSerialFlash, GroupProbe, GroupFlash, GroupPower, GroupLog}
+var Groups = []string{GroupLine, GroupTransfer, GroupSerialFlash, GroupProbe, GroupFlash, GroupPower, GroupBLE, GroupLog}
 
 // DefaultOff lists the groups an agent gets only after the bench's owner
 // turned them on: what they do to a board is not undone by a reset.
@@ -112,7 +114,9 @@ var GroupTools = map[string][]string{
 	GroupFlash:       {"probe_flash", "probe_erase"},
 	GroupSerialFlash: {"serial_flash"},
 	GroupPower:       {"power_status", "power_cycle", "power_off", "power_on"},
-	GroupLog:         {"get_log"},
+	GroupBLE: {"ble_scan", "ble_connect", "ble_disconnect", "ble_read", "ble_write", "ble_subscribe",
+		"ble_notifications"},
+	GroupLog: {"get_log"},
 }
 
 // Options configure the MCP server.
@@ -128,6 +132,9 @@ type Options struct {
 	// It is asked for every request, so a new device or a changed setting
 	// shows the next time an agent lists the tools.
 	Groups func() []string
+	// BLEScan listens for Bluetooth LE advertisements; nil when the bench
+	// has no adapter. name and target narrow the result.
+	BLEScan func(ctx context.Context, d time.Duration, name, target string) (any, error)
 }
 
 // Handler returns an authenticated streamable-HTTP MCP handler.
@@ -200,6 +207,9 @@ func NewServer(opts Options, groups ...string) *mcp.Server {
 	if on(GroupSerialFlash) {
 		instructions += serialFlashInstructions
 	}
+	if on(GroupBLE) {
+		instructions += bleInstructions
+	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "benchhub", Version: opts.Version},
 		&mcp.ServerOptions{Instructions: instructions})
 	s.AddReceivingMiddleware(keepWaiting)
@@ -222,6 +232,9 @@ func NewServer(opts Options, groups ...string) *mcp.Server {
 	}
 	if on(GroupPower) {
 		t.registerPower(s)
+	}
+	if on(GroupBLE) {
+		t.registerBLE(s)
 	}
 	if on(GroupLog) {
 		t.registerLog(s)

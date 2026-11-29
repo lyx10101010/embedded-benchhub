@@ -45,6 +45,7 @@
     conIndex: -1, // which of them the form shows
     probeBusy: "",
     powerBusy: "",
+    bleBusy: "",
     sendAbort: null,
     connBusy: "",
     control: { state: "free" },
@@ -263,6 +264,10 @@
     }
   };
   $("power-on").onclick = () => powerAction("on", "Power on", "Turning on…");
+  $("f-ble").onchange = syncBLEFields;
+  $("f-bscan").onclick = scanBLE;
+  $("ble-connect").onclick = () => bleAction("connect", "Bluetooth connected", "Connecting…");
+  $("ble-disconnect").onclick = () => bleAction("disconnect", "Bluetooth disconnected", "Disconnecting…");
   $("f-hostkey-forget").onclick = () => {
     state.hostKey = "";
     $("f-hostkey-row").hidden = true;
@@ -508,9 +513,11 @@
     const p = t.probe;
     $("probe-box").hidden = !p;
     $("power-box").hidden = !t.power;
-    $("sub-bar").hidden = !p && !t.power && t.consoles.length < 2;
+    $("ble-box").hidden = !t.ble;
+    $("sub-bar").hidden = !p && !t.power && !t.ble && t.consoles.length < 2;
     if (p) renderProbe(t, p);
     if (t.power) renderPower(t, t.power);
+    if (t.ble) renderBLE(t, t.ble);
     fitSoon();
   }
 
@@ -550,6 +557,48 @@
     $("power-on").hidden = p.state === "on";
     $("power-off").hidden = p.state === "off";
     $("power-cycle").hidden = p.state === "off";
+  }
+
+  function renderBLE(t, b) {
+    $("ble-label").title = `Bluetooth LE: ${b.peer}`;
+    const pill = $("ble-state");
+    const on = b.state === "connected";
+    pill.className = "pill " + (state.bleBusy ? "busy" : on ? "ok" : "");
+    pill.textContent = state.bleBusy || (on ? "Connected" : "Not connected");
+    pill.title = on && b.subscribed ? `Notifications on: ${b.subscribed.join(", ")}` : "";
+    $("ble-error").hidden = !b.last_error;
+    $("ble-error").textContent = b.last_error || "";
+    $("ble-error").title = b.last_error || "";
+    const viewer = state.you && state.you.role === "viewer";
+    $("ble-actions").hidden = !!viewer;
+    const blocked = heldByOther() ? `${who(state.control.holder)} has control` : !t.connected ? "Connect the device first" : "";
+    for (const id of ["ble-connect", "ble-disconnect"]) {
+      const btn = $(id);
+      btn.disabled = !!blocked || !!state.bleBusy;
+      btn.dataset.title ??= btn.title;
+      btn.title = blocked || btn.dataset.title;
+    }
+    $("ble-connect").hidden = on;
+    $("ble-disconnect").hidden = !on;
+  }
+
+  // bleAction opens or closes the Bluetooth LE connection to the board.
+  // People take control on the fly when nobody holds it, as they do by
+  // typing.
+  async function bleAction(op, done, busy) {
+    const t = currentTarget();
+    if (!t || !t.ble) return;
+    state.bleBusy = busy;
+    renderBLE(t, t.ble);
+    try {
+      await api("POST", `/api/v1/targets/${encodeURIComponent(t.name)}/ble/${op}`);
+      toast(done);
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      state.bleBusy = "";
+      await refreshTargets();
+    }
   }
 
   // powerAction switches the board's supply. People take control on the fly
@@ -1070,6 +1119,13 @@
       $("f-pcycle").appendChild(new Option(`${Number(cycle) / 1000} s`, cycle));
     }
     $("f-pcycle").value = cycle;
+    const bt = cfg.ble;
+    $("f-ble").checked = !!bt;
+    $("f-bname").value = (bt && bt.name) || "";
+    $("f-baddress").value = (bt && bt.address) || "";
+    $("f-bfound").hidden = true;
+    $("f-bscan-note").textContent = "";
+    syncBLEFields();
     $("device-dialog").showModal();
     await loadPorts();
     syncPowerFields();
@@ -1088,7 +1144,7 @@
   // power.
   function showDeviceTab(name) {
     for (const t of $("d-tabs").children) t.setAttribute("aria-selected", String(t.dataset.tab === name));
-    for (const page of ["consoles", "probe", "power"]) $("d-" + page).hidden = page !== name;
+    for (const page of ["consoles", "probe", "power", "ble"]) $("d-" + page).hidden = page !== name;
   }
 
   // syncDeviceTabs shows on the tabs what the device has: how many consoles,
@@ -1097,6 +1153,7 @@
     $("d-count").textContent = state.consoles.length || "";
     $("d-probe-on").hidden = !$("f-probe").checked;
     $("d-power-on").hidden = !$("f-power").checked;
+    $("d-ble-on").hidden = !$("f-ble").checked;
   }
 
   // deviceError shows a problem on the page of the dialog it belongs to.
@@ -1337,6 +1394,44 @@
     $("login-summary").textContent = on ? `on${parts.length ? ": " + parts.join(", ") : ""}` : "off";
   }
 
+  function syncBLEFields() {
+    syncDeviceTabs();
+    $("ble-fields").hidden = !$("f-ble").checked;
+  }
+
+  // scanBLE lists what advertises near the bench, so the board can be
+  // picked instead of typed.
+  async function scanBLE() {
+    const btn = $("f-bscan");
+    const note = $("f-bscan-note");
+    const box = $("f-bfound");
+    btn.disabled = true;
+    note.textContent = "Listening for 5 seconds…";
+    try {
+      const found = await api("GET", "/api/v1/ble/scan?seconds=5");
+      box.replaceChildren();
+      for (const adv of found) {
+        const row = el("button", "ble-row");
+        row.type = "button";
+        row.append(el("span", "ble-name", adv.name || "(no name)"), el("span", "ble-addr", adv.address), el("span", "ble-rssi", `${adv.rssi} dBm`));
+        if (adv.target && adv.target !== state.editing) row.append(el("span", "ble-rssi", `used by ${adv.target}`));
+        row.onclick = () => {
+          $("f-bname").value = adv.name || "";
+          $("f-baddress").value = adv.address;
+          for (const r of box.children) r.classList.toggle("picked", r === row);
+        };
+        box.appendChild(row);
+      }
+      box.hidden = !found.length;
+      note.textContent = found.length ? `${found.length} found, strongest first. Click the board.` : "Nothing is advertising nearby. Is the board on and not connected to a phone?";
+    } catch (err) {
+      box.hidden = true;
+      note.textContent = err.message;
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   function syncPowerFields() {
     const on = $("f-power").checked;
     syncDeviceTabs();
@@ -1531,6 +1626,10 @@
       };
       if (!hid && !body.power.port) return deviceError("power", "Enter the relay board's serial port.");
     }
+    if ($("f-ble").checked) {
+      body.ble = { name: $("f-bname").value.trim(), address: $("f-baddress").value.trim() };
+      if (!body.ble.name && !body.ble.address) return deviceError("ble", "Enter the name the board advertises or its address, or scan for it.");
+    }
     if (!body.name) return formError("device-error", "Give the device a name.");
     if (!body.consoles.length && !body.probe) return deviceError("consoles", "Add a console, or turn on the debug probe in its tab.");
     for (const c of body.consoles) {
@@ -1665,6 +1764,7 @@
     probe: "Debug probe: reset, halt, memory, registers",
     flash: "Flash through the debug probe: program and erase",
     power: "Power switch (USB relay)",
+    ble: "Bluetooth LE: scan, connect, read, write, notifications",
     log: "Session log",
   };
   const BASE_TOOLS = 11;

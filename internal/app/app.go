@@ -132,9 +132,10 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 		Manager:      a,
 		Uploads:      a.uploads,
 		AgentsMayUse: a.agentsMayUse,
+		BLEScan:      a.bleScan,
 		MCP: mcpserver.Handler(mcpserver.Options{
 			Registry: a.Registry, Auth: a.Auth, LogFor: a.LogFor, Uploads: a.uploads, Version: version,
-			Groups: a.mcpGroups,
+			Groups: a.mcpGroups, BLEScan: a.bleScan,
 		}),
 		Web:     webui.Handler(),
 		Version: version,
@@ -199,6 +200,9 @@ func (a *App) build(tc config.Target, events *target.EventLog, lg *audit.Log, ri
 	}
 	if tc.Power != nil {
 		t.SetPower(relayPower{sw: a.relaySwitch(*tc.Power), driver: tc.Power.Driver}, time.Duration(tc.Power.CycleMS)*time.Millisecond)
+	}
+	if tc.BLE != nil {
+		t.SetBLE(blePeer{cfg: *tc.BLE})
 	}
 	lg.Attach(t)
 	a.mu.Lock()
