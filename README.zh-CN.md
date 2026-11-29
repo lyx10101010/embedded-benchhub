@@ -98,7 +98,7 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
 | `serial_flash` | 通过串口控制台用 esptool 烧录芯片（ESP32），烧完复位。默认关闭，在 **Settings** 里打开 |
 | `probe_reset`、`probe_halt`、`probe_go`、`probe_status` | 复位、暂停、继续、看状态 |
 | `probe_read_memory`、`probe_write_memory`、`probe_registers`、`probe_write_register` | 读写内存和寄存器。读内存时 benchhub 不会让 CPU 停下 |
-| `probe_monitor`、`probe_log` | 执行 J-Link 的 monitor 命令；出错时看 J-Link GDB Server 自己的输出 |
+| `probe_monitor`、`probe_log` | 执行 J-Link 的 monitor 命令；出错时看 J-Link GDB Server 和烧录工具的输出 |
 | `power_cycle`、`power_off`、`power_on`、`power_status` | 通过 USB 继电器开关板子的电源。`power_cycle` 还能顺手抓住 bootloader 的倒计时 |
 | `ble_scan`、`ble_connect`、`ble_disconnect`、`ble_read`、`ble_write`、`ble_subscribe`、`ble_notifications` | 像用手机那样使用 bench 电脑的蓝牙：看板子有没有在广播，连接，读写特征值，接收通知 |
 

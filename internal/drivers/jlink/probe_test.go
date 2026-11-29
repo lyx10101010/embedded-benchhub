@@ -305,6 +305,70 @@ func TestFlashWithNrfutil(t *testing.T) {
 	}
 }
 
+// nrfutil sometimes cannot identify the chip on its first contact, right
+// after the GDB server let go of the probe; the same run succeeds seconds
+// later.
+func TestNrfutilRetriesWhenItCannotIdentifyTheChip(t *testing.T) {
+	old := flasherRetryWait
+	flasherRetryWait = 10 * time.Millisecond
+	t.Cleanup(func() { flasherRetryWait = old })
+	p, ctx := startProbeWith(t, "nRF54L10_M33", func(c *Config) { c.Nrfutil = c.ToolsDir })
+	waitState(t, p, StateReady)
+	fw := filepath.Join(t.TempDir(), "app.bin")
+	if err := os.WriteFile(fw, []byte("SECOND-TRY"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := fakejlink.FailNrfutil(1); err != nil {
+		t.Fatal(err)
+	}
+	out, err := p.Flash(ctx, fw, 0x3000)
+	if err != nil {
+		t.Fatalf("flash: %v\n%s", err, out)
+	}
+	// The result says that it took two attempts, and why.
+	for _, want := range []string{"Unknown device family", "second attempt", "000000123: Programmed"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("flash output lacks %q:\n%s", want, out)
+		}
+	}
+	if b, err := p.ReadMemory(ctx, 0x3000, 10); err != nil || string(b) != "SECOND-TRY" {
+		t.Fatalf("flash content: %q %v", b, err)
+	}
+	// The probe log keeps the flasher's output of both attempts.
+	log := p.Log()
+	if strings.Count(log, "nrfutil device program") != 2 || !strings.Contains(log, "Unknown device family") ||
+		!strings.Contains(log, "000000123: Programmed") {
+		t.Fatalf("probe log:\n%s", log)
+	}
+
+	// A chip that stays unknown fails after the second attempt, not later.
+	if err := fakejlink.FailNrfutil(5); err != nil {
+		t.Fatal(err)
+	}
+	out, err = p.Flash(ctx, fw, 0x3000)
+	if err == nil || !strings.Contains(err.Error(), "Unknown device family") || !strings.Contains(err.Error(), "both attempts") {
+		t.Fatalf("flash of an unknown chip: %v\n%s", err, out)
+	}
+	fake, _ := os.ReadFile(fakejlink.LogPath())
+	if n := strings.Count(string(fake), "could not recognize the device"); n != 3 {
+		t.Fatalf("nrfutil ran %d times in all, want 3:\n%s", n, fake)
+	}
+	if st := waitState(t, p, StateReady); st.Busy != "" {
+		t.Fatalf("status after the failure: %+v", st)
+	}
+
+	// Other failures are not tried again.
+	_ = fakejlink.FailNrfutil(0)
+	if _, err := p.Flash(ctx, fw, 2<<20); err == nil || strings.Contains(err.Error(), "both attempts") {
+		t.Fatalf("flash past the end: %v", err)
+	}
+	fake, _ = os.ReadFile(fakejlink.LogPath())
+	if n := strings.Count(string(fake), "nrfutil program 1 segments"); n != 1 {
+		t.Fatalf("%d successful program runs, want 1:\n%s", n, fake)
+	}
+}
+
 func TestNrfutilLog(t *testing.T) {
 	cases := []struct{ name, raw, want string }{
 		{"nothing", "", ""},

@@ -98,7 +98,7 @@ More in [docs/design.md](docs/design.md).
 | `serial_flash` | Program a chip over its serial console with esptool (ESP32), then reset it. Off until you turn it on in **Settings**. |
 | `probe_reset`, `probe_halt`, `probe_go`, `probe_status` | Run control. |
 | `probe_read_memory`, `probe_write_memory`, `probe_registers`, `probe_write_register` | Look inside the chip. Memory reads do not halt the CPU. |
-| `probe_monitor`, `probe_log` | Run a J-Link monitor command; read the J-Link GDB Server's own output when something fails. |
+| `probe_monitor`, `probe_log` | Run a J-Link monitor command; read the output of the J-Link GDB Server and the flasher when something fails. |
 | `power_cycle`, `power_off`, `power_on`, `power_status` | Switch the board's power through a USB relay. `power_cycle` can also catch the bootloader's autoboot line. |
 | `ble_scan`, `ble_connect`, `ble_disconnect`, `ble_read`, `ble_write`, `ble_subscribe`, `ble_notifications` | Use the bench PC's Bluetooth adapter as a phone would: see whether the board advertises, connect, read and write characteristics, receive notifications. |
 

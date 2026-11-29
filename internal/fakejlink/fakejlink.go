@@ -227,6 +227,20 @@ func nrfutil(args []string) int {
 		return 1
 	}
 	img := loadImage()
+	if args[1] == "program" || args[1] == "erase" {
+		if takeUnknownFamily() {
+			// What the real nrfutil prints when its first contact with the
+			// chip fails.
+			begin(args[1])
+			logf("nrfutil %s could not recognize the device", args[1])
+			const why = "Unable to recognize the device: Unknown device family "
+			emit("task_end", map[string]any{"task": task, "result": "fail",
+				"message": "Failed, Device error: " + why + ": Generic",
+				"error":   map[string]any{"code": 1, "description": "Device error: " + why + ": Generic"}})
+			fmt.Fprintf(os.Stderr, "Error: One or more %s tasks failed:\n * %s: Device error: %s (Generic)\n", args[1], sn, why)
+			return 1
+		}
+	}
 	switch args[1] {
 	case "program":
 		begin("program")
@@ -263,6 +277,25 @@ func nrfutil(args []string) int {
 		return fail(err.Error())
 	}
 	return 0
+}
+
+// FailNrfutil makes the next n runs of the fake nrfutil fail the way the real
+// one does when it cannot identify the chip.
+func FailNrfutil(n int) error {
+	return os.WriteFile(unknownFamilyPath(), []byte(strconv.Itoa(n)), 0o644)
+}
+
+func unknownFamilyPath() string { return filepath.Join(stateDir(), "nrfutil-unknown-family") }
+
+// takeUnknownFamily tells whether this run should fail, and counts it.
+func takeUnknownFamily() bool {
+	b, err := os.ReadFile(unknownFamilyPath())
+	n, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || n <= 0 {
+		return false
+	}
+	_ = FailNrfutil(n - 1)
+	return true
 }
 
 // ---- J-Link GDB Server -----------------------------------------------------

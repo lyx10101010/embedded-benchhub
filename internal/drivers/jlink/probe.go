@@ -125,7 +125,7 @@ type Probe struct {
 	lastErr string
 	sw      string     // see Status.Software
 	flasher string     // see Status.Flasher
-	log     *proc.Tail // the GDB Server's output over all its runs
+	log     *proc.Tail // the output of the GDB Server and the flasher over all their runs
 	client  *gdbrsp.Client
 	// debugger is set while a person's debugger has the GDB Server
 	// instead of client.
@@ -612,7 +612,7 @@ func (p *Probe) Flash(ctx context.Context, file string, addr uint64) (string, er
 		defer remove()
 		args := append([]string{"device", "program", "--firmware", hexFile,
 			"--options", "chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE,reset=RESET_SYSTEM"}, p.nrfutilSelect()...)
-		return p.offline(ctx, "flashing", RunRunning, prog, append(args, "--json"), nrfutilLog)
+		return p.offline(ctx, "flashing", RunRunning, prog, append(args, "--json"), nrfutilLog, noFamily)
 	}
 	load := fmt.Sprintf("loadfile \"%s\"", file)
 	if strings.EqualFold(filepath.Ext(file), ".bin") {
@@ -629,7 +629,7 @@ func (p *Probe) Erase(ctx context.Context) (string, error) {
 	}
 	if kind == FlasherNrfutil {
 		args := append([]string{"device", "erase", "--all"}, p.nrfutilSelect()...)
-		return p.offline(ctx, "erasing", RunUnknown, prog, append(args, "--json"), nrfutilLog)
+		return p.offline(ctx, "erasing", RunUnknown, prog, append(args, "--json"), nrfutilLog, noFamily)
 	}
 	return p.commander(ctx, prog, "erasing", []string{"erase", "exit"}, RunUnknown)
 }
@@ -715,16 +715,30 @@ func (p *Probe) commander(ctx context.Context, prog, what string, script []strin
 		args = append(args, "-USB", p.cfg.Serial)
 	}
 	args = append(args, "-CommandFile", f.Name())
-	log, err := p.offline(ctx, what, after, prog, args, cleanLog)
+	log, err := p.offline(ctx, what, after, prog, args, cleanLog, nil)
 	if err != nil && unknownDevice(log) {
 		return log, p.unknownDeviceErr(p.Status().Software)
 	}
 	return log, err
 }
 
+// flasherRetryWait is how long offline waits before it runs a flasher a
+// second time.
+var flasherRetryWait = 2 * time.Second
+
+var noFamilyRE = regexp.MustCompile(`(?i)unable to recognize the device|unknown device family`)
+
+// noFamily tells whether nrfutil could not identify the chip. That happens
+// now and then on its first contact after the GDB server let go of the
+// probe, and the same run succeeds seconds later; a wrong chip or a dead
+// board fails the second time too.
+func noFamily(log string) bool { return noFamilyRE.MatchString(log) }
+
 // offline stops the GDB server, runs prog and starts the server again. The
-// output comes back through format.
-func (p *Probe) offline(ctx context.Context, what, after, prog string, args []string, format func(string) string) (string, error) {
+// output comes back through format, and is kept for Log. When prog fails and
+// again says so about its output, it is run once more after a short wait;
+// the output then holds both attempts.
+func (p *Probe) offline(ctx context.Context, what, after, prog string, args []string, format func(string) string, again func(log string) bool) (string, error) {
 	p.opMu.Lock()
 	defer p.opMu.Unlock()
 	p.mu.Lock()
@@ -743,17 +757,37 @@ func (p *Probe) offline(ctx context.Context, what, after, prog string, args []st
 
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(cctx, prog, args...)
-	proc.HideWindow(cmd)
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	runErr := cmd.Run()
-	p.logInfo("flasher finished", "program", filepath.Base(prog), "task", what, "error", runErr)
+	run := func() (string, error) {
+		cmd := exec.CommandContext(cctx, prog, args...)
+		proc.HideWindow(cmd)
+		var out bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &out
+		err := cmd.Run()
+		log := format(out.String())
+		fmt.Fprintf(p.log, "\n--- %s %s %s\n%s\n", time.Now().Format("2006-01-02 15:04:05"), prog, strings.Join(args, " "), log)
+		p.logInfo("flasher finished", "program", filepath.Base(prog), "task", what, "error", err)
+		return log, err
+	}
+	log, runErr := run()
+	attempts := "" // set when prog ran twice
+	if runErr != nil && again != nil && again(log) && cctx.Err() == nil {
+		select {
+		case <-time.After(flasherRetryWait):
+		case <-cctx.Done():
+		}
+		first := log
+		log, runErr = run()
+		attempts = " on both attempts"
+		log = fmt.Sprintf("First attempt:\n%s\n\nSecond attempt, %s later:\n%s", first, flasherRetryWait, log)
+		if runErr == nil {
+			log += "\n\nNote: " + what + " worked on the second attempt only. If this keeps happening, check the probe's cable and the board's supply."
+			fmt.Fprintf(p.log, "%s worked on the second attempt only\n", what)
+		}
+	}
 	p.setRun(after)
 	resumeErr := p.resume(ctx)
-	log := format(out.String())
 	if runErr != nil {
-		return log, fmt.Errorf("%s failed (%v): %s", what, runErr, proc.LastLines(log, 4))
+		return log, fmt.Errorf("%s failed%s (%v): %s", what, attempts, runErr, proc.LastLines(log, 4))
 	}
 	if resumeErr != nil {
 		return log, fmt.Errorf("%s done, but the J-Link did not reconnect: %w", what, resumeErr)
@@ -864,7 +898,8 @@ func (p *Probe) Monitor(ctx context.Context, command string) (string, error) {
 }
 
 // Log returns the recent output of the J-Link GDB Server, which logs what
-// it does for each request; useful when an operation fails.
+// it does for each request, and of the flasher's runs; useful when an
+// operation fails.
 func (p *Probe) Log() string { return p.log.String() }
 
 // RTTOpener opens the RTT console (channel 0) of the running server.

@@ -98,7 +98,7 @@ func (t *tools) registerProbe(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "probe_monitor", Annotations: rw(),
 		Description: "Run a command of the probe software (J-Link GDB Server: \"regs\", \"memU32 0x20000000\", \"reset 0\"; OpenOCD: \"reset init\", \"flash info 0\", ...) and return its output. Needs control."}, t.probeMonitor)
 	mcp.AddTool(s, &mcp.Tool{Name: "probe_log", Annotations: ro(),
-		Description: "Show the probe software's recent output (J-Link GDB Server or OpenOCD log what they do and why something failed). Use it when a probe operation fails."}, t.probeLog)
+		Description: "Show the probe software's recent output (J-Link GDB Server or OpenOCD log what they do and why something failed; flash and erase runs are in it too). Use it when a probe operation fails."}, t.probeLog)
 }
 
 type monitorIn struct {

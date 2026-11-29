@@ -113,5 +113,6 @@ If the PC has several network adapters, choose the address the other machines ca
 | J-Link **Not connected**: "J-Link V… does not know the device" | That J-Link is older than the chip, or the chip name is wrong. Install the latest J-Link software; benchhub switches to the newest installed version on its own. |
 | J-Link **Not connected**: "Could not connect to target" | The board is off, the SWD cable is loose, or the chip name is wrong. For nRF chips with access port protection, recover them once with `nrfutil device recover` (this erases them). |
 | Flashing fails: "Timeout while programming sector … RAMCode did not respond in time" | The J-Link's firmware is too old to program this chip (seen with a J-Link V9 and the nRF54L10). For nRF chips install nrfutil (step 2), otherwise use a newer J-Link. |
+| Flashing an nRF chip reports "worked on the second attempt only" | nrfutil could not identify the chip at first (`Unknown device family`), and benchhub ran it again. Once in a while is harmless; if it happens often, check the SWD cable and the board's supply. `probe_log` has both runs. |
 | Memory reads fail with `gdb server error E01` | Ask the agent for `probe_log`: the J-Link GDB Server says why. |
 | J-Link **Not connected** right after another tool was used | That tool still holds the probe; close it. benchhub reconnects within a few seconds. |

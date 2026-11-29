@@ -75,7 +75,7 @@ For boards with a J-Link (`list_targets` shows `probe`). They take `target` only
 | Tool | Needs control | What it does |
 |---|---|---|
 | `probe_status` | no | Probe state (`starting`, `ready`, `busy`, `error`), CPU state (`running`, `halted`, `unknown`), last error, the J-Link software in use and the flasher. |
-| `probe_flash` (Flash group) | yes | Program firmware, then reset and run it. Pass `file_id` from an HTTP upload, or `content_base64` with `file_name`. A `.bin` needs `address`. Nordic chips go through nrfutil when it is installed (files are converted to Intel HEX for it), others through J-Link Commander. The reply ends with what the flasher reported: one line per nrfutil task, or the end of J-Link Commander's output. |
+| `probe_flash` (Flash group) | yes | Program firmware, then reset and run it. Pass `file_id` from an HTTP upload, or `content_base64` with `file_name`. A `.bin` needs `address`. Nordic chips go through nrfutil when it is installed (files are converted to Intel HEX for it), others through J-Link Commander. The reply ends with what the flasher reported: one line per nrfutil task, or the end of J-Link Commander's output. When nrfutil cannot identify the chip (`Unknown device family`), benchhub runs it once more after two seconds; the reply then shows both attempts and says so. |
 | `probe_erase` (Flash group) | yes | Erase the whole chip. |
 | `probe_reset` | yes | Reset; the CPU runs again unless `halt` is true. |
 | `probe_halt`, `probe_go` | yes | Halt or resume the CPU. |
@@ -84,7 +84,7 @@ For boards with a J-Link (`list_targets` shows `probe`). They take `target` only
 | `probe_registers` | no | Core registers. The CPU must be halted. |
 | `probe_write_register` | yes | `name` (`r0`…`r12`, `sp`, `lr`, `pc`, `xpsr`, …), `value`. The CPU must be halted. |
 | `probe_monitor` | yes | `command`: a J-Link GDB Server monitor command (`regs`, `memU32 0x20000000`, `reset 0`, …). Returns its output. |
-| `probe_log` | no | The J-Link GDB Server's recent output, with the command line it was started with; `lines` (default 60). It logs each request and why one failed. |
+| `probe_log` | no | The recent output of the J-Link GDB Server and of each flash or erase run (nrfutil or J-Link Commander), with their command lines; `lines` (default 60). The server logs each request and why one failed. |
 
 If the board's firmware uses SEGGER RTT, its channel 0 is a console named `rtt`: use `console_read`, `console_write` and `console_exec` on it as on a serial port.
 
