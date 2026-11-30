@@ -93,6 +93,29 @@
     send({ type: "input", data });
   });
 
+  // The browser keeps Ctrl+W (delete a word, in a shell) for closing the tab
+  // and never shows it to the page. Ctrl+Backspace sends it instead, and
+  // closing the tab with Ctrl held while typing in the terminal asks first.
+  let ctrlAtTerm = false;
+  term.attachCustomKeyEventHandler((e) => {
+    if (e.key === "Control") ctrlAtTerm = e.type === "keydown";
+    if (e.key === "Backspace" && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+      if (e.type === "keydown") typeKey("\x17");
+      e.preventDefault();
+      return false;
+    }
+    return true;
+  });
+  term.textarea.addEventListener("blur", () => (ctrlAtTerm = false));
+  window.addEventListener("beforeunload", (e) => {
+    const typing = ctrlAtTerm && state.ws && state.ws.readyState === WebSocket.OPEN;
+    ctrlAtTerm = false; // the key's release may never arrive
+    if (typing) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
+
   // Tell the user when their keys do not reach the terminal, for example
   // because a Vim-style browser extension took Esc and moved the focus
   // away. Only when they are evidently typing at the terminal: a key is
@@ -147,6 +170,34 @@
   $("break").onclick = action({ type: "break", ms: 250 });
   $("key-esc").onclick = () => typeKey("\x1b");
   $("key-ctrlc").onclick = () => typeKey("\x03");
+  $("key-ctrlw").onclick = () => typeKey("\x17");
+
+  // The Keys menu holds what cannot be typed: keys the browser or an
+  // extension takes, and the serial break.
+  const keysMenu = $("keys-menu");
+  const showKeys = (open) => {
+    keysMenu.hidden = !open;
+    $("keys-btn").setAttribute("aria-expanded", String(open));
+  };
+  $("keys-btn").onclick = () => {
+    showKeys(keysMenu.hidden);
+    if (!keysMenu.hidden) keysMenu.querySelector("button:not([hidden])").focus();
+  };
+  keysMenu.addEventListener("click", () => showKeys(false));
+  keysMenu.addEventListener("keydown", (e) => {
+    const items = [...keysMenu.querySelectorAll("button:not([hidden])")];
+    const i = items.indexOf(document.activeElement);
+    if (e.key === "ArrowDown") items[(i + 1) % items.length].focus();
+    else if (e.key === "ArrowUp") items[(i - 1 + items.length) % items.length].focus();
+    else if (e.key === "Escape") {
+      showKeys(false);
+      $("keys-btn").focus();
+    } else return;
+    e.preventDefault();
+  });
+  document.addEventListener("pointerdown", (e) => {
+    if (!e.target.closest(".menu-wrap")) showKeys(false);
+  });
   $("toggle-activity").onclick = () => {
     const pane = $("activity");
     pane.hidden = !pane.hidden;

@@ -138,7 +138,7 @@ A board with a Bluetooth LE radio is usually checked with a phone. benchhub uses
 
 ### Browser terminal and timeline
 
-The web UI is embedded in the binary, so there is nothing to install. Devices are added, edited and removed there, with the serial ports on the PC listed for you; changes are saved to `benchhub.yaml`. A USB-serial adapter that has a serial number is found by it, so the device keeps working when the adapter turns up as another `COM` port or `/dev/ttyUSB` number. It shows the console, who holds control, and a timeline of every write, break, exec and control change, with agent actions highlighted. **Esc** and **Ctrl-C** buttons send those keys even when a browser extension such as Vimium intercepts them, and a hint appears whenever the terminal loses keyboard focus.
+The web UI is embedded in the binary, so there is nothing to install. Devices are added, edited and removed there, with the serial ports on the PC listed for you; changes are saved to `benchhub.yaml`. A USB-serial adapter that has a serial number is found by it, so the device keeps working when the adapter turns up as another `COM` port or `/dev/ttyUSB` number. It shows the console, who holds control, and a timeline of every write, break, exec and control change, with agent actions highlighted. The **Keys** menu sends what the browser or an extension would take (Esc with Vimium, Ctrl-C, Ctrl-W) and a serial break; Ctrl+Backspace also sends Ctrl-W, since the browser keeps Ctrl+W for closing the tab, and a hint appears whenever the terminal loses keyboard focus.
 
 ### Your own terminal over SSH
 

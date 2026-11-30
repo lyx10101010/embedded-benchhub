@@ -371,6 +371,16 @@ func (d *Device) interact() bool {
 					d.line = d.line[:len(d.line)-1]
 					d.out("\b \b")
 				}
+			case 0x17: // Ctrl-W deletes the word before the cursor, as in a shell
+				n := len(d.line)
+				for n > 0 && d.line[n-1] == ' ' {
+					n--
+				}
+				for n > 0 && d.line[n-1] != ' ' {
+					n--
+				}
+				d.out(strings.Repeat("\b \b", len(d.line)-n))
+				d.line = d.line[:n]
 			default:
 				d.line = append(d.line, b)
 				d.out(string([]byte{b}))

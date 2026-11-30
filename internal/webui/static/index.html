@@ -75,9 +75,15 @@
           <button id="release" type="button" class="btn">Hand to AI</button>
         </div>
         <div class="cluster keys" id="key-cluster" hidden>
-          <button id="key-esc" type="button" class="btn key" title="Send Escape (works even when a browser extension such as Vimium takes the Esc key)">Esc</button>
-          <button id="key-ctrlc" type="button" class="btn key" title="Send Ctrl-C">Ctrl-C</button>
-          <button id="break" type="button" class="btn key" title="Send a serial line break">Break</button>
+          <div class="menu-wrap">
+            <button id="keys-btn" type="button" class="btn key" aria-haspopup="menu" aria-expanded="false" aria-controls="keys-menu" title="Send a key that the browser or an extension would take, or a serial break">Keys <span class="caret" aria-hidden="true">▾</span></button>
+            <div id="keys-menu" class="menu" role="menu" hidden>
+              <button id="key-esc" type="button" role="menuitem" title="Sends the Escape key. Use it when a browser extension such as Vimium takes Esc before it reaches the terminal."><b>Esc</b><span>Escape, when an extension takes the key</span></button>
+              <button id="key-ctrlc" type="button" role="menuitem" title="Sends Ctrl-C (byte 0x03), which interrupts the running command."><b>Ctrl-C</b><span>Interrupt the running command</span></button>
+              <button id="key-ctrlw" type="button" role="menuitem" title="Sends Ctrl-W (byte 0x17), which deletes the word before the cursor in bash, zsh and busybox. The browser keeps Ctrl+W for closing the tab; Ctrl+Backspace in the terminal sends the same."><b>Ctrl-W</b><span>Delete a word (or press Ctrl+Backspace)</span></button>
+              <button id="break" type="button" role="menuitem" title="A break is not a character: the transmit line is held low for 250 ms, longer than any byte. On a Linux serial console it starts a Magic SysRq command (break, then a letter such as b to reboot); some boot loaders and monitors stop or resync on it. Most firmware ignores it. Over SSH it is sent as an SSH break request."><b>Break</b><span>Serial line break: Linux SysRq, some boot loaders</span></button>
+            </div>
+          </div>
           <button id="send-file" type="button" class="btn key" title="Send a file to the bootloader over this serial line (Kermit or YMODEM)" hidden>Send file…</button>
           <button id="flash-chip" type="button" class="btn key" title="Program the chip through this serial port with the console's flashing tool" hidden>Flash…</button>
         </div>

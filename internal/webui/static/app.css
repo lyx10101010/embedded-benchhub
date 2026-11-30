@@ -245,6 +245,22 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .btn.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 18%, var(--danger-soft)); }
 .btn.small { height: var(--ctl-h-sm); padding: 0 8px; font-size: var(--fs-sm); }
 .btn.key { font-family: var(--mono); font-size: var(--fs-sm); padding: 0 8px; }
+.menu-wrap { position: relative; }
+.caret { font-size: 9px; margin-left: 2px; color: var(--muted); }
+.menu {
+  position: absolute; top: calc(100% + 4px); right: 0; z-index: 30;
+  width: max-content; max-width: min(420px, calc(100vw - 16px)); padding: 4px;
+  background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow);
+}
+.menu button {
+  display: flex; align-items: baseline; gap: 10px; width: 100%;
+  padding: 6px 8px; border: 0; border-radius: var(--radius-sm);
+  background: transparent; color: var(--fg); font: inherit; text-align: left; cursor: pointer;
+}
+.menu button[hidden] { display: none; }
+.menu button:hover, .menu button:focus-visible { background: var(--hover); outline: none; }
+.menu button b { flex: none; min-width: 52px; font-family: var(--mono); font-size: var(--fs-sm); font-weight: 600; }
+.menu button span { color: var(--muted); font-size: var(--fs-sm); }
 .icon-btn {
   display: inline-grid; place-items: center; width: var(--ctl-h); height: var(--ctl-h);
   background: transparent; border: 0; border-radius: var(--radius-sm);
