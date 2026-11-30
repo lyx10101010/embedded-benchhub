@@ -1,0 +1,45 @@
+# Releasing
+
+A release is a version tag. Pushing `vX.Y.Z` runs [`.github/workflows/release.yml`](../.github/workflows/release.yml), which:
+
+1. runs `make check` on Linux;
+2. builds and packs benchhub for Windows, Linux and macOS, each for x86-64 and ARM64 (`scripts/package.sh`);
+3. writes the release notes with [git-cliff](https://git-cliff.org/) from the Conventional Commits since the previous tag (`cliff.toml`);
+4. publishes a GitHub release with the archives, the notes as `changelog-vX.Y.Z.md`, and `SHA256SUMS`.
+
+If a step fails, nothing is published. Fix the cause, delete the tag on GitHub and locally, and push it again.
+
+## Making one
+
+```sh
+git switch main && git pull
+git cliff --unreleased --strip header   # what the notes will say
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+Versions follow [semantic versioning](https://semver.org/). Until 1.0, the minor number goes up for new features and for changes that break a configuration or an API, and the patch number for fixes.
+
+Only plain `vX.Y.Z` tags start the workflow. benchhub's updater compares these versions, so a tag must never be moved to another commit once it is published.
+
+## What a release contains
+
+| File | Contents |
+|---|---|
+| `benchhub-vX.Y.Z-windows-amd64.zip`, `…-windows-arm64.zip` | `benchhub.exe`, `LICENSE`, both READMEs |
+| `benchhub-vX.Y.Z-linux-amd64.tar.gz`, `…-linux-arm64.tar.gz` | `benchhub`, `LICENSE`, both READMEs |
+| `benchhub-vX.Y.Z-darwin-amd64.tar.gz`, `…-darwin-arm64.tar.gz` | the same, for macOS |
+| `changelog-vX.Y.Z.md` | the release notes |
+| `SHA256SUMS` | checksums of all of the above |
+
+The files sit at the top of each archive. benchhub's updater picks its archive by these names and checks it against `SHA256SUMS`, so keep them as they are.
+
+The Windows and Linux builds are cross-compiled without cgo, and `make package` makes the same four archives locally. The macOS builds need cgo for the serial port library, so they are built on a macOS runner.
+
+## macOS: the first start
+
+The macOS binaries are not signed. macOS marks a downloaded file and refuses to start it. Remove the mark once:
+
+```sh
+xattr -d com.apple.quarantine benchhub
+```

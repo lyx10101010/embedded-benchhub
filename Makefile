@@ -4,7 +4,7 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 DIST    := dist
 
-.PHONY: all build windows linux test vet fmt check clean web-vendor
+.PHONY: all build windows linux package test vet fmt check clean web-vendor
 
 all: check build
 
@@ -20,6 +20,14 @@ windows:
 linux:
 	GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o $(DIST)/benchhub-linux-amd64 ./cmd/benchhub
 	GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "$(LDFLAGS)" -o $(DIST)/benchhub-linux-arm64 ./cmd/benchhub
+
+## package: release archives for Windows and Linux in dist/, as the release
+## workflow makes them (macOS needs cgo and is built on a Mac)
+package:
+	CGO_ENABLED=0 scripts/package.sh $(VERSION) windows amd64
+	CGO_ENABLED=0 scripts/package.sh $(VERSION) windows arm64
+	CGO_ENABLED=0 scripts/package.sh $(VERSION) linux amd64
+	CGO_ENABLED=0 scripts/package.sh $(VERSION) linux arm64
 
 ## test: unit and end-to-end tests (the e2e tests need a pseudo terminal)
 test:

@@ -38,7 +38,10 @@ make check      # gofmt check, go vet, go test -race ./...
 make build      # dist/benchhub
 make windows    # dist/benchhub-windows-amd64.exe
 make linux      # dist/benchhub-linux-{amd64,arm64}
+make package    # release archives for Windows and Linux, as the release workflow makes them
 ```
+
+- A pushed `vX.Y.Z` tag builds every platform and publishes a GitHub release with git-cliff notes: see `docs/releasing.md`.
 
 - End-to-end tests (`internal/app`) drive a simulated board on a pseudo terminal, so they run on Linux and macOS only.
 - New behaviour needs a test. Bugs get a failing test first.

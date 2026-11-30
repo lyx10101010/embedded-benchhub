@@ -1,0 +1,82 @@
+# Publishes a release when a version tag such as v0.1.0 is pushed: runs the
+# tests, builds every platform, writes the release notes with git-cliff and
+# uploads the archives, the notes and their checksums.
+name: release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: make check
+
+  build:
+    needs: test
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { runner: ubuntu-latest, goos: windows, goarch: amd64, cgo: "0" }
+          - { runner: ubuntu-latest, goos: windows, goarch: arm64, cgo: "0" }
+          - { runner: ubuntu-latest, goos: linux, goarch: amd64, cgo: "0" }
+          - { runner: ubuntu-latest, goos: linux, goarch: arm64, cgo: "0" }
+          # The serial port library needs cgo on macOS, which a Linux runner
+          # cannot cross-compile; the Apple runner builds both architectures.
+          - { runner: macos-latest, goos: darwin, goarch: arm64, cgo: "1" }
+          - { runner: macos-latest, goos: darwin, goarch: amd64, cgo: "1" }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Package
+        env:
+          CGO_ENABLED: ${{ matrix.cgo }}
+        run: scripts/package.sh "$GITHUB_REF_NAME" "${{ matrix.goos }}" "${{ matrix.goarch }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/benchhub-*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # git-cliff needs the earlier tags
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: dist
+      - name: Release notes
+        uses: orhun/git-cliff-action@v4
+        with:
+          config: cliff.toml
+          args: --latest --strip header
+        env:
+          OUTPUT: dist/changelog-${{ github.ref_name }}.md
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum benchhub-* changelog-* > SHA256SUMS
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --title "benchhub $GITHUB_REF_NAME" \
+            --notes-file "dist/changelog-$GITHUB_REF_NAME.md" \
+            dist/*
