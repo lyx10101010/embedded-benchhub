@@ -169,6 +169,10 @@ benchhub release router-01
 
 The rules are the server's: a watch-only token cannot type, and `exec` needs control. Exit codes tell scripts why a command failed: `3` when it was refused (someone else holds control, a watch-only token, a busy console) and `124` when a command did not return in time, with what it printed so far on standard output. `-json` prints the server's reply, `-console NAME` picks another console than the first.
 
+### Updating
+
+Click the version at the bottom left (**This machine · v0.1.0**) and **Check for updates**. When GitHub has a newer release, **Update to …** downloads the package for this PC, checks it against the release's checksums, replaces the program and restarts benchhub. The devices that were connected are connected again, and the open page reloads by itself. benchhub also looks once a day and shows a dot next to the version when there is a new release; it never installs one on its own. Only the bench PC's own browser can update, and **Settings → General** turns the daily check off for a bench without internet access. No server of your own is needed: releases come from GitHub.
+
 ### Session log
 
 Everything received, everything sent (with who sent it) and every control change goes to `logs/<target>/<date>.jsonl`. benchhub's own messages go to `logs/benchhub.log`, including why it stopped and the stack trace if it ever crashes.

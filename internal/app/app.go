@@ -61,6 +61,7 @@ type App struct {
 	uploads  *uploads.Store
 	ctx      context.Context // set by Start
 	net      ports
+	upd      *selfUpdate
 }
 
 // runner stops the consoles of one target and waits for them to let go of
@@ -103,6 +104,7 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 		runners:  make(map[string]*runner),
 		Registry: target.NewRegistry(),
 		idleSet:  make(chan struct{}, 1),
+		upd:      newSelfUpdate(version),
 	}
 	a.idle.Store(int64(idle))
 	if err := a.setSSHKeys(cfg); err != nil {
@@ -131,6 +133,7 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 		ListPorts:    func() (any, error) { return listPorts() },
 		ListRelays:   func() (any, error) { return relay.ListHID() },
 		Manager:      a,
+		Updater:      a,
 		Uploads:      a.uploads,
 		AgentsMayUse: a.agentsMayUse,
 		BLEScan:      a.bleScan,
@@ -329,6 +332,7 @@ func (a *App) Start(ctx context.Context) {
 	a.ctx = ctx
 	a.mu.Unlock()
 	go a.idleLoop(ctx)
+	go a.updateLoop(ctx)
 }
 
 // startTargetLocked runs the consoles and probe of a target if the app has
@@ -846,6 +850,7 @@ func (a *App) settingsLocked() api.Settings {
 	}
 	st.SSHKeys = append([]string{}, a.cfg.SSHAuthorizedKeys...)
 	st.MCPTools = toolGroups(a.cfg)
+	st.UpdateCheck = a.cfg.DailyUpdateCheck()
 	if a.net.ssh != nil {
 		st.SSHPort = listenerPort(a.net.ssh.ln)
 	} else if st.SSH && a.net.sshErr != nil {
@@ -989,6 +994,12 @@ func (a *App) UpdateSettings(u api.SettingsUpdate) (api.Settings, error) {
 		}
 		slices.Sort(on)
 		next.MCPToolsOn = on
+	}
+	if u.UpdateCheck != nil {
+		next.UpdateCheck = ""
+		if !*u.UpdateCheck {
+			next.UpdateCheck = "off"
+		}
 	}
 	move, err := a.planPortsLocked(next, u)
 	if err != nil {

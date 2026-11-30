@@ -1,7 +1,10 @@
 package api
 
 import (
+	"context"
+	"errors"
 	"net/http"
+	"time"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/auth"
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
@@ -25,6 +28,55 @@ type Manager interface {
 	// RotateToken replaces the secret of a role ("human", "agent" or
 	// "viewer"), invalidating links and agent configurations that use it.
 	RotateToken(role string) (Settings, error)
+}
+
+// Updater checks GitHub for a newer release of benchhub and installs it.
+// internal/app implements it. Only the local administrator may use it: an
+// update replaces the program and restarts it.
+type Updater interface {
+	// UpdateStatus returns what the last check found, without asking.
+	UpdateStatus() UpdateStatus
+	// CheckUpdate asks GitHub now. A failed check is reported in the
+	// status, not as an error.
+	CheckUpdate(ctx context.Context) UpdateStatus
+	// InstallUpdate downloads the newer release found by the last check,
+	// replaces the program and restarts benchhub soon after returning.
+	InstallUpdate(ctx context.Context) (UpdateStatus, error)
+}
+
+var (
+	// ErrCannotUpdate means there is nothing to install, or this benchhub
+	// cannot replace itself (a development build, for example).
+	ErrCannotUpdate = errors.New("cannot update")
+	// ErrUpdateFailed means downloading, checking or putting the new
+	// program in place failed; the running program is unchanged.
+	ErrUpdateFailed = errors.New("the update failed")
+)
+
+// UpdateStatus says whether a newer release exists and whether this
+// benchhub can install it.
+type UpdateStatus struct {
+	// Version is the running version.
+	Version string `json:"version"`
+	// Latest is the newest release the last check found.
+	Latest string `json:"latest,omitempty"`
+	// Newer says Latest is later than Version.
+	Newer bool `json:"newer"`
+	// ReleaseURL is the page of Latest, with its release notes.
+	ReleaseURL string     `json:"release_url,omitempty"`
+	Published  *time.Time `json:"published,omitempty"`
+	// Checked is when GitHub was last asked; nil before the first check.
+	Checked *time.Time `json:"checked,omitempty"`
+	// Error says why the last check failed.
+	Error string `json:"error,omitempty"`
+	// CanInstall says InstallUpdate would install Latest now; WhyNot says
+	// why not when a newer release exists but cannot be installed.
+	CanInstall bool   `json:"can_install"`
+	WhyNot     string `json:"why_not,omitempty"`
+	// Daily says benchhub checks once a day by itself.
+	Daily bool `json:"daily"`
+	// Installing is set from a successful install until the restart.
+	Installing bool `json:"installing,omitempty"`
 }
 
 // Settings is what the local administrator sees in the web UI.
@@ -61,6 +113,8 @@ type Settings struct {
 	IdleRelease string `json:"idle_release"`
 	// MCPTools are the groups of tools agents may be offered.
 	MCPTools []ToolGroup `json:"mcp_tools"`
+	// UpdateCheck says benchhub asks GitHub once a day for a newer release.
+	UpdateCheck bool `json:"update_check"`
 }
 
 // ToolGroup is a group of MCP tools that the owner can keep from agents.
@@ -112,11 +166,29 @@ type SettingsUpdate struct {
 	// MCPToolsOn replaces the groups, among those that are off by
 	// default, that agents are offered.
 	MCPToolsOn *[]string `json:"mcp_tools_on,omitempty"`
+	// UpdateCheck turns the daily check for a newer release on or off.
+	UpdateCheck *bool `json:"update_check,omitempty"`
 }
 
 func (s *Server) adminRoutes(mux *http.ServeMux) {
 	admin := func(pattern string, h http.HandlerFunc) {
 		mux.Handle(pattern, auth.RequireAdmin(h))
+	}
+	if s.Updater != nil {
+		admin("GET /api/v1/admin/update", func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, http.StatusOK, s.Updater.UpdateStatus())
+		})
+		admin("POST /api/v1/admin/update/check", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusOK, s.Updater.CheckUpdate(r.Context()))
+		})
+		admin("POST /api/v1/admin/update/install", func(w http.ResponseWriter, r *http.Request) {
+			st, err := s.Updater.InstallUpdate(r.Context())
+			if err != nil {
+				writeErr(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, st)
+		})
 	}
 	admin("GET /api/v1/admin/settings", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, s.Manager.Settings())

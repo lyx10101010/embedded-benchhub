@@ -19,10 +19,12 @@ import (
 	"strings"
 	"syscall"
 	"text/tabwriter"
+	"time"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/app"
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/serial"
+	"github.com/lyx10101010/embedded-benchhub/internal/update"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -81,6 +83,11 @@ func main() {
 	switch cmd {
 	case "serve":
 		err = runServe(args)
+		var re *restartError
+		if errors.As(err, &re) {
+			// Everything is closed; run the new program.
+			err = restart(re.exe, re.reconnect)
+		}
 	case "init":
 		err = runInit(args)
 	case "ports":
@@ -186,6 +193,12 @@ func runServe(args []string) error {
 	}
 	logger := slog.New(slog.NewTextHandler(logOut, nil))
 	logger.Info("benchhub starting", "version", version, "config", cfg.Path)
+	restarted, reconnect := takeRestart()
+	exe := selfPath()
+	if exe != "" {
+		// The program an update replaced is no longer running.
+		update.RemoveOld(exe)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -207,12 +220,35 @@ func runServe(args []string) error {
 	}
 	defer a.Close()
 
-	// -listen applies to this run only; it is not saved.
-	if err := a.Listen(*listen); err != nil {
+	// -listen applies to this run only; it is not saved. After an update
+	// the old benchhub has closed the port, but give the system a moment.
+	err = a.Listen(*listen)
+	for tries := 0; err != nil && restarted && tries < 30 && ctx.Err() == nil; tries++ {
+		time.Sleep(500 * time.Millisecond)
+		err = a.Listen(*listen)
+	}
+	if err != nil {
 		logger.Error("benchhub stopped", "error", err)
 		return err
 	}
 	a.Start(ctx)
+	if restarted {
+		logger.Info("restarted after an update", "reconnect", reconnect)
+		a.ConnectAgain(reconnect)
+	}
+	if api := os.Getenv("BENCHHUB_UPDATE_API"); api != "" {
+		// For trying an update against a local copy of a release.
+		logger.Info("looking for releases at another server", "api", api)
+		a.SetUpdateAPI(api)
+	}
+	var again *restartError
+	if exe != "" {
+		a.EnableSelfUpdate(exe, func(reconnect []string) {
+			logger.Info("stopping", "reason", "restarting after an update")
+			again = &restartError{exe: exe, reconnect: reconnect}
+			cancel()
+		})
+	}
 
 	st := a.Settings()
 	localURL := func() string { return fmt.Sprintf("http://localhost:%d/", a.Settings().Port) }
@@ -240,7 +276,8 @@ func runServe(args []string) error {
 		fmt.Printf("  ssh     ssh -p %d <device>@<this machine>   (password: share-link token)\n", st.SSHPort)
 	}
 	fmt.Println("Press Ctrl+C to stop.")
-	if !*noBrowser {
+	if !*noBrowser && !restarted {
+		// After an update the page that asked for it reloads by itself.
 		// On the first start there is no page to wait for.
 		wait := pageWait
 		if created {
@@ -264,5 +301,8 @@ func runServe(args []string) error {
 		return err
 	}
 	logger.Info("benchhub stopped")
+	if again != nil {
+		return again
+	}
 	return nil
 }

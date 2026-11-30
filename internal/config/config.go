@@ -71,6 +71,10 @@ type Config struct {
 	// MCPToolsOn names the groups that are off unless listed here: flash
 	// (programming and erasing a chip).
 	MCPToolsOn []string `yaml:"mcp_tools_on,omitempty"`
+	// UpdateCheck is "off" to stop benchhub from asking GitHub once a day
+	// whether a newer release exists. Empty means on. benchhub never
+	// installs a release on its own.
+	UpdateCheck string `yaml:"update_check,omitempty"`
 	// Tokens grant access to everyone except the local administrator.
 	Tokens []Token `yaml:"tokens"`
 	// Targets are the boards (devices) on this bench.
@@ -762,6 +766,16 @@ func (c *Config) IdleReleaseDuration() (time.Duration, error) {
 		return 0, fmt.Errorf("idle_release %q: use a duration such as 10m, or 0 to turn it off", c.IdleRelease)
 	}
 	return d, nil
+}
+
+// DailyUpdateCheck reports whether benchhub asks GitHub once a day for a
+// newer release.
+func (c *Config) DailyUpdateCheck() bool {
+	switch strings.ToLower(strings.TrimSpace(c.UpdateCheck)) {
+	case "off", "never", "no", "false", "0":
+		return false
+	}
+	return true
 }
 
 // SSHAddress returns the SSH listen address, or "" when SSH is off.

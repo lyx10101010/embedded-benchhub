@@ -91,7 +91,7 @@ func TestSettingsTabs(t *testing.T) {
 	if len(panels) != len(tabs) {
 		t.Errorf("settings dialog has %d pages for %d tabs", len(panels), len(tabs))
 	}
-	for _, id := range []string{"s-idle", "s-port", "s-ssh", "s-ssh-port", "s-ssh-keys", "s-ssh-error", "s-tools", "s-tools-count", "s-version"} {
+	for _, id := range []string{"s-idle", "s-update-check", "s-port", "s-ssh", "s-ssh-port", "s-ssh-keys", "s-ssh-error", "s-tools", "s-tools-count", "s-version"} {
 		n := 0
 		for _, body := range panels {
 			if strings.Contains(body, `id="`+id+`"`) {

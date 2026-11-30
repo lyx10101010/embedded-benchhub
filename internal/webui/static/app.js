@@ -284,6 +284,9 @@
   $("edit-device").onclick = () => openDeviceDialog(state.current);
   $("open-connect").onclick = openConnect;
   $("open-settings").onclick = openSettings;
+  $("open-about").onclick = openAbout;
+  $("ab-check").onclick = checkUpdate;
+  $("ab-install").onclick = installUpdate;
   document.querySelectorAll("[data-close]").forEach((b) => (b.onclick = () => b.closest("dialog").close()));
   document.querySelectorAll("[data-copy]").forEach((b) => (b.onclick = () => copy($(b.dataset.copy).textContent, b)));
   document.querySelectorAll("[data-rotate]").forEach((b) => (b.onclick = () => rotate(b.dataset.rotate)));
@@ -469,6 +472,11 @@
       ? `This machine · ${me.version}`
       : `Signed in as ${me.actor.name} (${me.actor.role})`;
     await refreshTargets();
+    if (state.admin) {
+      loadUpdate();
+      // benchhub checks GitHub once a day; look at what it found now and then.
+      setInterval(loadUpdate, 30 * 60 * 1000);
+    }
     const wanted = decodeURIComponent(location.hash.slice(1));
     select(state.targets.some((t) => t.name === wanted) ? wanted : state.targets[0]?.name);
     setInterval(refreshTargets, 3000);
@@ -1922,6 +1930,7 @@
     $("s-port").value = st.port || "";
     $("s-ssh").checked = !!st.ssh;
     $("s-ssh-port").value = st.ssh_port || "";
+    $("s-update-check").checked = !!st.update_check;
     $("s-ssh-keys").value = (st.ssh_authorized_keys || []).join("\n");
     syncSSHFields();
     $("s-ssh-error").textContent = st.ssh && st.ssh_error ? `The SSH server is not running: ${st.ssh_error}` : "";
@@ -2037,7 +2046,14 @@
     if (ssh && sshPort === port) return settingsError("network", "The SSH port must differ from the web page port.");
     const moving = before.port && port !== before.port;
     if (moving && !confirm(`Move the web page to port ${port}?\n\nAI agents and share links set up with port ${before.port} stop working. Set them up again from Connect AI & people.`)) return;
-    const body = { idle_release: $("s-idle").value, port, ssh, mcp_tools_off: toolsOff(), mcp_tools_on: toolsOn() };
+    const body = {
+      idle_release: $("s-idle").value,
+      port,
+      ssh,
+      mcp_tools_off: toolsOff(),
+      mcp_tools_on: toolsOn(),
+      update_check: $("s-update-check").checked,
+    };
     if (ssh) {
       body.ssh_port = sshPort;
       body.ssh_authorized_keys = $("s-ssh-keys").value.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
@@ -2058,6 +2074,103 @@
     if (st.ssh && st.ssh_error) return settingsError("network", `Saved, but the SSH server is not running: ${st.ssh_error}`);
     $("settings-dialog").close();
     toast("Settings saved");
+  }
+
+  // ---- version and updates ---------------------------------------------------
+
+  // loadUpdate fetches what benchhub's last look at GitHub found and shows
+  // a dot next to the version when a newer release can be installed.
+  async function loadUpdate() {
+    try {
+      renderUpdate(await api("GET", "/api/v1/admin/update"));
+    } catch (_) {
+      // An older benchhub without the updater, or one that is restarting.
+    }
+  }
+
+  async function openAbout() {
+    $("ab-version").textContent = state.version || "";
+    $("ab-error").hidden = true;
+    if (state.admin) await loadUpdate();
+    $("about-dialog").showModal();
+  }
+
+  async function checkUpdate() {
+    const b = $("ab-check");
+    b.disabled = true;
+    b.textContent = "Checking…";
+    $("ab-error").hidden = true;
+    try {
+      renderUpdate(await api("POST", "/api/v1/admin/update/check"));
+    } catch (err) {
+      formError("ab-error", err.message);
+    } finally {
+      b.disabled = false;
+      b.textContent = "Check for updates";
+    }
+  }
+
+  async function installUpdate() {
+    const u = state.update;
+    if (!u || !u.can_install) return;
+    const ok = confirm(
+      `Update benchhub to ${u.latest}?\n\n` +
+        "benchhub restarts: consoles and agents lose their connection for a few seconds. " +
+        "Devices that are connected now are connected again, and this page reloads by itself.",
+    );
+    if (!ok) return;
+    const b = $("ab-install");
+    b.disabled = true;
+    b.textContent = "Downloading…";
+    $("ab-error").hidden = true;
+    try {
+      renderUpdate(await api("POST", "/api/v1/admin/update/install"));
+    } catch (err) {
+      formError("ab-error", err.message);
+      b.disabled = false;
+      renderUpdate(state.update);
+      return;
+    }
+    // The page reloads once the new version answers, which waits for open
+    // dialogs to close.
+    $("about-dialog").close();
+    toast(`Updating to ${u.latest}. The page reloads when benchhub is back.`);
+  }
+
+  // renderUpdate shows an update status in the About dialog and the dot.
+  function renderUpdate(u) {
+    state.update = u;
+    $("update-dot").hidden = !u.can_install;
+    $("ab-latest").textContent = u.latest || "–";
+    $("ab-checked").textContent = u.checked ? new Date(u.checked).toLocaleString() : "Not yet";
+    const msg = $("ab-message");
+    msg.replaceChildren();
+    const link = (text) => {
+      const a = el("a", "", text);
+      a.href = u.release_url;
+      a.target = "_blank";
+      a.rel = "noopener";
+      return a;
+    };
+    if (u.installing) {
+      msg.append(`Installing ${u.latest}. benchhub restarts in a moment.`);
+    } else if (u.error) {
+      msg.append(`Could not reach GitHub: ${u.error}`);
+    } else if (u.newer && u.can_install) {
+      msg.append(`benchhub ${u.latest} is available. `, link("What's new"));
+    } else if (u.newer || u.why_not) {
+      const why = u.why_not || "This benchhub cannot install it";
+      msg.append(`${why.charAt(0).toUpperCase()}${why.slice(1)}. `);
+      if (u.release_url) msg.append(link(`Release ${u.latest}`));
+    } else if (u.latest) {
+      msg.append("This is the latest release.");
+    } else {
+      msg.append(u.daily ? "benchhub looks for a new release once a day." : "Click Check for updates to look for a new release.");
+    }
+    const b = $("ab-install");
+    b.hidden = !u.can_install;
+    b.disabled = false;
+    b.textContent = `Update to ${u.latest}`;
   }
 
   function durationSeconds(s) {

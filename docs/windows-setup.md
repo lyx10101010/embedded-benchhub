@@ -88,6 +88,10 @@ If the PC has several network adapters, choose the address the other machines ca
 - If you stop typing for 10 minutes, control is released automatically. Change it (1 minute to 1 hour) or turn it off in **Settings → General**.
 - The activity panel on the right lists every action, with agent actions highlighted.
 
+## Updating
+
+Click **This machine · v…** at the bottom left of the page, then **Check for updates** and **Update to …**. benchhub downloads the new release from GitHub, checks it, replaces `benchhub.exe` (the old one stays as `benchhub.exe.old` until the next start), and restarts without a console window, behind the same tray icon. Devices that were connected are connected again and the page reloads. The download comes from github.com: a bench PC behind a proxy needs `HTTPS_PROXY` set for benchhub. To update by hand, quit benchhub from the tray icon, unpack the new package over the old one and start it again.
+
 ## Running without a window
 
 benchhub opens its page in the browser when it starts, unless a tab from before is still open: that tab finds the new benchhub within a few seconds. Every answer from benchhub names its version, so an open page, also one on another computer, loads itself again after an update; when a dialog is open it waits until you close it. (A tab the browser has put to sleep to save memory does not answer, so a second one opens.) `benchhub.exe -no-browser` never opens the browser. Other options:

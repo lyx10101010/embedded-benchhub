@@ -185,6 +185,12 @@ Browsers watching a device that changes get a `reload` message and reconnect.
 
 A human who holds control and stops typing would otherwise block agents indefinitely. Every write, break and line change refreshes the holder's activity time. A loop releases a human holder after `idle_release` without activity (default 10 minutes; `0` disables it) and records a timeline event. Agents are never released this way, because a human can always take control from them.
 
+## Updates
+
+Releases are GitHub releases (`docs/releasing.md`), so the updater needs no server of its own. `internal/update` asks GitHub's REST API for the latest release (60 requests an hour are allowed without a token; benchhub asks once a day, and when the administrator clicks), downloads the archive named for this platform, and checks it against the release's `SHA256SUMS` before unpacking. The program is replaced by renaming: the running file becomes `benchhub.old` (Windows lets a running program be renamed, not deleted) and is deleted on the next start; if the new file cannot be moved in, the old one is put back.
+
+`internal/app` only looks by itself. Installing is the local administrator's decision, through `/api/v1/admin/update/install`; agents and share links are refused like the rest of the admin API. A development build (not `vX.Y.Z`) shows the latest release but does not install it. After the program is replaced, `cmd/benchhub` shuts down as for Quit and runs the new file: `exec` in place on Linux and macOS, keeping the process ID for service managers; a new process on Windows. It passes on the devices that were connected, which the new process connects again, because benchhub otherwise starts with every device disconnected.
+
 ## Security
 
 | Caller | How it is recognised | Can |
@@ -226,6 +232,7 @@ Other measures:
 | `internal/client` | REST and WebSocket client for the `benchhub` command's client subcommands (`list`, `exec`, `attach`, ...); no rules of its own |
 | `internal/auth` | bearer tokens and WebSocket tickets |
 | `internal/audit` | session logs |
+| `internal/update` | the latest GitHub release: download, checksum, replacing the program |
 | `internal/api` | REST and WebSocket |
 | `internal/mcpserver` | MCP tools (official Go SDK, stateless streamable HTTP) |
 | `internal/webui` | embedded browser UI |

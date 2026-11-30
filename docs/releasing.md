@@ -36,6 +36,10 @@ The files sit at the top of each archive. benchhub's updater picks its archive b
 
 The Windows and Linux builds are cross-compiled without cgo, and `make package` makes the same four archives locally. The macOS builds need cgo for the serial port library, so they are built on a macOS runner.
 
+## Trying the updater without a release
+
+`BENCHHUB_UPDATE_API` points benchhub at another server that answers like GitHub's releases API (`/repos/lyx10101010/embedded-benchhub/releases/latest`, with `browser_download_url`s for the archives and `SHA256SUMS`). Build a release-numbered program (`go build -ldflags "-X main.version=v0.1.0" ./cmd/benchhub`), pack a later one with `scripts/package.sh v0.2.0 linux amd64`, serve that folder from a small local server, and start the older program with the variable set. The update tests in `internal/app` do the same with `internal/update/updatetest`.
+
 ## macOS: the first start
 
 The macOS binaries are not signed. macOS marks a downloaded file and refuses to start it. Remove the mark once:

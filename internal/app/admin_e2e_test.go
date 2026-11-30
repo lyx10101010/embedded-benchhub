@@ -37,12 +37,18 @@ type emptyBench struct {
 
 func newEmptyBench(t *testing.T) *emptyBench {
 	t.Helper()
+	return newEmptyBenchVersion(t, "test")
+}
+
+// newEmptyBenchVersion is newEmptyBench running version.
+func newEmptyBenchVersion(t *testing.T, version string) *emptyBench {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "benchhub.yaml")
 	cfg, created, err := config.LoadOrCreate(path)
 	if err != nil || !created {
 		t.Fatalf("first start: created=%v err=%v", created, err)
 	}
-	a, err := New(cfg, "test", nil)
+	a, err := New(cfg, version, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

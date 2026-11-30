@@ -34,10 +34,11 @@
           <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></svg>
           Settings
         </button>
-        <div class="side-status">
+        <button id="open-about" type="button" class="side-status" title="Version and updates">
           <span class="status-dot" aria-hidden="true"></span>
           <span id="whoami" class="whoami"></span>
-        </div>
+          <span id="update-dot" class="update-dot" title="A newer release is available" hidden></span>
+        </button>
         <div id="theme-switch" class="theme-switch" role="radiogroup" aria-label="Theme">
           <button type="button" role="radio" data-theme-mode="auto" title="Follow the system" aria-label="Follow the system">
             <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11a5.5 5.5 0 000-11z" fill="currentColor" stroke="none"/></svg>
@@ -647,6 +648,11 @@
               </select>
             </label>
           </div>
+          <h3>Updates</h3>
+          <div class="field">
+            <label class="check"><input type="checkbox" id="s-update-check"> <span>Check for a new release once a day</span></label>
+            <small>benchhub asks GitHub and shows a dot next to its version when there is one. It never installs a release on its own; click the version to update.</small>
+          </div>
           <h3>About</h3>
           <dl class="facts">
             <dt>Listening on</dt><dd id="s-listen"></dd>
@@ -686,6 +692,29 @@
         <p id="settings-error" class="form-error" hidden></p>
       </div>
       <footer><div class="spacer"></div><button type="button" class="btn" data-close>Cancel</button><button type="submit" class="btn primary">Save</button></footer>
+    </form>
+  </dialog>
+
+  <!-- Version and updates -->
+  <dialog id="about-dialog" class="dialog">
+    <form method="dialog">
+      <header><h2>benchhub</h2></header>
+      <div class="dialog-body">
+        <dl class="facts about-facts">
+          <dt>Version</dt><dd id="ab-version"></dd>
+          <dt class="admin-only">Latest release</dt><dd id="ab-latest" class="admin-only"></dd>
+          <dt class="admin-only">Checked</dt><dd id="ab-checked" class="admin-only"></dd>
+        </dl>
+        <p id="ab-message" class="admin-only ab-message"></p>
+        <p id="ab-error" class="form-error" hidden></p>
+        <p class="hint">Releases and source code: <a href="https://github.com/lyx10101010/embedded-benchhub/releases" target="_blank" rel="noopener">github.com/lyx10101010/embedded-benchhub</a></p>
+      </div>
+      <footer>
+        <button id="ab-check" type="button" class="btn admin-only">Check for updates</button>
+        <div class="spacer"></div>
+        <button type="button" class="btn" data-close>Close</button>
+        <button id="ab-install" type="button" class="btn primary" hidden>Update</button>
+      </footer>
     </form>
   </dialog>
 

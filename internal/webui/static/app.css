@@ -211,6 +211,12 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .side-status { display: flex; align-items: center; gap: 6px; padding: 6px 8px 8px; min-width: 0; }
 .status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex-shrink: 0; }
 .whoami { color: var(--muted); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.side-status { width: 100%; background: transparent; border: 0; border-radius: 6px; font: inherit; text-align: left; cursor: pointer; }
+button.side-status:hover { background: var(--line-2); }
+button.side-status:hover .whoami { color: var(--fg); }
+.update-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex-shrink: 0; margin-left: auto; }
+.about-facts { margin-top: 0; padding-top: 0; border-top: 0; }
+.ab-message { margin: 12px 0 0; }
 
 /* Segmented controls: a track with a raised thumb on the chosen option. */
 .theme-switch, .console-tabs, .segmented {

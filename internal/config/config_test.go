@@ -252,3 +252,14 @@ func TestNormalizeBLE(t *testing.T) {
 		t.Fatalf("a name alone: %v", err)
 	}
 }
+
+// TestDailyUpdateCheck checks that the daily check for a new release is on
+// unless the file turns it off.
+func TestDailyUpdateCheck(t *testing.T) {
+	for v, want := range map[string]bool{"": true, "daily": true, "off": false, " Off ": false, "never": false, "false": false} {
+		c := Config{UpdateCheck: v}
+		if got := c.DailyUpdateCheck(); got != want {
+			t.Errorf("update_check %q: DailyUpdateCheck() = %v, want %v", v, got, want)
+		}
+	}
+}

@@ -34,6 +34,9 @@ type Server struct {
 	// Manager changes devices and settings for the local administrator. The
 	// admin API is disabled when it is nil.
 	Manager Manager
+	// Updater checks for and installs newer releases, for the local
+	// administrator; nil leaves the update endpoints out.
+	Updater Updater
 	// Uploads stores firmware files for flashing; may be nil.
 	Uploads *uploads.Store
 	// AgentsMayUse says whether the bench's owner lets agents use a group
@@ -177,6 +180,12 @@ func Classify(err error) (int, ErrorBody) {
 	case errors.Is(err, xfer.ErrRefused), errors.Is(err, xfer.ErrTooManyRetries):
 		body.Code = "transfer_failed"
 		return http.StatusConflict, body
+	case errors.Is(err, ErrCannotUpdate):
+		body.Code = "cannot_update"
+		return http.StatusConflict, body
+	case errors.Is(err, ErrUpdateFailed):
+		body.Code = "update_failed"
+		return http.StatusBadGateway, body
 	case errors.Is(err, ErrToolOff):
 		body.Code = "tool_off"
 		return http.StatusForbidden, body
