@@ -20,6 +20,7 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/api"
 	"github.com/lyx10101010/embedded-benchhub/internal/audit"
 	"github.com/lyx10101010/embedded-benchhub/internal/auth"
+	"github.com/lyx10101010/embedded-benchhub/internal/bluetooth"
 	"github.com/lyx10101010/embedded-benchhub/internal/stream"
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 	"github.com/lyx10101010/embedded-benchhub/internal/uploads"
@@ -92,7 +93,8 @@ const (
 	GroupSerialFlash = "serial_flash"
 	// GroupPower is the power switch.
 	GroupPower = "power"
-	// GroupBLE is Bluetooth LE: the bench's adapter as the central.
+	// GroupBLE is Bluetooth LE: the bench's adapter as the central, for
+	// any device in range.
 	GroupBLE = "ble"
 	// GroupLog reads the session log.
 	GroupLog = "log"
@@ -102,8 +104,9 @@ const (
 var Groups = []string{GroupLine, GroupTransfer, GroupSerialFlash, GroupProbe, GroupFlash, GroupPower, GroupBLE, GroupLog}
 
 // DefaultOff lists the groups an agent gets only after the bench's owner
-// turned them on: what they do to a board is not undone by a reset.
-var DefaultOff = []string{GroupFlash, GroupSerialFlash}
+// turned them on: what flashing does to a board is not undone by a reset,
+// and Bluetooth reaches every device in range, not only the bench's.
+var DefaultOff = []string{GroupFlash, GroupSerialFlash, GroupBLE}
 
 // GroupTools names the tools of each group, for the settings page.
 var GroupTools = map[string][]string{
@@ -114,8 +117,8 @@ var GroupTools = map[string][]string{
 	GroupFlash:       {"probe_flash", "probe_erase"},
 	GroupSerialFlash: {"serial_flash"},
 	GroupPower:       {"power_status", "power_cycle", "power_off", "power_on"},
-	GroupBLE: {"ble_scan", "ble_connect", "ble_disconnect", "ble_read", "ble_write", "ble_subscribe",
-		"ble_notifications"},
+	GroupBLE: {"ble_scan", "ble_connect", "ble_disconnect", "ble_connections", "ble_read", "ble_write",
+		"ble_subscribe", "ble_notifications"},
 	GroupLog: {"get_log"},
 }
 
@@ -132,9 +135,9 @@ type Options struct {
 	// It is asked for every request, so a new device or a changed setting
 	// shows the next time an agent lists the tools.
 	Groups func() []string
-	// BLEScan listens for Bluetooth LE advertisements; nil when the bench
-	// has no adapter. name and target narrow the result.
-	BLEScan func(ctx context.Context, d time.Duration, name, target string) (any, error)
+	// Bluetooth is the bench's Bluetooth LE adapter; nil leaves the
+	// Bluetooth tools out.
+	Bluetooth *bluetooth.Hub
 }
 
 // Handler returns an authenticated streamable-HTTP MCP handler.
@@ -207,7 +210,7 @@ func NewServer(opts Options, groups ...string) *mcp.Server {
 	if on(GroupSerialFlash) {
 		instructions += serialFlashInstructions
 	}
-	if on(GroupBLE) {
+	if on(GroupBLE) && opts.Bluetooth != nil {
 		instructions += bleInstructions
 	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "benchhub", Version: opts.Version},
@@ -233,7 +236,7 @@ func NewServer(opts Options, groups ...string) *mcp.Server {
 	if on(GroupPower) {
 		t.registerPower(s)
 	}
-	if on(GroupBLE) {
+	if on(GroupBLE) && opts.Bluetooth != nil {
 		t.registerBLE(s)
 	}
 	if on(GroupLog) {

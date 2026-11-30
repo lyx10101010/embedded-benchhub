@@ -61,7 +61,8 @@ bench machine no token is needed.
   benchhub power DEVICE [on | off | cycle | status]
                                      switch the device's power supply
   benchhub ble scan                  list the Bluetooth LE devices that
-                                     advertise near the bench (-seconds N)
+                                     advertise near the bench (-seconds N,
+                                     -name TEXT, -service UUID)
   benchhub attach DEVICE             open the console in this terminal
 Add -h after a command for its flags, for example -console NAME and -json.
 
@@ -193,6 +194,9 @@ func runServe(args []string) error {
 	}
 	logger := slog.New(slog.NewTextHandler(logOut, nil))
 	logger.Info("benchhub starting", "version", version, "config", cfg.Path)
+	for _, note := range cfg.Notes {
+		logger.Warn(note)
+	}
 	restarted, reconnect := takeRestart()
 	exe := selfPath()
 	if exe != "" {

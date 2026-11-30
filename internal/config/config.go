@@ -82,6 +82,8 @@ type Config struct {
 
 	// Path is the file the configuration was loaded from.
 	Path string `yaml:"-"`
+	// Notes tell the owner what reading the file changed, for the log.
+	Notes []string `yaml:"-"`
 }
 
 // Token is one access credential.
@@ -101,40 +103,17 @@ type Target struct {
 	Probe *Probe `yaml:"probe,omitempty" json:"probe,omitempty"`
 	// Power is a switch in the board's supply line, if any.
 	Power *Power `yaml:"power,omitempty" json:"power,omitempty"`
-	// BLE names the board as a Bluetooth LE peripheral, if it is one.
-	BLE *BLE `yaml:"ble,omitempty" json:"ble,omitempty"`
+	// OldBLE is the Bluetooth setting of benchhub v0.1.0, when a device
+	// was its board's Bluetooth side. Bluetooth LE is a tool of the whole
+	// bench now: the setting is dropped when the file is read.
+	OldBLE *OldBLE `yaml:"ble,omitempty" json:"-"`
 }
 
-// BLE says which advertising Bluetooth LE device is the board. Only that
-// device can be connected to: the bench hears many that are not its own.
-// At least one of Name and Address is needed; with both, the address
-// decides.
-type BLE struct {
-	// Name is the name the board advertises.
-	Name string `yaml:"name,omitempty" json:"name,omitempty"`
-	// Address is the board's Bluetooth address, like C0:11:22:33:44:55.
-	// A board that changes its address is found by name instead.
-	Address string `yaml:"address,omitempty" json:"address,omitempty"`
-}
-
-var bleAddress = regexp.MustCompile(`^([0-9A-F]{2}:){5}[0-9A-F]{2}$`)
-
-// normalizeBLE validates t's Bluetooth settings.
-func normalizeBLE(t *Target) error {
-	b := t.BLE
-	b.Name = strings.TrimSpace(b.Name)
-	b.Address = strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(b.Address), "-", ":"))
-	if b.Name == "" && b.Address == "" {
-		return fmt.Errorf("target %q: Bluetooth needs the name the board advertises or its address", t.Name)
-	}
-	if b.Address != "" && !bleAddress.MatchString(b.Address) {
-		return fmt.Errorf("target %q: bad Bluetooth address %q: use the form C0:11:22:33:44:55", t.Name, b.Address)
-	}
-	// An advertised name fits in one packet.
-	if len(b.Name) > 248 {
-		return fmt.Errorf("target %q: the Bluetooth name is too long", t.Name)
-	}
-	return nil
+// OldBLE is a device's Bluetooth setting from benchhub v0.1.0. It is only
+// read, so that such a file still loads.
+type OldBLE struct {
+	Name    string `yaml:"name,omitempty"`
+	Address string `yaml:"address,omitempty"`
 }
 
 // Power is a relay that switches the board's power supply.
@@ -507,6 +486,11 @@ func (c *Config) normalize() (bool, error) {
 	}
 	names := map[string]bool{}
 	for i := range c.Targets {
+		if t := &c.Targets[i]; t.OldBLE != nil {
+			c.Notes = append(c.Notes, fmt.Sprintf("device %q: its Bluetooth setting is no longer used and was removed; Bluetooth LE is a tool of the whole bench now (Settings, AI tools)", t.Name))
+			t.OldBLE = nil
+			changed = true
+		}
 		if err := NormalizeTarget(&c.Targets[i]); err != nil {
 			return false, fmt.Errorf("targets[%d]: %w", i, err)
 		}
@@ -678,11 +662,6 @@ func NormalizeTarget(t *Target) error {
 	}
 	if t.Power != nil {
 		if err := normalizePower(t); err != nil {
-			return err
-		}
-	}
-	if t.BLE != nil {
-		if err := normalizeBLE(t); err != nil {
 			return err
 		}
 	}

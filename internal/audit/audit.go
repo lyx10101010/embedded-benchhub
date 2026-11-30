@@ -64,7 +64,12 @@ func (l *Log) Attach(t *target.Target) {
 	t.SetTXHook(func(console string, a target.Actor, p []byte) {
 		l.write(Entry{Time: time.Now(), Kind: "tx", Console: console, Actor: a.String(), Data: string(p)})
 	})
-	t.Events().AddSink(func(e target.Event) {
+	l.Follow(t.Events())
+}
+
+// Follow writes every event of events to the log.
+func (l *Log) Follow(events *target.EventLog) {
+	events.AddSink(func(e target.Event) {
 		actor := ""
 		if e.Actor != nil {
 			actor = e.Actor.String()

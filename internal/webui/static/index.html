@@ -24,6 +24,15 @@
         </button>
       </div>
       <nav id="device-list" class="device-list"></nav>
+      <div id="bench-tools" class="bench-tools" hidden>
+        <div class="side-head"><span>Bench</span></div>
+        <button id="open-ble" type="button" class="device tool" aria-current="false">
+          <svg class="tool-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 5l7 6-3.5 3V2l3.5 3-7 6"/></svg>
+          <span class="name">Bluetooth</span>
+          <span id="ble-count" class="badge" hidden></span>
+          <span id="ble-sub" class="sub">Devices in range</span>
+        </button>
+      </div>
 
       <div class="side-foot">
         <button id="open-connect" type="button" class="side-link admin-only">
@@ -134,15 +143,6 @@
             <button id="power-on" type="button" class="btn small primary" title="Turn the board on">On</button>
           </div>
         </div>
-        <div id="ble-box" class="probe-box" hidden>
-          <span class="probe-label" id="ble-label">Bluetooth</span>
-          <span id="ble-state" class="pill"></span>
-          <span id="ble-error" class="probe-error" hidden></span>
-          <div class="cluster" id="ble-actions">
-            <button id="ble-connect" type="button" class="btn small" title="Connect to the board over Bluetooth LE, as a phone would">Connect</button>
-            <button id="ble-disconnect" type="button" class="btn small" title="Close the Bluetooth LE connection" hidden>Disconnect</button>
-          </div>
-        </div>
       </div>
 
       <div class="stage" id="stage" hidden>
@@ -162,6 +162,40 @@
           <ol id="timeline" class="timeline"></ol>
         </aside>
       </div>
+
+      <!-- The bench's Bluetooth LE adapter: any device in range -->
+      <section id="ble-page" class="ble-page" hidden>
+        <div class="ble-main">
+          <p id="ble-off" class="ble-note" hidden>
+            Agents can't use Bluetooth LE.
+            <button id="ble-turn-on" type="button" class="link-btn admin-only">Turn it on in Settings → AI tools</button>
+            People can still use it here.
+          </p>
+          <section class="ble-card" aria-labelledby="ble-scan-title">
+            <header>
+              <h2 id="ble-scan-title">Nearby</h2>
+              <input id="ble-filter" type="search" placeholder="Filter by name" autocomplete="off" spellcheck="false" aria-label="Filter by name">
+              <button id="ble-scan" type="button" class="btn small primary">Scan</button>
+            </header>
+            <p id="ble-scan-note" class="ble-hint">Scan to list what advertises near the bench, strongest first. A connected device usually stops advertising.</p>
+            <div id="ble-found" class="ble-list"></div>
+          </section>
+          <section class="ble-card" aria-labelledby="ble-conn-title">
+            <header><h2 id="ble-conn-title">Connections</h2><span id="ble-conn-count" class="ble-hint"></span></header>
+            <div id="ble-conns" class="ble-list"></div>
+            <div id="ble-detail" class="ble-detail" hidden>
+              <h3 id="ble-detail-title"></h3>
+              <div id="ble-services" class="ble-services"></div>
+              <h3>Recent notifications</h3>
+              <ol id="ble-notes" class="ble-notes"></ol>
+            </div>
+          </section>
+        </div>
+        <aside class="activity" aria-label="Bluetooth activity">
+          <div class="activity-head">Activity</div>
+          <ol id="ble-events" class="timeline"></ol>
+        </aside>
+      </section>
 
       <section id="empty" class="empty" hidden>
         <div class="empty-card">
@@ -196,7 +230,6 @@
           <button type="button" role="tab" data-tab="consoles" aria-selected="true">Consoles <span class="count" id="d-count"></span></button>
           <button type="button" role="tab" data-tab="probe" aria-selected="false">Debug probe <i class="on-dot" id="d-probe-on" title="This board has a debug probe" hidden></i></button>
           <button type="button" role="tab" data-tab="power" aria-selected="false">Power <i class="on-dot" id="d-power-on" title="This board has a power relay" hidden></i></button>
-          <button type="button" role="tab" data-tab="ble" aria-selected="false">Bluetooth <i class="on-dot" id="d-ble-on" title="This board is a Bluetooth LE device" hidden></i></button>
         </div>
         <div class="d-panels">
         <section class="d-panel" id="d-consoles" role="tabpanel">
@@ -464,27 +497,6 @@
           <small class="hint">NC keeps the board on while benchhub is not running. Switch low-voltage DC only (the output of the board's power adapter), never mains.</small>
           <datalist id="relay-ports"></datalist>
           <datalist id="relay-serials"></datalist>
-        </div>
-        </section>
-        <section class="d-panel" id="d-ble" role="tabpanel" hidden>
-        <div class="field probe-toggle">
-          <label class="check"><input type="checkbox" id="f-ble"> <span>This board is a Bluetooth LE device</span></label>
-        </div>
-        <div id="ble-fields" hidden>
-          <div class="grid2">
-            <label class="field"><span>Advertised name</span>
-              <input id="f-bname" autocomplete="off" spellcheck="false" maxlength="248" placeholder="MySensor">
-              <small>The name the board shows in a scan.</small></label>
-            <label class="field"><span>Address</span>
-              <input id="f-baddress" autocomplete="off" spellcheck="false" maxlength="17" placeholder="Optional, C0:11:22:33:44:55">
-              <small>Leave empty for a board that changes its address.</small></label>
-          </div>
-          <div class="cluster">
-            <button type="button" class="btn small" id="f-bscan">Scan for the board</button>
-            <span id="f-bscan-note" class="hint"></span>
-          </div>
-          <div id="f-bfound" class="ble-found" hidden></div>
-          <small class="hint">The bench PC's Bluetooth adapter connects to this board only. Agents can then scan, connect, read and write its characteristics and receive its notifications. Pairing is not supported.</small>
         </div>
         </section>
         </div>

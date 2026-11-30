@@ -69,7 +69,7 @@ bench PC: benchhub (the only program that opens them)
 
 - **One ring buffer, many readers.** Every byte from the board gets an offset. The browser, the agent and scripts each read from their own cursor, so nobody steals output from anyone else.
 - **Human-first control.** A board is free, held by a human, or held by an agent. Agents must acquire it, and get it only when it is free. Humans can take it at any time.
-- **Target → resources → drivers.** A board owns resources: consoles (a serial port, a shell over SSH, or the firmware's J-Link RTT channel), a debug probe (SEGGER J-Link), a power switch (a USB relay) and the board's Bluetooth LE side. Control covers all of them at once.
+- **Target → resources → drivers.** A board owns resources: consoles (a serial port, a shell over SSH, or the firmware's J-Link RTT channel), a debug probe (SEGGER J-Link), and a power switch (a USB relay). Control covers all of them at once. The bench PC's Bluetooth adapter is the bench's, not a board's: whoever opens a connection owns it.
 
 More in [docs/design.md](docs/design.md).
 
@@ -103,11 +103,11 @@ More in [docs/design.md](docs/design.md).
 | `probe_read_memory`, `probe_write_memory`, `probe_registers`, `probe_write_register` | Look inside the chip. Memory reads do not halt the CPU. |
 | `probe_monitor`, `probe_log` | Run a J-Link monitor command; read the output of the J-Link GDB Server and the flasher when something fails. |
 | `power_cycle`, `power_off`, `power_on`, `power_status` | Switch the board's power through a USB relay. `power_cycle` can also catch the bootloader's autoboot line. |
-| `ble_scan`, `ble_connect`, `ble_disconnect`, `ble_read`, `ble_write`, `ble_subscribe`, `ble_notifications` | Use the bench PC's Bluetooth adapter as a phone would: see whether the board advertises, connect, read and write characteristics, receive notifications. |
+| `ble_scan`, `ble_connect`, `ble_disconnect`, `ble_connections`, `ble_read`, `ble_write`, `ble_subscribe`, `ble_notifications` | Use the bench PC's Bluetooth adapter as a phone would, with any device in range: see whether it advertises, connect, read and write characteristics, receive notifications. |
 
 Full reference: [docs/mcp-tools.md](docs/mcp-tools.md). Every tool also has a REST endpoint.
 
-An agent is offered only the tools that are of use: those for a debug probe, a power switch or Bluetooth appear when a device has one, and **Settings → AI tools** lets you turn groups off, because every tool takes room in the agent's context. Flashing and erasing are off for agents until you turn them on there.
+An agent is offered only the tools that are of use: those for a debug probe or a power switch appear when a device has one, and **Settings → AI tools** lets you turn groups off, because every tool takes room in the agent's context. Flashing, erasing and Bluetooth are off for agents until you turn them on there.
 
 ### Debug probe (J-Link, or OpenOCD)
 
@@ -135,9 +135,13 @@ When a board's network is gone, its bootloader can still take a new image over t
 
 Most ESP32 boards are programmed through their USB serial port. Give the board's serial console a flashing tool (**Flashing over this port** in the device's settings; you install [esptool](https://github.com/espressif/esptool)) and **Flash…** appears above the terminal: benchhub closes the console, runs esptool, opens the console again and resets the chip, so the boot log is there from its first line. Agents use `serial_flash` once you allow it in **Settings → AI tools**, scripts `benchhub flash`. Not yet tried on real hardware. Details: [docs/esp32.md](docs/esp32.md).
 
-### Bluetooth LE boards
+### Bluetooth LE
 
-A board with a Bluetooth LE radio is usually checked with a phone. benchhub uses the bench PC's own Bluetooth adapter instead: tick **This board is a Bluetooth LE device** in the device's settings, scan and pick the board. The agent can then scan, connect, read and write characteristics and receive notifications (the `ble_*` tools), and compare with what the firmware prints on the console. It connects only to the board you picked, never to another device in range. Windows 10 or later and Linux; pairing is not supported. Scanning works on a real Windows bench; connecting, reading and writing have so far run against a simulated board only. Details: [docs/ble.md](docs/ble.md).
+A device with a Bluetooth LE radio is usually checked with a phone. benchhub uses the bench PC's own Bluetooth adapter instead, as a tool of the whole bench: the agent scans, connects to any device in range by its address, reads and writes characteristics and receives notifications (the `ble_*` tools), and compares with what the firmware prints on the console. Nothing has to be set up per device.
+
+Because that reaches every phone and lock in the room too, agents get the tools only after you tick **Bluetooth LE** under **Settings → AI tools**. A connection belongs to whoever opened it. The **Bluetooth** page in the sidebar shows the open connections, who owns each, and every scan, write and disconnect. You can connect from there yourself, or end an agent's connection.
+
+Supported on Windows 10 or later and Linux. Pairing is not supported. Scanning works on a real Windows bench; connecting, reading and writing have so far run against a simulated device only. Details: [docs/ble.md](docs/ble.md).
 
 ### Browser terminal and timeline
 
@@ -192,7 +196,7 @@ A serial console is usually a root shell. benchhub protects it like one:
 
 ## Roadmap
 
-- **Done**: serial and SSH consoles, serial ports found by USB serial number, automatic login on serial consoles, a command-line client, a tray icon on Windows, an SSH server for your own terminal, power control with USB relays, Kermit and YMODEM file transfer to bootloaders, GDB access for people, other probes through OpenOCD (experimental), flashing ESP32 boards over the serial port with esptool (experimental), Bluetooth LE through the PC's adapter (experimental), SEGGER J-Link (flash, erase, reset, halt, memory, registers, RTT console), control handover, web terminal, MCP and REST, token auth.
+- **Done**: serial and SSH consoles, serial ports found by USB serial number, automatic login on serial consoles, a command-line client, a tray icon on Windows, an SSH server for your own terminal, power control with USB relays, Kermit and YMODEM file transfer to bootloaders, GDB access for people, other probes through OpenOCD (experimental), flashing ESP32 boards over the serial port with esptool (experimental), Bluetooth LE through the PC's adapter, for any device in range (experimental), SEGGER J-Link (flash, erase, reset, halt, memory, registers, RTT console), control handover, web terminal, MCP and REST, token auth.
 - **P3**: OpenOCD on real hardware: ST-Link, CMSIS-DAP, ESP32. esptool flashing on real hardware. Bluetooth LE connections on real hardware.
 
 ## License

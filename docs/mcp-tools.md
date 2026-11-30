@@ -24,10 +24,10 @@ Every tool an agent is offered takes room in its context, whether it uses the to
 | Debug probe | the ten `probe_*` tools that do not rewrite flash | a device has a debug probe |
 | Flash | `probe_flash`, `probe_erase` | a device has a debug probe **and the owner turned the group on** |
 | Power | the four `power_*` tools | a device has a power switch |
-| Bluetooth LE | the seven `ble_*` tools | a device has Bluetooth set up |
+| Bluetooth LE | the eight `ble_*` tools | the system has Bluetooth support (Windows, Linux) **and the owner turned the group on** |
 | Log | `get_log` | always |
 
-The bench's owner can turn every group except the basic one off under **Settings → AI tools**, to save an agent's context or to keep agents away from, say, the power switch. A group that is off is neither listed nor callable, and the instructions leave it out; the REST API and the web UI are not affected. A bench with only serial consoles, with the serial line and log groups turned off, offers 12 tools in about 2200 tokens.
+The bench's owner can turn every group except the basic one off under **Settings → AI tools**, to save an agent's context or to keep agents away from, say, the power switch. A group that is off is neither listed nor callable, and the instructions leave it out. The REST API and the web UI are not affected, except for the groups that are off by default (flash, serial flash, Bluetooth LE): while one of those is off, agent tokens get `tool_off` from the REST API too. A bench with only serial consoles, with the serial line and log groups turned off, offers 12 tools in about 2200 tokens.
 
 A change shows the next time an agent lists the tools, which most clients do when they connect.
 
@@ -113,19 +113,22 @@ For boards whose supply runs through a USB relay (`list_targets` shows `power`);
 
 ### Bluetooth LE tools
 
-For boards that are Bluetooth LE peripherals (`list_targets` shows `ble`): the bench PC's Bluetooth adapter connects to the board as a phone would; see [ble.md](ble.md). All but `ble_scan` take `target`. A characteristic is named by `characteristic`, its UUID (short like `2a19` for the standard ones, in full otherwise), and by `service` too when two services have it.
+The bench PC's Bluetooth adapter connects to any device in range, as a phone would; see [ble.md](ble.md). These tools belong to the bench, not to a target: they take the device's `address` from a scan instead (`C0:11:22:33:44:55`; lower case and `-` are accepted). A characteristic is named by `characteristic`, its UUID (short like `2a19` for the standard ones, in full otherwise), and by `service` too when two services have it.
 
-| Tool | Needs control | What it does |
+A connection belongs to whoever opened it. "Owner only" below means another agent gets `ble_in_use`; a person may still disconnect it.
+
+| Tool | Who | What it does |
 |---|---|---|
-| `ble_scan` | no | Listens for `seconds` (default 5, at most 30) and lists what advertises nearby, strongest first: address, name, RSSI, service UUIDs, manufacturer and service data. `target` on a result marks one of the bench's own boards. `name` and `target` narrow the list. |
-| `ble_connect` | yes | Connects to the board the device is set up with and returns its services and characteristics, with what each allows (`read`, `write`, `write_without_response`, `notify`, `indicate`). Returns the open connection's list when already connected. There is no way to connect to any other device. |
-| `ble_disconnect` | yes | Closes the connection. |
-| `ble_read` | no | Reads a characteristic: `{"length", "hex", "text"}`; `text` only when the value is printable. |
-| `ble_write` | yes | Writes `hex` (for example `01ff`) or `text` (C escapes allowed); `no_response` writes without response. Says where the notifications after it start (`since=N`). |
-| `ble_subscribe` | yes | Turns the notifications (or indications) of a characteristic on, or off with `off`. |
-| `ble_notifications` | no | Returns the notifications received from sequence number `since` on: `{"items": [{"seq", "time", "characteristic", "hex", "text"}], "next", "lost"}`. With `timeout_ms` it waits for the first when none has arrived yet. The server keeps the last 1000; `lost` counts older ones that were asked for. |
+| `ble_scan` | anyone | Listens for `seconds` (default 5, at most 30) and lists what advertises nearby, strongest first: address, name, RSSI, service UUIDs, manufacturer and service data. `name` (part of the name) and `service` (an advertised service UUID) narrow the list. |
+| `ble_connect` | not viewers | Connects to `address` and returns the connection with the device's services and characteristics, and what each allows (`read`, `write`, `write_without_response`, `notify`, `indicate`). Returns the same again when you are connected already. |
+| `ble_disconnect` | owner only | Closes the connection. |
+| `ble_connections` | anyone | Lists the open connections: address, name, owner, since when, last use, subscribed characteristics, and `next`. |
+| `ble_read` | anyone | Reads a characteristic: `{"length", "hex", "text"}`; `text` only when the value is printable. |
+| `ble_write` | owner only | Writes `hex` (for example `01ff`) or `text` (C escapes allowed); `no_response` writes without response. Says where the notifications after it start (`since=N`). |
+| `ble_subscribe` | owner only | Turns the notifications (or indications) of a characteristic on, or off with `off`. |
+| `ble_notifications` | anyone | Returns the notifications received from sequence number `since` on: `{"items": [{"seq", "time", "characteristic", "hex", "text"}], "next", "lost"}`. With `timeout_ms` it waits for the first when none has arrived yet; with `idle_ms` it then collects more until the device has been quiet that long (two minutes at most). The server keeps the last 1000 per device; `lost` counts older ones that were asked for. |
 
-A board that resets drops the connection: `status` shows `"state": "disconnected"` with the reason, and `ble_connect` opens a new one. Subscriptions do not survive that.
+At most four devices are connected at once. A connection whose owner makes no Bluetooth call for 10 minutes is closed. A device that resets drops the connection; the next call on it says so, and `ble_connect` opens a new one. Subscriptions do not survive that.
 
 ## Error codes
 
@@ -144,13 +147,15 @@ A board that resets drops the connection: `status` shows `"state": "disconnected
 | `unsupported` | The port lacks the feature (for example break). | — |
 | `not_found` | Unknown target or console, or an unknown upload id. | Check `list_targets`; upload the file again. |
 | `no_probe` | The board has no debug probe. | — |
-| `tool_off` | REST only: the owner has not turned on flashing for agents. Over MCP the tools are not offered at all. | Ask the owner to turn it on under **Settings → AI tools**. |
+| `tool_off` | REST only: the owner has not turned on flashing or Bluetooth LE for agents. Over MCP the tools are not offered at all. | Ask the owner to turn it on under **Settings → AI tools**. |
 | `no_flasher` | `serial_flash`: the console has no flashing tool. | Use a console that `list_targets` shows with `flasher`, or ask the human to set one. |
 | `transfer_running` | A file is being sent on this console; nothing else can be typed until it ends. | Wait for it. |
 | `no_receiver` | `console_send_file`: the device never answered. | Stop in the bootloader and pass its receive command as `command`. |
 | `transfer_failed` | `console_send_file`: too many retries, or the device cancelled. | Read the console; try a lower baud rate. |
-| `no_ble` | The board has no Bluetooth set up. | Ask the human to set it up in the device's settings. |
-| `ble_not_connected` | No Bluetooth connection to the board is open (never opened, or the board reset). | `ble_connect`, then retry. |
+| `ble_not_connected` | No Bluetooth connection to the device is open: never opened, the device reset, someone disconnected it, or it was unused for 10 minutes. The message says which. | `ble_connect`, then retry. |
+| `ble_in_use` | Someone else opened this Bluetooth connection; `holder` names them. | Read only, or ask the human. |
+| `ble_too_many` | Four Bluetooth devices are connected already. | Disconnect one of yours (`ble_connections`). |
+| `ble_unsupported` | benchhub has no Bluetooth support on this system (macOS). | — |
 | `no_power` | The board has no power switch. | Reboot it another way (`reboot`, `probe_reset`), or ask the human. |
 | `probe_not_ready` | The J-Link is not connected (yet). The message has the reason, for example the J-Link software is missing or the board is off. | Check `probe_status`; ask the human. |
 | `debugger_attached` | A person's own debugger (GDB) has the probe. | Wait for the person; `probe_status` shows who. Consoles still work. |
@@ -202,12 +207,15 @@ Every tool has a REST endpoint under `/api/v1/targets/{target}`:
 | `POST …/files?name=uImage.bin` (body: the file), `POST …/consoles/{console}/send` | `{"protocol": "kermit", "file_id": "…", "command": "loadb"}` → `{"bytes", "seconds", "next"}` |
 | `POST …/consoles/{console}/flash` | `{"files": [{"file_id": "…", "address": "0x10000"}], "erase_all": false}` → `{"log", "reset", "reset_note", "next"}`; files are uploaded with `POST …/files` |
 | `GET …/power`, `POST …/power/on`, `POST …/power/off`, `POST …/power/cycle` | `{"off_ms": 2000}` (cycle, optional) → the switch's state |
-| `GET /api/v1/ble/scan?seconds=5&name=&target=` | → the advertising devices (not under a target) |
-| `GET …/ble`, `POST …/ble/connect`, `POST …/ble/disconnect` | → the link's state, with `services` when connected |
-| `GET …/ble/read?characteristic=2a19&service=` | → `{"length", "hex", "text"}` |
-| `POST …/ble/write` | `{"characteristic": "…", "hex": "01ff"}` or `"text"`, `"no_response"` → `{"ok", "written", "next"}` |
-| `POST …/ble/subscribe` | `{"characteristic": "…", "off": false}` |
-| `GET …/ble/notifications?since=0&timeout_ms=3000` | → `{"items", "next", "lost"}` |
+| `GET /api/v1/ble/scan?seconds=5&name=&service=` | → the advertising devices. The Bluetooth endpoints are the bench's, not under a target. |
+| `GET /api/v1/ble/connections` | → the open connections |
+| `GET /api/v1/ble/events?since=0&timeout_ms=25000` | → the Bluetooth activity after `since` |
+| `POST /api/v1/ble/connect` | `{"address": "C0:11:22:33:44:55"}` → the connection with its `services` |
+| `GET /api/v1/ble/devices/{address}`, `POST …/disconnect` | → the connection, or why it ended |
+| `GET /api/v1/ble/devices/{address}/read?characteristic=2a19&service=` | → `{"length", "hex", "text"}` |
+| `POST /api/v1/ble/devices/{address}/write` | `{"characteristic": "…", "hex": "01ff"}` or `"text"`, `"no_response"` → `{"ok", "written", "next"}` |
+| `POST /api/v1/ble/devices/{address}/subscribe` | `{"characteristic": "…", "off": false}` |
+| `GET /api/v1/ble/devices/{address}/notifications?since=0&timeout_ms=3000&idle_ms=` | → `{"items", "next", "lost"}` |
 | `GET …/events?since=`, `GET …/log?day=&console=&limit=` | |
 | `GET …/probe` | |
 | `POST …/probe/files?name=app.hex` | the file itself → `{"id", "name", "size", "sha256"}` |

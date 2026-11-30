@@ -25,6 +25,7 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/api"
 	"github.com/lyx10101010/embedded-benchhub/internal/audit"
 	"github.com/lyx10101010/embedded-benchhub/internal/auth"
+	"github.com/lyx10101010/embedded-benchhub/internal/bluetooth"
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/esptool"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/relay"
@@ -62,6 +63,8 @@ type App struct {
 	ctx      context.Context // set by Start
 	net      ports
 	upd      *selfUpdate
+	ble      *bluetooth.Hub
+	bleLog   *audit.Log
 }
 
 // runner stops the consoles of one target and waits for them to let go of
@@ -113,6 +116,9 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 	if a.uploads, err = uploads.New(cfg.ResolvedUploadDir()); err != nil {
 		return nil, fmt.Errorf("upload folder: %w", err)
 	}
+	if bleSupported {
+		a.ble, a.bleLog = a.newBluetooth()
+	}
 	for _, tc := range cfg.Targets {
 		t, err := a.build(tc, nil, nil, nil)
 		if err != nil {
@@ -136,10 +142,10 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 		Updater:      a,
 		Uploads:      a.uploads,
 		AgentsMayUse: a.agentsMayUse,
-		BLEScan:      a.bleScan,
+		Bluetooth:    a.ble,
 		MCP: mcpserver.Handler(mcpserver.Options{
 			Registry: a.Registry, Auth: a.Auth, LogFor: a.LogFor, Uploads: a.uploads, Version: version,
-			Groups: a.mcpGroups, BLEScan: a.bleScan,
+			Groups: a.mcpGroups, Bluetooth: a.ble,
 		}),
 		Web:     webui.Handler(),
 		Version: version,
@@ -205,9 +211,6 @@ func (a *App) build(tc config.Target, events *target.EventLog, lg *audit.Log, ri
 	}
 	if tc.Power != nil {
 		t.SetPower(relayPower{sw: a.relaySwitch(*tc.Power), driver: tc.Power.Driver}, time.Duration(tc.Power.CycleMS)*time.Millisecond)
-	}
-	if tc.BLE != nil {
-		t.SetBLE(blePeer{cfg: *tc.BLE})
 	}
 	lg.Attach(t)
 	a.mu.Lock()
@@ -458,10 +461,16 @@ func (a *App) Close() {
 	for _, n := range names {
 		a.stopTarget(n)
 	}
+	if a.ble != nil {
+		a.ble.Close()
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, l := range a.logs {
 		_ = l.Close()
+	}
+	if a.bleLog != nil {
+		_ = a.bleLog.Close()
 	}
 }
 

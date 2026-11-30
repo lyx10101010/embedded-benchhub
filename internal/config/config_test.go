@@ -236,20 +236,36 @@ func TestFlashToolOfAConsole(t *testing.T) {
 	}
 }
 
-func TestNormalizeBLE(t *testing.T) {
-	for _, b := range []BLE{{}, {Name: "  "}, {Address: "C0:11:22:33:44"}, {Address: "C0:11:22:33:44:GG"}, {Name: "x", Address: "nope"}} {
-		tc := Target{Name: "board", Consoles: []Console{{Port: "x"}}, BLE: &b}
-		if err := NormalizeTarget(&tc); err == nil {
-			t.Errorf("expected an error for %+v", b)
-		}
+// A device's Bluetooth setting from v0.1.0 still loads; it is dropped,
+// saved without, and the owner is told.
+func TestOldBluetoothSettingIsDropped(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.yaml")
+	body := `listen: 127.0.0.1:7300
+targets:
+  - name: board
+    consoles: [{port: /dev/ttyUSB0}]
+    ble: {name: SimSensor, address: "C0:11:22:33:44:55"}
+`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	tc := Target{Name: "board", Consoles: []Console{{Port: "x"}}, BLE: &BLE{Name: " Sim ", Address: " c0-11-22-33-44-5f "}}
-	if err := NormalizeTarget(&tc); err != nil || tc.BLE.Name != "Sim" || tc.BLE.Address != "C0:11:22:33:44:5F" {
-		t.Fatalf("normalized %+v, %v", tc.BLE, err)
+	c, _, err := LoadOrCreate(path)
+	if err != nil {
+		t.Fatal(err)
 	}
-	byName := Target{Name: "board", Consoles: []Console{{Port: "x"}}, BLE: &BLE{Name: "Sim"}}
-	if err := NormalizeTarget(&byName); err != nil {
-		t.Fatalf("a name alone: %v", err)
+	if c.Targets[0].OldBLE != nil || len(c.Notes) != 1 || !strings.Contains(c.Notes[0], `device "board"`) {
+		t.Fatalf("old setting %+v, notes %q", c.Targets[0].OldBLE, c.Notes)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "ble") {
+		t.Fatalf("saved with the old setting:\n%s", data)
+	}
+	again, err := Load(path)
+	if err != nil || len(again.Notes) != 0 {
+		t.Fatalf("loading again: %q %v", again.Notes, err)
 	}
 }
 

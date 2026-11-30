@@ -45,7 +45,6 @@
     conIndex: -1, // which of them the form shows
     probeBusy: "",
     powerBusy: "",
-    bleBusy: "",
     sendAbort: null,
     connBusy: "",
     inflight: 0, // requests other than GET still running
@@ -61,6 +60,8 @@
     hostKey: "",
     gen: 0,
     connecting: false,
+    view: null, // "ble" while the Bluetooth page is shown
+    ble: { supported: false, conns: [], open: "", gen: 0, since: 0, agentsOn: null },
   };
 
   // ---- terminal -------------------------------------------------------------
@@ -285,6 +286,15 @@
   $("open-connect").onclick = openConnect;
   $("open-settings").onclick = openSettings;
   $("open-about").onclick = openAbout;
+  $("open-ble").onclick = () => {
+    openBLEPage();
+    $("app").classList.remove("nav-open");
+  };
+  $("ble-scan").onclick = scanBLE;
+  $("ble-filter").onkeydown = (e) => {
+    if (e.key === "Enter") scanBLE();
+  };
+  $("ble-turn-on").onclick = () => openSettings("tools");
   $("ab-check").onclick = checkUpdate;
   $("ab-install").onclick = installUpdate;
   document.querySelectorAll("[data-close]").forEach((b) => (b.onclick = () => b.closest("dialog").close()));
@@ -391,10 +401,6 @@
     }
   };
   $("power-on").onclick = () => powerAction("on", "Power on", "Turning on…");
-  $("f-ble").onchange = syncBLEFields;
-  $("f-bscan").onclick = scanBLE;
-  $("ble-connect").onclick = () => bleAction("connect", "Bluetooth connected", "Connecting…");
-  $("ble-disconnect").onclick = () => bleAction("disconnect", "Bluetooth disconnected", "Disconnecting…");
   $("f-hostkey-forget").onclick = () => {
     state.hostKey = "";
     $("f-hostkey-row").hidden = true;
@@ -478,7 +484,9 @@
       setInterval(loadUpdate, 30 * 60 * 1000);
     }
     const wanted = decodeURIComponent(location.hash.slice(1));
-    select(state.targets.some((t) => t.name === wanted) ? wanted : state.targets[0]?.name);
+    await loadBLE();
+    if (wanted === BLE_HASH && state.ble.supported) openBLEPage();
+    else select(state.targets.some((t) => t.name === wanted) ? wanted : state.targets[0]?.name);
     setInterval(refreshTargets, 3000);
     // A tab in the background asks less often; catch up when it is shown.
     document.addEventListener("visibilitychange", () => {
@@ -503,6 +511,7 @@
     }
     if (reloadIfUpdated()) return;
     renderDeviceList();
+    if (state.ble.supported && state.view !== "ble") loadBLE();
     const cur = currentTarget();
     if (cur && !cur.consoles.length) loadEvents(cur.name);
     if (state.current && !state.targets.some((t) => t.name === state.current)) {
@@ -609,6 +618,7 @@
   }
 
   function select(name) {
+    if (state.view === "ble") closeBLEPage();
     if (!name) {
       state.current = null;
       disconnect();
@@ -643,8 +653,10 @@
     $("crumb").hidden = !has;
     $("device-switch").disabled = state.targets.length < 2;
     if (!has) {
-      $("device-name").textContent = "benchhub";
-      $("device-meta").textContent = "";
+      const ble = state.view === "ble";
+      $("conn").hidden = true;
+      $("device-name").textContent = ble ? "Bluetooth" : "benchhub";
+      $("device-meta").textContent = ble ? "The bench PC's adapter, for any device in range" : "";
       return;
     }
     const c = currentConsole(t) || {};
@@ -694,11 +706,9 @@
     const p = t.probe;
     $("probe-box").hidden = !p;
     $("power-box").hidden = !t.power;
-    $("ble-box").hidden = !t.ble;
-    $("sub-bar").hidden = !p && !t.power && !t.ble && t.consoles.length < 2;
+    $("sub-bar").hidden = !p && !t.power && t.consoles.length < 2;
     if (p) renderProbe(t, p);
     if (t.power) renderPower(t, t.power);
-    if (t.ble) renderBLE(t, t.ble);
     fitSoon();
   }
 
@@ -738,48 +748,6 @@
     $("power-on").hidden = p.state === "on";
     $("power-off").hidden = p.state === "off";
     $("power-cycle").hidden = p.state === "off";
-  }
-
-  function renderBLE(t, b) {
-    $("ble-label").title = `Bluetooth LE: ${b.peer}`;
-    const pill = $("ble-state");
-    const on = b.state === "connected";
-    pill.className = "pill " + (state.bleBusy ? "busy" : on ? "ok" : "");
-    pill.textContent = state.bleBusy || (on ? "Connected" : "Not connected");
-    pill.title = on && b.subscribed ? `Notifications on: ${b.subscribed.join(", ")}` : "";
-    $("ble-error").hidden = !b.last_error;
-    $("ble-error").textContent = b.last_error || "";
-    $("ble-error").title = b.last_error || "";
-    const viewer = state.you && state.you.role === "viewer";
-    $("ble-actions").hidden = !!viewer;
-    const blocked = heldByOther() ? `${who(state.control.holder)} has control` : !t.connected ? "Connect the device first" : "";
-    for (const id of ["ble-connect", "ble-disconnect"]) {
-      const btn = $(id);
-      btn.disabled = !!blocked || !!state.bleBusy;
-      btn.dataset.title ??= btn.title;
-      btn.title = blocked || btn.dataset.title;
-    }
-    $("ble-connect").hidden = on;
-    $("ble-disconnect").hidden = !on;
-  }
-
-  // bleAction opens or closes the Bluetooth LE connection to the board.
-  // People take control on the fly when nobody holds it, as they do by
-  // typing.
-  async function bleAction(op, done, busy) {
-    const t = currentTarget();
-    if (!t || !t.ble) return;
-    state.bleBusy = busy;
-    renderBLE(t, t.ble);
-    try {
-      await api("POST", `/api/v1/targets/${encodeURIComponent(t.name)}/ble/${op}`);
-      toast(done);
-    } catch (err) {
-      toast(err.message, "error");
-    } finally {
-      state.bleBusy = "";
-      await refreshTargets();
-    }
   }
 
   // powerAction switches the board's supply. People take control on the fly
@@ -1300,13 +1268,6 @@
       $("f-pcycle").appendChild(new Option(`${Number(cycle) / 1000} s`, cycle));
     }
     $("f-pcycle").value = cycle;
-    const bt = cfg.ble;
-    $("f-ble").checked = !!bt;
-    $("f-bname").value = (bt && bt.name) || "";
-    $("f-baddress").value = (bt && bt.address) || "";
-    $("f-bfound").hidden = true;
-    $("f-bscan-note").textContent = "";
-    syncBLEFields();
     $("device-dialog").showModal();
     await loadPorts();
     syncPowerFields();
@@ -1330,8 +1291,8 @@
     }
   }
 
-  // showDeviceTab shows one page of the device dialog: consoles, probe,
-  // power or Bluetooth.
+  // showDeviceTab shows one page of the device dialog: consoles, probe or
+  // power.
   function showDeviceTab(name) {
     showTab("d-tabs", "d-", name);
   }
@@ -1342,7 +1303,6 @@
     $("d-count").textContent = state.consoles.length || "";
     $("d-probe-on").hidden = !$("f-probe").checked;
     $("d-power-on").hidden = !$("f-power").checked;
-    $("d-ble-on").hidden = !$("f-ble").checked;
   }
 
   // deviceError shows a problem on the page of the dialog it belongs to.
@@ -1583,44 +1543,6 @@
     $("login-summary").textContent = on ? `on${parts.length ? ": " + parts.join(", ") : ""}` : "off";
   }
 
-  function syncBLEFields() {
-    syncDeviceTabs();
-    $("ble-fields").hidden = !$("f-ble").checked;
-  }
-
-  // scanBLE lists what advertises near the bench, so the board can be
-  // picked instead of typed.
-  async function scanBLE() {
-    const btn = $("f-bscan");
-    const note = $("f-bscan-note");
-    const box = $("f-bfound");
-    btn.disabled = true;
-    note.textContent = "Listening for 5 seconds…";
-    try {
-      const found = await api("GET", "/api/v1/ble/scan?seconds=5");
-      box.replaceChildren();
-      for (const adv of found) {
-        const row = el("button", "ble-row");
-        row.type = "button";
-        row.append(el("span", "ble-name", adv.name || "(no name)"), el("span", "ble-addr", adv.address), el("span", "ble-rssi", `${adv.rssi} dBm`));
-        if (adv.target && adv.target !== state.editing) row.append(el("span", "ble-rssi", `used by ${adv.target}`));
-        row.onclick = () => {
-          $("f-bname").value = adv.name || "";
-          $("f-baddress").value = adv.address;
-          for (const r of box.children) r.classList.toggle("picked", r === row);
-        };
-        box.appendChild(row);
-      }
-      box.hidden = !found.length;
-      note.textContent = found.length ? `${found.length} found, strongest first. Click the board.` : "Nothing is advertising nearby. Is the board on and not connected to a phone?";
-    } catch (err) {
-      box.hidden = true;
-      note.textContent = err.message;
-    } finally {
-      btn.disabled = false;
-    }
-  }
-
   function syncPowerFields() {
     const on = $("f-power").checked;
     syncDeviceTabs();
@@ -1815,10 +1737,6 @@
       };
       if (!hid && !body.power.port) return deviceError("power", "Enter the relay board's serial port.");
     }
-    if ($("f-ble").checked) {
-      body.ble = { name: $("f-bname").value.trim(), address: $("f-baddress").value.trim() };
-      if (!body.ble.name && !body.ble.address) return deviceError("ble", "Enter the name the board advertises or its address, or scan for it.");
-    }
     if (!body.name) return formError("device-error", "Give the device a name.");
     if (!body.consoles.length && !body.probe) return deviceError("consoles", "Add a console, or turn on the debug probe in its tab.");
     for (const c of body.consoles) {
@@ -1915,7 +1833,7 @@
     }
   }
 
-  async function openSettings() {
+  async function openSettings(tab) {
     let st;
     try {
       st = await api("GET", "/api/v1/admin/settings");
@@ -1940,7 +1858,7 @@
     $("s-config").textContent = st.config_path;
     $("s-version").textContent = st.version;
     $("settings-error").hidden = true;
-    showSettingsTab("general");
+    showSettingsTab(typeof tab === "string" ? tab : "general");
     $("settings-dialog").showModal();
   }
 
@@ -1989,10 +1907,14 @@
     probe: "Debug probe: reset, halt, memory, registers",
     flash: "Flash through the debug probe: program and erase",
     power: "Power switch (USB relay)",
-    ble: "Bluetooth LE: scan, connect, read, write, notifications",
+    ble: "Bluetooth LE: scan and connect to any nearby device, read, write, notifications",
     log: "Session log",
   };
   const BASE_TOOLS = 11;
+  const DEFAULT_OFF_WHY = {
+    flash: "Off unless you turn it on: what these tools write to a chip is not undone by a reset.",
+    ble: "Off unless you turn it on: agents can reach every device in range, not only your boards.",
+  };
 
   // renderToolGroups shows one box per group of MCP tools. A group for
   // hardware the bench lacks can still be ticked: it then appears once such
@@ -2010,7 +1932,7 @@
       cb.onchange = () => countTools(groups);
       row.append(cb, el("span", "", TOOL_GROUPS[g.name] || g.name));
       row.append(el("small", "", g.tools.join(", ")));
-      if (g.default_off) row.append(el("small", "why", "Off unless you turn it on: what these tools write to a chip is not undone by a reset."));
+      if (g.default_off) row.append(el("small", "why", DEFAULT_OFF_WHY[g.name] || DEFAULT_OFF_WHY.flash));
       if (!g.available) row.append(el("small", "why", `Not offered now: ${g.why}.`));
       box.appendChild(row);
     }
@@ -2074,6 +1996,7 @@
     if (st.ssh && st.ssh_error) return settingsError("network", `Saved, but the SSH server is not running: ${st.ssh_error}`);
     $("settings-dialog").close();
     toast("Settings saved");
+    if (state.view === "ble") loadBLEAgents();
   }
 
   // ---- version and updates ---------------------------------------------------
@@ -2419,8 +2342,7 @@
     }
   }
 
-  function addEvent(e) {
-    const list = $("timeline");
+  function addEvent(e, list = $("timeline")) {
     const li = document.createElement("li");
     if (e.actor) li.classList.add(e.actor.role);
     const name = e.actor ? (e.actor.role === "agent" ? "AI " + e.actor.name : shortName(e.actor)) : "system";
@@ -2430,6 +2352,305 @@
     list.appendChild(li);
     while (list.children.length > 300) list.firstChild.remove();
     list.scrollTop = list.scrollHeight;
+  }
+
+  // ---- Bluetooth ------------------------------------------------------------
+  //
+  // The bench PC's Bluetooth LE adapter is a tool of the whole bench: any
+  // device in range can be connected to, by people here and by agents. A
+  // connection belongs to whoever opened it; this page shows them all, and
+  // what was done with them.
+
+  // BLE_HASH is the page's address. Device names start with a letter or a
+  // digit, so it is never one of theirs.
+  const BLE_HASH = "_bluetooth";
+
+  // loadBLE learns whether the bench has Bluetooth and counts the open
+  // connections for the sidebar.
+  async function loadBLE() {
+    let conns;
+    try {
+      conns = await api("GET", "/api/v1/ble/connections");
+    } catch (err) {
+      // 404: no Bluetooth on this system; 403: an agent's token.
+      if (err.status !== undefined) {
+        state.ble.supported = false;
+        $("bench-tools").hidden = true;
+      }
+      return;
+    }
+    state.ble.supported = true;
+    $("bench-tools").hidden = false;
+    state.ble.conns = conns || [];
+    renderBLECount();
+  }
+
+  function renderBLECount() {
+    const n = state.ble.conns.length;
+    $("ble-count").hidden = !n;
+    $("ble-count").textContent = n;
+    $("ble-sub").textContent = n ? `${n} connected` : "Devices in range";
+    $("open-ble").setAttribute("aria-current", String(state.view === "ble"));
+  }
+
+  function openBLEPage() {
+    if (state.view === "ble") return;
+    if (state.current) {
+      state.current = null;
+      disconnect();
+    }
+    state.view = "ble";
+    const gen = ++state.ble.gen;
+    history.replaceState(null, "", "#" + BLE_HASH);
+    for (const id of ["stage", "empty", "sub-bar", "banner", "focus-hint"]) $(id).hidden = true;
+    $("ble-page").hidden = false;
+    $("ble-events").replaceChildren();
+    state.ble.since = 0;
+    renderDeviceList();
+    renderHeader();
+    renderBLECount();
+    const viewer = state.you && state.you.role === "viewer";
+    $("ble-scan").hidden = !!viewer;
+    refreshBLE();
+    loadBLEAgents();
+    followBLEEvents(gen);
+    // Connections change without events too (notifications, idle use).
+    const tick = setInterval(() => {
+      if (state.view !== "ble" || gen !== state.ble.gen) return clearInterval(tick);
+      if (!document.hidden) refreshBLE();
+    }, 3000);
+  }
+
+  function closeBLEPage() {
+    state.view = null;
+    state.ble.gen++;
+    state.ble.open = "";
+    $("ble-page").hidden = true;
+    renderBLECount();
+  }
+
+  // loadBLEAgents tells the owner when agents may not use Bluetooth.
+  async function loadBLEAgents() {
+    if (!state.admin) return;
+    try {
+      const st = await api("GET", "/api/v1/admin/settings");
+      const g = (st.mcp_tools || []).find((x) => x.name === "ble");
+      $("ble-off").hidden = !g || g.on;
+    } catch (_) {}
+  }
+
+  // followBLEEvents shows the activity log and waits for what comes next.
+  async function followBLEEvents(gen) {
+    while (state.view === "ble" && gen === state.ble.gen) {
+      let events;
+      try {
+        events = await api("GET", `/api/v1/ble/events?since=${state.ble.since}&timeout_ms=25000`);
+      } catch (_) {
+        await new Promise((r) => setTimeout(r, 2000));
+        continue;
+      }
+      if (state.view !== "ble" || gen !== state.ble.gen) return;
+      for (const e of events) {
+        state.ble.since = Math.max(state.ble.since, e.seq);
+        addEvent(e, $("ble-events"));
+      }
+      if (events.length) refreshBLE();
+    }
+  }
+
+  async function refreshBLE() {
+    await loadBLE();
+    if (state.view !== "ble") return;
+    renderBLEConns();
+    if (state.ble.open) renderBLEDetail(state.ble.open);
+  }
+
+  function ownerName(a) {
+    if (isMe(a)) return "you";
+    return a.role === "agent" ? "AI " + a.name : shortName(a);
+  }
+
+  function ago(t) {
+    const s = Math.max(0, Math.round((Date.now() - new Date(t)) / 1000));
+    if (s < 60) return `${s} s`;
+    if (s < 3600) return `${Math.floor(s / 60)} min`;
+    return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+  }
+
+  function renderBLEConns() {
+    const box = $("ble-conns");
+    const conns = state.ble.conns;
+    box.replaceChildren();
+    $("ble-conn-count").textContent = conns.length ? `${conns.length} of 4` : "";
+    if (!conns.length) {
+      box.appendChild(el("p", "ble-hint", "No device is connected. Agents connect with ble_connect; you can connect from a scan."));
+      if (state.ble.open) closeBLEDetail();
+      return;
+    }
+    if (state.ble.open && !conns.some((c) => c.address === state.ble.open)) closeBLEDetail();
+    const viewer = state.you && state.you.role === "viewer";
+    for (const c of conns) {
+      const row = el("div", "ble-row" + (c.address === state.ble.open ? " picked" : ""));
+      const badge = el("span", "badge " + c.owner.role, ownerName(c.owner));
+      badge.title = `Connected by ${who(c.owner)}`;
+      const subs = c.subscribed && c.subscribed.length ? ` · notifications from ${c.subscribed.length}` : "";
+      row.append(
+        el("span", "ble-name", c.name || "(no name)"),
+        el("span", "ble-addr", c.address),
+        badge,
+        el("span", "ble-meta", `for ${ago(c.since)}, used ${ago(c.last_used)} ago${subs}`),
+      );
+      const actions = el("span", "ble-actions");
+      const details = el("button", "btn small", c.address === state.ble.open ? "Hide" : "Details");
+      details.type = "button";
+      details.onclick = () => (c.address === state.ble.open ? closeBLEDetail() : openBLEDetail(c.address));
+      actions.append(details);
+      if (!viewer && (isMe(c.owner) || (state.you && state.you.role === "human"))) {
+        const off = el("button", "btn small danger", "Disconnect");
+        off.type = "button";
+        off.onclick = () => disconnectBLE(c);
+        actions.append(off);
+      }
+      row.append(actions);
+      box.appendChild(row);
+    }
+  }
+
+  async function disconnectBLE(c) {
+    if (!isMe(c.owner) && !confirm(`Disconnect ${c.name || c.address}? ${who(c.owner)} connected to it and is told who ended it.`)) return;
+    try {
+      await api("POST", `/api/v1/ble/devices/${encodeURIComponent(c.address)}/disconnect`);
+      toast("Disconnected");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+    refreshBLE();
+  }
+
+  // scanBLE lists what advertises near the bench.
+  async function scanBLE() {
+    const btn = $("ble-scan");
+    const note = $("ble-scan-note");
+    const box = $("ble-found");
+    btn.disabled = true;
+    note.textContent = "Listening for 5 seconds…";
+    const q = new URLSearchParams({ seconds: "5" });
+    const name = $("ble-filter").value.trim();
+    if (name) q.set("name", name);
+    try {
+      const found = await api("GET", "/api/v1/ble/scan?" + q);
+      box.replaceChildren();
+      const viewer = state.you && state.you.role === "viewer";
+      for (const adv of found) {
+        const row = el("div", "ble-row");
+        const svc = (adv.services || []).length;
+        row.append(
+          el("span", "ble-name", adv.name || "(no name)"),
+          el("span", "ble-addr", adv.address),
+          el("span", "ble-rssi", `${adv.rssi} dBm`),
+          el("span", "ble-meta", svc ? `advertises ${(adv.services || []).join(", ")}` : ""),
+        );
+        const actions = el("span", "ble-actions");
+        if (!viewer) {
+          const b = el("button", "btn small", "Connect");
+          b.type = "button";
+          b.onclick = () => connectBLE(adv.address, b);
+          actions.append(b);
+        }
+        row.append(actions);
+        box.appendChild(row);
+      }
+      note.textContent = found.length
+        ? `${found.length} found, strongest first. A connected device usually stops advertising.`
+        : name ? `Nothing whose name contains "${name}" is advertising nearby.` : "Nothing is advertising nearby.";
+    } catch (err) {
+      note.textContent = err.message;
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function connectBLE(address, btn) {
+    btn.disabled = true;
+    try {
+      await api("POST", "/api/v1/ble/connect", { address });
+      toast(`Connected to ${address}`);
+      state.ble.open = address;
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+    }
+    refreshBLE();
+  }
+
+  function openBLEDetail(address) {
+    state.ble.open = address;
+    renderBLEConns();
+    renderBLEDetail(address);
+  }
+
+  function closeBLEDetail() {
+    state.ble.open = "";
+    $("ble-detail").hidden = true;
+    for (const r of $("ble-conns").children) r.classList.remove("picked");
+  }
+
+  // renderBLEDetail shows a connection's services, with a Read button for
+  // what can be read, and its latest notifications.
+  async function renderBLEDetail(address) {
+    let st, notes;
+    const path = `/api/v1/ble/devices/${encodeURIComponent(address)}`;
+    try {
+      st = await api("GET", path);
+      notes = await api("GET", `${path}/notifications?since=${Math.max(0, st.next - 20)}`);
+    } catch (err) {
+      return;
+    }
+    if (state.ble.open !== address) return;
+    $("ble-detail").hidden = false;
+    $("ble-detail-title").textContent = `${st.name || "(no name)"} · ${st.address}`;
+    const svcBox = $("ble-services");
+    // Keep values read a moment ago.
+    const shown = {};
+    for (const v of svcBox.querySelectorAll("[data-value]")) shown[v.dataset.value] = v.textContent;
+    svcBox.replaceChildren();
+    for (const svc of st.services || []) {
+      const block = el("div", "ble-svc");
+      block.append(el("div", "ble-svc-id", "Service " + svc.uuid));
+      for (const ch of svc.characteristics) {
+        const line = el("div", "ble-char");
+        const props = ch.properties && ch.properties.length ? ch.properties.join(", ") : "properties not reported";
+        line.append(el("span", "ble-addr", ch.uuid), el("span", "ble-meta", props));
+        const key = svc.uuid + "/" + ch.uuid;
+        const value = el("span", "ble-value", shown[key] || "");
+        value.dataset.value = key;
+        if (!ch.properties || !ch.properties.length || ch.properties.includes("read")) {
+          const b = el("button", "btn small", "Read");
+          b.type = "button";
+          b.onclick = async () => {
+            try {
+              const v = await api("GET", `${path}/read?service=${encodeURIComponent(svc.uuid)}&characteristic=${encodeURIComponent(ch.uuid)}`);
+              value.textContent = v.text !== undefined ? `"${v.text}" (${v.hex})` : v.hex || "(empty)";
+            } catch (err) {
+              value.textContent = err.message;
+            }
+          };
+          line.append(b);
+        }
+        line.append(value);
+        block.append(line);
+      }
+      svcBox.appendChild(block);
+    }
+    const list = $("ble-notes");
+    list.replaceChildren();
+    if (!notes.items.length) list.appendChild(el("li", "ble-hint", "None yet. Notifications arrive after someone subscribes to a characteristic."));
+    for (const n of notes.items.slice().reverse()) {
+      const li = el("li");
+      li.append(el("span", "ble-meta", new Date(n.time).toLocaleTimeString()), el("span", "ble-addr", n.characteristic), el("span", "ble-value", n.text !== undefined ? `"${n.text}"` : n.hex));
+      list.appendChild(li);
+    }
   }
 
   // ---- helpers --------------------------------------------------------------

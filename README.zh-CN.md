@@ -69,7 +69,7 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
 
 - **一个环形缓冲，多个读者。** 板子发来的每个字节都有偏移量。网页、agent、脚本各自记游标，谁也不会抢走别人的输出。
 - **人优先的控制权。** 一块板子有三种状态：空闲、人在用、agent 在用。agent 要先申请，只有空闲时才能拿到；人随时可以拿走。
-- **设备 → 资源 → 驱动。** 一块板子下面挂若干资源：现在有控制台（串口、走 SSH 的 shell、固件的 J-Link RTT 通道）、调试器（SEGGER J-Link）、电源开关（USB 继电器）和板子的低功耗蓝牙。控制权一次管住全部资源。
+- **设备 → 资源 → 驱动。** 一块板子下面挂若干资源：现在有控制台（串口、走 SSH 的 shell、固件的 J-Link RTT 通道）、调试器（SEGGER J-Link）、电源开关（USB 继电器）。控制权一次管住全部资源。bench 电脑的蓝牙属于整个 bench，不属于某块板子：谁建立连接，连接就归谁。
 
 详见 [docs/design.md](docs/design.md)。
 
@@ -103,11 +103,11 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
 | `probe_read_memory`、`probe_write_memory`、`probe_registers`、`probe_write_register` | 读写内存和寄存器。读内存时 benchhub 不会让 CPU 停下 |
 | `probe_monitor`、`probe_log` | 执行 J-Link 的 monitor 命令；出错时看 J-Link GDB Server 和烧录工具的输出 |
 | `power_cycle`、`power_off`、`power_on`、`power_status` | 通过 USB 继电器开关板子的电源。`power_cycle` 还能顺手抓住 bootloader 的倒计时 |
-| `ble_scan`、`ble_connect`、`ble_disconnect`、`ble_read`、`ble_write`、`ble_subscribe`、`ble_notifications` | 像用手机那样使用 bench 电脑的蓝牙：看板子有没有在广播，连接，读写特征值，接收通知 |
+| `ble_scan`、`ble_connect`、`ble_disconnect`、`ble_connections`、`ble_read`、`ble_write`、`ble_subscribe`、`ble_notifications` | 像用手机那样使用 bench 电脑的蓝牙，可以连附近任何设备：看它有没有在广播，连接，读写特征值，接收通知 |
 
 完整说明见 [docs/mcp-tools.md](docs/mcp-tools.md)。每个工具都有对应的 REST 接口。
 
-agent 只会看到用得上的工具：有设备带调试器、电源开关或蓝牙时，对应的工具才出现；**Settings → AI tools** 里还可以按组关掉，因为每个工具都要占 agent 的上下文。烧录和擦除默认不给 agent，要在那里打开。
+agent 只会看到用得上的工具：有设备带调试器或电源开关时，对应的工具才出现；**Settings → AI tools** 里还可以按组关掉，因为每个工具都要占 agent 的上下文。烧录、擦除和蓝牙默认不给 agent，要在那里打开。
 
 ### 调试器（J-Link，或 OpenOCD）
 
@@ -135,9 +135,13 @@ benchhub 调用你自己安装的 SEGGER J-Link 软件：为调试器常驻一�
 
 大多数 ESP32 板是通过 USB 串口烧录的。给板子的串口控制台配上烧录工具（设备设置里的 **Flashing over this port**；[esptool](https://github.com/espressif/esptool) 需要你自己安装），终端上方就会出现 **Flash…**：benchhub 关闭控制台、运行 esptool、重新打开控制台并复位芯片，所以启动日志从第一行起都在。agent 用 `serial_flash`（要先在 **Settings → AI tools** 里允许），脚本用 `benchhub flash`。还没有在真实硬件上验证。详见 [docs/esp32.md](docs/esp32.md)。
 
-### 带低功耗蓝牙的板子
+### 低功耗蓝牙
 
-带低功耗蓝牙（BLE）的板子，通常要拿手机来验证。benchhub 改用 bench 电脑自带的蓝牙：在设备设置里勾上 **This board is a Bluetooth LE device**，扫描并选中板子。之后 agent 就能扫描、连接、读写特征值、接收通知（`ble_*` 工具），并和固件在控制台上打印的内容对照。它只连接你选中的那块板子，不会去连附近的其它设备。支持 Windows 10 及以上和 Linux；不支持配对。扫描已经在真实的 Windows bench 上验证过；连接、读写目前只对着模拟板跑过。详见 [docs/ble.md](docs/ble.md)。
+带低功耗蓝牙（BLE）的设备，通常要拿手机来验证。benchhub 改用 bench 电脑自带的蓝牙，作为整个 bench 的工具：agent 扫描后，按地址连接范围内的任何设备，读写特征值、接收通知（`ble_*` 工具），再和固件在控制台上打印的内容对照。不需要给每个设备单独设置。
+
+因为这样也能碰到屋里所有的手机和门锁，要在 **Settings → AI tools** 里勾上 **Bluetooth LE**，agent 才能用这些工具。连接归建立它的人或 agent。侧栏里的 **Bluetooth** 页面列出当前的连接、每个连接属于谁，以及每一次扫描、写入和断开。你也可以在那里自己连接，或者断开 agent 的连接。
+
+支持 Windows 10 及以上和 Linux；不支持配对。扫描已经在真实的 Windows bench 上验证过；连接、读写目前只对着模拟设备跑过。详见 [docs/ble.md](docs/ble.md)。
 
 ### 网页终端和时间线
 
@@ -192,7 +196,7 @@ benchhub release router-01
 
 ## 路线图
 
-- **已完成**：串口和 SSH 控制台，按 USB 序列号认串口，串口自动登录，命令行客户端，Windows 托盘图标，给自己的终端用的 SSH 服务，USB 继电器电源控制，给 bootloader 传文件（Kermit、YMODEM），给人用的 GDB 接入，通过 OpenOCD 支持其它调试器（实验性），用 esptool 通过串口烧录 ESP32（实验性），用电脑自带蓝牙访问低功耗蓝牙板子（实验性），SEGGER J-Link（烧录、擦除、复位、暂停、读写内存和寄存器、RTT 控制台），控制权交接，网页终端，MCP 和 REST，令牌鉴权。
+- **已完成**：串口和 SSH 控制台，按 USB 序列号认串口，串口自动登录，命令行客户端，Windows 托盘图标，给自己的终端用的 SSH 服务，USB 继电器电源控制，给 bootloader 传文件（Kermit、YMODEM），给人用的 GDB 接入，通过 OpenOCD 支持其它调试器（实验性），用 esptool 通过串口烧录 ESP32（实验性），用电脑自带蓝牙访问附近任何低功耗蓝牙设备（实验性），SEGGER J-Link（烧录、擦除、复位、暂停、读写内存和寄存器、RTT 控制台），控制权交接，网页终端，MCP 和 REST，令牌鉴权。
 - **P3**：OpenOCD 在真实硬件上验证：ST-Link、CMSIS-DAP、ESP32。esptool 烧录在真实硬件上验证。低功耗蓝牙连接在真实硬件上验证。
 
 ## 许可证

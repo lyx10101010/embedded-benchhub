@@ -3,7 +3,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/lyx10101010/embedded-benchhub/internal/audit"
 	"github.com/lyx10101010/embedded-benchhub/internal/auth"
+	"github.com/lyx10101010/embedded-benchhub/internal/bluetooth"
 	"github.com/lyx10101010/embedded-benchhub/internal/stream"
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 	"github.com/lyx10101010/embedded-benchhub/internal/uploads"
@@ -43,9 +43,9 @@ type Server struct {
 	// of tools that is off by default (programming and erasing chips); nil
 	// means yes. People always may.
 	AgentsMayUse func(group string) bool
-	// BLEScan listens for Bluetooth LE advertisements for d; name and
-	// target narrow the result. Nil when the bench has no adapter.
-	BLEScan func(ctx context.Context, d time.Duration, name, target string) (any, error)
+	// Bluetooth is the bench's Bluetooth LE adapter; nil when the system
+	// has no Bluetooth support.
+	Bluetooth *bluetooth.Hub
 	// MCP is mounted at /mcp when set. It does its own authentication.
 	MCP http.Handler
 	// Web serves the browser UI at / when set.
@@ -137,6 +137,7 @@ func Classify(err error) (int, ErrorBody) {
 	body := ErrorBody{Error: err.Error()}
 	var held *target.HeldError
 	var inUse *target.InUseError
+	var bleInUse *bluetooth.InUseError
 	switch {
 	case errors.As(err, &held):
 		body.Code, body.Holder = "held", &held.Holder
@@ -192,12 +193,18 @@ func Classify(err error) (int, ErrorBody) {
 	case errors.Is(err, target.ErrNoFlasher):
 		body.Code = "no_flasher"
 		return http.StatusNotFound, body
-	case errors.Is(err, target.ErrNoBLE):
-		body.Code = "no_ble"
-		return http.StatusNotFound, body
-	case errors.Is(err, target.ErrBLENotConnected):
+	case errors.As(err, &bleInUse):
+		body.Code, body.Holder = "ble_in_use", &bleInUse.Owner
+		return http.StatusConflict, body
+	case errors.Is(err, bluetooth.ErrNotConnected):
 		body.Code = "ble_not_connected"
 		return http.StatusConflict, body
+	case errors.Is(err, bluetooth.ErrTooMany):
+		body.Code = "ble_too_many"
+		return http.StatusConflict, body
+	case errors.Is(err, bluetooth.ErrUnsupported):
+		body.Code = "ble_unsupported"
+		return http.StatusNotImplemented, body
 	case errors.Is(err, target.ErrNoPower):
 		body.Code = "no_power"
 		return http.StatusNotFound, body
@@ -230,14 +237,30 @@ func Classify(err error) (int, ErrorBody) {
 var errNotFound = errors.New("not found")
 
 // ErrToolOff means the bench's owner keeps agents from this operation.
-var ErrToolOff = errors.New("flashing and erasing are turned off for agents on this bench; its owner can turn them on under Settings, AI tools")
+var ErrToolOff = errors.New("this is turned off for agents on this bench")
 
 // Tool groups that are off for agents until the owner turns them on. The
 // names are those of internal/mcpserver.
 const (
 	groupFlash       = "flash"
 	groupSerialFlash = "serial_flash"
+	groupBLE         = "ble"
 )
+
+// toolOff is ErrToolOff for one group of tools, saying what is off.
+type toolOff struct{ what string }
+
+func (e toolOff) Error() string {
+	return e.what + " turned off for agents on this bench; its owner can turn it on under Settings, AI tools"
+}
+
+func (e toolOff) Unwrap() error { return ErrToolOff }
+
+var offText = map[string]string{
+	groupFlash:       "flashing and erasing are",
+	groupSerialFlash: "flashing and erasing are",
+	groupBLE:         "Bluetooth LE is",
+}
 
 // agentMayUse refuses an agent when the owner has not turned the group of
 // tools on. Hiding the MCP tools alone would leave this way around them.
@@ -245,7 +268,7 @@ func (s *Server) agentMayUse(w http.ResponseWriter, r *http.Request, group strin
 	if actor(r).Role != target.RoleAgent || s.AgentsMayUse == nil || s.AgentsMayUse(group) {
 		return true
 	}
-	writeErr(w, ErrToolOff)
+	writeErr(w, toolOff{offText[group]})
 	return false
 }
 

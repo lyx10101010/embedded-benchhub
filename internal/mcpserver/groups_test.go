@@ -7,12 +7,16 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/lyx10101010/embedded-benchhub/internal/bluetooth"
+	"github.com/lyx10101010/embedded-benchhub/internal/fakedev"
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
 
 func listTools(t *testing.T, groups ...string) []string {
 	t.Helper()
-	srv := NewServer(Options{Registry: target.NewRegistry()}, groups...)
+	hub := bluetooth.New(fakedev.NewRadio())
+	defer hub.Close()
+	srv := NewServer(Options{Registry: target.NewRegistry(), Bluetooth: hub}, groups...)
 	st, ct := mcp.NewInMemoryTransports()
 	ctx := context.Background()
 	ss, err := srv.Connect(ctx, st, nil)

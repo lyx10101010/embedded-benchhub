@@ -15,6 +15,9 @@ import (
 	"tinygo.org/x/bluetooth"
 )
 
+// Supported says whether this system has Bluetooth LE support.
+const Supported = true
+
 // system is the PC's default Bluetooth adapter: WinRT on Windows, BlueZ
 // on Linux.
 type system struct {

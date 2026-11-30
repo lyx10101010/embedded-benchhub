@@ -2,7 +2,6 @@ package mcpserver
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -12,113 +11,123 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
 
-// bleInstructions extend Instructions for boards with Bluetooth LE.
+// bleInstructions extend Instructions when the owner lets agents use
+// Bluetooth LE.
 const bleInstructions = `
 
-Boards with Bluetooth LE (list_targets shows "ble"): the bench PC's
-Bluetooth adapter is the central, the board is the peripheral.
-- ble_scan lists what advertises nearby; "target" marks the bench's own
-  boards. Only those can be connected to. A board that is connected
-  usually stops advertising, so it is missing from a scan.
-- ble_connect needs control and returns the board's services and
-  characteristics. Name a characteristic by its UUID: short ("2a19") for
-  the standard ones, in full otherwise.
-- ble_read needs no control; ble_write and ble_subscribe do.
+Bluetooth LE: the bench PC's adapter is the central; any device in range
+is a peripheral you may test, such as a board being developed.
+- ble_scan lists what advertises nearby, strongest first; filter by name
+  or by an advertised service UUID. A device that is connected usually
+  stops advertising, so it is missing from a scan.
+- ble_connect takes the address from the scan and returns the device's
+  services and characteristics. Name a characteristic by its UUID: short
+  ("2a19") for the standard ones, in full otherwise.
+- Connect only to devices the user asked you to test. People nearby have
+  phones, watches and locks that are none of your business.
+- A connection is yours: only you write, subscribe and disconnect, though
+  others may read. A person may disconnect it. Disconnect when you are
+  done; a connection you leave unused for 10 minutes is closed.
+- ble_connections lists the open connections, yours and others'.
 - Notifications are kept by the server: ble_subscribe turns them on,
   ble_notifications returns them with a sequence number. Pass the "next"
-  of one call as "since" of the following one, and give timeout_ms to wait
-  for the board's answer after a ble_write.
-- A board that resets drops the connection: status shows "disconnected"
-  and you call ble_connect again. Compare with the console output to see
-  why.
+  of one call as "since" of the following one. Give timeout_ms to wait
+  for the device's answer after a ble_write, and idle_ms to collect a
+  burst until the device goes quiet.
+- A device that resets drops the connection: ble_read and the others say
+  so, and you call ble_connect again. If the device is on the bench, its
+  console output tells why.
 - Pairing is not supported: a characteristic that needs an encrypted link
   fails to read or write.`
 
 func (t *tools) registerBLE(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "ble_scan", Annotations: ro(),
-		Description: "Listen for Bluetooth LE advertisements near the bench: address, name, signal strength, service UUIDs and manufacturer data, strongest first. Use it to check that a board advertises and what."}, t.bleScan)
+		Description: "Listen for Bluetooth LE advertisements near the bench: address, name, signal strength, service UUIDs and manufacturer data, strongest first."}, t.bleScan)
 	mcp.AddTool(s, &mcp.Tool{Name: "ble_connect",
-		Description: "Connect over Bluetooth LE to the board, as a phone would, and list its services and characteristics. Needs control. Returns the open connection's list when already connected."}, t.bleConnect)
+		Description: "Connect over Bluetooth LE to the device at an address, as a phone would, and list its services and characteristics. The connection is yours until you disconnect it. Returns the list again when you are connected already."}, t.bleConnect)
 	mcp.AddTool(s, &mcp.Tool{Name: "ble_disconnect",
-		Description: "Close the Bluetooth LE connection to the board. Needs control."}, t.bleDisconnect)
+		Description: "Close your Bluetooth LE connection to a device."}, t.bleDisconnect)
+	mcp.AddTool(s, &mcp.Tool{Name: "ble_connections", Annotations: ro(),
+		Description: "List the open Bluetooth LE connections: address, name, who owns each, the subscribed characteristics and the next notification sequence number."}, t.bleConnections)
 	mcp.AddTool(s, &mcp.Tool{Name: "ble_read", Annotations: ro(),
-		Description: "Read a characteristic of the connected board; returns the value as hex and, when printable, as text."}, t.bleRead)
+		Description: "Read a characteristic of a connected device; returns the value as hex and, when printable, as text."}, t.bleRead)
 	mcp.AddTool(s, &mcp.Tool{Name: "ble_write", Annotations: rw(),
-		Description: "Write a characteristic of the connected board, as hex bytes or as text. Needs control."}, t.bleWrite)
+		Description: "Write a characteristic of a device you connected to, as hex bytes or as text."}, t.bleWrite)
 	mcp.AddTool(s, &mcp.Tool{Name: "ble_subscribe",
-		Description: "Turn the notifications (or indications) of a characteristic on or off. The server keeps what arrives; read it with ble_notifications. Needs control."}, t.bleSubscribe)
+		Description: "Turn the notifications (or indications) of a characteristic on or off, on a device you connected to. The server keeps what arrives; read it with ble_notifications."}, t.bleSubscribe)
 	mcp.AddTool(s, &mcp.Tool{Name: "ble_notifications", Annotations: ro(),
-		Description: "Return the notifications the board sent since a sequence number, waiting up to timeout_ms for the first when there are none yet."}, t.bleNotifications)
+		Description: "Return the notifications a device sent since a sequence number, waiting up to timeout_ms for the first when there are none yet, and with idle_ms collecting more until the device is quiet that long."}, t.bleNotifications)
 }
 
 type bleScanIn struct {
 	Seconds int    `json:"seconds,omitempty" jsonschema:"how long to listen (default 5, max 30)"`
 	Name    string `json:"name,omitempty" jsonschema:"only devices whose advertised name contains this text, ignoring case"`
-	Target  string `json:"target,omitempty" jsonschema:"only the advertisement of this bench device"`
+	Service string `json:"service,omitempty" jsonschema:"only devices that advertise this service UUID, short like 180f or in full"`
 }
 
-func (t *tools) bleScan(ctx context.Context, _ *mcp.CallToolRequest, in bleScanIn) (*mcp.CallToolResult, any, error) {
-	if t.opts.BLEScan == nil {
-		return nil, nil, errors.New("Bluetooth is not available on this bench")
+func (t *tools) bleScan(ctx context.Context, req *mcp.CallToolRequest, in bleScanIn) (*mcp.CallToolResult, any, error) {
+	a, err := actorFrom(req)
+	if err != nil {
+		return nil, nil, err
 	}
-	if in.Target != "" {
-		if _, err := t.opts.Registry.Get(in.Target); err != nil {
-			return nil, nil, toolErr(err, "")
-		}
-	}
-	found, err := t.opts.BLEScan(ctx, time.Duration(in.Seconds)*time.Second, in.Name, in.Target)
+	found, err := t.opts.Bluetooth.Scan(ctx, a, time.Duration(in.Seconds)*time.Second, in.Name, in.Service)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
 	return text(asJSON(found)), nil, nil
 }
 
-func (t *tools) bleConnect(ctx context.Context, req *mcp.CallToolRequest, in probeIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
-	if err != nil {
-		return nil, nil, err
-	}
-	tg, err := t.opts.Registry.Get(in.Target)
-	if err != nil {
-		return nil, nil, toolErr(err, "")
-	}
-	svcs, err := tg.BLEConnect(ctx, a)
-	if err != nil {
-		return nil, nil, toolErr(err, "")
-	}
-	st, _ := tg.BLEStatus()
-	return text(asJSON(map[string]any{"status": st, "services": svcs})), nil, nil
+type bleAddressIn struct {
+	Address string `json:"address" jsonschema:"the device's Bluetooth address from ble_scan, like C0:11:22:33:44:55"`
 }
 
-func (t *tools) bleDisconnect(ctx context.Context, req *mcp.CallToolRequest, in probeIn) (*mcp.CallToolResult, any, error) {
+func (t *tools) bleConnect(ctx context.Context, req *mcp.CallToolRequest, in bleAddressIn) (*mcp.CallToolResult, any, error) {
 	a, err := actorFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
-	tg, err := t.opts.Registry.Get(in.Target)
+	if _, err := t.opts.Bluetooth.Connect(ctx, a, in.Address); err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	return t.bleStatus(a, in.Address)
+}
+
+func (t *tools) bleStatus(a target.Actor, address string) (*mcp.CallToolResult, any, error) {
+	st, err := t.opts.Bluetooth.Status(a, address)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	if err := tg.BLEDisconnect(ctx, a); err != nil {
-		return nil, nil, toolErr(err, "")
-	}
-	st, _ := tg.BLEStatus()
 	return text(asJSON(st)), nil, nil
 }
 
-// bleChar names a characteristic.
+func (t *tools) bleDisconnect(_ context.Context, req *mcp.CallToolRequest, in bleAddressIn) (*mcp.CallToolResult, any, error) {
+	a, err := actorFrom(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := t.opts.Bluetooth.Disconnect(a, in.Address); err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	return text("disconnected"), nil, nil
+}
+
+func (t *tools) bleConnections(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+	return text(asJSON(t.opts.Bluetooth.Connections())), nil, nil
+}
+
+// bleChar names a characteristic of a connected device.
 type bleChar struct {
-	Target         string `json:"target,omitempty" jsonschema:"target name; may be omitted when there is only one target"`
+	Address        string `json:"address" jsonschema:"the device's Bluetooth address"`
 	Characteristic string `json:"characteristic" jsonschema:"UUID of the characteristic: short like 2a19 or in full"`
 	Service        string `json:"service,omitempty" jsonschema:"UUID of its service; only needed when two services have this characteristic"`
 }
 
-func (t *tools) bleRead(ctx context.Context, _ *mcp.CallToolRequest, in bleChar) (*mcp.CallToolResult, any, error) {
-	tg, err := t.opts.Registry.Get(in.Target)
+func (t *tools) bleRead(ctx context.Context, req *mcp.CallToolRequest, in bleChar) (*mcp.CallToolResult, any, error) {
+	a, err := actorFrom(req)
 	if err != nil {
-		return nil, nil, toolErr(err, "")
+		return nil, nil, err
 	}
-	b, err := tg.BLERead(ctx, in.Service, in.Characteristic)
+	b, err := t.opts.Bluetooth.Read(ctx, a, in.Address, in.Service, in.Characteristic)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -129,7 +138,7 @@ type bleWriteIn struct {
 	bleChar
 	Hex        string `json:"hex,omitempty" jsonschema:"the value as hex bytes, for example 01ff or '01 ff'; give this or text"`
 	Text       string `json:"text,omitempty" jsonschema:"the value as text; C escapes such as \\r\\n and \\x03 are allowed"`
-	NoResponse bool   `json:"no_response,omitempty" jsonschema:"write without response (write command): the board does not confirm"`
+	NoResponse bool   `json:"no_response,omitempty" jsonschema:"write without response (write command): the device does not confirm"`
 }
 
 func (t *tools) bleWrite(ctx context.Context, req *mcp.CallToolRequest, in bleWriteIn) (*mcp.CallToolResult, any, error) {
@@ -137,16 +146,15 @@ func (t *tools) bleWrite(ctx context.Context, req *mcp.CallToolRequest, in bleWr
 	if err != nil {
 		return nil, nil, err
 	}
-	tg, err := t.opts.Registry.Get(in.Target)
-	if err != nil {
-		return nil, nil, toolErr(err, "")
-	}
 	data, err := api.BLEData(in.Hex, in.Text)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	st, _ := tg.BLEStatus()
-	if err := tg.BLEWrite(ctx, a, in.Service, in.Characteristic, data, in.NoResponse); err != nil {
+	st, err := t.opts.Bluetooth.Status(a, in.Address)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	if err := t.opts.Bluetooth.Write(ctx, a, in.Address, in.Service, in.Characteristic, data, in.NoResponse); err != nil {
 		return nil, nil, toolErr(err, "")
 	}
 	return text(fmt.Sprintf("wrote %d bytes; notifications after this call start at since=%d", len(data), st.Next)), nil, nil
@@ -162,33 +170,37 @@ func (t *tools) bleSubscribe(ctx context.Context, req *mcp.CallToolRequest, in b
 	if err != nil {
 		return nil, nil, err
 	}
-	tg, err := t.opts.Registry.Get(in.Target)
+	if err := t.opts.Bluetooth.Subscribe(ctx, a, in.Address, in.Service, in.Characteristic, !in.Off); err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	st, err := t.opts.Bluetooth.Status(a, in.Address)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	if err := tg.BLESubscribe(ctx, a, in.Service, in.Characteristic, !in.Off); err != nil {
-		return nil, nil, toolErr(err, "")
-	}
-	st, _ := tg.BLEStatus()
+	st.Services = nil
 	return text(asJSON(st)), nil, nil
 }
 
 type bleNotificationsIn struct {
-	Target    string `json:"target,omitempty" jsonschema:"target name; may be omitted when there is only one target"`
+	Address   string `json:"address" jsonschema:"the device's Bluetooth address"`
 	Since     int64  `json:"since,omitempty" jsonschema:"sequence number to read from: the next value of a previous call, or of ble_write; 0 returns everything kept"`
 	TimeoutMS int    `json:"timeout_ms,omitempty" jsonschema:"when nothing has arrived yet, wait this long for the first notification (default 0: do not wait; max 120000)"`
+	IdleMS    int    `json:"idle_ms,omitempty" jsonschema:"after the first notification, keep collecting until none arrives for this long (default 0: return at once); for bursts such as a log download"`
 }
 
-func (t *tools) bleNotifications(ctx context.Context, _ *mcp.CallToolRequest, in bleNotificationsIn) (*mcp.CallToolResult, any, error) {
-	tg, err := t.opts.Registry.Get(in.Target)
+func (t *tools) bleNotifications(ctx context.Context, req *mcp.CallToolRequest, in bleNotificationsIn) (*mcp.CallToolResult, any, error) {
+	a, err := actorFrom(req)
 	if err != nil {
-		return nil, nil, toolErr(err, "")
+		return nil, nil, err
 	}
-	var wait time.Duration
+	var wait, idle time.Duration
 	if in.TimeoutMS > 0 {
 		wait = target.ClampWait(in.TimeoutMS)
 	}
-	page, err := tg.BLENotifications(ctx, in.Since, wait)
+	if in.IdleMS > 0 {
+		idle = target.ClampWait(in.IdleMS)
+	}
+	page, err := t.opts.Bluetooth.Notifications(ctx, a, in.Address, in.Since, wait, idle)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}

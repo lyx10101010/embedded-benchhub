@@ -8,23 +8,40 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lyx10101010/embedded-benchhub/internal/bluetooth"
 	"github.com/lyx10101010/embedded-benchhub/internal/stream"
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
 
 // MaxBLEScan is the longest scan a caller may ask for.
-const MaxBLEScan = 30 * time.Second
+const MaxBLEScan = bluetooth.MaxScan
 
+// The Bluetooth endpoints are the bench's, not a device's: any device in
+// range may be connected to. Agents need the owner's leave for all of
+// them, as for the MCP tools.
+// Without Bluetooth on this system they answer ble_unsupported.
 func (s *Server) bleRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/v1/ble/scan", s.bleScan)
-	p := "/api/v1/targets/{target}/ble"
-	mux.HandleFunc("GET "+p, s.bleStatus)
-	mux.HandleFunc("POST "+p+"/connect", s.bleConnect)
-	mux.HandleFunc("POST "+p+"/disconnect", s.bleDisconnect)
-	mux.HandleFunc("GET "+p+"/read", s.bleRead)
-	mux.HandleFunc("POST "+p+"/write", s.bleWrite)
-	mux.HandleFunc("POST "+p+"/subscribe", s.bleSubscribe)
-	mux.HandleFunc("GET "+p+"/notifications", s.bleNotifications)
+	handle := func(pattern string, h http.HandlerFunc) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case s.Bluetooth == nil:
+				writeErr(w, bluetooth.ErrUnsupported)
+			case s.agentMayUse(w, r, groupBLE):
+				h(w, r)
+			}
+		})
+	}
+	handle("GET /api/v1/ble/scan", s.bleScan)
+	handle("GET /api/v1/ble/connections", s.bleConnections)
+	handle("GET /api/v1/ble/events", s.bleEvents)
+	handle("POST /api/v1/ble/connect", s.bleConnect)
+	p := "/api/v1/ble/devices/{address}"
+	handle("GET "+p, s.bleStatus)
+	handle("POST "+p+"/disconnect", s.bleDisconnect)
+	handle("GET "+p+"/read", s.bleRead)
+	handle("POST "+p+"/write", s.bleWrite)
+	handle("POST "+p+"/subscribe", s.bleSubscribe)
+	handle("GET "+p+"/notifications", s.bleNotifications)
 }
 
 // BLEValue is a characteristic value for a reader: hex always, text when
@@ -64,13 +81,8 @@ func BLEData(hexValue, textValue string) ([]byte, error) {
 	return nil, errors.New("give the value to write as hex or as text")
 }
 
-// bleScan lists what advertises near the bench. Any token may scan: it
-// changes nothing.
+// bleScan lists what advertises near the bench.
 func (s *Server) bleScan(w http.ResponseWriter, r *http.Request) {
-	if s.BLEScan == nil {
-		writeErr(w, errors.New("Bluetooth is not available on this bench"))
-		return
-	}
 	q := r.URL.Query()
 	var d time.Duration
 	if v := q.Get("seconds"); v != "" {
@@ -81,13 +93,7 @@ func (s *Server) bleScan(w http.ResponseWriter, r *http.Request) {
 		}
 		d = time.Duration(n) * time.Second
 	}
-	if name := q.Get("target"); name != "" {
-		if _, err := s.Registry.Get(name); err != nil {
-			writeErr(w, err)
-			return
-		}
-	}
-	found, err := s.BLEScan(r.Context(), d, q.Get("name"), q.Get("target"))
+	found, err := s.Bluetooth.Scan(r.Context(), actor(r), d, q.Get("name"), q.Get("service"))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -95,66 +101,102 @@ func (s *Server) bleScan(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, found)
 }
 
-// BLEInfo is the Bluetooth LE link of a device with its services, when
-// connected.
-type BLEInfo struct {
-	target.BLEStatus
-	Services []target.BLEService `json:"services,omitempty"`
+func (s *Server) bleConnections(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.Bluetooth.Connections())
 }
 
-func (s *Server) bleDone(w http.ResponseWriter, t *target.Target, err error) {
-	if err == nil {
-		var st target.BLEStatus
-		if st, err = t.BLEStatus(); err == nil {
-			info := BLEInfo{BLEStatus: st}
-			info.Services, _ = t.BLEServices()
-			writeJSON(w, http.StatusOK, info)
+// bleEvents returns the Bluetooth activity after ?since=, waiting up to
+// ?timeout_ms= for the next when there is none.
+func (s *Server) bleEvents(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	var since int64
+	if v := q.Get("since"); v != "" {
+		var err error
+		if since, err = strconv.ParseInt(v, 10, 64); err != nil {
+			writeErr(w, errors.New("since must be a sequence number"))
 			return
 		}
 	}
-	writeErr(w, err)
-}
-
-func (s *Server) bleStatus(w http.ResponseWriter, r *http.Request) {
-	t, err := s.target(r)
+	wait, err := waitParam(q.Get("timeout_ms"))
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	s.bleDone(w, t, nil)
+	events, more := s.Bluetooth.Events().Since(since)
+	if len(events) == 0 && wait > 0 {
+		t := time.NewTimer(wait)
+		defer t.Stop()
+		select {
+		case <-more:
+			events, _ = s.Bluetooth.Events().Since(since)
+		case <-t.C:
+		case <-r.Context().Done():
+		}
+	}
+	if events == nil {
+		events = []target.Event{}
+	}
+	writeJSON(w, http.StatusOK, events)
+}
+
+func waitParam(v string) (time.Duration, error) {
+	if v == "" {
+		return 0, nil
+	}
+	ms, err := strconv.Atoi(v)
+	if err != nil || ms < 0 {
+		return 0, errors.New("timeout_ms must be a number of milliseconds")
+	}
+	if ms == 0 {
+		return 0, nil
+	}
+	return target.ClampWait(ms), nil
 }
 
 func (s *Server) bleConnect(w http.ResponseWriter, r *http.Request) {
-	t, err := s.target(r)
+	var req struct {
+		Address string `json:"address"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if _, err := s.Bluetooth.Connect(r.Context(), actor(r), req.Address); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.bleDone(w, r, req.Address)
+}
+
+// bleDone answers with the connection to address and its services.
+func (s *Server) bleDone(w http.ResponseWriter, r *http.Request, address string) {
+	st, err := s.Bluetooth.Status(actor(r), address)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	_, err = t.BLEConnect(r.Context(), actor(r))
-	s.bleDone(w, t, err)
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) bleStatus(w http.ResponseWriter, r *http.Request) {
+	s.bleDone(w, r, r.PathValue("address"))
 }
 
 func (s *Server) bleDisconnect(w http.ResponseWriter, r *http.Request) {
-	t, err := s.target(r)
-	if err != nil {
+	if err := s.Bluetooth.Disconnect(actor(r), r.PathValue("address")); err != nil {
 		writeErr(w, err)
 		return
 	}
-	s.bleDone(w, t, t.BLEDisconnect(r.Context(), actor(r)))
+	s.bleDone(w, r, r.PathValue("address"))
 }
 
 func (s *Server) bleRead(w http.ResponseWriter, r *http.Request) {
-	t, err := s.target(r)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
 	q := r.URL.Query()
 	if q.Get("characteristic") == "" {
 		writeErr(w, errors.New("give the characteristic as ?characteristic=2a19"))
 		return
 	}
-	b, err := t.BLERead(r.Context(), q.Get("service"), q.Get("characteristic"))
+	b, err := s.Bluetooth.Read(r.Context(), actor(r), r.PathValue("address"), q.Get("service"), q.Get("characteristic"))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -173,11 +215,6 @@ type BLEWriteRequest struct {
 }
 
 func (s *Server) bleWrite(w http.ResponseWriter, r *http.Request) {
-	t, err := s.target(r)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
 	var req BLEWriteRequest
 	if err := decode(r, &req); err != nil {
 		writeErr(w, err)
@@ -188,8 +225,13 @@ func (s *Server) bleWrite(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	st, _ := t.BLEStatus()
-	if err := t.BLEWrite(r.Context(), actor(r), req.Service, req.Characteristic, data, req.NoResponse); err != nil {
+	address := r.PathValue("address")
+	st, err := s.Bluetooth.Status(actor(r), address)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.Bluetooth.Write(r.Context(), actor(r), address, req.Service, req.Characteristic, data, req.NoResponse); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -197,11 +239,6 @@ func (s *Server) bleWrite(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) bleSubscribe(w http.ResponseWriter, r *http.Request) {
-	t, err := s.target(r)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
 	var req struct {
 		Characteristic string `json:"characteristic"`
 		Service        string `json:"service,omitempty"`
@@ -211,35 +248,35 @@ func (s *Server) bleSubscribe(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	s.bleDone(w, t, t.BLESubscribe(r.Context(), actor(r), req.Service, req.Characteristic, !req.Off))
-}
-
-func (s *Server) bleNotifications(w http.ResponseWriter, r *http.Request) {
-	t, err := s.target(r)
-	if err != nil {
+	address := r.PathValue("address")
+	if err := s.Bluetooth.Subscribe(r.Context(), actor(r), address, req.Service, req.Characteristic, !req.Off); err != nil {
 		writeErr(w, err)
 		return
 	}
+	s.bleDone(w, r, address)
+}
+
+func (s *Server) bleNotifications(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	var since int64
 	if v := q.Get("since"); v != "" {
+		var err error
 		if since, err = strconv.ParseInt(v, 10, 64); err != nil {
 			writeErr(w, errors.New("since must be a sequence number"))
 			return
 		}
 	}
-	var wait time.Duration
-	if v := q.Get("timeout_ms"); v != "" {
-		ms, err := strconv.Atoi(v)
-		if err != nil || ms < 0 {
-			writeErr(w, errors.New("timeout_ms must be a number of milliseconds"))
-			return
-		}
-		if ms > 0 {
-			wait = target.ClampWait(ms)
-		}
+	wait, err := waitParam(q.Get("timeout_ms"))
+	if err != nil {
+		writeErr(w, err)
+		return
 	}
-	page, err := t.BLENotifications(r.Context(), since, wait)
+	idle, err := waitParam(q.Get("idle_ms"))
+	if err != nil {
+		writeErr(w, errors.New("idle_ms must be a number of milliseconds"))
+		return
+	}
+	page, err := s.Bluetooth.Notifications(r.Context(), actor(r), r.PathValue("address"), since, wait, idle)
 	if err != nil {
 		writeErr(w, err)
 		return

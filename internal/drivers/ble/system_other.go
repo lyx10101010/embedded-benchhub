@@ -7,6 +7,9 @@ import (
 	"time"
 )
 
+// Supported says whether this system has Bluetooth LE support.
+const Supported = false
+
 // System returns the PC's Bluetooth adapter. This system has no support.
 func System() Adapter { return unsupported{} }
 

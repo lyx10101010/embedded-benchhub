@@ -562,19 +562,60 @@ kbd { font-family: var(--mono); font-size: var(--fs-xs); padding: 1px 5px; borde
 .tool-group.unavailable { opacity: .6; }
 .tool-group .why { font-family: inherit; font-style: italic; }
 
-/* What a Bluetooth scan found, to pick the board from. */
-.ble-found { border: 1px solid var(--line); border-radius: 8px; margin: 8px 0; max-height: 190px; overflow-y: auto; }
+/* ---- Bluetooth page ------------------------------------------------------ */
+.bench-tools { padding: 0 0 6px; }
+.device.tool { grid-template-columns: 14px 1fr auto; margin: 2px 8px; width: calc(100% - 16px); }
+.device.tool .tool-icon { grid-row: 1 / span 2; width: 14px; height: 14px; fill: none; stroke: var(--accent); stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.device.tool .badge { color: var(--accent); background: var(--accent-soft); }
+.ble-page { flex: 1; min-height: 0; display: flex; gap: 10px; padding: 0 13px 13px; }
+.ble-page[hidden] { display: none; }
+.ble-main { flex: 1; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+.ble-card { background: var(--card); border-radius: var(--radius); box-shadow: var(--card-edge); padding: 10px 12px 12px; }
+.ble-card header { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.ble-card h2 { margin: 0; font-size: var(--fs-lg); font-weight: 650; flex: 1; }
+.ble-card h3 { margin: 12px 0 4px; font-size: var(--fs-md); font-weight: 600; color: var(--fg-2); }
+.ble-card input[type="search"] { width: min(220px, 40vw); height: var(--ctl-h-sm); }
+.ble-hint { margin: 0 0 6px; color: var(--muted); font-size: var(--fs-sm); }
+.ble-note {
+  margin: 0; padding: 8px 12px; border-radius: var(--radius);
+  background: var(--agent-soft); color: var(--fg); font-size: var(--fs-md);
+}
+.link-btn { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; text-decoration: underline; }
+.ble-list { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.ble-list:empty { display: none; }
+.ble-list > .ble-hint { margin: 0; padding: 10px; }
 .ble-row {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 0 12px; align-items: baseline;
-  width: 100%; padding: 6px 10px; border: 0; border-bottom: 1px solid var(--line-2); background: none;
-  color: var(--fg); font: inherit; text-align: left; cursor: pointer;
+  display: grid; grid-template-columns: minmax(90px, 1fr) auto auto auto; gap: 2px 12px; align-items: center;
+  padding: 7px 10px; border-bottom: 1px solid var(--line-2); color: var(--fg);
 }
 .ble-row:last-child { border-bottom: 0; }
-.ble-row:hover { background: var(--hover); }
+.ble-row .badge { justify-self: start; }
 .ble-row.picked { background: var(--accent-soft); }
+.ble-row .ble-meta { grid-column: 1 / span 3; }
+.ble-row .ble-actions { grid-column: 4; grid-row: 1 / span 2; display: flex; gap: 6px; justify-content: flex-end; }
 .ble-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-.ble-addr { font-family: var(--mono); color: var(--fg-2); }
-.ble-rssi { color: var(--muted); font-variant-numeric: tabular-nums; }
+.ble-addr { font-family: var(--mono); font-size: var(--fs-sm); color: var(--fg-2); word-break: break-all; }
+.ble-rssi { color: var(--muted); font-variant-numeric: tabular-nums; font-size: var(--fs-sm); }
+.ble-meta { color: var(--muted); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; }
+.ble-value { font-family: var(--mono); font-size: var(--fs-sm); color: var(--fg); word-break: break-all; }
+.ble-detail { margin-top: 10px; }
+.ble-detail h3:first-child { margin-top: 0; color: var(--fg); }
+.ble-svc { padding: 6px 0; border-top: 1px solid var(--line-2); }
+.ble-svc-id { font-family: var(--mono); font-size: var(--fs-sm); font-weight: 600; margin-bottom: 2px; }
+.ble-char { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 3px 0 3px 12px; }
+.ble-notes { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow-y: auto; }
+.ble-notes li { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; padding: 3px 0; border-bottom: 1px solid var(--line-2); }
+@media (max-width: 900px) {
+  .ble-page { flex-direction: column; overflow-y: auto; }
+  .ble-main { overflow: visible; flex: none; }
+  .ble-page .activity { display: flex; width: auto; min-height: 220px; flex: none; }
+}
+@media (max-width: 760px) {
+  .ble-page { padding: 0 6px 6px; }
+  .ble-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .ble-row .ble-meta { grid-column: 1 / span 2; }
+  .ble-row .ble-actions { grid-column: 1 / span 2; grid-row: auto; justify-content: flex-start; }
+}
 
 /* ---- device dialog --------------------------------------------------------- */
 

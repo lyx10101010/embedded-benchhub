@@ -1,0 +1,339 @@
+package bluetooth
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/fakedev"
+	"github.com/lyx10101010/embedded-benchhub/internal/target"
+)
+
+var (
+	agent  = target.Actor{Role: target.RoleAgent, Name: "agent"}
+	other  = target.Actor{Role: target.RoleAgent, Name: "other-agent"}
+	person = target.Actor{Role: target.RoleHuman, Name: "local"}
+	viewer = target.Actor{Role: target.RoleViewer, Name: "viewer"}
+)
+
+const (
+	sensorAddr = "C0:00:00:00:00:01"
+	watchAddr  = "C0:00:00:00:00:02"
+)
+
+func newHub(t *testing.T, peers ...*fakedev.Peripheral) *Hub {
+	t.Helper()
+	h := New(fakedev.NewRadio(peers...))
+	t.Cleanup(h.Close)
+	return h
+}
+
+func TestConnectToAnyDeviceInRange(t *testing.T) {
+	sensor := fakedev.NewPeripheral("SimSensor", sensorAddr)
+	watch := fakedev.NewPeripheral("Watch", watchAddr)
+	h := newHub(t, sensor, watch)
+	ctx := context.Background()
+
+	found, err := h.Scan(ctx, agent, time.Second, "", "")
+	if err != nil || len(found) != 2 {
+		t.Fatalf("scan: %v %v", found, err)
+	}
+	if found, _ := h.Scan(ctx, agent, time.Second, "sens", ""); len(found) != 1 || found[0].Address != sensorAddr {
+		t.Fatalf("scan by name: %v", found)
+	}
+	if found, _ := h.Scan(ctx, agent, time.Second, "", "6E400001-B5A3-F393-E0A9-E50E24DCCA9E"); len(found) != 2 {
+		t.Fatalf("scan by service: %v", found)
+	}
+	if found, _ := h.Scan(ctx, agent, time.Second, "", "180d"); len(found) != 0 {
+		t.Fatalf("scan by a service nobody advertises: %v", found)
+	}
+	if _, err := h.Scan(ctx, agent, time.Second, "", "heart"); err == nil {
+		t.Fatal("a bad service UUID was accepted")
+	}
+
+	// Lower case and dashes are fine.
+	svcs, err := h.Connect(ctx, agent, "c0-00-00-00-00-02")
+	if err != nil || len(svcs) != 3 || !watch.Connected() {
+		t.Fatalf("connect: %v %v", svcs, err)
+	}
+	conns := h.Connections()
+	if len(conns) != 1 || conns[0].Address != watchAddr || conns[0].Name != "Watch" || conns[0].Owner != agent {
+		t.Fatalf("connections: %+v", conns)
+	}
+	if b, err := h.Read(ctx, agent, watchAddr, "", "2a00"); err != nil || string(b) != "Watch" {
+		t.Fatalf("read: %q %v", b, err)
+	}
+	if err := h.Subscribe(ctx, agent, watchAddr, "", fakedev.BLEUARTTX, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Write(ctx, agent, watchAddr, "", fakedev.BLEUARTRX, []byte("hi"), false); err != nil {
+		t.Fatal(err)
+	}
+	page, err := h.Notifications(ctx, agent, watchAddr, 0, 2*time.Second, 0)
+	if err != nil || len(page.Items) != 1 || page.Items[0].Text != "echo: hi" {
+		t.Fatalf("notifications: %+v %v", page, err)
+	}
+	if err := h.Disconnect(agent, watchAddr); err != nil || watch.Connected() {
+		t.Fatalf("disconnect: %v", err)
+	}
+	if len(h.Connections()) != 0 {
+		t.Fatal("still listed after disconnecting")
+	}
+	// What arrived stays readable.
+	if page, _ := h.Notifications(ctx, viewer, watchAddr, 0, 0, 0); len(page.Items) != 1 {
+		t.Fatalf("notifications after disconnecting: %+v", page)
+	}
+	_, err = h.Read(ctx, agent, watchAddr, "", "2a00")
+	if !errors.Is(err, ErrNotConnected) || !strings.Contains(err.Error(), "disconnected by agent:agent") {
+		t.Fatalf("read after disconnecting: %v", err)
+	}
+}
+
+// Only the owner changes a connection; a person may end it; a viewer only
+// looks.
+func TestOnlyTheOwnerUsesAConnection(t *testing.T) {
+	sensor := fakedev.NewPeripheral("SimSensor", sensorAddr)
+	h := newHub(t, sensor)
+	ctx := context.Background()
+
+	if _, err := h.Connect(ctx, viewer, sensorAddr); !errors.Is(err, target.ErrReadOnly) {
+		t.Fatalf("viewer connected: %v", err)
+	}
+	if _, err := h.Connect(ctx, agent, sensorAddr); err != nil {
+		t.Fatal(err)
+	}
+	// Connecting again is fine for the owner.
+	if _, err := h.Connect(ctx, agent, sensorAddr); err != nil {
+		t.Fatalf("owner connecting again: %v", err)
+	}
+
+	var inUse *InUseError
+	if _, err := h.Connect(ctx, other, sensorAddr); !errors.As(err, &inUse) || inUse.Owner != agent {
+		t.Fatalf("another agent connected: %v", err)
+	}
+	if err := h.Write(ctx, other, sensorAddr, "", fakedev.BLEUARTRX, []byte("x"), false); !errors.As(err, &inUse) {
+		t.Fatalf("another agent wrote: %v", err)
+	}
+	if err := h.Subscribe(ctx, other, sensorAddr, "", fakedev.BLEUARTTX, true); !errors.As(err, &inUse) {
+		t.Fatalf("another agent subscribed: %v", err)
+	}
+	if err := h.Disconnect(other, sensorAddr); !errors.As(err, &inUse) {
+		t.Fatalf("another agent disconnected: %v", err)
+	}
+	if err := h.Write(ctx, viewer, sensorAddr, "", fakedev.BLEUARTRX, []byte("x"), false); !errors.Is(err, target.ErrReadOnly) {
+		t.Fatalf("viewer wrote: %v", err)
+	}
+	if err := h.Disconnect(viewer, sensorAddr); !errors.Is(err, target.ErrReadOnly) {
+		t.Fatalf("viewer disconnected: %v", err)
+	}
+	if err := h.Write(ctx, person, sensorAddr, "", fakedev.BLEUARTRX, []byte("x"), false); !errors.As(err, &inUse) {
+		t.Fatalf("a person wrote on the agent's connection: %v", err)
+	}
+	if len(sensor.Writes()) != 0 {
+		t.Fatalf("writes reached the device: %v", sensor.Writes())
+	}
+
+	// Reading is open to all.
+	for _, a := range []target.Actor{other, viewer, person} {
+		if _, err := h.Read(ctx, a, sensorAddr, "", "2a19"); err != nil {
+			t.Fatalf("%s read: %v", a, err)
+		}
+		if _, err := h.Status(a, sensorAddr); err != nil {
+			t.Fatalf("%s status: %v", a, err)
+		}
+	}
+
+	// A person ends it.
+	if err := h.Disconnect(person, sensorAddr); err != nil || sensor.Connected() {
+		t.Fatalf("person disconnected: %v", err)
+	}
+	st, err := h.Status(agent, sensorAddr)
+	if err != nil || st.Connected || !strings.Contains(st.Ended, "human:local") {
+		t.Fatalf("status: %+v %v", st, err)
+	}
+	// Now someone else may have it.
+	if _, err := h.Connect(ctx, other, sensorAddr); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBadAddresses(t *testing.T) {
+	h := newHub(t, fakedev.NewPeripheral("SimSensor", sensorAddr))
+	ctx := context.Background()
+	if _, err := h.Connect(ctx, agent, "the sensor"); err == nil || !strings.Contains(err.Error(), "bad Bluetooth address") {
+		t.Fatalf("bad address: %v", err)
+	}
+	if _, err := h.Read(ctx, agent, sensorAddr, "", "2a19"); !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("read before connecting: %v", err)
+	}
+	if _, err := h.Connect(ctx, agent, "C0:00:00:00:00:99"); err == nil || !strings.Contains(err.Error(), "was not heard") {
+		t.Fatalf("absent device: %v", err)
+	}
+	if err := h.Disconnect(agent, sensorAddr); err != nil {
+		t.Fatalf("disconnecting what is not connected: %v", err)
+	}
+}
+
+func TestAtMostFourConnections(t *testing.T) {
+	var peers []*fakedev.Peripheral
+	for i := 1; i <= MaxConnections+1; i++ {
+		peers = append(peers, fakedev.NewPeripheral(fmt.Sprintf("Dev%d", i), fmt.Sprintf("C0:00:00:00:01:%02X", i)))
+	}
+	h := newHub(t, peers...)
+	ctx := context.Background()
+	for _, p := range peers[:MaxConnections] {
+		if _, err := h.Connect(ctx, agent, p.Address); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := h.Connect(ctx, agent, peers[MaxConnections].Address); !errors.Is(err, ErrTooMany) {
+		t.Fatalf("fifth connection: %v", err)
+	}
+	if err := h.Disconnect(agent, peers[0].Address); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Connect(ctx, agent, peers[MaxConnections].Address); err != nil {
+		t.Fatalf("after disconnecting one: %v", err)
+	}
+}
+
+func TestUnusedConnectionsAreClosed(t *testing.T) {
+	sensor := fakedev.NewPeripheral("SimSensor", sensorAddr)
+	h := newHub(t, sensor)
+	var mu sync.Mutex
+	now := time.Now()
+	h.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	advance := func(d time.Duration) { mu.Lock(); now = now.Add(d); mu.Unlock() }
+	ctx := context.Background()
+
+	if _, err := h.Connect(ctx, agent, sensorAddr); err != nil {
+		t.Fatal(err)
+	}
+	advance(IdleClose - time.Minute)
+	// Others reading do not keep it open; the owner's calls do.
+	if _, err := h.Read(ctx, other, sensorAddr, "", "2a19"); err != nil {
+		t.Fatal(err)
+	}
+	h.closeIdle()
+	if !sensor.Connected() {
+		t.Fatal("closed early")
+	}
+	if _, err := h.Read(ctx, agent, sensorAddr, "", "2a19"); err != nil {
+		t.Fatal(err)
+	}
+	advance(IdleClose - time.Second)
+	h.closeIdle()
+	if !sensor.Connected() {
+		t.Fatal("closed although the owner used it")
+	}
+	advance(2 * time.Second)
+	h.closeIdle()
+	if sensor.Connected() {
+		t.Fatal("not closed after IdleClose unused")
+	}
+	_, err := h.Read(ctx, agent, sensorAddr, "", "2a19")
+	if !errors.Is(err, ErrNotConnected) || !strings.Contains(err.Error(), "unused") {
+		t.Fatalf("the owner is not told why: %v", err)
+	}
+	if !activity(h, "after 10m0s unused") {
+		t.Fatal("the activity log does not say so")
+	}
+}
+
+func TestTheDeviceEndsTheConnection(t *testing.T) {
+	sensor := fakedev.NewPeripheral("SimSensor", sensorAddr)
+	h := newHub(t, sensor)
+	if _, err := h.Connect(context.Background(), agent, sensorAddr); err != nil {
+		t.Fatal(err)
+	}
+	sensor.Drop()
+	deadline := time.Now().Add(2 * time.Second)
+	for len(h.Connections()) > 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if len(h.Connections()) != 0 {
+		t.Fatal("still connected after the device ended it")
+	}
+	st, err := h.Status(agent, sensorAddr)
+	if err != nil || st.Ended != "the device ended the connection" {
+		t.Fatalf("status: %+v %v", st, err)
+	}
+	for !activity(h, "C0:00:00:00:00:01 ended the connection") {
+		if time.Now().After(deadline) {
+			t.Fatal("not in the activity log")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	// It can be connected again.
+	if _, err := h.Connect(context.Background(), agent, sensorAddr); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// idle collects a burst of notifications in one call.
+func TestNotificationsCollectABurst(t *testing.T) {
+	sensor := fakedev.NewPeripheral("SimSensor", sensorAddr)
+	h := newHub(t, sensor)
+	ctx := context.Background()
+	if _, err := h.Connect(ctx, agent, sensorAddr); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Subscribe(ctx, agent, sensorAddr, "", "2a19", true); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for i := 0; i < 5; i++ {
+			sensor.SetBattery(byte(90 + i))
+			time.Sleep(20 * time.Millisecond)
+		}
+	}()
+	page, err := h.Notifications(ctx, agent, sensorAddr, 0, 2*time.Second, 300*time.Millisecond)
+	if err != nil || len(page.Items) != 5 || page.Next != 5 {
+		t.Fatalf("burst: %+v %v", page, err)
+	}
+	// Without idle the first one ends the call.
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		sensor.SetBattery(80)
+		sensor.SetBattery(81)
+	}()
+	page, err = h.Notifications(ctx, agent, sensorAddr, page.Next, 2*time.Second, 0)
+	if err != nil || len(page.Items) == 0 {
+		t.Fatalf("one: %+v %v", page, err)
+	}
+	// Nothing new and no waiting returns at once.
+	start := time.Now()
+	page, _ = h.Notifications(ctx, agent, sensorAddr, 100, 0, time.Second)
+	if len(page.Items) != 0 || time.Since(start) > 100*time.Millisecond {
+		t.Fatalf("no wait: %+v after %s", page, time.Since(start))
+	}
+}
+
+func TestClosingTheHubEndsConnections(t *testing.T) {
+	sensor := fakedev.NewPeripheral("SimSensor", sensorAddr)
+	h := New(fakedev.NewRadio(sensor))
+	if _, err := h.Connect(context.Background(), agent, sensorAddr); err != nil {
+		t.Fatal(err)
+	}
+	h.Close()
+	if sensor.Connected() {
+		t.Fatal("still connected")
+	}
+	if _, err := h.Connect(context.Background(), agent, sensorAddr); err == nil {
+		t.Fatal("connected after closing")
+	}
+}
+
+func activity(h *Hub, text string) bool {
+	events, _ := h.Events().Since(0)
+	for _, e := range events {
+		if strings.Contains(e.Detail, text) {
+			return true
+		}
+	}
+	return false
+}

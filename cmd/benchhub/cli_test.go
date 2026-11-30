@@ -396,15 +396,20 @@ func TestBLEScanCommand(t *testing.T) {
 	old := app.BLEAdapter
 	app.BLEAdapter = func() ble.Adapter { return radio }
 	t.Cleanup(func() { app.BLEAdapter = old })
-	b := newCLIBench(t, func(cfg *config.Config) {
-		cfg.Targets[0].BLE = &config.BLE{Name: "SimSensor"}
-	})
+	b := newCLIBench(t)
 	code, out, errOut := b.run(viewerToken, "ble", "scan")
-	if code != exitOK || !strings.Contains(out, "C0:00:00:00:00:01   -48 dBm  SimSensor  (device board-01)") || !strings.Contains(out, "C0:00:00:00:00:02   -48 dBm\n") {
+	if code != exitOK || !strings.Contains(out, "C0:00:00:00:00:01   -48 dBm  SimSensor\n") || !strings.Contains(out, "C0:00:00:00:00:02   -48 dBm\n") {
 		t.Fatalf("ble scan: %d %q %q", code, out, errOut)
 	}
-	if code, out, _ := b.run(viewerToken, "ble", "-json", "-seconds", "2", "scan"); code != exitOK || !strings.Contains(out, `"target": "board-01"`) {
-		t.Fatalf("ble scan -json: %d %q", code, out)
+	if code, out, _ := b.run(viewerToken, "ble", "-json", "-seconds", "2", "-name", "sim", "scan"); code != exitOK || !strings.Contains(out, `"name": "SimSensor"`) || strings.Contains(out, "C0:00:00:00:00:02") {
+		t.Fatalf("ble scan -json -name: %d %q", code, out)
+	}
+	if code, out, _ := b.run(viewerToken, "ble", "-service", "180d", "scan"); code != exitOK || !strings.Contains(out, "no Bluetooth LE device") {
+		t.Fatalf("ble scan -service: %d %q", code, out)
+	}
+	// Agents need the owner's leave, on the command line too.
+	if code, _, errOut := b.run(agentToken, "ble", "scan"); code == exitOK || !strings.Contains(errOut, "Bluetooth LE is turned off for agents") {
+		t.Fatalf("an agent scanned: %d %q", code, errOut)
 	}
 	if code, _, _ := b.run(viewerToken, "ble"); code != exitUsage {
 		t.Fatalf("ble without a command: %d", code)

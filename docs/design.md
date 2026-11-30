@@ -18,7 +18,7 @@ A **target** is one board on the bench. A target owns **resources**:
 | Console | `stream.Port` (read, write, optional break / DTR / RTS / baud) | serial; SSH (a shell on the board over the network, host key pinned on first use); J-Link RTT channel 0 |
 | Debug probe | `target.Probe` (flash, erase, reset, halt, go, memory, registers) | SEGGER J-Link; OpenOCD (ST-Link, CMSIS-DAP, ESP32 and others) |
 | Power | `target.Power` (on, off; the target adds cycle) | USB relay boards: LCUS serial relays, USB HID relays |
-| Bluetooth LE | `target.BLEPeer` (connect; the connection reads, writes, subscribes) | the PC's Bluetooth adapter as the central: WinRT on Windows, BlueZ on Linux |
+| Bluetooth LE (of the bench, not of a device) | `ble.Adapter` (scan, connect; the connection reads, writes, subscribes) | the PC's Bluetooth adapter as the central: WinRT on Windows, BlueZ on Linux |
 
 Control is held per target. Whoever holds a board may write to any of its resources. Nobody else may write to any of them. That rules out an agent flashing a chip, or cutting its power, while a human types on its console.
 
@@ -36,16 +36,18 @@ Tests use `fakedev.Relay`, a simulated LCUS board on a pseudo terminal that cuts
 
 ## Bluetooth LE
 
-The bench PC's Bluetooth adapter is one more thing next to the board: benchhub uses it as a central, so an agent can do what a person does with a phone (`internal/drivers/ble`; setup in [ble.md](ble.md)).
+The bench PC's Bluetooth adapter is a tool of the whole bench. benchhub uses it as a central, so an agent can do what a person does with a phone, with any device in range (`internal/bluetooth`, driver in `internal/drivers/ble`; use in [ble.md](ble.md)).
 
-- **One adapter, many devices.** The adapter belongs to the bench, control belongs to a device. So a device's configuration names its own peripheral (`ble`: advertised name, address or both), and the connection is a resource of that device like its console.
-- **Only the bench's own boards.** A scan returns everything that advertises, with the device each result belongs to. Connecting takes no address: it goes to the peripheral the device is set up with. An agent cannot reach a stranger's phone or lock that happens to be in range.
-- **Rules.** Connecting, disconnecting, writing and subscribing follow the console rules and need a connected device. Scanning, reading a characteristic and reading notifications are open, as reading the console is.
-- **State lives in the server.** MCP is stateless, so the connection is held by the target, not by a caller: it survives a change of control and ends with the device. Notifications go into a bounded list (1000) with sequence numbers, read like console output with `since`; a reader that fell behind is told how many it lost.
-- **Disconnects are findings.** When the board ends the connection, the target forgets it, records why, and adds a timeline entry: next to the console output this shows a reset or a crash.
-- **Library.** `tinygo.org/x/bluetooth` reaches WinRT and BlueZ without cgo, so the Windows build still cross-compiles. Its calls cannot be cancelled; the driver waits for them in a goroutine and gives up waiting when the caller's context ends. It does not pair, so neither does benchhub. macOS would need cgo and gets a stub.
+- **A tool, not a device's resource.** Agents use Bluetooth to check devices being developed: a board on the bench, or a kit that was never added. v0.1.0 tied the adapter to one device, which had to be set up first, and allowed connecting only to that device. That kept agents away from strangers' devices but made every new device a configuration change. Now a connection is opened by address, taken from a scan.
+- **Off for agents by default.** Reaching every phone, watch and lock in range is the owner's decision. The `ble` tool group is in `mcpserver.DefaultOff`. The REST API refuses agent tokens with `tool_off` (`api.agentMayUse`) while the group is off, so hiding the MCP tools is not undone by calling the REST endpoints instead. The agent instructions say to connect only to devices the user asked about.
+- **A connection has an owner.** Whoever connects owns the connection. Only the owner writes, subscribes and disconnects. Others read, as anyone may read a console. A person may disconnect any connection, as people may take back control of a console. A device's control is not involved: Bluetooth uses none of a device's ports, so no device needs to be connected.
+- **Named by address.** The adapter refuses a second connection to one address, so the address names the connection and an agent needs no connection ID to remember. `ble_connections` lists what is open, for an agent that lost track.
+- **Bounded.** At most four connections. A connection whose owner makes no call for 10 minutes is closed, so a forgotten one does not hold a device that someone else needs. The reason is kept and returned on the owner's next call.
+- **State lives in the server.** MCP is stateless, so the hub holds the connections. Notifications go into a bounded list (1000 per device) with sequence numbers, read like console output with `since`; a reader that fell behind is told how many it lost. `idle` collects a burst in one call.
+- **Disconnects are findings.** When a device ends the connection, the hub records why and adds an entry to the Bluetooth activity log. Next to a board's console output, this shows a reset or a crash. The activity log is written to the session logs under `_bluetooth`, a name no device can have.
+- **Library.** `tinygo.org/x/bluetooth` reaches WinRT and BlueZ without cgo, so the Windows build still cross-compiles. Its calls cannot be cancelled; the driver waits for them in a goroutine and stops waiting when the caller's context ends. The library does not pair, so neither does benchhub. macOS would need cgo, so it gets a stub and no Bluetooth page.
 
-Tests use `fakedev.Radio` and `fakedev.Peripheral`: an adapter and a board in memory, with a battery level, a UART-style service that echoes what is written as a notification, and a neighbour's device that must never be connected to.
+Tests use `fakedev.Radio` and `fakedev.Peripheral`: an adapter and devices in memory, with a battery level and a UART-style service that echoes what is written as a notification.
 
 ## Several consoles on one device
 
@@ -62,7 +64,7 @@ Two ways lead there, and neither is an open port on the network, because the GDB
 
 ## Tool groups
 
-The MCP server is stateless, and `mcpserver.Handler` picks the server for each request: one per set of tool groups, built on first use. `internal/app` computes the set from the configuration (a group needs its hardware on some device and must not be in `mcp_tools_off`), so adding a device or changing the setting needs no restart. The instructions are assembled from the same groups. A tool that is not offered is not registered, so it cannot be called either.
+The MCP server is stateless, and `mcpserver.Handler` picks the server for each request: one per set of tool groups, built on first use. `internal/app` computes the set from the configuration (a group needs its hardware, on some device or for Bluetooth on the system, and must be on: not in `mcp_tools_off`, or in `mcp_tools_on` for a group that is off by default), so adding a device or changing the setting needs no restart. The instructions are assembled from the same groups. A tool that is not offered is not registered, so it cannot be called either.
 
 Most groups only save context, so turning one off leaves the REST API alone. The flash groups (`flash`: `probe_flash`, `probe_erase`; `serial_flash`) are a safeguard instead: each is off unless listed in `mcp_tools_on`, and while it is off `internal/api` refuses an agent's token on its routes with `tool_off`. Otherwise an agent could reach around the missing tool with its token.
 
@@ -226,6 +228,7 @@ Other measures:
 | `internal/drivers/jlink` | SEGGER J-Link: GDB Server supervisor, GDB remote protocol client, Commander scripts, RTT console |
 | `internal/drivers/relay` | USB relay boards as power switches: LCUS serial relays, USB HID relays |
 | `internal/drivers/ble` | the PC's Bluetooth adapter as a Bluetooth LE central: scan, connect, GATT read, write, notifications |
+| `internal/bluetooth` | the bench's Bluetooth LE connections: owners, limits, idle close, notifications, activity |
 | `internal/xfer` | Kermit and YMODEM senders (and bootloader-style receivers for the simulated board) |
 | `internal/uploads` | uploaded files: firmware for flashing, images for a bootloader |
 | `internal/sshserver` | SSH access to consoles for people's own terminals |
@@ -237,5 +240,5 @@ Other measures:
 | `internal/mcpserver` | MCP tools (official Go SDK, stateless streamable HTTP) |
 | `internal/webui` | embedded browser UI |
 | `internal/app` | wiring from configuration to a running server |
-| `internal/fakedev` | simulated board and simulated relay board on pseudo terminals, and a simulated Bluetooth adapter and peripheral, for tests and demos |
+| `internal/fakedev` | simulated board and simulated relay board on pseudo terminals, and a simulated Bluetooth adapter and peripherals, for tests and demos |
 | `internal/fakessh`, `internal/fakejlink` | simulated SSH board and J-Link tools for tests and demos |

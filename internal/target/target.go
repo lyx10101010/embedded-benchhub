@@ -135,7 +135,6 @@ type Target struct {
 	power     Power
 	// powerCycle is the off time of a power cycle.
 	powerCycle time.Duration
-	ble        *bleLink
 
 	connector Connector
 }
@@ -164,7 +163,6 @@ func (t *Target) Close() {
 		h.cancel(ErrRemoved)
 	}
 	close(t.done)
-	t.bleClose()
 }
 
 // touch records activity by a, so an active human is not released as idle.
@@ -421,7 +419,6 @@ type Status struct {
 	Consoles  []ConsoleInfo `json:"consoles"`
 	Probe     *ProbeStatus  `json:"probe,omitempty"`
 	Power     *PowerStatus  `json:"power,omitempty"`
-	BLE       *BLEStatus    `json:"ble,omitempty"`
 }
 
 // Status returns a snapshot of the target.
@@ -436,9 +433,6 @@ func (t *Target) Status() Status {
 	}
 	if ps, err := t.PowerStatus(); err == nil {
 		st.Power = &ps
-	}
-	if bs, err := t.BLEStatus(); err == nil {
-		st.BLE = &bs
 	}
 	for _, n := range t.order {
 		spec := t.consoles[n]

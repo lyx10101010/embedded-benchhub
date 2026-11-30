@@ -74,6 +74,8 @@ func (c *cli) run(cmd string, args []string) int {
 		interrupt = fs.Bool("erase-all", false, "erase the whole flash first; without files, only erase")
 	case "ble":
 		bytes = fs.Int("seconds", 0, "how long to listen (default 5, at most 30)")
+		prompt = fs.String("name", "", "only devices whose name contains this")
+		command = fs.String("service", "", "only devices that advertise this service UUID")
 	case "power":
 		timeout = fs.Duration("off", 0, "how long a cycle keeps the device off (default: the device's setting)")
 	case "read":
@@ -188,7 +190,7 @@ func (c *cli) run(cmd string, args []string) int {
 			}
 			return exitUsage
 		}
-		found, err := cl.BLEScan(ctx, *bytes)
+		found, err := cl.BLEScan(ctx, *bytes, *prompt, *command)
 		if err != nil {
 			return c.fail(err)
 		}
@@ -201,9 +203,6 @@ func (c *cli) run(cmd string, args []string) int {
 		}
 		for _, adv := range found {
 			line := fmt.Sprintf("%s  %4d dBm  %s", adv.Address, adv.RSSI, adv.Name)
-			if adv.Target != "" {
-				line += "  (device " + adv.Target + ")"
-			}
 			fmt.Fprintln(c.stdout, strings.TrimRight(line, " "))
 		}
 		return exitOK

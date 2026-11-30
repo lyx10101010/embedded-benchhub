@@ -103,3 +103,41 @@ func TestSettingsTabs(t *testing.T) {
 		}
 	}
 }
+
+// TestScriptFindsItsElements checks that every element app.js looks up by
+// id is in index.html: a removed element would fail only when clicked.
+func TestScriptFindsItsElements(t *testing.T) {
+	page, err := files.ReadFile("static/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, err := files.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range regexp.MustCompile(`\$\("([A-Za-z0-9_-]+)"\)`).FindAllStringSubmatch(string(js), -1) {
+		if !strings.Contains(string(page), `id="`+m[1]+`"`) {
+			t.Errorf("app.js uses #%s, which index.html lacks", m[1])
+		}
+	}
+}
+
+// TestBluetoothIsABenchPage checks that Bluetooth is no longer set up per
+// device but has a page of its own: scan, connections and activity.
+func TestBluetoothIsABenchPage(t *testing.T) {
+	data, err := files.ReadFile("static/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(data)
+	start := strings.Index(page, `<dialog id="device-dialog"`)
+	dialog, _, _ := strings.Cut(page[start:], "</dialog>")
+	if strings.Contains(dialog, `data-tab="ble"`) || strings.Contains(dialog, "Bluetooth") {
+		t.Error("the device dialog still sets up Bluetooth")
+	}
+	for _, id := range []string{"open-ble", "ble-page", "ble-scan", "ble-found", "ble-conns", "ble-detail", "ble-events", "ble-off"} {
+		if !strings.Contains(page, `id="`+id+`"`) {
+			t.Errorf("index.html lacks #%s", id)
+		}
+	}
+}

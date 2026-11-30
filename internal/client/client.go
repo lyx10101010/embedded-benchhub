@@ -296,17 +296,26 @@ type BLEAdvert struct {
 	Name     string   `json:"name,omitempty"`
 	RSSI     int      `json:"rssi"`
 	Services []string `json:"services,omitempty"`
-	// Target is the bench device this advertisement belongs to, if any.
-	Target string `json:"target,omitempty"`
 }
 
 // BLEScan listens for Bluetooth LE advertisements near the bench for
 // seconds (the server's default when zero) and returns the devices heard,
-// strongest first.
-func (c *Client) BLEScan(ctx context.Context, seconds int) ([]BLEAdvert, error) {
-	path := "/api/v1/ble/scan"
+// strongest first. A name or service UUID keeps only the devices whose
+// name contains it or that advertise it.
+func (c *Client) BLEScan(ctx context.Context, seconds int, name, service string) ([]BLEAdvert, error) {
+	q := url.Values{}
 	if seconds > 0 {
-		path += "?seconds=" + strconv.Itoa(seconds)
+		q.Set("seconds", strconv.Itoa(seconds))
+	}
+	if name != "" {
+		q.Set("name", name)
+	}
+	if service != "" {
+		q.Set("service", service)
+	}
+	path := "/api/v1/ble/scan"
+	if len(q) > 0 {
+		path += "?" + q.Encode()
 	}
 	var out []BLEAdvert
 	return out, c.do(ctx, "GET", path, nil, &out)

@@ -62,9 +62,9 @@ For an ST-Link, a CMSIS-DAP probe or an ESP32's built-in JTAG, install OpenOCD a
 
 A USB relay in the board's supply line lets you and the agent restart a board that hangs. Open the **Power** tab of the device's settings, tick **This board's power goes through a USB relay** and choose the relay board: a serial relay such as the LCUS-1 has a COM port of its own (it shows as `USB-SERIAL CH340`), a USB HID relay needs no port. **Power cycle…**, **Off…** and **On** then appear above the terminal. What to buy and how to wire it: [power.md](power.md).
 
-### Boards with Bluetooth LE
+### Bluetooth LE
 
-The PC's own Bluetooth adapter can stand in for the phone you would check the board with. Turn Bluetooth on in Windows, open the **Bluetooth** tab of the device's settings, tick **This board is a Bluetooth LE device**, click **Scan for the board** and pick it. Nothing has to be installed, and the board is not paired in Windows. See [ble.md](ble.md).
+The PC's own Bluetooth adapter can stand in for the phone you would check a device with. Turn Bluetooth on in Windows and open **Bluetooth** under **Bench** in the sidebar to scan and connect. To let agents use it, tick **Bluetooth LE** under **Settings → AI tools**: they can then reach any device in range. Nothing has to be installed, and devices are not paired in Windows. See [ble.md](ble.md).
 
 ## 4. Connect the AI agent and colleagues
 
