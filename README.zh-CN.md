@@ -7,10 +7,11 @@
 <h3 align="center">工作台上的硬件，你和 AI agent 共用。</h3>
 
 <p align="center">
-  <b>串口、SSH、J-Link 调试器：你在浏览器里，agent 走 MCP，同一时刻只有一方在操作。</b>
+  <b>串口和 SSH 控制台、调试器、烧录、电源开关、低功耗蓝牙：你在浏览器里，agent 走 MCP，同一时刻只有一方在操作。</b>
 </p>
 
 <p align="center">
+  <a href="https://github.com/lyx10101010/embedded-benchhub/releases/latest"><img src="https://img.shields.io/github/v/release/lyx10101010/embedded-benchhub" alt="最新版本"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/go-1.25-00ADD8" alt="Go 1.25">
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey" alt="Windows | Linux | macOS">
@@ -37,7 +38,7 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
 
 ## 快速开始
 
-1. 在插着串口线的那台电脑上准备好程序。目前需要从源码编译：
+1. 在插着串口线的那台电脑上，从 [Releases](https://github.com/lyx10101010/embedded-benchhub/releases/latest) 下载对应的包：Windows、Linux 或 macOS，x86-64 或 ARM64。解压到一个单独的文件夹，benchhub 的设置和日志都放在程序旁边。也可以自己编译（需要 Go 1.25 或更新）：
 
    ```sh
    git clone https://github.com/lyx10101010/embedded-benchhub.git
@@ -45,7 +46,7 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
    make windows      # dist/benchhub-windows-amd64.exe（或 make build、make linux）
    ```
 
-2. 运行它。Windows 上双击 `benchhub-windows-amd64.exe`，Linux、macOS 上直接运行 `benchhub`。第一次启动会在程序旁边生成 `benchhub.yaml`，并自动打开浏览器。以后再启动时，只有页面还没打开才会去打开：之前留着的标签页会继续工作，更新版本后会自己重新加载。Windows 会弹出防火墙提示，允许专用网络即可；之后 benchhub 收在通知区域的图标后面，菜单里的 **Quit benchhub** 用来停止它。
+2. 运行它。Windows 上双击 `benchhub.exe`，Linux、macOS 上直接运行 `benchhub`。第一次启动会在程序旁边生成 `benchhub.yaml`，并自动打开浏览器。以后再启动时，只有页面还没打开才会去打开：之前留着的标签页会继续工作，更新版本后会自己重新加载。Windows 会弹出防火墙提示，允许专用网络即可；之后 benchhub 收在通知区域的图标后面，菜单里的 **Quit benchhub** 用来停止它。
 3. 在网页的 **Add your first device** 里选中串口、设好波特率，点 **Add device**，再点 **Connect**，控制台就出来了。一个设备可以有多个控制台：在设备设置里点 **+ SSH**，就能在串口之外再加一个走网络的 shell（填地址、用户，以及密码或密钥文件，板子不要密码的话两个都可以不填）；点 **+ Serial** 可以再加一个串口。它们是同一个设备，控制权一次管住全部，每个控制台一个标签页。板子接了 SEGGER J-Link 的，打开 **Debug probe** 标签页，勾上 **This board has a debug probe**，填芯片名，比如 `nRF54L10_M33`（先装好 [J-Link 软件](https://www.segger.com/downloads/jlink/)）。
 
    benchhub 不会自己打开任何端口：设备默认是断开的，点 **Connect** / **Disconnect** 打开或关闭这个设备的全部端口（串口或 SSH 控制台、J-Link）。所以你可以给共用同一个 COM 口或 J-Link 的不同板子各建一个设备配置，用哪个连哪个；端口被占用时 benchhub 会问你要不要切换过去。
@@ -58,10 +59,12 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
 ## 整体结构
 
 ```
-板子 UART ── USB 转串口 ── 工作台电脑：benchhub（独占串口）
-                                 ├── 网页（xterm.js，走 WebSocket）  ← 你
-                                 ├── MCP，streamable HTTP，/mcp      ← AI agent
-                                 └── REST，/api/v1                   ← 脚本
+板子 ── UART、SSH、J-Link / OpenOCD、USB 继电器、低功耗蓝牙
+  │
+工作台电脑：benchhub（只有它打开这些端口）
+  ├── 网页（xterm.js，走 WebSocket）  ← 你
+  ├── MCP，streamable HTTP，/mcp      ← AI agent
+  └── REST，/api/v1                   ← 脚本
 ```
 
 - **一个环形缓冲，多个读者。** 板子发来的每个字节都有偏移量。网页、agent、脚本各自记游标，谁也不会抢走别人的输出。
@@ -110,11 +113,11 @@ agent 只会看到用得上的工具：有设备带调试器、电源开关或�
 
 benchhub 调用你自己安装的 SEGGER J-Link 软件：为调试器常驻一个 J-Link GDB Server，烧录和擦除走 J-Link Commander。Nordic 的 nRF 芯片，装了 Nordic 的 [nrfutil](https://www.nordicsemi.com/Products/Development-tools/nRF-Util) 就用它来烧，老一些、自己烧不了 nRF54L 的 J-Link 也能用。固件的 RTT 输出变成一个叫 `rtt` 的控制台，人和 agent 都能像串口一样读写。agent 用 `probe_flash` 发固件（小文件直接放在调用里，大文件先经 HTTP 上传）；网页上也能直接烧，把文件拖到终端上就行，也能在网页上读内存。烧录、擦除、暂停、写寄存器和敲键一样，都要先拿到控制权。
 
+其它调试器走 [OpenOCD](https://openocd.org/)（同样需要你自己安装）：ST-Link、CMSIS-DAP / DAPLink、ESP32-C3 和 -S3 内置的 JTAG（要用乐鑫的 OpenOCD），以及 OpenOCD 有脚本的其它调试器。在设备的 **Debug probe** 标签页里选 **OpenOCD**，填适配器和芯片的脚本，例如 `target/stm32f4x.cfg`。工具、按钮和 RTT 都和 J-Link 一样。这个驱动是新写的，目前只对着模拟的 OpenOCD 跑过；详见 [docs/openocd.md](docs/openocd.md)。
+
 ### 串口自动登录
 
 有些板子每次重启后都要在串口上输入用户名和密码。在设备设置里勾上 **Log in on this console automatically**，填好"串口出现什么文字、就输入什么"（例如 `login: $` → `root`，`Password: $` → 密码，或者只按回车）。提示一出现 benchhub 就自动回答，agent 重启板子之后只需要等 shell 提示符，不用面对一个它不知道密码的登录界面。密码只保存在 bench 电脑上，agent 和同事都看不到。
-
-其它调试器走 [OpenOCD](https://openocd.org/)（同样需要你自己安装）：ST-Link、CMSIS-DAP / DAPLink、ESP32-C3 和 -S3 内置的 JTAG（要用乐鑫的 OpenOCD），以及 OpenOCD 有脚本的其它调试器。在设备的 **Debug probe** 标签页里选 **OpenOCD**，填适配器和芯片的脚本，例如 `target/stm32f4x.cfg`。工具、按钮和 RTT 都和 J-Link 一样。这个驱动是新写的，目前只对着模拟的 OpenOCD 跑过；详见 [docs/openocd.md](docs/openocd.md)。
 
 ### 用自己的调试器
 
@@ -134,7 +137,7 @@ benchhub 调用你自己安装的 SEGGER J-Link 软件：为调试器常驻一�
 
 ### 带低功耗蓝牙的板子
 
-带低功耗蓝牙（BLE）的板子，通常要拿手机来验证。benchhub 改用 bench 电脑自带的蓝牙：在设备设置里勾上 **This board is a Bluetooth LE device**，扫描并选中板子。之后 agent 就能扫描、连接、读写特征值、接收通知（`ble_*` 工具），并和固件在控制台上打印的内容对照。它只连接你选中的那块板子，不会去连附近的其它设备。支持 Windows 10 及以上和 Linux；不支持配对。还没有在真实硬件上验证。详见 [docs/ble.md](docs/ble.md)。
+带低功耗蓝牙（BLE）的板子，通常要拿手机来验证。benchhub 改用 bench 电脑自带的蓝牙：在设备设置里勾上 **This board is a Bluetooth LE device**，扫描并选中板子。之后 agent 就能扫描、连接、读写特征值、接收通知（`ble_*` 工具），并和固件在控制台上打印的内容对照。它只连接你选中的那块板子，不会去连附近的其它设备。支持 Windows 10 及以上和 Linux；不支持配对。扫描已经在真实的 Windows bench 上验证过；连接、读写目前只对着模拟板跑过。详见 [docs/ble.md](docs/ble.md)。
 
 ### 网页终端和时间线
 
@@ -186,7 +189,7 @@ benchhub release router-01
 ## 路线图
 
 - **已完成**：串口和 SSH 控制台，按 USB 序列号认串口，串口自动登录，命令行客户端，Windows 托盘图标，给自己的终端用的 SSH 服务，USB 继电器电源控制，给 bootloader 传文件（Kermit、YMODEM），给人用的 GDB 接入，通过 OpenOCD 支持其它调试器（实验性），用 esptool 通过串口烧录 ESP32（实验性），用电脑自带蓝牙访问低功耗蓝牙板子（实验性），SEGGER J-Link（烧录、擦除、复位、暂停、读写内存和寄存器、RTT 控制台），控制权交接，网页终端，MCP 和 REST，令牌鉴权。
-- **P3**：OpenOCD 在真实硬件上验证：ST-Link、CMSIS-DAP、ESP32。esptool 烧录在真实硬件上验证。低功耗蓝牙在真实硬件上验证。
+- **P3**：OpenOCD 在真实硬件上验证：ST-Link、CMSIS-DAP、ESP32。esptool 烧录在真实硬件上验证。低功耗蓝牙连接在真实硬件上验证。
 
 ## 许可证
 

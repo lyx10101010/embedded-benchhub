@@ -2,7 +2,7 @@
 
 A board with a Bluetooth LE radio is usually checked by hand: take a phone, scan, connect, read a value, write one, watch what comes back. benchhub does that with the bench PC's own Bluetooth adapter, so an agent can flash new firmware, check that the board advertises, connect, exchange data and compare with the console output, without anyone picking up a phone.
 
-> **Not tried on real hardware yet.** Everything here is tested against a simulated adapter and a simulated board. The parts that talk to Windows and to BlueZ have only been compiled.
+> **Partly tried on real hardware.** Scanning works on a real Windows bench PC. Connecting, reading, writing and notifications are tested against a simulated adapter and a simulated board only, and the Linux (BlueZ) side has only been compiled.
 
 ## What it does and does not do
 

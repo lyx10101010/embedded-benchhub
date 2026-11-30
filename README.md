@@ -7,10 +7,11 @@
 <h3 align="center">Share the hardware on your bench between you and your AI agent.</h3>
 
 <p align="center">
-  <b>Serial consoles, SSH shells and J-Link probes. You in the browser, the agent over MCP, and only one of you at the controls at a time.</b>
+  <b>Serial and SSH consoles, debug probes, flashing, power switches and Bluetooth LE. You in the browser, the agent over MCP, and only one of you at the controls at a time.</b>
 </p>
 
 <p align="center">
+  <a href="https://github.com/lyx10101010/embedded-benchhub/releases/latest"><img src="https://img.shields.io/github/v/release/lyx10101010/embedded-benchhub" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/go-1.25-00ADD8" alt="Go 1.25">
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey" alt="Windows | Linux | macOS">
@@ -37,7 +38,7 @@ It is probably not for you if the agent already runs on the machine with the ser
 
 ## Quick start
 
-1. Get the binary for the PC your board's serial adapter is plugged into. For now, build it from source:
+1. Download the package for the PC your board's serial adapter is plugged into from [Releases](https://github.com/lyx10101010/embedded-benchhub/releases/latest): Windows, Linux or macOS, x86-64 or ARM64. Unpack it into a folder of its own; benchhub keeps its settings and logs next to the program. To build it yourself instead (Go 1.25 or newer):
 
    ```sh
    git clone https://github.com/lyx10101010/embedded-benchhub.git
@@ -45,7 +46,7 @@ It is probably not for you if the agent already runs on the machine with the ser
    make windows      # dist/benchhub-windows-amd64.exe   (or: make build, make linux)
    ```
 
-2. Run it. Double-click `benchhub-windows-amd64.exe` on Windows, or run `benchhub` on Linux or macOS. On first start it writes `benchhub.yaml` next to the program and opens your browser. Later starts open the page only when it is not open already: a tab left from before carries on, and loads itself again after an update. On Windows, allow the firewall prompt for private networks; benchhub then sits behind an icon in the notification area, where **Quit benchhub** stops it.
+2. Run it. Double-click `benchhub.exe` on Windows, or run `benchhub` on Linux or macOS. On first start it writes `benchhub.yaml` next to the program and opens your browser. Later starts open the page only when it is not open already: a tab left from before carries on, and loads itself again after an update. On Windows, allow the firewall prompt for private networks; benchhub then sits behind an icon in the notification area, where **Quit benchhub** stops it.
 3. In the browser, pick your serial port under **Add your first device**, set the baud rate and click **Add device**, then **Connect**. The console appears. A device can have several consoles: click **+ SSH** in its settings to add a shell over the network next to the serial console (address, user and password or key file, or neither for a board without a password), or **+ Serial** for a second serial port. They are one device under one control, with a tab per console. For a board with a SEGGER J-Link, open the **Debug probe** tab, tick **This board has a debug probe** and enter the chip, for example `nRF54L10_M33` (install the [J-Link software](https://www.segger.com/downloads/jlink/) first).
 
    benchhub never opens a port on its own: devices start disconnected, and **Connect** / **Disconnect** open and close all of a device's ports (serial or SSH console, J-Link). So you can keep several device profiles that share one COM port or J-Link and connect the one you need; benchhub offers to switch when the port is taken.
@@ -58,10 +59,12 @@ No hardware at hand? On Linux or macOS, `go run ./cmd/fakedev` simulates a board
 ## How it fits together
 
 ```
-board UART ── USB adapter ── bench PC: benchhub (owns the port)
-                                 ├── web UI (xterm.js over WebSocket)   ← you
-                                 ├── MCP, streamable HTTP at /mcp       ← AI agents
-                                 └── REST at /api/v1                    ← scripts
+board ── UART, SSH, J-Link / OpenOCD, USB relay, Bluetooth LE
+  │
+bench PC: benchhub (the only program that opens them)
+  ├── web UI (xterm.js over WebSocket)   ← you
+  ├── MCP, streamable HTTP at /mcp       ← AI agents
+  └── REST at /api/v1                    ← scripts
 ```
 
 - **One ring buffer, many readers.** Every byte from the board gets an offset. The browser, the agent and scripts each read from their own cursor, so nobody steals output from anyone else.
@@ -110,11 +113,11 @@ An agent is offered only the tools that are of use: those for a debug probe, a p
 
 benchhub drives the SEGGER J-Link software you install: it keeps a J-Link GDB Server running for the probe and uses J-Link Commander to flash and erase. Nordic nRF chips are flashed with Nordic's [nrfutil](https://www.nordicsemi.com/Products/Development-tools/nRF-Util) when it is installed, which also works with older J-Links that cannot program the nRF54L themselves. The firmware's RTT output becomes a console named `rtt`, readable by you and the agent like a serial port. The agent sends firmware with `probe_flash` (small files inline, larger ones uploaded over HTTP first); you can flash from the browser too, by dropping the file on the terminal, and read memory there. Flashing, erasing, halting and register writes need control, like typing does.
 
+Other probes go through [OpenOCD](https://openocd.org/), which you install as well: ST-Link, CMSIS-DAP / DAPLink, the JTAG built into ESP32-C3 and -S3 chips (with Espressif's OpenOCD), and whatever else OpenOCD has a script for. Choose **OpenOCD** in the device's **Debug probe** tab and name the adapter and the chip's script, for example `target/stm32f4x.cfg`. The tools, the buttons and RTT are the same. This driver is new and has so far run against a simulated OpenOCD only; see [docs/openocd.md](docs/openocd.md).
+
 ### Automatic login on the console
 
 Some boards ask for a user name and password on the serial console after every reboot. Tick **Log in on this console automatically** in the device's settings and say what the console shows and what to type (for example `login: $` → `root`, `Password: $` → the password, or just Enter). benchhub answers the moment the prompt appears, so an agent that reboots the board waits for its shell prompt instead of a login it knows nothing about. The password stays on the bench PC; agents and colleagues never see it.
-
-Other probes go through [OpenOCD](https://openocd.org/), which you install as well: ST-Link, CMSIS-DAP / DAPLink, the JTAG built into ESP32-C3 and -S3 chips (with Espressif's OpenOCD), and whatever else OpenOCD has a script for. Choose **OpenOCD** in the device's **Debug probe** tab and name the adapter and the chip's script, for example `target/stm32f4x.cfg`. The tools, the buttons and RTT are the same. This driver is new and has so far run against a simulated OpenOCD only; see [docs/openocd.md](docs/openocd.md).
 
 ### Your own debugger
 
@@ -134,7 +137,7 @@ Most ESP32 boards are programmed through their USB serial port. Give the board's
 
 ### Bluetooth LE boards
 
-A board with a Bluetooth LE radio is usually checked with a phone. benchhub uses the bench PC's own Bluetooth adapter instead: tick **This board is a Bluetooth LE device** in the device's settings, scan and pick the board. The agent can then scan, connect, read and write characteristics and receive notifications (the `ble_*` tools), and compare with what the firmware prints on the console. It connects only to the board you picked, never to another device in range. Windows 10 or later and Linux; pairing is not supported. Not yet tried on real hardware. Details: [docs/ble.md](docs/ble.md).
+A board with a Bluetooth LE radio is usually checked with a phone. benchhub uses the bench PC's own Bluetooth adapter instead: tick **This board is a Bluetooth LE device** in the device's settings, scan and pick the board. The agent can then scan, connect, read and write characteristics and receive notifications (the `ble_*` tools), and compare with what the firmware prints on the console. It connects only to the board you picked, never to another device in range. Windows 10 or later and Linux; pairing is not supported. Scanning works on a real Windows bench; connecting, reading and writing have so far run against a simulated board only. Details: [docs/ble.md](docs/ble.md).
 
 ### Browser terminal and timeline
 
@@ -186,7 +189,7 @@ A serial console is usually a root shell. benchhub protects it like one:
 ## Roadmap
 
 - **Done**: serial and SSH consoles, serial ports found by USB serial number, automatic login on serial consoles, a command-line client, a tray icon on Windows, an SSH server for your own terminal, power control with USB relays, Kermit and YMODEM file transfer to bootloaders, GDB access for people, other probes through OpenOCD (experimental), flashing ESP32 boards over the serial port with esptool (experimental), Bluetooth LE through the PC's adapter (experimental), SEGGER J-Link (flash, erase, reset, halt, memory, registers, RTT console), control handover, web terminal, MCP and REST, token auth.
-- **P3**: OpenOCD on real hardware: ST-Link, CMSIS-DAP, ESP32. esptool flashing on real hardware. Bluetooth LE on real hardware.
+- **P3**: OpenOCD on real hardware: ST-Link, CMSIS-DAP, ESP32. esptool flashing on real hardware. Bluetooth LE connections on real hardware.
 
 ## License
 

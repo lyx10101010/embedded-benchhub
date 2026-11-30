@@ -4,19 +4,19 @@ The common setup: the board's USB-serial adapter is plugged into a Windows PC, a
 
 ## 1. Get the binary
 
-Build it on any machine with Go 1.25 or newer:
+Download `benchhub-vX.Y.Z-windows-amd64.zip` from [Releases](https://github.com/lyx10101010/embedded-benchhub/releases/latest) (`windows-arm64` for an ARM PC) and unpack it into a folder of its own, for example `C:\benchhub\`. benchhub keeps its configuration (`benchhub.yaml`) and session logs (`logs\`) next to `benchhub.exe`.
+
+Or build it on any machine with Go 1.25 or newer, and copy the `.exe` into that folder:
 
 ```sh
 make windows        # → dist/benchhub-windows-amd64.exe
 ```
 
-Copy the `.exe` into a folder of its own on the Windows PC, for example `C:\benchhub\`. benchhub keeps its configuration (`benchhub.yaml`) and session logs (`logs\`) next to it.
-
 ## 2. Start it
 
 Close any terminal program (PuTTY, SecureCRT, MobaXterm) that has the board's COM port open: a COM port can be opened by only one program.
 
-Double-click `benchhub-windows-amd64.exe`. The browser opens `http://localhost:7300/`, and benchhub puts an icon in the notification area (click the `^` next to the clock if it is not shown). Click the icon to open the web page again. Right-click it for the menu:
+Double-click `benchhub.exe`. The browser opens `http://localhost:7300/`, and benchhub puts an icon in the notification area (click the `^` next to the clock if it is not shown). Click the icon to open the web page again. Right-click it for the menu:
 
 - **Open log file** opens `logs\benchhub.log` with benchhub's messages. The black console window closes by itself once the icon is there, so nothing is left to close by accident.
 - **Quit benchhub** closes every port and stops the program.
@@ -90,7 +90,7 @@ If the PC has several network adapters, choose the address the other machines ca
 
 ## Running without a window
 
-benchhub opens its page in the browser when it starts, unless a tab from before is still open: that tab finds the new benchhub within a few seconds. Every answer from benchhub names its version, so an open page, also one on another computer, loads itself again after an update; when a dialog is open it waits until you close it. (A tab the browser has put to sleep to save memory does not answer, so a second one opens.) `benchhub-windows-amd64.exe -no-browser` never opens the browser. Other options:
+benchhub opens its page in the browser when it starts, unless a tab from before is still open: that tab finds the new benchhub within a few seconds. Every answer from benchhub names its version, so an open page, also one on another computer, loads itself again after an update; when a dialog is open it waits until you close it. (A tab the browser has put to sleep to save memory does not answer, so a second one opens.) `benchhub.exe -no-browser` never opens the browser. Other options:
 
 - `-listen 127.0.0.1:7300` keeps benchhub on this PC only, for this run (it is not saved);
 - `-config D:\bench\benchhub.yaml` uses another configuration file.
