@@ -17,10 +17,10 @@ Guidance for AI coding agents (and humans) working in this repository.
   - Types: `feat`, `fix`, `docs`, `refactor`, `test`, `build`, `ci`, `chore`, `perf`.
   - Scopes: `stream`, `hub` (targets and control), `serial`, `ssh`, `jlink`, `openocd`, `ble`, `api`, `mcp`, `web`, `audit`, `config`, `cli`, `build`, `docs`. The scope may be omitted for repository-wide changes.
 - `feat` and `fix` commits must end the subject with the GitHub issue they belong to, for example `feat(mcp): add console_exec tool (#1)`. Put the number in the subject only, not again in the body.
-  - If no issue exists, create one first in `lyx10101010/embedded-benchhub` through the GitHub REST API, using the `GITHUB_TOKEN` environment variable. Never print the token.
+  - If no issue exists, open one first in `lyx10101010/embedded-benchhub`. Agents do this through the GitHub REST API with the `GITHUB_TOKEN` environment variable, and never print the token.
   - Other types may reference an issue when there is one.
-- Commit identity must be `Xiao Lin <lyx10101010@gmail.com>`, set in this repository's local git config. Check `git config user.email` before committing; never commit with another identity.
-- Do not push, and do not add or change remotes, unless the maintainer explicitly asks.
+- Commit under your own name and email. An agent committing for someone uses that person's identity from the repository's git config (`git config user.name`, `git config user.email`): check that it is set before committing, and never commit as a bot or a made-up identity.
+- Agents do not push, tag, or add or change remotes unless the person they work for explicitly asks. A pushed `vX.Y.Z` tag publishes a release (see `docs/releasing.md`).
 
 ## Code style
 
