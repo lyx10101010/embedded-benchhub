@@ -560,9 +560,12 @@
     const real = t.consoles.filter((x) => x.driver !== "rtt");
     const open = t.consoles.filter((x) => x.connected);
     const ok = c ? open.length > 0 : p && p.state === "ready";
-    const dot = el("span", "dot" + (!t.connected ? " off" : ok ? " ok" : ""));
+    // While a port is still being opened, the device is on its way, not
+    // failing.
+    const waiting = c && !open.length && t.connected && PORT_WAITING.has(c.state);
+    const dot = el("span", "dot" + (!t.connected ? " off" : ok ? " ok" : waiting ? " wait" : ""));
     dot.title = !t.connected ? "Disconnected"
-      : c ? (open.length ? (open.length === t.consoles.length ? "Port open" : `Open: ${open.map((x) => x.name).join(", ")}`) : c.last_error || "Port closed")
+      : c ? (open.length ? (open.length === t.consoles.length ? "Port open" : `Open: ${open.map((x) => x.name).join(", ")}`) : portLabel(c).title || portLabel(c).text)
         : ok ? "Probe connected" : (p && p.last_error) || "Probe not connected";
     const more = real.length > 1 ? ` +${real.length - 1}` : "";
     const sub = [real[0] && connectionText(real[0], false) + more, p && probeName(p) + " " + p.device].filter(Boolean).join(" · ");
@@ -2209,12 +2212,36 @@
     if (t && t.probe) renderProbe(t, t.probe);
   }
 
+  // portLabel says how a console's port is doing (ConsoleStatus.state):
+  // still being opened is not a failure; benchhub calls it failed only when
+  // the port has not opened within its timeout.
+  const PORT_WAITING = new Set(["connecting", "reconnecting", "paused"]);
+
+  function portLabel(st) {
+    const err = st.last_error || "";
+    switch (st.state || (st.connected ? "open" : "failed")) {
+      case "open":
+        return { cls: "ok", text: "Connected", title: "" };
+      case "connecting":
+        return { cls: "busy", text: "Connecting…", title: err && `Not open yet: ${err}. Still trying.` };
+      case "reconnecting":
+        return { cls: "busy", text: "Reconnecting…", title: err ? `The port was lost: ${err}. Opening it again.` : "The port was lost. Opening it again." };
+      case "paused":
+        return { cls: "halted", text: "Paused", title: err ? `${err[0].toUpperCase()}${err.slice(1)}.` : "The port is lent to another program." };
+      case "closed":
+        return { cls: "bad", text: "Port closed", title: err };
+      default:
+        return { cls: "bad", text: "Not connected", title: (err || "The port did not open") + ". benchhub keeps trying." };
+    }
+  }
+
   function setPort(st) {
     if (!st || currentTarget()?.connected === false) return;
     const pill = $("port-state");
-    pill.className = "pill " + (st.connected ? "ok" : "bad");
-    pill.textContent = st.connected ? "Connected" : "Port closed";
-    pill.title = st.last_error || "";
+    const l = portLabel(st);
+    pill.className = "pill " + l.cls;
+    pill.textContent = l.text;
+    pill.title = l.title;
   }
 
   function showBanner(text) {

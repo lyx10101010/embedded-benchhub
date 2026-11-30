@@ -948,3 +948,109 @@ func TestConsoleSuspendLendsThePort(t *testing.T) {
 		t.Fatalf("a failed Suspend left the console lent: %v", err)
 	}
 }
+
+// TestConsoleStates covers what Status.State tells a person watching:
+// opening the port is "connecting", not a failure, until ConnectTimeout
+// has passed without success; a lost port is "reconnecting" for as long.
+func TestConsoleStates(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		fail  error            // what the next opens return
+		gate  chan struct{}    // when set, opens wait for it
+		feeds []*io.PipeWriter // one per opened port
+	)
+	open := func() (Port, error) {
+		mu.Lock()
+		g, err := gate, fail
+		mu.Unlock()
+		if g != nil {
+			<-g
+		}
+		if err != nil {
+			return nil, err
+		}
+		pr, pw := io.Pipe()
+		mu.Lock()
+		feeds = append(feeds, pw)
+		mu.Unlock()
+		return &pipePort{in: pr, closeCh: make(chan struct{})}, nil
+	}
+	set := func(err error, g chan struct{}) {
+		mu.Lock()
+		fail, gate = err, g
+		mu.Unlock()
+	}
+	state := func() string { return NewConsole(ConsoleOptions{}).Status().State }
+	if s := state(); s != StateClosed {
+		t.Fatalf("a console that does not run: %q", s)
+	}
+	early := NewConsole(ConsoleOptions{})
+	early.Starting()
+	if s := early.Status().State; s != StateConnecting {
+		t.Fatalf("a console about to run: %q", s)
+	}
+
+	const timeout = 300 * time.Millisecond
+	c := NewConsole(ConsoleOptions{Name: "uart0", Open: open, RetryInterval: 10 * time.Millisecond, ConnectTimeout: timeout})
+	is := func(want string) func() bool { return func() bool { return c.Status().State == want } }
+
+	// A slow open is "connecting", then "open".
+	g := make(chan struct{})
+	set(nil, g)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { c.Run(ctx); close(done) }()
+	waitFor(t, is(StateConnecting))
+	close(g)
+	set(nil, nil)
+	waitFor(t, is(StateOpen))
+	if !c.Status().Connected {
+		t.Fatal("open but not connected")
+	}
+
+	// Losing the port is "reconnecting" while the opens fail, with the
+	// reason, and "failed" once the timeout has passed.
+	set(errors.New("no such port"), nil)
+	mu.Lock()
+	_ = feeds[0].CloseWithError(errors.New("unplugged"))
+	mu.Unlock()
+	waitFor(t, func() bool { st := c.Status(); return st.State == StateReconnecting && st.LastError == "no such port" })
+	start := time.Now()
+	waitFor(t, is(StateFailed))
+	if d := time.Since(start); d < timeout/2 {
+		t.Fatalf("failed after %v, before the timeout of %v", d, timeout)
+	}
+	// It keeps trying, and recovers.
+	set(nil, nil)
+	waitFor(t, is(StateOpen))
+	if st := c.Status(); st.LastError != "" {
+		t.Fatalf("open with an error: %+v", st)
+	}
+
+	// Lent to a flashing tool: "paused"; afterwards "open" again.
+	resume, err := c.Suspend(ctx, "the port is with esptool")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := c.Status(); st.State != StatePaused || st.LastError != "the port is with esptool" {
+		t.Fatalf("lent: %+v", st)
+	}
+	resume()
+	waitFor(t, is(StateOpen))
+
+	cancel()
+	<-done
+	if s := c.Status().State; s != StateClosed {
+		t.Fatalf("after Run: %q", s)
+	}
+
+	// A port that never opens: "connecting" first, "failed" after the
+	// timeout, never "reconnecting".
+	c2 := NewConsole(ConsoleOptions{Open: func() (Port, error) { return nil, errors.New("access denied") },
+		RetryInterval: 10 * time.Millisecond, ConnectTimeout: timeout})
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	go c2.Run(ctx2)
+	waitFor(t, func() bool { st := c2.Status(); return st.State == StateConnecting && st.LastError == "access denied" })
+	waitFor(t, func() bool { return c2.Status().State == StateFailed })
+}

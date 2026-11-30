@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -470,7 +471,7 @@ func TestDevicesConnectOnlyWhenAsked(t *testing.T) {
 	const base = "/api/v1/targets/board-01"
 	time.Sleep(300 * time.Millisecond)
 	tg, _ := b.app.Registry.Get("board-01")
-	if st := tg.Status(); st.Connected || st.Consoles[0].Connected {
+	if st := tg.Status(); st.Connected || st.Consoles[0].Connected || st.Consoles[0].State != "closed" {
 		t.Fatalf("connected at start: %+v", st)
 	}
 	status, body := b.rest("POST", base+"/consoles/uart0/write", humanSecret, map[string]any{"data": "x"})
@@ -486,8 +487,14 @@ func TestDevicesConnectOnlyWhenAsked(t *testing.T) {
 		t.Fatalf("agent connect without control: %d %v", status, body)
 	}
 	b.rest("POST", base+"/control/acquire", agentSecret, nil)
-	if status, body := b.rest("POST", base+"/connect", agentSecret, nil); status != 200 || body["connected"] != true {
+	status, body = b.rest("POST", base+"/connect", agentSecret, nil)
+	if status != 200 || body["connected"] != true {
 		t.Fatalf("agent connect: %d %v", status, body)
+	}
+	// From the moment connect answers, the port is on its way: a page
+	// must never see it closed in between.
+	if cs, _ := body["consoles"].([]any); len(cs) == 0 || !slices.Contains([]any{"connecting", "open"}, cs[0].(map[string]any)["state"]) {
+		t.Fatalf("console right after connect: %v", body["consoles"])
 	}
 	b.waitConnected()
 	if status, body := b.rest("POST", base+"/consoles/uart0/expect", agentSecret,
@@ -503,9 +510,9 @@ func TestDevicesConnectOnlyWhenAsked(t *testing.T) {
 	}
 	c, _ := tg.Console("")
 	deadline := time.Now().Add(3 * time.Second)
-	for c.Status().Connected {
+	for c.Status().Connected || c.Status().State != "closed" {
 		if time.Now().After(deadline) {
-			t.Fatal("the port stayed open after disconnecting")
+			t.Fatalf("the port stayed open after disconnecting: %+v", c.Status())
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

@@ -39,7 +39,7 @@ In `benchhub.yaml` the settings are `mcp_tools_off: [probe, log]` and `mcp_tools
 
 | Tool | Needs control | What it does |
 |---|---|---|
-| `list_targets` | no | Boards, consoles (connected, offsets, byte counts) and control state. |
+| `list_targets` | no | Boards, consoles (connected, offsets, byte counts) and control state. A console's `state` is `connecting` while its port is being opened, `open`, `reconnecting` after the port was lost, `failed` when it has not opened within 10 seconds (benchhub keeps trying; `last_error` says why), `paused` while a flashing tool has it, or `closed` when the board is disconnected. |
 | `status` | no | The same for one board. |
 | `acquire_control` | — | Take control. Fails with `[held]` if a human or another agent holds it. |
 | `release_control` | — | Give control back. |
@@ -140,7 +140,7 @@ A board that resets drops the connection: `status` shows `"state": "disconnected
 | `in_use` | Another connected board uses the same serial port or J-Link. The message names it. | Ask the human; `connect` with `take_over` switches. |
 | `console_busy` | An earlier `console_exec` timed out and the console is not back at its prompt: the command may still be running. Nothing was written. The message includes the recent output. | Wait and call again, or stop the command: send `\x03`, or pass `interrupt: true`. |
 | `continuation_prompt` | The shell shows `>`: it holds an unfinished line (unclosed quote, or a line it cut at about 500 characters) and would take new input as the rest of it. | Send `\x03`, or pass `interrupt: true`; shorten or fix the command. |
-| `not_connected` | The board is connected but its serial port is closed (unplugged, in use by another program). | Check `list_targets` for `last_error`. |
+| `not_connected` | The board is connected but its serial port is closed (unplugged, in use by another program). | Check the console's `state` and `last_error` in `list_targets`; `connecting` or `reconnecting` resolves within seconds. |
 | `unsupported` | The port lacks the feature (for example break). | — |
 | `not_found` | Unknown target or console, or an unknown upload id. | Check `list_targets`; upload the file again. |
 | `no_probe` | The board has no debug probe. | — |

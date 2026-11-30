@@ -52,6 +52,9 @@ type ConsoleOptions struct {
 	BufferSize int
 	// RetryInterval is the pause between failed opens (default 1s).
 	RetryInterval time.Duration
+	// ConnectTimeout is how long opening the port may fail before the
+	// console counts as failed (default 10s). It keeps trying after that.
+	ConnectTimeout time.Duration
 	// OnRX, if set, receives a copy of every chunk read from the device.
 	OnRX func(p []byte)
 	// OnState, if set, is called after the port opens or closes.
@@ -61,9 +64,30 @@ type ConsoleOptions struct {
 	Ring *Ring
 }
 
+// Console states, as ConsoleStatus.State shows them.
+const (
+	// StateClosed: the console does not run (its device is disconnected).
+	StateClosed = "closed"
+	// StateConnecting: the port is being opened. Failed attempts count as
+	// connecting until ConnectTimeout has passed.
+	StateConnecting = "connecting"
+	// StateOpen: the port is open.
+	StateOpen = "open"
+	// StateReconnecting: the open port was lost and is being opened again.
+	StateReconnecting = "reconnecting"
+	// StateFailed: the port did not open within ConnectTimeout. The
+	// console keeps trying; LastError says why it fails.
+	StateFailed = "failed"
+	// StatePaused: the port is lent to another program, such as a
+	// flashing tool; LastError names it.
+	StatePaused = "paused"
+)
+
 // ConsoleStatus is a snapshot of a console.
 type ConsoleStatus struct {
-	Name      string `json:"name"`
+	Name string `json:"name"`
+	// State is one of the State constants.
+	State     string `json:"state"`
 	Connected bool   `json:"connected"`
 	LastError string `json:"last_error,omitempty"`
 	Start     int64  `json:"start"`
@@ -86,6 +110,11 @@ type Console struct {
 	writeLock sync.Mutex
 	// pause is set while the port is lent to another program.
 	pause *pause
+	// running is set while Run runs. trying is when the current series of
+	// opens began, and lost says that it began with losing an open port.
+	running bool
+	trying  time.Time
+	lost    bool
 }
 
 // pause is one Suspend: Run closes parked when it has let go of the port,
@@ -100,6 +129,9 @@ type pause struct {
 func NewConsole(opts ConsoleOptions) *Console {
 	if opts.RetryInterval <= 0 {
 		opts.RetryInterval = time.Second
+	}
+	if opts.ConnectTimeout <= 0 {
+		opts.ConnectTimeout = 10 * time.Second
 	}
 	ring := opts.Ring
 	if ring == nil {
@@ -121,6 +153,7 @@ func (c *Console) Status() ConsoleStatus {
 	defer c.mu.Unlock()
 	return ConsoleStatus{
 		Name:      c.opts.Name,
+		State:     c.state(),
 		Connected: c.port != nil,
 		LastError: c.lastErr,
 		Start:     start,
@@ -128,6 +161,32 @@ func (c *Console) Status() ConsoleStatus {
 		RXBytes:   c.rx,
 		TXBytes:   c.tx,
 	}
+}
+
+// state works out Status.State; c.mu is held.
+func (c *Console) state() string {
+	switch {
+	case c.port != nil:
+		return StateOpen
+	case !c.running:
+		return StateClosed
+	case c.pause != nil:
+		return StatePaused
+	case time.Since(c.trying) >= c.opts.ConnectTimeout:
+		return StateFailed
+	case c.lost:
+		return StateReconnecting
+	default:
+		return StateConnecting
+	}
+}
+
+// startTrying begins a series of opens: the console counts as connecting
+// (or reconnecting, after losing the port) until ConnectTimeout passes.
+func (c *Console) startTrying(lost bool) {
+	c.mu.Lock()
+	c.trying, c.lost = time.Now(), lost
+	c.mu.Unlock()
 }
 
 // Suspend closes the port and keeps Run from opening it again until the
@@ -182,6 +241,7 @@ func (c *Console) park(ctx context.Context) bool {
 	}
 	select {
 	case <-p.resume:
+		c.startTrying(false)
 		return true
 	case <-ctx.Done():
 		return false
@@ -195,8 +255,30 @@ func (c *Console) paused() bool {
 	return c.pause != nil
 }
 
+// Starting marks the console as connecting before Run's goroutine is
+// under way, so that a status read in between does not show the port
+// closed. Run does the same when it starts.
+func (c *Console) Starting() {
+	c.mu.Lock()
+	if !c.running {
+		c.running, c.trying, c.lost = true, time.Now(), false
+	}
+	c.mu.Unlock()
+}
+
 // Run keeps the port open until ctx is done, reopening it after errors.
 func (c *Console) Run(ctx context.Context) {
+	c.mu.Lock()
+	c.running, c.trying, c.lost = true, time.Now(), false
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.running = false
+		c.mu.Unlock()
+		if c.opts.OnState != nil {
+			c.opts.OnState(c.Status())
+		}
+	}()
 	for ctx.Err() == nil {
 		if !c.park(ctx) {
 			return
@@ -226,6 +308,7 @@ func (c *Console) Run(ctx context.Context) {
 			// is opened again.
 			continue
 		}
+		c.startTrying(true)
 		c.setState(nil, err)
 		if !sleep(ctx, c.opts.RetryInterval) {
 			return

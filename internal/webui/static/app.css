@@ -186,6 +186,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .device[aria-current="true"] { background: var(--card); box-shadow: var(--card-edge); color: var(--fg); }
 .device .dot { grid-row: 1 / span 2; width: 8px; height: 8px; border-radius: 50%; background: var(--danger); }
 .device .dot.ok { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 20%, transparent); }
+.device .dot.wait { background: var(--agent); animation: blink 1s infinite; }
 .device .dot.off { background: transparent; border: 1.5px solid var(--faint); }
 .device .name { font-weight: 600; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .device .sub { grid-column: 2; color: var(--muted); font-size: var(--fs-sm); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

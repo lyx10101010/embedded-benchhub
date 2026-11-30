@@ -93,9 +93,11 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	// Replay the recent timeline so a new viewer sees what just happened.
 	_, lastSeq := latestEvent(t)
 	lastSeq = max(0, lastSeq-recentEvents)
-	lastConnected := st.Connected
+	lastState, lastError := st.State, st.LastError
 	live := false
-	ticker := time.NewTicker(time.Second)
+	// The port's state is polled, often enough that "Connected" follows
+	// the port's opening without a noticeable delay.
+	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		ringCh := ring.Changed()
@@ -150,8 +152,8 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 		case <-evCh:
 		case <-ticker.C:
 			st := console.Status()
-			if st.Connected != lastConnected {
-				lastConnected = st.Connected
+			if st.State != lastState || st.LastError != lastError {
+				lastState, lastError = st.State, st.LastError
 				if send(wsMessage{Type: "status", Status: &st}) != nil {
 					return
 				}

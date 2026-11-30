@@ -348,6 +348,7 @@ func (a *App) startTargetLocked(name string) {
 	}
 	for _, c := range a.consoles[name] {
 		r.wg.Add(1)
+		c.Starting()
 		go func(c *stream.Console) {
 			defer r.wg.Done()
 			c.Run(ctx)
