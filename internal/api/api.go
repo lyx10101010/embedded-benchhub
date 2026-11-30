@@ -96,12 +96,20 @@ func (s *Server) Handler() http.Handler {
 	if s.Web != nil {
 		mux.Handle("/", s.Web)
 	}
-	return securityHeaders(mux)
+	return s.headers(mux)
 }
 
-func securityHeaders(next http.Handler) http.Handler {
+// VersionHeader names the running version on every response. An open web
+// page compares it with the version it was loaded from and loads itself
+// again after an update.
+const VersionHeader = "X-Benchhub-Version"
+
+func (s *Server) headers(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
+		if s.Version != "" {
+			h.Set(VersionHeader, s.Version)
+		}
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "no-referrer")

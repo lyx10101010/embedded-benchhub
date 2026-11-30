@@ -48,6 +48,9 @@
     bleBusy: "",
     sendAbort: null,
     connBusy: "",
+    inflight: 0, // requests other than GET still running
+    version: "", // the version this page was loaded from
+    newVersion: "", // set when benchhub answers as another version
     control: { state: "free" },
     ws: null,
     retry: 0,
@@ -468,6 +471,12 @@
     const wanted = decodeURIComponent(location.hash.slice(1));
     select(state.targets.some((t) => t.name === wanted) ? wanted : state.targets[0]?.name);
     setInterval(refreshTargets, 3000);
+    // A tab in the background asks less often; catch up when it is shown.
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) refreshTargets();
+    });
+    // A reload put off for an open dialog happens when it closes.
+    document.addEventListener("close", () => setTimeout(reloadIfUpdated), true);
   }
 
   // ---- devices --------------------------------------------------------------
@@ -479,7 +488,11 @@
       if (err.status === undefined) serverGone();
       return;
     }
-    if (retry) await serverBack();
+    if (retry) {
+      retry.terminate();
+      retry = null;
+    }
+    if (reloadIfUpdated()) return;
     renderDeviceList();
     const cur = currentTarget();
     if (cur && !cur.consoles.length) loadEvents(cur.name);
@@ -508,15 +521,15 @@
     }
   }
 
-  // serverBack loads the page again when benchhub came back as another
-  // version, since the page's own files changed with it.
-  async function serverBack() {
-    retry.terminate();
-    retry = null;
-    try {
-      const me = await api("GET", "/api/v1/whoami");
-      if (state.version && me.version !== state.version) location.reload();
-    } catch (_) {}
+  // After an update benchhub answers with another version (api() notes
+  // it), and this page's own files are out of date. reloadIfUpdated loads
+  // the page again, unless that would lose something: an open dialog (a
+  // half-edited form) or a request still running. Then a later call does
+  // it; refreshTargets calls it every few seconds.
+  function reloadIfUpdated() {
+    if (!state.newVersion || state.inflight || document.querySelector("dialog[open]")) return false;
+    location.reload();
+    return true;
   }
 
   function currentTarget() {
@@ -2240,7 +2253,15 @@
     else headers["X-Benchhub-Local"] = "1";
     const raw = body instanceof Blob;
     if (body !== undefined) headers["Content-Type"] = raw ? "application/octet-stream" : "application/json";
-    const res = await fetch(path, { method, headers, signal, body: body === undefined || raw ? body : JSON.stringify(body) });
+    if (method !== "GET") state.inflight++;
+    let res;
+    try {
+      res = await fetch(path, { method, headers, signal, body: body === undefined || raw ? body : JSON.stringify(body) });
+    } finally {
+      if (method !== "GET") state.inflight--;
+    }
+    const version = res.headers.get("X-Benchhub-Version");
+    if (version && state.version && version !== state.version) state.newVersion = version;
     let data = null;
     if (res.status !== 204) {
       try {

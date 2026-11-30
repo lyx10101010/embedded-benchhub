@@ -328,6 +328,18 @@ func TestRESTAuthAndRoles(t *testing.T) {
 	if resp, err := http.Get(b.srv.URL + "/"); err != nil || resp.StatusCode != 200 || !strings.Contains(resp.Header.Get("Content-Security-Policy"), "default-src 'self'") {
 		t.Fatalf("web UI: %v %v", resp, err)
 	}
+	// Every answer names the version, refusals included, so that an open
+	// page notices an update on its next request and loads itself again.
+	for _, path := range []string{"/api/v1/targets", "/api/v1/whoami", "/"} {
+		resp, err := http.Get(b.srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if v := resp.Header.Get("X-Benchhub-Version"); v != "test" {
+			t.Fatalf("%s: version header %q (status %d)", path, v, resp.StatusCode)
+		}
+	}
 }
 
 func TestBrowserWebSocket(t *testing.T) {
