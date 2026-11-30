@@ -54,16 +54,20 @@
         </div>
       </div>
     </aside>
+    <div class="side-resizer" id="side-resizer" role="separator" aria-orientation="vertical" aria-label="Width of the device list" title="Drag to change the width; double-click to reset"></div>
     <div class="scrim" id="scrim"></div>
 
     <main class="workspace">
       <header class="device-bar" id="device-bar">
-        <button id="toggle-sidebar" type="button" class="icon-btn mobile-only" aria-label="Show devices">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/></svg>
+        <button id="toggle-sidebar" type="button" class="icon-btn" title="Show or hide the device list" aria-label="Show or hide the device list" aria-pressed="true">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M6 2.5v11"/></svg>
         </button>
         <div class="device-title">
           <span id="crumb" class="crumb" aria-hidden="true" hidden>Devices<i>/</i></span>
-          <h1 id="device-name">benchhub</h1>
+          <div class="menu-wrap device-pick">
+            <h1><button id="device-switch" type="button" class="device-switch" aria-haspopup="menu" aria-expanded="false" aria-controls="device-menu" title="Switch to another device" disabled><span id="device-name">benchhub</span><span class="caret" aria-hidden="true">▾</span></button></h1>
+            <div id="device-menu" class="menu left" role="menu" hidden></div>
+          </div>
           <span id="device-meta" class="meta"></span>
         </div>
         <span id="port-state" class="pill" hidden></span>

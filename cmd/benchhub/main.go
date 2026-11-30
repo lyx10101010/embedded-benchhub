@@ -241,7 +241,16 @@ func runServe(args []string) error {
 	}
 	fmt.Println("Press Ctrl+C to stop.")
 	if !*noBrowser {
-		openBrowser(local)
+		// On the first start there is no page to wait for.
+		wait := pageWait
+		if created {
+			wait = 0
+		}
+		go func() {
+			if !openUnlessShown(ctx, a.PageSeen(), wait, func() { openBrowser(local) }) && ctx.Err() == nil {
+				logger.Info("the web page is already open in a browser; not opening another")
+			}
+		}()
 	}
 	if !*noTray {
 		stopTray := startTray(trayOptions{URL: localURL, LogFile: logFile, Quit: func() {

@@ -45,6 +45,7 @@ type App struct {
 	version string
 	logger  *slog.Logger
 	handler http.Handler
+	page    *pageWatch
 	idle    atomic.Int64                            // idle release in nanoseconds; 0 = never
 	idleSet chan struct{}                           // wakes the idle loop when the setting changes
 	sshKeys atomic.Pointer[map[string]target.Actor] // public key → owner
@@ -140,7 +141,8 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 		Web:     webui.Handler(),
 		Version: version,
 	}
-	a.handler = srv.Handler()
+	a.page = newPageWatch()
+	a.handler = a.page.wrap(srv.Handler())
 	return a, nil
 }
 

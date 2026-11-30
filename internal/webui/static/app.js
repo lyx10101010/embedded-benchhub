@@ -174,37 +174,106 @@
 
   // The Keys menu holds what cannot be typed: keys the browser or an
   // extension takes, and the serial break.
-  const keysMenu = $("keys-menu");
-  const showKeys = (open) => {
-    keysMenu.hidden = !open;
-    $("keys-btn").setAttribute("aria-expanded", String(open));
-  };
-  $("keys-btn").onclick = () => {
-    showKeys(keysMenu.hidden);
-    if (!keysMenu.hidden) keysMenu.querySelector("button:not([hidden])").focus();
-  };
-  keysMenu.addEventListener("click", () => showKeys(false));
-  keysMenu.addEventListener("keydown", (e) => {
-    const items = [...keysMenu.querySelectorAll("button:not([hidden])")];
-    const i = items.indexOf(document.activeElement);
-    if (e.key === "ArrowDown") items[(i + 1) % items.length].focus();
-    else if (e.key === "ArrowUp") items[(i - 1 + items.length) % items.length].focus();
-    else if (e.key === "Escape") {
-      showKeys(false);
-      $("keys-btn").focus();
-    } else return;
-    e.preventDefault();
+  popupMenu($("keys-btn"), $("keys-menu"));
+  // The device's name in the header switches devices, which is the only
+  // way to do it while the device list is hidden.
+  popupMenu($("device-switch"), $("device-menu"), (box) => {
+    box.replaceChildren(...state.targets.map((t) => deviceButton(t, "menuitem")));
+    return box.querySelector('[aria-current="true"]');
   });
-  document.addEventListener("pointerdown", (e) => {
-    if (!e.target.closest(".menu-wrap")) showKeys(false);
-  });
+
+  // popupMenu opens box under button. fill, when given, builds the items
+  // each time and may return the one to focus.
+  function popupMenu(button, box, fill) {
+    const show = (open) => {
+      box.hidden = !open;
+      button.setAttribute("aria-expanded", String(open));
+    };
+    const items = () => [...box.querySelectorAll("button:not([hidden])")];
+    button.onclick = () => {
+      if (!box.hidden) return show(false);
+      const first = fill && fill(box);
+      show(true);
+      (first || items()[0])?.focus();
+    };
+    box.addEventListener("click", () => show(false));
+    box.addEventListener("keydown", (e) => {
+      const all = items();
+      const i = all.indexOf(document.activeElement);
+      if (e.key === "ArrowDown") all[(i + 1) % all.length].focus();
+      else if (e.key === "ArrowUp") all[(i - 1 + all.length) % all.length].focus();
+      else if (e.key === "Escape") {
+        show(false);
+        button.focus();
+      } else return;
+      e.preventDefault();
+    });
+    document.addEventListener("pointerdown", (e) => {
+      if (!button.parentElement.closest(".menu-wrap").contains(e.target)) show(false);
+    });
+  }
+
   $("toggle-activity").onclick = () => {
     const pane = $("activity");
     pane.hidden = !pane.hidden;
     $("toggle-activity").setAttribute("aria-pressed", String(!pane.hidden));
     fitSoon();
   };
-  $("toggle-sidebar").onclick = () => $("app").classList.toggle("nav-open");
+  // The device list can be hidden and made wider or narrower; both are
+  // remembered in this browser. On a narrow screen it is a drawer instead.
+  const narrow = window.matchMedia("(max-width: 760px)");
+  const SIDE_MIN = 160, SIDE_MAX = 520;
+  const remember = (key, v) => {
+    try {
+      if (v === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, v);
+    } catch (_) {}
+  };
+  const recall = (key) => {
+    try {
+      return localStorage.getItem(key);
+    } catch (_) {
+      return null;
+    }
+  };
+  const hideSidebar = (hide) => {
+    $("app").classList.toggle("side-hidden", hide);
+    $("toggle-sidebar").setAttribute("aria-pressed", String(!hide));
+    fitSoon();
+  };
+  const sideWidth = (px) => {
+    if (px) $("app").style.setProperty("--side-w", Math.min(SIDE_MAX, Math.max(SIDE_MIN, Math.round(px))) + "px");
+    else $("app").style.removeProperty("--side-w");
+    fitSoon();
+  };
+  hideSidebar(recall("benchhub.side.hidden") === "1");
+  sideWidth(Number(recall("benchhub.side.width")) || 0);
+  $("toggle-sidebar").onclick = () => {
+    if (narrow.matches) return $("app").classList.toggle("nav-open");
+    const hide = !$("app").classList.contains("side-hidden");
+    hideSidebar(hide);
+    remember("benchhub.side.hidden", hide ? "1" : null);
+  };
+  const resizer = $("side-resizer");
+  resizer.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    resizer.setPointerCapture(e.pointerId);
+    $("app").classList.add("resizing");
+    const move = (ev) => sideWidth(ev.clientX - $("sidebar").getBoundingClientRect().left);
+    const done = () => {
+      resizer.removeEventListener("pointermove", move);
+      $("app").classList.remove("resizing");
+      remember("benchhub.side.width", String($("sidebar").getBoundingClientRect().width));
+    };
+    resizer.addEventListener("pointermove", move);
+    resizer.addEventListener("pointerup", done, { once: true });
+    resizer.addEventListener("pointercancel", done, { once: true });
+  });
+  resizer.addEventListener("dblclick", () => {
+    sideWidth(0);
+    remember("benchhub.side.width", null);
+  });
   $("scrim").onclick = () => $("app").classList.remove("nav-open");
   $("add-device").onclick = () => openDeviceDialog(null);
   $("empty-manual").onclick = () => openDeviceDialog(null);
@@ -390,6 +459,7 @@
   async function start(me) {
     state.you = me.actor;
     state.admin = !!me.admin;
+    state.version = me.version;
     document.querySelectorAll(".admin-only").forEach((n) => (n.hidden = !state.admin));
     $("whoami").textContent = state.admin
       ? `This machine · ${me.version}`
@@ -405,9 +475,11 @@
   async function refreshTargets() {
     try {
       state.targets = await api("GET", "/api/v1/targets");
-    } catch (_) {
+    } catch (err) {
+      if (err.status === undefined) serverGone();
       return;
     }
+    if (retry) await serverBack();
     renderDeviceList();
     const cur = currentTarget();
     if (cur && !cur.consoles.length) loadEvents(cur.name);
@@ -418,6 +490,33 @@
     } else {
       renderHeader();
     }
+  }
+
+  // While benchhub does not answer (it is being restarted or replaced by a
+  // new version), ask again every second, so that this page is back before
+  // the new benchhub decides to open another one. The ticks come from a
+  // worker: a browser slows the timers of a page in the background down to
+  // one a minute.
+  let retry = null;
+  function serverGone() {
+    if (retry) return;
+    try {
+      retry = new Worker("tick.js");
+      retry.onmessage = refreshTargets;
+    } catch (_) {
+      retry = null;
+    }
+  }
+
+  // serverBack loads the page again when benchhub came back as another
+  // version, since the page's own files changed with it.
+  async function serverBack() {
+    retry.terminate();
+    retry = null;
+    try {
+      const me = await api("GET", "/api/v1/whoami");
+      if (state.version && me.version !== state.version) location.reload();
+    } catch (_) {}
   }
 
   function currentTarget() {
@@ -431,31 +530,36 @@
       list.appendChild(el("div", "none", state.admin ? "No devices yet." : "No devices have been added."));
       return;
     }
-    for (const t of state.targets) {
-      const c = t.consoles[0];
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "device";
-      b.setAttribute("aria-current", String(t.name === state.current));
-      // A device's dot is green when one of its consoles is open, or its
-      // probe is ready when it has no console.
-      const p = t.probe;
-      const real = t.consoles.filter((x) => x.driver !== "rtt");
-      const open = t.consoles.filter((x) => x.connected);
-      const ok = c ? open.length > 0 : p && p.state === "ready";
-      const dot = el("span", "dot" + (!t.connected ? " off" : ok ? " ok" : ""));
-      dot.title = !t.connected ? "Disconnected"
-        : c ? (open.length ? (open.length === t.consoles.length ? "Port open" : `Open: ${open.map((x) => x.name).join(", ")}`) : c.last_error || "Port closed")
-          : ok ? "Probe connected" : (p && p.last_error) || "Probe not connected";
-      const more = real.length > 1 ? ` +${real.length - 1}` : "";
-      const sub = [real[0] && connectionText(real[0], false) + more, p && probeName(p) + " " + p.device].filter(Boolean).join(" · ");
-      b.append(dot, el("span", "name", t.name), controlBadge(t.control), el("span", "sub", sub));
-      b.onclick = () => {
-        select(t.name);
-        $("app").classList.remove("nav-open");
-      };
-      list.appendChild(b);
-    }
+    for (const t of state.targets) list.appendChild(deviceButton(t));
+  }
+
+  // deviceButton is a device's row in the list and in the header's menu.
+  function deviceButton(t, role) {
+    const c = t.consoles[0];
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "device";
+    if (role) b.setAttribute("role", role);
+    b.setAttribute("aria-current", String(t.name === state.current));
+    // A device's dot is green when one of its consoles is open, or its
+    // probe is ready when it has no console.
+    const p = t.probe;
+    const real = t.consoles.filter((x) => x.driver !== "rtt");
+    const open = t.consoles.filter((x) => x.connected);
+    const ok = c ? open.length > 0 : p && p.state === "ready";
+    const dot = el("span", "dot" + (!t.connected ? " off" : ok ? " ok" : ""));
+    dot.title = !t.connected ? "Disconnected"
+      : c ? (open.length ? (open.length === t.consoles.length ? "Port open" : `Open: ${open.map((x) => x.name).join(", ")}`) : c.last_error || "Port closed")
+        : ok ? "Probe connected" : (p && p.last_error) || "Probe not connected";
+    const more = real.length > 1 ? ` +${real.length - 1}` : "";
+    const sub = [real[0] && connectionText(real[0], false) + more, p && probeName(p) + " " + p.device].filter(Boolean).join(" · ");
+    b.append(dot, el("span", "name", t.name), controlBadge(t.control), el("span", "sub", sub));
+    b.onclick = () => {
+      select(t.name);
+      $("app").classList.remove("nav-open");
+      term.focus();
+    };
+    return b;
   }
 
   // connectionText describes how a console is reached.
@@ -512,6 +616,7 @@
     $("view-cluster").hidden = !has;
     $("port-state").hidden = !has;
     $("crumb").hidden = !has;
+    $("device-switch").disabled = state.targets.length < 2;
     if (!has) {
       $("device-name").textContent = "benchhub";
       $("device-meta").textContent = "";
@@ -1945,7 +2050,10 @@
     ws.onclose = () => {
       if (state.ws !== ws) return;
       state.ws = null;
-      if (!state.closing) scheduleReconnect();
+      if (!state.closing) {
+        scheduleReconnect();
+        refreshTargets(); // notices at once when benchhub itself is gone
+      }
     };
   }
 

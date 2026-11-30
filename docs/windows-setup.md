@@ -90,7 +90,7 @@ If the PC has several network adapters, choose the address the other machines ca
 
 ## Running without a window
 
-`benchhub-windows-amd64.exe -no-browser` skips opening the browser. Other options:
+benchhub opens its page in the browser when it starts, unless a tab from before is still open: that tab finds the new benchhub within a few seconds and loads itself again when the version changed. (A tab the browser has put to sleep to save memory does not answer, so a second one opens.) `benchhub-windows-amd64.exe -no-browser` never opens the browser. Other options:
 
 - `-listen 127.0.0.1:7300` keeps benchhub on this PC only, for this run (it is not saved);
 - `-config D:\bench\benchhub.yaml` uses another configuration file.

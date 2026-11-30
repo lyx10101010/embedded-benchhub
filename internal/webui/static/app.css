@@ -155,11 +155,16 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 
 /* ---- sidebar ------------------------------------------------------------ */
 .sidebar {
-  width: 220px; flex-shrink: 0;
+  width: var(--side-w, 220px); flex-shrink: 0;
   display: flex; flex-direction: column;
   background: var(--bg);
   border-right: .5px solid var(--line);
 }
+.app.side-hidden .sidebar, .app.side-hidden .side-resizer { display: none; }
+/* The handle lies over the sidebar's edge and takes no room of its own. */
+.side-resizer { flex: none; width: 7px; margin: 0 -4px 0 -3px; z-index: 5; cursor: col-resize; touch-action: none; }
+.side-resizer:hover, .app.resizing .side-resizer { background: linear-gradient(90deg, transparent 2px, var(--accent) 2px, var(--accent) 4px, transparent 4px); }
+.app.resizing { cursor: col-resize; user-select: none; }
 .brand { display: flex; align-items: center; gap: 7px; padding: 13px 14px 11px; font-weight: 650; font-size: var(--fs-title); letter-spacing: .1px; }
 .side-head {
   display: flex; align-items: center; justify-content: space-between;
@@ -258,6 +263,9 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
   background: transparent; color: var(--fg); font: inherit; text-align: left; cursor: pointer;
 }
 .menu button[hidden] { display: none; }
+.menu.left { left: 0; right: auto; min-width: 240px; max-height: min(420px, 70vh); overflow-y: auto; }
+.menu button.device { display: grid; align-items: center; gap: 1px 10px; margin: 0; font-weight: 400; }
+.menu button.device[aria-current="true"] { background: var(--hover); box-shadow: none; }
 .menu button:hover, .menu button:focus-visible { background: var(--hover); outline: none; }
 .menu button b { flex: none; min-width: 52px; font-family: var(--mono); font-size: var(--fs-sm); font-weight: 600; }
 .menu button span { color: var(--muted); font-size: var(--fs-sm); }
@@ -281,7 +289,18 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .device-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 .crumb { color: var(--muted); font-size: var(--fs-lg); white-space: nowrap; }
 .crumb i { font-style: normal; color: var(--faint); margin-left: 8px; }
-.device-title h1 { margin: 0; font-size: var(--fs-title); font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.device-title h1 { margin: 0; font-size: var(--fs-title); font-weight: 650; min-width: 0; }
+.device-pick { min-width: 0; }
+.device-switch {
+  display: flex; align-items: center; gap: 3px; max-width: 100%;
+  padding: 2px 5px; border: 0; border-radius: var(--radius-sm);
+  background: transparent; color: inherit; font: inherit; cursor: pointer;
+}
+.device-switch #device-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.device-switch:disabled { cursor: default; }
+.device-switch:disabled .caret { display: none; }
+.device-switch:hover:not(:disabled), .device-switch[aria-expanded="true"] { background: var(--hover); }
+.device-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .meta { color: var(--muted); font-size: var(--fs-sm); font-family: var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .spacer { flex: 1; }
 .cluster { display: flex; align-items: center; gap: 5px; }
@@ -471,6 +490,8 @@ kbd { font-family: var(--mono); font-size: var(--fs-xs); padding: 1px 5px; borde
 }
 @media (max-width: 760px) {
   .mobile-only { display: inline-grid; }
+  .side-resizer { display: none; }
+  .app.side-hidden .sidebar { display: flex; }
   .sidebar {
     position: fixed; inset: 0 auto 0 0; z-index: 30; width: min(280px, 85vw);
     transform: translateX(-100%); transition: transform .2s var(--ease-out);

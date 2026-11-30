@@ -45,7 +45,7 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
    make windows      # dist/benchhub-windows-amd64.exe（或 make build、make linux）
    ```
 
-2. 运行它。Windows 上双击 `benchhub-windows-amd64.exe`，Linux、macOS 上直接运行 `benchhub`。第一次启动会在程序旁边生成 `benchhub.yaml`，并自动打开浏览器。Windows 会弹出防火墙提示，允许专用网络即可；之后 benchhub 收在通知区域的图标后面，菜单里的 **Quit benchhub** 用来停止它。
+2. 运行它。Windows 上双击 `benchhub-windows-amd64.exe`，Linux、macOS 上直接运行 `benchhub`。第一次启动会在程序旁边生成 `benchhub.yaml`，并自动打开浏览器。以后再启动时，只有页面还没打开才会去打开：之前留着的标签页会继续工作，更新版本后会自己重新加载。Windows 会弹出防火墙提示，允许专用网络即可；之后 benchhub 收在通知区域的图标后面，菜单里的 **Quit benchhub** 用来停止它。
 3. 在网页的 **Add your first device** 里选中串口、设好波特率，点 **Add device**，再点 **Connect**，控制台就出来了。一个设备可以有多个控制台：在设备设置里点 **+ SSH**，就能在串口之外再加一个走网络的 shell（填地址、用户，以及密码或密钥文件，板子不要密码的话两个都可以不填）；点 **+ Serial** 可以再加一个串口。它们是同一个设备，控制权一次管住全部，每个控制台一个标签页。板子接了 SEGGER J-Link 的，打开 **Debug probe** 标签页，勾上 **This board has a debug probe**，填芯片名，比如 `nRF54L10_M33`（先装好 [J-Link 软件](https://www.segger.com/downloads/jlink/)）。
 
    benchhub 不会自己打开任何端口：设备默认是断开的，点 **Connect** / **Disconnect** 打开或关闭这个设备的全部端口（串口或 SSH 控制台、J-Link）。所以你可以给共用同一个 COM 口或 J-Link 的不同板子各建一个设备配置，用哪个连哪个；端口被占用时 benchhub 会问你要不要切换过去。
@@ -138,7 +138,7 @@ benchhub 调用你自己安装的 SEGGER J-Link 软件：为调试器常驻一�
 
 ### 网页终端和时间线
 
-网页打包在可执行文件里，不用另外安装。设备的添加、修改、删除都在网页上完成，电脑上有哪些串口会直接列出来，改动保存到 `benchhub.yaml`。USB 转串口带序列号的，benchhub 按序列号找它，所以它换成别的 `COM` 口或 `/dev/ttyUSB` 编号后，设备照样能连上。页面上有控制台、当前控制者，以及一条时间线：每次写入、Break、exec、控制权变化都在上面，agent 的操作会高亮。工具栏上的 **Keys** 菜单可以发送会被浏览器或扩展拦走的按键（装了 Vimium 时的 Esc、Ctrl-C、Ctrl-W）以及串口 Break；浏览器把 Ctrl+W 留作关闭标签页，所以在终端里按 Ctrl+Backspace 也会发送 Ctrl-W；终端一旦失去键盘焦点，页面上会出现提示。
+网页打包在可执行文件里，不用另外安装。设备的添加、修改、删除都在网页上完成，电脑上有哪些串口会直接列出来，改动保存到 `benchhub.yaml`。USB 转串口带序列号的，benchhub 按序列号找它，所以它换成别的 `COM` 口或 `/dev/ttyUSB` 编号后，设备照样能连上。左侧的设备列表可以隐藏，也可以拖动边缘调整宽度；点终端上方的设备名可以切换设备。页面上有控制台、当前控制者，以及一条时间线：每次写入、Break、exec、控制权变化都在上面，agent 的操作会高亮。工具栏上的 **Keys** 菜单可以发送会被浏览器或扩展拦走的按键（装了 Vimium 时的 Esc、Ctrl-C、Ctrl-W）以及串口 Break；浏览器把 Ctrl+W 留作关闭标签页，所以在终端里按 Ctrl+Backspace 也会发送 Ctrl-W；终端一旦失去键盘焦点，页面上会出现提示。
 
 ### 用自己的终端走 SSH
 
