@@ -94,8 +94,8 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
 | `console_send_file` | 通过串口把文件发给 bootloader：Kermit（U-Boot 的 `loadb`）或 YMODEM（`loady`） |
 | `acquire_control`、`release_control`、`list_targets`、`get_log` | 控制权和查看状态 |
 | `connect`、`disconnect` | 打开或关闭板子的端口（默认断开）；`take_over` 把共用的端口从另一块板子切过来 |
-| `probe_flash`、`probe_erase` | 烧录 `.hex`、`.elf`、`.bin`、`.srec`，烧完复位运行；整片擦除。默认关闭，在 **Settings** 里打开 |
-| `serial_flash` | 通过串口控制台用 esptool 烧录芯片（ESP32），烧完复位。默认关闭，在 **Settings** 里打开 |
+| `probe_flash`、`probe_erase` | 烧录 `.hex`、`.elf`、`.bin`、`.srec`，烧完复位运行；整片擦除。默认关闭，在 **Settings → AI tools** 里打开 |
+| `serial_flash` | 通过串口控制台用 esptool 烧录芯片（ESP32），烧完复位。默认关闭，在 **Settings → AI tools** 里打开 |
 | `probe_reset`、`probe_halt`、`probe_go`、`probe_status` | 复位、暂停、继续、看状态 |
 | `probe_read_memory`、`probe_write_memory`、`probe_registers`、`probe_write_register` | 读写内存和寄存器。读内存时 benchhub 不会让 CPU 停下 |
 | `probe_monitor`、`probe_log` | 执行 J-Link 的 monitor 命令；出错时看 J-Link GDB Server 和烧录工具的输出 |
@@ -104,7 +104,7 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
 
 完整说明见 [docs/mcp-tools.md](docs/mcp-tools.md)。每个工具都有对应的 REST 接口。
 
-agent 只会看到用得上的工具：有设备带调试器、电源开关或蓝牙时，对应的工具才出现；**Settings** 里还可以按组关掉，因为每个工具都要占 agent 的上下文。烧录和擦除默认不给 agent，要在那里打开。
+agent 只会看到用得上的工具：有设备带调试器、电源开关或蓝牙时，对应的工具才出现；**Settings → AI tools** 里还可以按组关掉，因为每个工具都要占 agent 的上下文。烧录和擦除默认不给 agent，要在那里打开。
 
 ### 调试器（J-Link，或 OpenOCD）
 
@@ -130,7 +130,7 @@ benchhub 调用你自己安装的 SEGGER J-Link 软件：为调试器常驻一�
 
 ### 没有调试器的 ESP32 板
 
-大多数 ESP32 板是通过 USB 串口烧录的。给板子的串口控制台配上烧录工具（设备设置里的 **Flashing over this port**；[esptool](https://github.com/espressif/esptool) 需要你自己安装），终端上方就会出现 **Flash…**：benchhub 关闭控制台、运行 esptool、重新打开控制台并复位芯片，所以启动日志从第一行起都在。agent 用 `serial_flash`（要先在 **Settings** 里允许），脚本用 `benchhub flash`。还没有在真实硬件上验证。详见 [docs/esp32.md](docs/esp32.md)。
+大多数 ESP32 板是通过 USB 串口烧录的。给板子的串口控制台配上烧录工具（设备设置里的 **Flashing over this port**；[esptool](https://github.com/espressif/esptool) 需要你自己安装），终端上方就会出现 **Flash…**：benchhub 关闭控制台、运行 esptool、重新打开控制台并复位芯片，所以启动日志从第一行起都在。agent 用 `serial_flash`（要先在 **Settings → AI tools** 里允许），脚本用 `benchhub flash`。还没有在真实硬件上验证。详见 [docs/esp32.md](docs/esp32.md)。
 
 ### 带低功耗蓝牙的板子
 
@@ -142,7 +142,7 @@ benchhub 调用你自己安装的 SEGGER J-Link 软件：为调试器常驻一�
 
 ### 用自己的终端走 SSH
 
-习惯用 PuTTY 或 `ssh`？先在 **Settings** 里打开 SSH（默认关闭），然后执行 `ssh -p 7322 <设备名>@<工作台电脑>`，就直接进入该设备的控制台。密码是分享链接里的令牌；只想看的话用只读链接的令牌。也可以把公钥填进 **Settings**，用密钥登录就不用输密码。控制权规则和网页一样，<kbd>Ctrl</kbd>+<kbd>]</kbd> 弹出菜单，可以拿控制权、交给 AI、发 Break、连接、断开、退出。具体命令在 **Connect AI & people** 里。
+习惯用 PuTTY 或 `ssh`？先在 **Settings → Network** 里打开 SSH（默认关闭），然后执行 `ssh -p 7322 <设备名>@<工作台电脑>`，就直接进入该设备的控制台。密码是分享链接里的令牌；只想看的话用只读链接的令牌。也可以把公钥填在同一页，用密钥登录就不用输密码。控制权规则和网页一样，<kbd>Ctrl</kbd>+<kbd>]</kbd> 弹出菜单，可以拿控制权、交给 AI、发 Break、连接、断开、退出。具体命令在 **Connect AI & people** 里。
 
 ### 命令行
 
@@ -179,9 +179,9 @@ benchhub release router-01
   - 人用分享链接（角色 `human`）或只读链接（`viewer`）；
   - agent 用 agent 令牌（`agent`）。
   只有工作台电脑能添加设备、改设置、查看令牌。令牌泄露了，在 **Connect AI & people** 里点一下就能换新。
-- 默认监听局域网（`0.0.0.0:7300`），这样其它机器上的 agent 才连得上。只想这一次本机用，加参数 `-listen 127.0.0.1:7300`。网页端口、SSH 服务（端口 7322）的开关和端口都在 **Settings** 里改，保存后立即生效。SSH 默认关闭，要用时再打开。
+- 默认监听局域网（`0.0.0.0:7300`），这样其它机器上的 agent 才连得上。只想这一次本机用，加参数 `-listen 127.0.0.1:7300`。网页端口、SSH 服务（端口 7322）的开关和端口都在 **Settings → Network** 里改，保存后立即生效。SSH 默认关闭，要用时再打开。
 - **不要暴露到公网。**
-- 人连续 10 分钟没有敲键，控制权会自动交出来，agent 不会被一直挡在外面。时间可以在 **Settings** 里改，从 1 分钟到 1 小时，也可以设成从不。
+- 人连续 10 分钟没有敲键，控制权会自动交出来，agent 不会被一直挡在外面。时间可以在 **Settings → General** 里改，从 1 分钟到 1 小时，也可以设成从不。
 
 ## 路线图
 

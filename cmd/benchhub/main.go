@@ -233,9 +233,9 @@ func runServe(args []string) error {
 	}
 	switch {
 	case !st.SSH:
-		fmt.Println("  ssh     off (turn it on in Settings)")
+		fmt.Println("  ssh     off (turn it on in Settings, Network)")
 	case st.SSHError != "":
-		fmt.Printf("  ssh     not started: %s (choose another port in Settings)\n", st.SSHError)
+		fmt.Printf("  ssh     not started: %s (choose another port in Settings, Network)\n", st.SSHError)
 	default:
 		fmt.Printf("  ssh     ssh -p %d <device>@<this machine>   (password: share-link token)\n", st.SSHPort)
 	}

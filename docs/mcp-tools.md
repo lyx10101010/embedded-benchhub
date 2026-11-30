@@ -27,7 +27,7 @@ Every tool an agent is offered takes room in its context, whether it uses the to
 | Bluetooth LE | the seven `ble_*` tools | a device has Bluetooth set up |
 | Log | `get_log` | always |
 
-The bench's owner can turn every group except the basic one off under **Settings → Tools AI agents may use**, to save an agent's context or to keep agents away from, say, the power switch. A group that is off is neither listed nor callable, and the instructions leave it out; the REST API and the web UI are not affected. A bench with only serial consoles, with the serial line and log groups turned off, offers 12 tools in about 2200 tokens.
+The bench's owner can turn every group except the basic one off under **Settings → AI tools**, to save an agent's context or to keep agents away from, say, the power switch. A group that is off is neither listed nor callable, and the instructions leave it out; the REST API and the web UI are not affected. A bench with only serial consoles, with the serial line and log groups turned off, offers 12 tools in about 2200 tokens.
 
 A change shows the next time an agent lists the tools, which most clients do when they connect.
 
@@ -144,7 +144,7 @@ A board that resets drops the connection: `status` shows `"state": "disconnected
 | `unsupported` | The port lacks the feature (for example break). | — |
 | `not_found` | Unknown target or console, or an unknown upload id. | Check `list_targets`; upload the file again. |
 | `no_probe` | The board has no debug probe. | — |
-| `tool_off` | REST only: the owner has not turned on flashing for agents. Over MCP the tools are not offered at all. | Ask the owner to turn it on under Settings. |
+| `tool_off` | REST only: the owner has not turned on flashing for agents. Over MCP the tools are not offered at all. | Ask the owner to turn it on under **Settings → AI tools**. |
 | `no_flasher` | `serial_flash`: the console has no flashing tool. | Use a console that `list_targets` shows with `flasher`, or ask the human to set one. |
 | `transfer_running` | A file is being sent on this console; nothing else can be typed until it ends. | Wait for it. |
 | `no_receiver` | `console_send_file`: the device never answered. | Stop in the bootloader and pass its receive command as `command`. |

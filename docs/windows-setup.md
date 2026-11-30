@@ -74,9 +74,9 @@ Click **Connect AI & people** in the sidebar.
 - Send the share link to colleagues who should be able to type. Send the watch-only link to those who should only watch.
 - If a link or the agent token leaks, make a new one in the same dialog. The old one stops working at once.
 
-- People who prefer PuTTY or `ssh`: SSH is off until you tick **Let people log in to consoles from their own terminal (SSH, PuTTY)** in **Settings**. Then they use the command under **Your own terminal (SSH)**, for example `ssh -p 7322 router-01@192.168.1.20`, with the share link's token as the password. To log in with a key instead, paste their public keys (the content of `id_ed25519.pub`) into **Public keys** in **Settings**; these people have the share link's rights. <kbd>Ctrl</kbd>+<kbd>]</kbd> opens the menu (take control, hand to AI, break, connect, disconnect, quit). Turning SSH off ends the open SSH sessions.
-- **Settings → Tools AI agents may use** decides which groups of tools agents are offered. Each tool takes room in an agent's context, so untick what your agents do not need; tools for hardware no device has (a debug probe, a power relay) are left out by themselves. The two flash groups (programming and erasing a chip, through a debug probe or over the serial port) start unticked: tick them when your agents should flash firmware. An agent that is already connected sees the change when it reconnects.
-- **Settings** also changes the web page port and the SSH port. A new port works at once and the old one closes: the page reloads on the new port, and agents and share links have to be set up again with the new address.
+- People who prefer PuTTY or `ssh`: SSH is off until you tick **Let people log in to consoles from their own terminal (SSH, PuTTY)** in **Settings → Network**. Then they use the command under **Your own terminal (SSH)**, for example `ssh -p 7322 router-01@192.168.1.20`, with the share link's token as the password. To log in with a key instead, paste their public keys (the content of `id_ed25519.pub`) into **Public keys** on the same tab; these people have the share link's rights. <kbd>Ctrl</kbd>+<kbd>]</kbd> opens the menu (take control, hand to AI, break, connect, disconnect, quit). Turning SSH off ends the open SSH sessions.
+- **Settings → AI tools** decides which groups of tools agents are offered. Each tool takes room in an agent's context, so untick what your agents do not need; tools for hardware no device has (a debug probe, a power relay) are left out by themselves. The two flash groups (programming and erasing a chip, through a debug probe or over the serial port) start unticked: tick them when your agents should flash firmware. An agent that is already connected sees the change when it reconnects.
+- **Settings → Network** also changes the web page port and the SSH port. A new port works at once and the old one closes: the page reloads on the new port, and agents and share links have to be set up again with the new address.
 
 If the PC has several network adapters, choose the address the other machines can reach.
 
@@ -85,7 +85,7 @@ If the PC has several network adapters, choose the address the other machines ca
 - The control pill in the header shows who holds the board: you, a colleague, or the AI agent.
 - **Hand to AI** releases control so the agent can acquire it. **Take control** takes it back at any time; any call the agent is waiting on fails with `revoked`.
 - While someone else holds the board, your keys are not sent and a banner says who has it.
-- If you stop typing for 10 minutes, control is released automatically. Change it (1 minute to 1 hour) or turn it off in **Settings**.
+- If you stop typing for 10 minutes, control is released automatically. Change it (1 minute to 1 hour) or turn it off in **Settings → General**.
 - The activity panel on the right lists every action, with agent actions highlighted.
 
 ## Running without a window
@@ -108,8 +108,8 @@ benchhub opens its page in the browser when it starts, unless a tab from before 
 | <kbd>Ctrl</kbd>+<kbd>W</kbd> closes the browser tab instead of deleting a word in the shell | Browsers keep that shortcut and never pass it to a page. Press <kbd>Ctrl</kbd>+<kbd>Backspace</kbd> in the terminal, or use **Keys → Ctrl-W**; both send Ctrl-W. While you type in the terminal with <kbd>Ctrl</kbd> held, the browser asks before it closes the tab. |
 | The agent cannot connect | Check the firewall prompt was allowed for the network the agent is on, that the address in **Connect AI & people** is reachable from the agent's machine, and that the agent uses the current token. |
 | benchhub stopped by itself (the icon is gone) | Open `logs\benchhub.log` next to `benchhub.yaml`. Its last lines say why benchhub stopped: `stopping reason=…` (Ctrl+C, the window closed, Windows signing out), `benchhub stopped error=…`, or the stack trace of a crash, which the window cannot show. Please attach the file to a bug report. |
-| `cannot listen on 0.0.0.0:7300` | benchhub is already running, or another program uses port 7300. Start with `-listen 0.0.0.0:7400`, then set that port in **Settings** to keep it. |
-| **Settings** or **Connect AI & people** says "The SSH server is not running: cannot listen on …" | Another program uses that port. Choose another SSH port in **Settings**. |
+| `cannot listen on 0.0.0.0:7300` | benchhub is already running, or another program uses port 7300. Start with `-listen 0.0.0.0:7400`, then set that port in **Settings → Network** to keep it. |
+| **Settings** or **Connect AI & people** says "The SSH server is not running: cannot listen on …" | Another program uses that port. Choose another SSH port in **Settings → Network**. The tab shows a red dot while the SSH server is not running. |
 | J-Link **Not connected**: "SEGGER J-Link software not found in …" | Install it, or set **J-Link software folder** under **Advanced** in the Debug probe tab (the `JLink_V…` folder, or the `SEGGER` folder above it). |
 | J-Link **Not connected**: "J-Link V… does not know the device" | That J-Link is older than the chip, or the chip name is wrong. Install the latest J-Link software; benchhub switches to the newest installed version on its own. |
 | J-Link **Not connected**: "Could not connect to target" | The board is off, the SWD cable is loose, or the chip name is wrong. For nRF chips with access port protection, recover them once with `nrfutil device recover` (this erases them). |

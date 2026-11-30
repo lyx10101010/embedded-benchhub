@@ -301,6 +301,7 @@
     fillPorts(sel === "__other" ? $("f-port").value.trim() : sel);
   };
   for (const t of $("d-tabs").children) t.onclick = () => showDeviceTab(t.dataset.tab);
+  for (const t of $("s-tabs").children) t.onclick = () => showSettingsTab(t.dataset.tab);
   $("f-cremove").onclick = removeConsole;
   $("f-cfirst").onclick = makeFirstConsole;
   $("f-cname").oninput = () => {
@@ -1312,11 +1313,19 @@
   // the one at state.conIndex. Switching stores the form into its object
   // first, so nothing typed is lost.
 
-  // showDeviceTab shows one page of the device dialog: consoles, probe or
-  // power.
+  // showTab selects one tab of a tab bar and shows its page, the element
+  // whose id is prefix followed by the tab's name.
+  function showTab(bar, prefix, name) {
+    for (const t of $(bar).children) {
+      t.setAttribute("aria-selected", String(t.dataset.tab === name));
+      $(prefix + t.dataset.tab).hidden = t.dataset.tab !== name;
+    }
+  }
+
+  // showDeviceTab shows one page of the device dialog: consoles, probe,
+  // power or Bluetooth.
   function showDeviceTab(name) {
-    for (const t of $("d-tabs").children) t.setAttribute("aria-selected", String(t.dataset.tab === name));
-    for (const page of ["consoles", "probe", "power", "ble"]) $("d-" + page).hidden = page !== name;
+    showTab("d-tabs", "d-", name);
   }
 
   // syncDeviceTabs shows on the tabs what the device has: how many consoles,
@@ -1876,8 +1885,8 @@
     $("ssh-block").hidden = !sshUp;
     $("ssh-off").hidden = sshUp;
     $("ssh-off-text").textContent = st.ssh
-      ? `The SSH server is not running: ${st.ssh_error}. Choose another port in Settings.`
-      : "SSH is off. To let people use PuTTY or ssh, turn it on in Settings.";
+      ? `The SSH server is not running: ${st.ssh_error}. Choose another port in Settings, on the Network tab.`
+      : "SSH is off. To let people use PuTTY or ssh, turn it on in Settings, on the Network tab.";
     if (sshUp) {
       const host = new URL(a.base).hostname;
       const device = state.current || state.targets[0]?.name || "DEVICE";
@@ -1922,11 +1931,46 @@
     $("s-config").textContent = st.config_path;
     $("s-version").textContent = st.version;
     $("settings-error").hidden = true;
+    showSettingsTab("general");
     $("settings-dialog").showModal();
   }
 
+  // showSettingsTab shows one page of the settings dialog: general, network
+  // or tools.
+  function showSettingsTab(name) {
+    showTab("s-tabs", "s-panel-", name);
+  }
+
+  // settingsError shows a problem on the page of the dialog it belongs to,
+  // or on the page that is open when tab is empty.
+  function settingsError(tab, msg) {
+    if (tab) showSettingsTab(tab);
+    formError("settings-error", msg);
+  }
+
+  // settingsTabFor names the page a refused save belongs to. Besides tool
+  // groups and the idle time, which this form always sends valid, the
+  // server refuses only ports it cannot listen on and public keys it cannot
+  // read, both on the Network page; a configuration file it cannot write
+  // belongs to no page.
+  function settingsTabFor(msg) {
+    if (/tool group/i.test(msg)) return "tools";
+    if (/idle/i.test(msg)) return "general";
+    if (/saving configuration/i.test(msg)) return "";
+    return "network";
+  }
+
+  // syncSSHFields shows the SSH fields while SSH is ticked, and on the
+  // Network tab a dot: green while SSH is on, red while it is on but its
+  // server is not running.
   function syncSSHFields() {
-    $("s-ssh-fields").hidden = !$("s-ssh").checked;
+    const on = $("s-ssh").checked;
+    $("s-ssh-fields").hidden = !on;
+    const dot = $("s-ssh-on");
+    const broken = on && !!state.settings?.ssh && !!state.settings?.ssh_error;
+    dot.hidden = !on;
+    dot.classList.toggle("bad", broken);
+    dot.title = broken ? "The SSH server is not running" : "SSH is on";
   }
 
   const TOOL_GROUPS = {
@@ -1978,6 +2022,8 @@
     const n = groups.filter((g) => g.available && !off.includes(g.name)).reduce((sum, g) => sum + g.tools.length, BASE_TOOLS);
     const all = groups.reduce((sum, g) => sum + g.tools.length, BASE_TOOLS);
     $("s-tools-count").textContent = `Agents are offered ${n} of ${all} tools. An agent that is already connected sees a change when it reconnects.`;
+    $("s-tools-badge").textContent = `${n}/${all}`;
+    $("s-tools-badge").title = `Agents are offered ${n} of ${all} tools`;
   }
 
   async function onSaveSettings(e) {
@@ -1986,9 +2032,9 @@
     const port = Number($("s-port").value);
     const sshPort = Number($("s-ssh-port").value);
     const ssh = $("s-ssh").checked;
-    if (!Number.isInteger(port) || port < 1 || port > 65535) return formError("settings-error", "Enter a web page port from 1 to 65535.");
-    if (ssh && (!Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535)) return formError("settings-error", "Enter an SSH port from 1 to 65535.");
-    if (ssh && sshPort === port) return formError("settings-error", "The SSH port must differ from the web page port.");
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return settingsError("network", "Enter a web page port from 1 to 65535.");
+    if (ssh && (!Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535)) return settingsError("network", "Enter an SSH port from 1 to 65535.");
+    if (ssh && sshPort === port) return settingsError("network", "The SSH port must differ from the web page port.");
     const moving = before.port && port !== before.port;
     if (moving && !confirm(`Move the web page to port ${port}?\n\nAI agents and share links set up with port ${before.port} stop working. Set them up again from Connect AI & people.`)) return;
     const body = { idle_release: $("s-idle").value, port, ssh, mcp_tools_off: toolsOff(), mcp_tools_on: toolsOn() };
@@ -2000,15 +2046,16 @@
     try {
       st = await api("PATCH", "/api/v1/admin/settings", body);
     } catch (err) {
-      return formError("settings-error", err.message);
+      return settingsError(settingsTabFor(err.message), err.message);
     }
     state.settings = st;
+    syncSSHFields();
     if (moving) {
       // The old port closes; continue on the new one.
       location.replace(`${location.protocol}//${location.hostname}:${st.port}/${location.hash}`);
       return;
     }
-    if (st.ssh && st.ssh_error) return formError("settings-error", `Saved, but the SSH server is not running: ${st.ssh_error}`);
+    if (st.ssh && st.ssh_error) return settingsError("network", `Saved, but the SSH server is not running: ${st.ssh_error}`);
     $("settings-dialog").close();
     toast("Settings saved");
   }

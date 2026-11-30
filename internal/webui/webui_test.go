@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -53,5 +54,52 @@ func TestThemeScriptServed(t *testing.T) {
 	}
 	if !strings.Contains(js, "benchhub.theme") {
 		t.Errorf("theme.js does not use the benchhub.theme storage key")
+	}
+}
+
+// TestSettingsTabs checks that the settings dialog is split into tabs like
+// the device dialog: every tab has its page, and every setting sits on
+// exactly one page, so none is lost when the pages are hidden.
+func TestSettingsTabs(t *testing.T) {
+	data, err := files.ReadFile("static/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(data)
+	start := strings.Index(page, `<dialog id="settings-dialog"`)
+	if start < 0 {
+		t.Fatal("index.html has no settings dialog")
+	}
+	dialog, _, _ := strings.Cut(page[start:], "</dialog>")
+
+	var tabs []string
+	for _, m := range regexp.MustCompile(`role="tab" data-tab="([a-z]+)"`).FindAllStringSubmatch(dialog, -1) {
+		tabs = append(tabs, m[1])
+	}
+	panels := map[string]string{}
+	for _, m := range regexp.MustCompile(`(?s)<section class="d-panel" id="s-panel-([a-z]+)".*?</section>`).FindAllStringSubmatch(dialog, -1) {
+		panels[m[1]] = m[0]
+	}
+	if len(tabs) < 2 {
+		t.Fatalf("settings dialog has %d tabs, want several", len(tabs))
+	}
+	for _, tab := range tabs {
+		if _, ok := panels[tab]; !ok {
+			t.Errorf("tab %q has no page s-panel-%s", tab, tab)
+		}
+	}
+	if len(panels) != len(tabs) {
+		t.Errorf("settings dialog has %d pages for %d tabs", len(panels), len(tabs))
+	}
+	for _, id := range []string{"s-idle", "s-port", "s-ssh", "s-ssh-port", "s-ssh-keys", "s-ssh-error", "s-tools", "s-tools-count", "s-version"} {
+		n := 0
+		for _, body := range panels {
+			if strings.Contains(body, `id="`+id+`"`) {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Errorf("setting %s is on %d pages, want 1", id, n)
+		}
 	}
 }

@@ -20,13 +20,13 @@ The port is chosen when the device connects: the first free one from 3331 up. To
 
 ## From another computer
 
-The GDB protocol has no login, and the port controls the chip, so benchhub does not open it to the network. Come through benchhub's SSH server, which knows who you are. Turn SSH on in **Settings** first; then, on your computer:
+The GDB protocol has no login, and the port controls the chip, so benchhub does not open it to the network. Come through benchhub's SSH server, which knows who you are. Turn SSH on in **Settings → Network** first; then, on your computer:
 
 ```sh
 ssh -p 7322 -N -L 3331:gdb:1 <device>@<bench-pc>
 ```
 
-Log in with the share link's token as the password, or with a public key listed in **Settings**. Leave that command running and attach as on the bench PC: `target remote localhost:3331`.
+Log in with the share link's token as the password, or with a public key listed in **Settings → Network**. Leave that command running and attach as on the bench PC: `target remote localhost:3331`.
 
 `<device>` is the device's name, as in the SSH command for consoles. `gdb:1` is fixed: the SSH server forwards to a device's debugger and to nothing else, so this is not a way into the bench's network. A watch-only token cannot debug.
 

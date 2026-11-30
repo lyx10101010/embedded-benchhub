@@ -94,8 +94,8 @@ More in [docs/design.md](docs/design.md).
 | `console_send_file` | Send a file to a bootloader over the serial line: Kermit (U-Boot `loadb`) or YMODEM (`loady`). |
 | `acquire_control`, `release_control`, `list_targets`, `get_log` | Control and inspection. |
 | `connect`, `disconnect` | Open or close a board's ports (it starts disconnected); `take_over` switches a shared port from another board. |
-| `probe_flash`, `probe_erase` | Program a `.hex`, `.elf`, `.bin` or `.srec`, then reset and run it; erase the chip. Off until you turn them on in **Settings**. |
-| `serial_flash` | Program a chip over its serial console with esptool (ESP32), then reset it. Off until you turn it on in **Settings**. |
+| `probe_flash`, `probe_erase` | Program a `.hex`, `.elf`, `.bin` or `.srec`, then reset and run it; erase the chip. Off until you turn them on in **Settings → AI tools**. |
+| `serial_flash` | Program a chip over its serial console with esptool (ESP32), then reset it. Off until you turn it on in **Settings → AI tools**. |
 | `probe_reset`, `probe_halt`, `probe_go`, `probe_status` | Run control. |
 | `probe_read_memory`, `probe_write_memory`, `probe_registers`, `probe_write_register` | Look inside the chip. Memory reads do not halt the CPU. |
 | `probe_monitor`, `probe_log` | Run a J-Link monitor command; read the output of the J-Link GDB Server and the flasher when something fails. |
@@ -104,7 +104,7 @@ More in [docs/design.md](docs/design.md).
 
 Full reference: [docs/mcp-tools.md](docs/mcp-tools.md). Every tool also has a REST endpoint.
 
-An agent is offered only the tools that are of use: those for a debug probe, a power switch or Bluetooth appear when a device has one, and **Settings** lets you turn groups off, because every tool takes room in the agent's context. Flashing and erasing are off for agents until you turn them on there.
+An agent is offered only the tools that are of use: those for a debug probe, a power switch or Bluetooth appear when a device has one, and **Settings → AI tools** lets you turn groups off, because every tool takes room in the agent's context. Flashing and erasing are off for agents until you turn them on there.
 
 ### Debug probe (J-Link, or OpenOCD)
 
@@ -130,7 +130,7 @@ When a board's network is gone, its bootloader can still take a new image over t
 
 ### ESP32 boards without a debug probe
 
-Most ESP32 boards are programmed through their USB serial port. Give the board's serial console a flashing tool (**Flashing over this port** in the device's settings; you install [esptool](https://github.com/espressif/esptool)) and **Flash…** appears above the terminal: benchhub closes the console, runs esptool, opens the console again and resets the chip, so the boot log is there from its first line. Agents use `serial_flash` once you allow it in **Settings**, scripts `benchhub flash`. Not yet tried on real hardware. Details: [docs/esp32.md](docs/esp32.md).
+Most ESP32 boards are programmed through their USB serial port. Give the board's serial console a flashing tool (**Flashing over this port** in the device's settings; you install [esptool](https://github.com/espressif/esptool)) and **Flash…** appears above the terminal: benchhub closes the console, runs esptool, opens the console again and resets the chip, so the boot log is there from its first line. Agents use `serial_flash` once you allow it in **Settings → AI tools**, scripts `benchhub flash`. Not yet tried on real hardware. Details: [docs/esp32.md](docs/esp32.md).
 
 ### Bluetooth LE boards
 
@@ -142,7 +142,7 @@ The web UI is embedded in the binary, so there is nothing to install. Devices ar
 
 ### Your own terminal over SSH
 
-Prefer PuTTY or `ssh`? Turn on SSH in **Settings** first (it is off until you do). Then `ssh -p 7322 <device>@<bench-pc>` attaches to a device's console. The password is the share link's token, or the watch-only token to only watch; public keys listed in **Settings** log in without one. The control rules are the browser's, and <kbd>Ctrl</kbd>+<kbd>]</kbd> opens a menu: take control, hand to AI, break, connect, disconnect, quit. The exact command is under **Connect AI & people**.
+Prefer PuTTY or `ssh`? Turn on SSH in **Settings → Network** first (it is off until you do). Then `ssh -p 7322 <device>@<bench-pc>` attaches to a device's console. The password is the share link's token, or the watch-only token to only watch; public keys listed there log in without one. The control rules are the browser's, and <kbd>Ctrl</kbd>+<kbd>]</kbd> opens a menu: take control, hand to AI, break, connect, disconnect, quit. The exact command is under **Connect AI & people**.
 
 ### From the command line
 
@@ -179,9 +179,9 @@ A serial console is usually a root shell. benchhub protects it like one:
   - people use the share link (role `human`) or the watch-only link (`viewer`);
   - agents use the agent token (`agent`).
   Only the bench PC can add devices, change settings or see the tokens. A token that leaks can be replaced with one click under **Connect AI & people**.
-- benchhub listens on your LAN (`0.0.0.0:7300`) so agents on other machines can reach it. Use `-listen 127.0.0.1:7300` to keep it on one machine for a run. **Settings** changes the web port and turns the SSH server (port 7322) on or off; both apply at once. SSH is off until you turn it on.
+- benchhub listens on your LAN (`0.0.0.0:7300`) so agents on other machines can reach it. Use `-listen 127.0.0.1:7300` to keep it on one machine for a run. **Settings → Network** changes the web port and turns the SSH server (port 7322) on or off; both apply at once. SSH is off until you turn it on.
 - **Never expose it to the internet.**
-- A person who stops typing for 10 minutes gives control back automatically, so an agent is not locked out forever. Change this in **Settings**, from 1 minute to 1 hour, or never.
+- A person who stops typing for 10 minutes gives control back automatically, so an agent is not locked out forever. Change this in **Settings → General**, from 1 minute to 1 hour, or never.
 
 ## Roadmap
 

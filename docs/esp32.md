@@ -69,7 +69,7 @@ benchhub flash -erase-all esp-board          # erase only
 
 ## Agents
 
-Agents get the tool `serial_flash`, but only after you tick **Flash over the serial port** under **Settings → Tools AI agents may use**: like flashing through a debug probe, it is off until the bench's owner turns it on, and while it is off the REST API refuses an agent's token too (`tool_off`).
+Agents get the tool `serial_flash`, but only after you tick **Flash over the serial port** under **Settings → AI tools**: like flashing through a debug probe, it is off until the bench's owner turns it on, and while it is off the REST API refuses an agent's token too (`tool_off`).
 
 A typical run:
 

@@ -53,7 +53,8 @@ const flashInstructions = `
 const noFlashInstructions = `
 - Flashing and erasing are turned off for agents on this bench (the REST
   API answers with code "tool_off"). When the task needs new firmware, ask
-  the bench's owner to turn on "Flash" under Settings.`
+  the bench's owner to turn on "Flash through the debug probe" under
+  Settings, AI tools.`
 
 type probeIn struct {
 	Target string `json:"target,omitempty" jsonschema:"target name; may be omitted when there is only one target"`

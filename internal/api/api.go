@@ -221,7 +221,7 @@ func Classify(err error) (int, ErrorBody) {
 var errNotFound = errors.New("not found")
 
 // ErrToolOff means the bench's owner keeps agents from this operation.
-var ErrToolOff = errors.New("flashing and erasing are turned off for agents on this bench; its owner can turn them on under Settings")
+var ErrToolOff = errors.New("flashing and erasing are turned off for agents on this bench; its owner can turn them on under Settings, AI tools")
 
 // Tool groups that are off for agents until the owner turns them on. The
 // names are those of internal/mcpserver.
