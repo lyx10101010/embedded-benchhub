@@ -17,6 +17,9 @@ func TestWhichDevicesShareAPort(t *testing.T) {
 	jlink := func(sn string) config.Target {
 		return config.Target{Probe: &config.Probe{Driver: config.ProbeJLink, Serial: sn}}
 	}
+	ocd := func(adapter, target, sn string) config.Target {
+		return config.Target{Probe: &config.Probe{Driver: config.ProbeOpenOCD, Adapter: adapter, Target: target, Serial: sn}}
+	}
 	clash := func(x, y config.Target) bool {
 		for _, u := range usesOf(x) {
 			for _, v := range usesOf(y) {
@@ -44,6 +47,12 @@ func TestWhichDevicesShareAPort(t *testing.T) {
 		{"two J-Links", jlink("123"), jlink("456"), false},
 		{"J-Link without serial number", jlink(""), jlink("456"), true},
 		{"serial port and J-Link", serial("/dev/ttyUSB0"), jlink(""), false},
+		{"same OpenOCD adapter without serial number", ocd("interface/cmsis-dap.cfg", "target/rp2350.cfg", ""), ocd("interface/cmsis-dap.cfg", "target/stm32f4x.cfg", ""), true},
+		{"same OpenOCD adapter, one serial number", ocd("interface/cmsis-dap.cfg", "target/rp2350.cfg", "E1"), ocd("interface/cmsis-dap.cfg", "target/rp2350.cfg", ""), true},
+		{"two probes of one kind", ocd("interface/cmsis-dap.cfg", "target/rp2350.cfg", "E1"), ocd("interface/cmsis-dap.cfg", "target/rp2350.cfg", "E2"), false},
+		{"CMSIS-DAP and an ESP32's own JTAG", ocd("interface/cmsis-dap.cfg", "target/rp2350.cfg", ""), ocd("", "board/esp32s3-builtin.cfg", ""), false},
+		{"CMSIS-DAP and ST-Link", ocd("interface/cmsis-dap.cfg", "target/rp2350.cfg", ""), ocd("interface/stlink.cfg", "target/stm32f4x.cfg", ""), false},
+		{"one board script, written two ways", ocd("", "board/esp32s3-builtin.cfg", ""), ocd("", `board\ESP32S3-builtin.cfg`, ""), true},
 	} {
 		if got := clash(c.x, c.y); got != c.want {
 			t.Errorf("%s: clash = %v, want %v", c.name, got, c.want)

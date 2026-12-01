@@ -158,7 +158,14 @@ func usesOf(tc config.Target) []use {
 		// clash with each other.
 		kind, res := "jlink", "the J-Link"
 		if p.Driver == config.ProbeOpenOCD {
-			kind, res = "openocd", "the debug probe"
+			// So are OpenOCD probes of different adapters: a CMSIS-DAP and
+			// an ST-Link, or a board script's own (an ESP32's USB JTAG).
+			adapter := p.Adapter
+			if strings.TrimSpace(adapter) == "" {
+				adapter = p.Target
+			}
+			kind = "openocd " + strings.ToLower(strings.ReplaceAll(strings.TrimSpace(adapter), `\`, "/"))
+			res = "the debug probe"
 		}
 		if p.Serial != "" {
 			res += " " + p.Serial
