@@ -189,6 +189,52 @@ func TestRTTAndDebugger(t *testing.T) {
 	}
 }
 
+// A new board has no firmware with an RTT control block. The probe must
+// still come up, so that such firmware can be flashed, and RTT must start
+// once it runs, also when the next firmware keeps the block elsewhere.
+func TestRTTWaitsForFirmware(t *testing.T) {
+	p, ctx := start(t, func(*Config) {
+		if err := fakejlink.BlankChip(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	wait(t, p, StateReady)
+	c := stream.NewConsole(stream.ConsoleOptions{Name: "rtt", Open: p.RTTOpener(), RetryInterval: 100 * time.Millisecond})
+	go c.Run(ctx)
+	tick := regexp.MustCompile(`app: tick \d+`)
+	quiet, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if _, err := stream.Expect(quiet, c.Ring(), 0, tick); err == nil {
+		t.Fatal("RTT output from a chip without a control block")
+	}
+
+	// The third firmware comes through an OpenOCD command of the agent's.
+	for i, at := range []int{0x40, 0x200, 0x300} {
+		image := bytes.Repeat([]byte{0xA5}, 0x400)
+		copy(image[at:], "SEGGER RTT")
+		fw := filepath.Join(t.TempDir(), "app.bin")
+		if err := os.WriteFile(fw, image, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, end := c.Ring().Bounds()
+		var err error
+		if i < 2 {
+			_, err = p.Flash(ctx, fw, 0x8000)
+		} else {
+			_, err = p.Monitor(ctx, "program {"+filepath.ToSlash(fw)+"} verify reset 0x8000")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		ectx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		_, err = stream.Expect(ectx, c.Ring(), end, tick)
+		cancel()
+		if err != nil {
+			t.Fatalf("no RTT output after flashing firmware %d: %v\n%s", i+1, err, p.Log())
+		}
+	}
+}
+
 func TestStartFailuresAreExplained(t *testing.T) {
 	if _, err := New(Config{Interface: "interface/stlink.cfg"}); err == nil {
 		t.Error("a probe without a target script was accepted")

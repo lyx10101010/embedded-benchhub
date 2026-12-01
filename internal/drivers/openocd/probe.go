@@ -110,6 +110,10 @@ type Probe struct {
 	client   *gdbrsp.Client
 	debugger bool
 	stop     chan struct{}
+	// rttOn is set once "rtt start" found the firmware's control block.
+	rttOn bool
+	// rttKick asks for the control block to be looked for again.
+	rttKick chan struct{}
 }
 
 // New prepares a probe; call Run to start it.
@@ -128,7 +132,7 @@ func New(cfg Config) (*Probe, error) {
 		return nil, err
 	}
 	return &Probe{cfg: cfg, gdbPort: ports[0], rttPort: ports[1], state: StateDisconnected, run: RunUnknown,
-		log: &proc.Tail{Max: 64 << 10}, stop: make(chan struct{}, 1)}, nil
+		log: &proc.Tail{Max: 64 << 10}, stop: make(chan struct{}, 1), rttKick: make(chan struct{}, 1)}, nil
 }
 
 // Status returns a snapshot of the probe.
@@ -199,18 +203,112 @@ func (p *Probe) args() []string {
 	}
 	cmd("init")
 	if p.cfg.RTT {
-		addr, size := p.cfg.RTTAddress, p.cfg.RTTSize
-		if addr == "" {
-			addr = "0x20000000"
-		}
-		if size == "" {
-			size = "0x10000"
-		}
-		cmd(fmt.Sprintf(`rtt setup %s %s "SEGGER RTT"`, addr, size))
-		cmd("rtt start")
+		// "rtt start" is not given here: without a control block, as on a
+		// new board, it fails and OpenOCD exits, and then no firmware
+		// could be flashed. findRTT runs it once OpenOCD is up.
+		cmd(p.rttSetup())
 		cmd(fmt.Sprintf("rtt server start %d 0", p.rttPort))
 	}
 	return a
+}
+
+// rttSetup is the command that says where to look for the RTT control
+// block. Running it again makes the next "rtt start" search anew.
+func (p *Probe) rttSetup() string {
+	addr, size := p.cfg.RTTAddress, p.cfg.RTTSize
+	if addr == "" {
+		addr = "0x20000000"
+	}
+	if size == "" {
+		size = "0x10000"
+	}
+	return fmt.Sprintf(`rtt setup %s %s "SEGGER RTT"`, addr, size)
+}
+
+// rttWaits are the pauses between searches for the control block after a
+// connection, a flash or a reset: firmware sets it up soon after it starts.
+var rttWaits = []time.Duration{0, 500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second}
+
+// findRTT starts RTT whenever asked to, trying a few times, until done.
+func (p *Probe) findRTT(done <-chan struct{}) {
+	timer := time.NewTimer(time.Hour)
+	timer.Stop()
+	defer timer.Stop()
+	left := 0
+	for {
+		select {
+		case <-done:
+			return
+		case <-p.rttKick:
+			left = len(rttWaits)
+			timer.Reset(rttWaits[0])
+		case <-timer.C:
+			if p.startRTT() {
+				left = 0
+				continue
+			}
+			if left--; left > 0 {
+				timer.Reset(rttWaits[len(rttWaits)-left])
+			}
+		}
+	}
+}
+
+// kickRTT asks findRTT to look for the control block, unless RTT runs.
+func (p *Probe) kickRTT() {
+	if !p.cfg.RTT {
+		return
+	}
+	p.mu.Lock()
+	on := p.rttOn
+	p.mu.Unlock()
+	if on {
+		return
+	}
+	select {
+	case p.rttKick <- struct{}{}:
+	default:
+	}
+}
+
+// startRTT runs "rtt start" and reports whether RTT runs. A busy probe
+// counts as a miss: the operation keeping it busy asks again after.
+func (p *Probe) startRTT() bool {
+	p.mu.Lock()
+	on := p.rttOn
+	p.mu.Unlock()
+	if on {
+		return true
+	}
+	if !p.opMu.TryLock() {
+		return false
+	}
+	defer p.opMu.Unlock()
+	out, err := p.command("rtt start", "")
+	if err != nil {
+		return false
+	}
+	p.mu.Lock()
+	p.rttOn = true
+	p.mu.Unlock()
+	p.logInfo("RTT started", "openocd", strings.TrimSpace(out))
+	return true
+}
+
+// restartRTT makes OpenOCD forget the control block after the firmware
+// changed, as the new one may keep it elsewhere. The caller holds opMu.
+func (p *Probe) restartRTT() {
+	if !p.cfg.RTT {
+		return
+	}
+	p.mu.Lock()
+	on := p.rttOn
+	p.rttOn = false
+	p.mu.Unlock()
+	if on {
+		_, _ = p.command("rtt stop", "")
+	}
+	_, _ = p.command(p.rttSetup(), "")
 }
 
 // Run keeps OpenOCD running until ctx is cancelled, restarting it after
@@ -320,8 +418,15 @@ func (p *Probe) serveOnce(ctx context.Context) error {
 	p.mu.Lock()
 	p.client, p.state, p.lastErr, p.run = client, StateReady, "", RunRunning
 	p.sw = strings.TrimSpace(first) + ", " + prog
+	p.rttOn = false // a new OpenOCD has not started RTT
 	p.mu.Unlock()
 	p.logInfo("OpenOCD connected", "interface", p.cfg.Interface)
+	if p.cfg.RTT {
+		done := make(chan struct{})
+		defer close(done)
+		go p.findRTT(done)
+		p.kickRTT()
+	}
 
 	var result error
 	select {
@@ -412,6 +517,9 @@ func (p *Probe) Reset(ctx context.Context, halt bool) error {
 		return err
 	}
 	_, err := p.command("reset run", RunRunning)
+	if err == nil {
+		p.kickRTT()
+	}
 	return err
 }
 
@@ -496,7 +604,14 @@ func (p *Probe) Flash(ctx context.Context, file string, addr uint64) (string, er
 	} else if strings.EqualFold(filepath.Ext(file), ".bin") {
 		cmd += fmt.Sprintf(" 0x%x", addr)
 	}
-	return p.long("flashing", cmd, RunRunning)
+	out, err := p.long("flashing", cmd, RunRunning)
+	if err == nil {
+		p.opMu.Lock()
+		p.restartRTT()
+		p.opMu.Unlock()
+		p.kickRTT()
+	}
+	return out, err
 }
 
 // Erase erases the first flash bank. The CPU is halted for it and stays
@@ -508,7 +623,13 @@ func (p *Probe) Erase(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("erasing failed: %w", err)
 	}
-	return p.long("erasing", "flash erase_sector 0 0 last", RunHalted)
+	out, err := p.long("erasing", "flash erase_sector 0 0 last", RunHalted)
+	if err == nil {
+		p.opMu.Lock()
+		p.restartRTT()
+		p.opMu.Unlock()
+	}
+	return out, err
 }
 
 // Monitor runs an OpenOCD command and returns its output.
@@ -516,14 +637,26 @@ func (p *Probe) Monitor(ctx context.Context, command string) (string, error) {
 	p.opMu.Lock()
 	defer p.opMu.Unlock()
 	run := ""
-	switch f := strings.Fields(strings.ToLower(command)); {
+	f := strings.Fields(strings.ToLower(command))
+	switch {
 	case len(f) == 0:
 	case f[0] == "halt", f[0] == "step", len(f) > 1 && f[0] == "reset" && f[1] != "run":
 		run = RunHalted
 	case f[0] == "resume", f[0] == "reset":
 		run = RunRunning
 	}
-	return p.command(command, run)
+	out, err := p.command(command, run)
+	if err == nil && len(f) > 0 {
+		// New firmware, or the old one starting over: look for RTT again.
+		switch f[0] {
+		case "program", "program_esp":
+			p.restartRTT()
+			p.kickRTT()
+		case "reset":
+			p.kickRTT()
+		}
+	}
+	return out, err
 }
 
 // Attach gives the GDB server to a person's debugger; see the J-Link

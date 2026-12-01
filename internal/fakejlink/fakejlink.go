@@ -19,6 +19,7 @@ package fakejlink
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -74,6 +75,16 @@ func stateDir() string {
 }
 
 func imagePath() string { return filepath.Join(stateDir(), "flash.bin") }
+
+func blankPath() string { return filepath.Join(stateDir(), "blank") }
+
+// BlankChip makes the simulated OpenOCD's chip start without firmware
+// that has an RTT control block, as a new board. Programming an image
+// that contains "SEGGER RTT" gives it one, at that string's place.
+func BlankChip() error { return os.WriteFile(blankPath(), nil, 0o644) }
+
+// rttID is what OpenOCD searches for to find the RTT control block.
+var rttID = []byte("SEGGER RTT")
 
 // LogPath is the file both fake tools append their actions to.
 func LogPath() string { return filepath.Join(stateDir(), "jlink.log") }
@@ -310,6 +321,36 @@ type cpu struct {
 	flash   []byte
 	ram     []byte
 	ticks   int
+
+	// OpenOCD's RTT: where the firmware keeps its control block (-1: it
+	// has none), where OpenOCD last found it (-1: not searched or not
+	// found), whether "rtt setup" asked for a new search, and whether
+	// "rtt start" succeeded. Output flows only while the block found is
+	// the firmware's.
+	rttAt, rttFound int
+	rttChanged      bool
+	rttStarted      bool
+}
+
+// rttStart acts as OpenOCD's rtt_start: it searches only when it has not
+// found a block yet or "rtt setup" ran since.
+func (c *cpu) rttStart() bool {
+	if c.rttStarted {
+		return true
+	}
+	if c.rttFound < 0 || c.rttChanged {
+		c.rttFound, c.rttChanged = c.rttAt, false
+		if c.rttFound < 0 {
+			return false
+		}
+	}
+	c.rttStarted = true
+	return true
+}
+
+// rttFlows reports whether RTT data reaches the host. The caller holds c.mu.
+func (c *cpu) rttFlows() bool {
+	return !c.openocd || (c.rttStarted && c.rttFound == c.rttAt && c.rttAt >= 0)
 }
 
 func gdbServer(args []string) int {
@@ -409,6 +450,12 @@ func (c *cpu) serveRTT(conn net.Conn) {
 			got := down
 			down = nil
 			mu.Unlock()
+			c.mu.Lock()
+			flows := c.rttFlows()
+			c.mu.Unlock()
+			if !flows {
+				got = nil
+			}
 			for _, b := range got {
 				if b != '\r' {
 					line = append(line, b)
@@ -432,7 +479,7 @@ func (c *cpu) serveRTT(conn net.Conn) {
 			return
 		case <-t.C:
 			c.mu.Lock()
-			running := c.running
+			running := c.running && c.rttFlows()
 			if running {
 				c.ticks++
 			}
@@ -671,7 +718,10 @@ func openocd(args []string) int {
 		}
 	}
 	fmt.Println("Open On-Chip Debugger 0.12.0 (fake)")
-	c := &cpu{openocd: true, running: true, flash: loadImage(), ram: make([]byte, ramSize)}
+	c := &cpu{openocd: true, running: true, flash: loadImage(), ram: make([]byte, ramSize), rttFound: -1}
+	if _, err := os.Stat(blankPath()); err == nil {
+		c.rttAt = -1
+	}
 	for i := range c.regs {
 		c.regs[i] = uint32(i)
 	}
@@ -696,6 +746,10 @@ func openocd(args []string) int {
 			rttPort = f[3]
 		case len(f) == 2 && f[0] == "bindto" && f[1] != "127.0.0.1":
 			fmt.Println("Error: expected bindto 127.0.0.1")
+			return 1
+		case cmd == "rtt start" && !c.rttStart():
+			// A failed command at start-up ends OpenOCD.
+			fmt.Println("Error: rtt: No control block found")
 			return 1
 		}
 	}
@@ -762,6 +816,15 @@ func (c *cpu) openocdCommand(cmd string, out func(string)) string {
 		c.regs[15] = 0x1000
 		c.ticks = 0
 		logf("openocd %s", cmd)
+	case cmd == "rtt start":
+		if !c.rttStart() {
+			return fail("rtt: No control block found")
+		}
+		out(fmt.Sprintf("rtt: Control block found at 0x%x\n", ramBase+c.rttFound))
+	case cmd == "rtt stop":
+		c.rttStarted = false
+	case len(f) >= 2 && f[0] == "rtt" && f[1] == "setup":
+		c.rttChanged = true
 	case len(f) >= 2 && f[0] == "program":
 		// program {file} verify reset [address]
 		// The file is a braced Tcl word and may contain spaces.
@@ -786,6 +849,9 @@ func (c *cpu) openocdCommand(cmd string, out func(string)) string {
 		copy(c.flash[addr:], data)
 		_ = os.WriteFile(imagePath(), c.flash, 0o644)
 		c.running = true
+		// The new firmware's control block is wherever its image says.
+		// OpenOCD goes on reading where it found the old one.
+		c.rttAt = bytes.Index(c.flash, rttID)
 		logf("openocd program %s at 0x%x (%d bytes)", filepath.Base(path), addr, len(data))
 		out("** Programming Started **\n** Programming Finished **\n** Verified OK **\n** Resetting Target **\n")
 	case cmd == "flash erase_sector 0 0 last":
@@ -796,6 +862,7 @@ func (c *cpu) openocdCommand(cmd string, out func(string)) string {
 			c.flash[i] = 0xff
 		}
 		_ = os.WriteFile(imagePath(), c.flash, 0o644)
+		c.rttAt = -1
 		logf("openocd erase")
 		out("erased sectors 0 through 63 on flash bank 0\n")
 	default:
