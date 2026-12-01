@@ -133,6 +133,22 @@ func (p *Peripheral) Drop() {
 	}
 }
 
+// DropLate ends the connection from the board's side the way Windows
+// reports a reset: operations on it fail at once, and word that it ended
+// comes d later.
+func (p *Peripheral) DropLate(d time.Duration) {
+	p.mu.Lock()
+	c := p.conn
+	p.mu.Unlock()
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.lost = true
+	c.mu.Unlock()
+	time.AfterFunc(d, c.end)
+}
+
 // Notify sends a notification for a characteristic; it reports whether
 // the central had subscribed.
 func (p *Peripheral) Notify(characteristic string, value []byte) bool {
@@ -175,6 +191,7 @@ type bleConn struct {
 
 	mu   sync.Mutex
 	subs map[string]func([]byte)
+	lost bool // the board is gone, but the end is not reported yet
 }
 
 func (c *bleConn) end() {
@@ -204,6 +221,12 @@ func (c *bleConn) find(service, characteristic, need string) (string, error) {
 	case <-c.done:
 		return "", errors.New("the Bluetooth connection has ended")
 	default:
+	}
+	c.mu.Lock()
+	lost := c.lost
+	c.mu.Unlock()
+	if lost {
+		return "", &ble.DeviceError{Err: errors.New("async operation failed with status 3: the operation was cancelled")}
 	}
 	svcs := c.Services()
 	si, ci, err := ble.Find(svcs, service, characteristic)

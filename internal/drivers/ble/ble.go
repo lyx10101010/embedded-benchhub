@@ -36,6 +36,16 @@ const ConnectTimeout = 15 * time.Second
 // ErrUnsupported means this build has no Bluetooth support for its system.
 var ErrUnsupported = errors.New("Bluetooth is supported on Windows and Linux only")
 
+// DeviceError is an operation that went out to the device and failed on
+// the way or there, as opposed to one refused before it was sent (no such
+// characteristic). A device that has just gone away fails this way, often
+// before the adapter reports the connection ended.
+type DeviceError struct{ Err error }
+
+func (e *DeviceError) Error() string { return e.Err.Error() }
+
+func (e *DeviceError) Unwrap() error { return e.Err }
+
 // Data is a value from an advertisement with the ID it belongs to.
 type Data struct {
 	// ID is a company identifier such as "0x004c" for manufacturer data,

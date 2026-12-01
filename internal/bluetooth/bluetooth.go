@@ -515,14 +515,44 @@ func (h *Hub) open(a target.Actor, address string, mine bool) (*link, ble.Conn, 
 	return l, l.conn, nil
 }
 
+// DeviceError is an operation that reached out to the device and failed
+// there or on the way; see ble.DeviceError.
+type DeviceError = ble.DeviceError
+
+// linkLoss is how long a failed operation waits to learn whether the
+// connection ended under it. On Windows the operation on a device that has
+// just reset fails first, and the adapter reports the end a moment later.
+const linkLoss = 1500 * time.Millisecond
+
+// failed is the error of an operation on connection c of l. When the
+// device went away during it, the caller learns that instead of the
+// adapter's words for the failed operation.
+func (h *Hub) failed(ctx context.Context, l *link, c ble.Conn, err error) error {
+	var de *ble.DeviceError
+	if err == nil || !errors.As(err, &de) || ctx.Err() != nil {
+		return err
+	}
+	t := time.NewTimer(linkLoss)
+	defer t.Stop()
+	select {
+	case <-c.Done():
+		return &NotConnectedError{Address: l.address, Why: "the device ended the connection"}
+	case <-t.C:
+		return err
+	case <-ctx.Done():
+		return err
+	}
+}
+
 // Read reads a characteristic. Anyone may: reading does not change the
 // device.
 func (h *Hub) Read(ctx context.Context, a target.Actor, address, service, characteristic string) ([]byte, error) {
-	_, c, err := h.open(a, address, false)
+	l, c, err := h.open(a, address, false)
 	if err != nil {
 		return nil, err
 	}
-	return c.Read(ctx, service, characteristic)
+	b, err := c.Read(ctx, service, characteristic)
+	return b, h.failed(ctx, l, c, err)
 }
 
 // Write writes a characteristic. Only the connection's owner may.
@@ -535,6 +565,7 @@ func (h *Hub) Write(ctx context.Context, a target.Actor, address, service, chara
 		return err
 	}
 	if err := c.Write(ctx, service, characteristic, data, noResponse); err != nil {
+		err = h.failed(ctx, l, c, err)
 		h.event(&a, "writing characteristic %s of %s failed: %v", characteristic, h.label(l.address), err)
 		return err
 	}
@@ -564,7 +595,7 @@ func (h *Hub) Subscribe(ctx context.Context, a target.Actor, address, service, c
 		got = func(b []byte) { h.add(l, c, name, b) }
 	}
 	if err := c.Subscribe(ctx, service, characteristic, got); err != nil {
-		return err
+		return h.failed(ctx, l, c, err)
 	}
 	h.mu.Lock()
 	// The connection may have ended meanwhile; ending cleared the list.

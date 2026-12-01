@@ -274,6 +274,48 @@ func TestTheDeviceEndsTheConnection(t *testing.T) {
 	}
 }
 
+// On Windows an operation on a board that has just reset fails before the
+// adapter reports the connection ended. The caller must learn that the
+// device ended it, not get the adapter's error.
+func TestAnOperationFailsAsTheDeviceEndsTheConnection(t *testing.T) {
+	sensor := fakedev.NewPeripheral("SimSensor", sensorAddr)
+	h := newHub(t, sensor)
+	ctx := context.Background()
+	ops := map[string]func() error{
+		"read": func() error { _, err := h.Read(ctx, agent, sensorAddr, "", fakedev.BLEBatteryLevel); return err },
+		"write": func() error {
+			return h.Write(ctx, agent, sensorAddr, "", fakedev.BLEUARTRX, []byte("hi"), false)
+		},
+		"subscribe": func() error { return h.Subscribe(ctx, agent, sensorAddr, "", fakedev.BLEUARTTX, true) },
+	}
+	for name, op := range ops {
+		if _, err := h.Connect(ctx, agent, sensorAddr); err != nil {
+			t.Fatal(err)
+		}
+		sensor.DropLate(300 * time.Millisecond)
+		err := op()
+		var nc *NotConnectedError
+		if !errors.As(err, &nc) || !strings.Contains(err.Error(), "the device ended the connection") {
+			t.Errorf("%s as the device went: %v", name, err)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for len(h.Connections()) > 0 && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	// A failure while the connection stays is passed on as it is, at once.
+	if _, err := h.Connect(ctx, agent, sensorAddr); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if _, err := h.Read(ctx, agent, sensorAddr, "", fakedev.BLEUARTTX); err == nil || errors.Is(err, ErrNotConnected) {
+		t.Errorf("reading a notify-only characteristic: %v", err)
+	}
+	if d := time.Since(start); d > 100*time.Millisecond {
+		t.Errorf("an ordinary failure took %v", d)
+	}
+}
+
 // idle collects a burst of notifications in one call.
 func TestNotificationsCollectABurst(t *testing.T) {
 	sensor := fakedev.NewPeripheral("SimSensor", sensorAddr)

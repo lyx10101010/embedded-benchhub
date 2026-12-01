@@ -374,7 +374,7 @@ func call[T any](ctx context.Context, what string, f func() (T, error)) (T, erro
 	select {
 	case r := <-res:
 		if r.err != nil {
-			return r.v, fmt.Errorf("%s: %w", what, r.err)
+			return r.v, &DeviceError{Err: fmt.Errorf("%s: %w", what, r.err)}
 		}
 		return r.v, nil
 	case <-ctx.Done():

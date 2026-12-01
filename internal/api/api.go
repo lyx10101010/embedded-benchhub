@@ -205,6 +205,9 @@ func Classify(err error) (int, ErrorBody) {
 	case errors.Is(err, bluetooth.ErrUnsupported):
 		body.Code = "ble_unsupported"
 		return http.StatusNotImplemented, body
+	case errors.As(err, new(*bluetooth.DeviceError)):
+		body.Code = "ble_failed"
+		return http.StatusBadGateway, body
 	case errors.Is(err, target.ErrNoPower):
 		body.Code = "no_power"
 		return http.StatusNotFound, body

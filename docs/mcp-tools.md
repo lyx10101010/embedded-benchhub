@@ -155,6 +155,7 @@ At most four devices are connected at once. A connection whose owner makes no Bl
 | `ble_not_connected` | No Bluetooth connection to the device is open: never opened, the device reset, someone disconnected it, or it was unused for 10 minutes. The message says which. | `ble_connect`, then retry. |
 | `ble_in_use` | Someone else opened this Bluetooth connection; `holder` names them. | Read only, or ask the human. |
 | `ble_too_many` | Four Bluetooth devices are connected already. | Disconnect one of yours (`ble_connections`). |
+| `ble_failed` | The request reached the device, and the device or the adapter failed it: for example a characteristic that needs pairing, or a device going out of range. The message has the adapter's words. | Retry; check that the device still runs (its console). |
 | `ble_unsupported` | benchhub has no Bluetooth support on this system (macOS). | — |
 | `no_power` | The board has no power switch. | Reboot it another way (`reboot`, `probe_reset`), or ask the human. |
 | `probe_not_ready` | The J-Link is not connected (yet). The message has the reason, for example the J-Link software is missing or the board is off. | Check `probe_status`; ask the human. |

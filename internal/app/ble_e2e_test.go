@@ -293,6 +293,38 @@ func TestBluetoothConnectionsHaveOwners(t *testing.T) {
 	}
 }
 
+// A device that resets during a call: the agent learns that the device
+// ended the connection, not the adapter's words for the failed call. A
+// failure on the device's side is not the agent's bad request.
+func TestBluetoothDeviceGoesAwayDuringACall(t *testing.T) {
+	setup, devkit, _ := withBLE(t, true)
+	b := newDisconnectedBench(t, setup)
+	cs := b.mcp(agentSecret)
+	read := map[string]any{"address": devkitBLE, "characteristic": "2a19"}
+	if out, isErr := call(t, cs, "ble_connect", map[string]any{"address": devkitBLE}); isErr {
+		t.Fatal(out)
+	}
+	devkit.DropLate(200 * time.Millisecond)
+	if out, isErr := call(t, cs, "ble_read", read); !isErr || !strings.Contains(out, "ble_not_connected") || !strings.Contains(out, "the device ended the connection") {
+		t.Fatalf("read as the device resets: %s", out)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for devkit.Connected() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if out, isErr := call(t, cs, "ble_connect", map[string]any{"address": devkitBLE}); isErr {
+		t.Fatal(out)
+	}
+	devkit.DropLate(time.Minute) // the end is not reported in time
+	if out, isErr := call(t, cs, "ble_read", read); !isErr || !strings.Contains(out, "ble_failed") {
+		t.Fatalf("read that the device failed: %s", out)
+	}
+	p := "/api/v1/ble/devices/" + devkitBLE
+	if code, body := b.rest("GET", p+"/read?characteristic=2a19", agentSecret, nil); code != http.StatusBadGateway || body["code"] != "ble_failed" {
+		t.Fatalf("REST read that the device failed: %d %v", code, body)
+	}
+}
+
 // A device that is not advertising is a finding, not a hang.
 func TestBluetoothDeviceThatIsSilent(t *testing.T) {
 	setup, devkit, watch := withBLE(t, true)
