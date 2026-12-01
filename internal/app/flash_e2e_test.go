@@ -101,6 +101,8 @@ func TestAgentFlashesOverTheSerialPort(t *testing.T) {
 	}}
 	if out, isErr := call(t, cs, "serial_flash", flash); !isErr || !strings.Contains(out, "not_holder") {
 		t.Fatalf("flash without control: %s", out)
+	} else if strings.Contains(out, "output") || strings.Contains(out, "printed nothing") {
+		t.Fatalf("a refusal speaks of esptool's output, though esptool never ran: %s", out)
 	}
 	call(t, cs, "acquire_control", nil)
 	if out, isErr := call(t, cs, "serial_flash", map[string]any{"files": []any{map[string]any{"file_id": boot}}}); !isErr || !strings.Contains(out, "address") {

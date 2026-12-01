@@ -98,7 +98,12 @@ func (t *tools) serialFlash(ctx context.Context, req *mcp.CallToolRequest, in se
 	}
 	res, err := tg.SerialFlash(ctx, a, in.Console, parts, in.EraseAll)
 	if err != nil {
-		return nil, nil, toolErr(err, flasherOutput(res.Log, 30))
+		// A refusal comes before the tool runs: there is no output to show.
+		partial := ""
+		if strings.TrimSpace(res.Log) != "" {
+			partial = tailLines(res.Log, 30)
+		}
+		return nil, nil, toolErr(err, partial)
 	}
 	var b strings.Builder
 	if len(parts) == 0 {
