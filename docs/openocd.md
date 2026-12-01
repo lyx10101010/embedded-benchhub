@@ -11,6 +11,7 @@ benchhub ships no OpenOCD. On the bench PC:
 | For | Install | Notes |
 |---|---|---|
 | STM32, RP2040 and other Arm chips | A current OpenOCD, for example the [xPack OpenOCD](https://xpack-dev-tools.github.io/openocd-xpack/) build | Old distribution packages lack newer chips. |
+| RP2350 (Raspberry Pi Pico 2, Pico 2 W) | Raspberry Pi's build: `openocd-…-x64-win.zip` (or the Linux or macOS archive) from the [pico-sdk-tools releases](https://github.com/raspberrypi/pico-sdk-tools/releases). The Raspberry Pi Pico extension for VS Code installs the same build. | OpenOCD 0.12.0 has no `target/rp2350.cfg`. |
 | ESP32 | Espressif's build, [openocd-esp32](https://github.com/espressif/openocd-esp32) (ESP-IDF installs it) | The mainline OpenOCD cannot flash ESP32 chips. |
 
 `openocd` must run from a new command prompt, or set **OpenOCD program** under **Advanced** in the device's **Debug probe** tab to the program or its folder.
@@ -30,7 +31,7 @@ In the device's settings open **Debug probe**, tick **This board has a debug pro
 | **Adapter** | The probe: ST-Link, CMSIS-DAP, or "named by the board script" for an ESP32's built-in JTAG. **Other script…** takes any interface script of your OpenOCD. |
 | **Chip or board script** | The script for the chip, as you would pass it after `-f`: `target/stm32f4x.cfg`, `target/rp2040.cfg`, `board/esp32c3-builtin.cfg`, … |
 | **Probe serial number** | Only with several probes of the same kind attached. |
-| **Speed (kHz)** | Empty keeps the script's default. Lower it for long or poor wiring. |
+| **Speed (kHz)** | Empty keeps the script's default. Some scripts, `target/rp2350.cfg` among them, set none, and OpenOCD then runs at 100 kHz, which makes flashing slow: enter 4000, for example. Lower it for long or poor wiring. |
 | **Extra OpenOCD commands** (Advanced) | One per line, run before `init`, for example `transport select swd`. |
 
 Examples:
@@ -39,7 +40,10 @@ Examples:
 |---|---|---|
 | ST Nucleo (ST-Link on board) | ST-Link | `target/stm32f4x.cfg`, or the script of the chip's family |
 | A board on a CMSIS-DAP probe | CMSIS-DAP / DAPLink | the chip's script, for example `target/rp2040.cfg` |
+| Raspberry Pi Pico 2 or Pico 2 W on a CMSIS-DAP probe | CMSIS-DAP / DAPLink | `target/rp2350.cfg` (`target/rp2350-riscv.cfg` for firmware built for the RISC-V cores) |
 | ESP32-C3 or -S3 with its own USB port | Named by the board script | `board/esp32c3-builtin.cfg`, `board/esp32s3-builtin.cfg` |
+
+Many probes label their pins for JTAG. For SWD, wire **TCK** (or CK) to the board's SWCLK, **TMS** (or IO) to SWDIO, and GND to GND; TDI and TDO stay free.
 
 In `benchhub.yaml`:
 
@@ -63,7 +67,7 @@ targets:
 - **Flash**: a `.hex`, `.elf` or `.bin` is programmed, verified and started (`program … verify reset`). A `.bin` needs its address.
 - **ESP32**: flashed one `.bin` at a time with its address, as the build prints them (for example the bootloader at `0x0` or `0x1000`, the partition table at `0x8000`, the application at `0x10000`). The chip's USB port is also its serial console: add a serial console on that port to the same device. Without a probe, the same chips are flashed through that serial port with esptool: see [esp32.md](esp32.md).
 - **Erase**: erases the first flash bank and leaves the CPU halted.
-- **RTT**: the `rtt` console, as with a J-Link, when the firmware uses SEGGER RTT. If it stays silent, set the RTT control block address under **Advanced**. Not offered for ESP32 chips.
+- **RTT**: the `rtt` console, as with a J-Link, when the firmware uses SEGGER RTT. benchhub looks for the firmware's control block after connecting, after flashing and after a reset, so a chip without RTT firmware, such as a new board, can still be flashed. If the console stays silent, set the control block's address under **Advanced** (`arm-none-eabi-nm app.elf | grep _SEGGER_RTT` prints it). Not offered for ESP32 chips.
 - **Monitor commands** (`probe_monitor`) are OpenOCD commands: `reset init`, `flash info 0`, `mdw 0x20000000 4`.
 - **Your own GDB** attaches as described in [debugging.md](debugging.md).
 
