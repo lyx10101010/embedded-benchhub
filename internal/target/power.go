@@ -124,7 +124,10 @@ func (t *Target) PowerCycle(ctx context.Context, a Actor, off time.Duration) err
 		off = t.powerCycle
 		t.mu.Unlock()
 	}
-	if off < 0 || off > MaxPowerCycle {
+	if off < 0 {
+		return errors.New("the off time cannot be negative; 0 uses the device's setting")
+	}
+	if off > MaxPowerCycle {
 		return fmt.Errorf("the off time must be at most %s", MaxPowerCycle)
 	}
 	p, sctx, done, err := t.powerSession(ctx, a)

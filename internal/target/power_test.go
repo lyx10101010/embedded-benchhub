@@ -111,8 +111,11 @@ func TestPowerCycle(t *testing.T) {
 	if _, err := tg.Acquire(claude); err != nil {
 		t.Fatal(err)
 	}
-	if err := tg.PowerCycle(ctx, claude, time.Hour); err == nil {
-		t.Fatal("an hour off was accepted")
+	if err := tg.PowerCycle(ctx, claude, time.Hour); err == nil || !strings.Contains(err.Error(), "at most 1m0s") {
+		t.Fatalf("an hour off: %v", err)
+	}
+	if err := tg.PowerCycle(ctx, claude, -5*time.Millisecond); err == nil || !strings.Contains(err.Error(), "cannot be negative") {
+		t.Fatalf("a negative off time: %v", err)
 	}
 	start := time.Now()
 	if err := tg.PowerCycle(ctx, claude, 150*time.Millisecond); err != nil {
