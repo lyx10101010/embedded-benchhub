@@ -13,6 +13,7 @@ import (
 	"net"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -563,7 +564,48 @@ func (p *Probe) Registers(ctx context.Context) ([]Register, error) {
 	if err != nil {
 		return nil, err
 	}
-	return c.Registers()
+	regs, err := c.Registers()
+	if errors.Is(err, gdbrsp.ErrNoRegisterLayout) {
+		return p.listedRegisters()
+	}
+	return regs, err
+}
+
+// regLine is one register in the listing of OpenOCD's "reg" command:
+// "(81) a0 (/32): 0x820276bd", perhaps followed by "(dirty)".
+var regLine = regexp.MustCompile(`(?m)^\(\d+\) (\S+) \(/(\d+)\): 0x([0-9a-fA-F]+)`)
+
+// regName is what a register name may hold, so that it cannot carry other
+// Tcl commands.
+var regName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.]*$`)
+
+// listedRegisters reads the registers from OpenOCD's "reg" command, for a
+// core whose GDB description names none (Xtensa). Registers wider than 64
+// bits, the vector registers, are left out.
+func (p *Probe) listedRegisters() ([]Register, error) {
+	if s := p.Status(); s.Run == RunRunning {
+		return nil, errors.New("the CPU is running; halt it first")
+	}
+	out, err := p.command("reg", "")
+	if err != nil {
+		return nil, err
+	}
+	var regs []Register
+	for _, m := range regLine.FindAllStringSubmatch(out, -1) {
+		bits, _ := strconv.Atoi(m[2])
+		if bits > 64 {
+			continue
+		}
+		v, err := strconv.ParseUint(m[3], 16, 64)
+		if err != nil {
+			continue
+		}
+		regs = append(regs, Register{Name: m[1], Bits: bits, Value: v})
+	}
+	if len(regs) == 0 {
+		return nil, fmt.Errorf("OpenOCD listed no registers: %s", proc.LastLines(strings.TrimSpace(out), 3))
+	}
+	return regs, nil
 }
 
 // WriteRegister sets a CPU register; the CPU must be halted.
@@ -574,7 +616,14 @@ func (p *Probe) WriteRegister(ctx context.Context, name string, value uint64) er
 	if err != nil {
 		return err
 	}
-	return c.WriteRegister(name, value)
+	err = c.WriteRegister(name, value)
+	if errors.Is(err, gdbrsp.ErrNoRegisterLayout) {
+		if !regName.MatchString(name) {
+			return fmt.Errorf("unknown register %q", name)
+		}
+		_, err = p.command(fmt.Sprintf("reg %s 0x%x", name, value), "")
+	}
+	return err
 }
 
 // long runs a command that may take minutes, showing what the probe is

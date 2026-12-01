@@ -93,9 +93,9 @@ func (t *tools) registerProbe(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "probe_write_memory", Annotations: rw(),
 		Description: "Write bytes to RAM or peripheral registers, not to flash. Needs control."}, t.probeWriteMemory)
 	mcp.AddTool(s, &mcp.Tool{Name: "probe_registers", Annotations: ro(),
-		Description: "Read the CPU registers. The CPU must be halted."}, t.probeRegisters)
+		Description: "Read the CPU registers, by the core's own names (Arm: r0-r12, sp, lr, pc, xpsr; ESP32 Xtensa: pc, a0-a15, ps, exccause, ...). The CPU must be halted."}, t.probeRegisters)
 	mcp.AddTool(s, &mcp.Tool{Name: "probe_write_register", Annotations: rw(),
-		Description: "Set a CPU register (r0-r12, sp, lr, pc, xpsr, ...). The CPU must be halted. Needs control."}, t.probeWriteRegister)
+		Description: "Set a CPU register by a name probe_registers shows (Arm: r0-r12, sp, lr, pc, xpsr; ESP32 Xtensa: pc, a0-a15, ps, ...). The CPU must be halted. Needs control."}, t.probeWriteRegister)
 	mcp.AddTool(s, &mcp.Tool{Name: "probe_monitor", Annotations: rw(),
 		Description: "Run a command of the probe software (J-Link GDB Server: \"regs\", \"memU32 0x20000000\", \"reset 0\"; OpenOCD: \"reset init\", \"flash info 0\", ...) and return its output. Needs control."}, t.probeMonitor)
 	mcp.AddTool(s, &mcp.Tool{Name: "probe_log", Annotations: ro(),

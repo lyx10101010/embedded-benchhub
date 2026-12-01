@@ -26,7 +26,10 @@ type Client struct {
 	r     *bufio.Reader
 	noAck bool
 	regs  []Register // register layout from the target description
-	reply time.Duration
+	// noLayout means the description names an architecture other than Arm
+	// but no registers, so their numbering is unknown.
+	noLayout bool
+	reply    time.Duration
 }
 
 // SetReplyTimeout sets how long a reply may take (default one minute). A
@@ -48,6 +51,11 @@ type Register struct {
 
 // ErrUnsupported means the stub answered with an empty packet.
 var ErrUnsupported = errors.New("not supported by the GDB server")
+
+// ErrNoRegisterLayout means the server describes a core other than Arm
+// without its registers, as Espressif's OpenOCD does for Xtensa: which
+// value in a register reply is which register is unknown.
+var ErrNoRegisterLayout = errors.New("the GDB server does not say which registers this core has")
 
 // Dial connects to the GDB server at addr and does the opening handshake.
 func Dial(addr string, timeout time.Duration) (*Client, error) {
@@ -288,21 +296,32 @@ var fallbackRegs = func() []Register {
 }()
 
 // layout returns the register layout, reading the target description once.
-func (c *Client) layout() []Register {
+// Without a description, or with an Arm one that lists no registers, it is
+// the Arm core's.
+func (c *Client) layout() ([]Register, error) {
+	if c.noLayout {
+		return nil, ErrNoRegisterLayout
+	}
 	if c.regs != nil {
-		return c.regs
+		return c.regs, nil
 	}
-	regs, err := c.targetRegisters("target.xml", map[string]bool{})
-	if err != nil || len(regs) == 0 {
-		c.regs = fallbackRegs
-	} else {
+	arch := ""
+	regs, err := c.targetRegisters("target.xml", map[string]bool{}, &arch)
+	switch {
+	case err == nil && len(regs) > 0:
 		c.regs = regs
+	case err == nil && arch != "" && !strings.HasPrefix(strings.ToLower(arch), "arm"):
+		c.noLayout = true
+		return nil, ErrNoRegisterLayout
+	default:
+		c.regs = fallbackRegs
 	}
-	return c.regs
+	return c.regs, nil
 }
 
 type xmlTarget struct {
-	Includes []struct {
+	Architecture string `xml:"architecture"`
+	Includes     []struct {
 		Href string `xml:"href,attr"`
 	} `xml:"include"`
 	Features []xmlFeature `xml:"feature"`
@@ -320,8 +339,9 @@ type xmlReg struct {
 }
 
 // targetRegisters reads an annex of the target description and the files
-// it includes, numbering registers the way GDB does.
-func (c *Client) targetRegisters(annex string, seen map[string]bool) ([]Register, error) {
+// it includes, numbering registers the way GDB does. It sets *arch to the
+// architecture the description names.
+func (c *Client) targetRegisters(annex string, seen map[string]bool, arch *string) ([]Register, error) {
 	if seen[annex] {
 		return nil, nil
 	}
@@ -353,9 +373,12 @@ func (c *Client) targetRegisters(annex string, seen map[string]bool) ([]Register
 		}
 		t.Features = []xmlFeature{f}
 	}
+	if a := strings.TrimSpace(t.Architecture); a != "" {
+		*arch = a
+	}
 	var regs []Register
 	for _, inc := range t.Includes {
-		more, err := c.targetRegisters(inc.Href, seen)
+		more, err := c.targetRegisters(inc.Href, seen, arch)
 		if err != nil {
 			return nil, err
 		}
@@ -390,7 +413,11 @@ func (c *Client) targetRegisters(annex string, seen map[string]bool) ([]Register
 func (c *Client) Registers() ([]Register, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	layout := append([]Register(nil), c.layout()...)
+	l, err := c.layout()
+	if err != nil {
+		return nil, err
+	}
+	layout := append([]Register(nil), l...)
 	sort.SliceStable(layout, func(i, j int) bool { return layout[i].Num < layout[j].Num })
 	g, err := c.request("g")
 	if err != nil {
@@ -437,7 +464,11 @@ func (c *Client) Registers() ([]Register, error) {
 func (c *Client) WriteRegister(name string, value uint64) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for _, reg := range c.layout() {
+	layout, err := c.layout()
+	if err != nil {
+		return err
+	}
+	for _, reg := range layout {
 		if !strings.EqualFold(reg.Name, name) {
 			continue
 		}

@@ -316,6 +316,9 @@ type cpu struct {
 	// openocd makes the GDB server behave like OpenOCD's: it halts the
 	// CPU when a debugger attaches and takes OpenOCD's commands.
 	openocd bool
+	// xtensa is an ESP32-S3 behind Espressif's OpenOCD: its target
+	// description names no registers, and "reg" lists them.
+	xtensa  bool
 	running bool
 	regs    [26]uint32
 	flash   []byte
@@ -509,6 +512,21 @@ const profileXML = `<?xml version="1.0"?>
 <reg name="pc" bitsize="32" type="code_ptr"/><reg name="xpsr" bitsize="32" regnum="25"/>
 </feature>`
 
+const xtensaXML = `<?xml version="1.0"?>
+<!DOCTYPE target SYSTEM "gdb-target.dtd">
+<target version="1.0">
+<architecture>xtensa</architecture>
+</target>`
+
+// xtensaRegs are the registers "reg" lists for the Xtensa core, with the
+// index in regs of each value. A 128-bit vector register (index -1) reads
+// as zero.
+var xtensaRegs = []struct {
+	name string
+	bits int
+	n    int
+}{{"pc", 32, 15}, {"a0", 32, 0}, {"a1", 32, 1}, {"a2", 32, 2}, {"a3", 32, 3}, {"ps", 32, 25}, {"q0", 128, -1}}
+
 func (c *cpu) serveGDB(conn net.Conn) {
 	defer conn.Close()
 	if c.openocd {
@@ -557,6 +575,9 @@ func (c *cpu) serveGDB(conn net.Conn) {
 		case strings.HasPrefix(pkt, "qXfer:features:read:"):
 			parts := strings.Split(strings.TrimPrefix(pkt, "qXfer:features:read:"), ":")
 			doc := map[string]string{"target.xml": targetXML, "arm-m-profile.xml": profileXML}[parts[0]]
+			if c.xtensa {
+				doc = map[string]string{"target.xml": xtensaXML}[parts[0]]
+			}
 			if doc == "" {
 				reply("E00")
 				continue
@@ -736,6 +757,8 @@ func openocd(args []string) int {
 		case strings.Contains(f, "unplugged"):
 			fmt.Println("Error: open failed")
 			return 1
+		case strings.Contains(f, "esp32s3"):
+			c.xtensa = true
 		}
 	}
 	var gdbPort, rttPort string
@@ -843,6 +866,37 @@ func (c *cpu) openocdCommand(cmd string, out func(string)) string {
 		}
 		c.workAreaBackup = n
 		logf("openocd work-area-backup %d", n)
+	case c.xtensa && len(f) >= 1 && f[0] == "reg":
+		if c.running {
+			return fail("Target not halted")
+		}
+		if len(f) == 1 {
+			out("===== Xtensa registers\n")
+			for i, r := range xtensaRegs {
+				if r.n < 0 {
+					out(fmt.Sprintf("(%d) %s (/%d): 0x%0*x\n", i, r.name, r.bits, r.bits/4, 0))
+					continue
+				}
+				out(fmt.Sprintf("(%d) %s (/%d): 0x%08x\n", i, r.name, r.bits, c.regs[r.n]))
+			}
+			break
+		}
+		for _, r := range xtensaRegs {
+			if r.name != f[1] {
+				continue
+			}
+			if len(f) == 3 && r.n >= 0 {
+				v, err := strconv.ParseUint(strings.TrimPrefix(f[2], "0x"), 16, 32)
+				if err != nil {
+					return fail("bad value")
+				}
+				c.regs[r.n] = uint32(v)
+				logf("openocd reg %s 0x%x", r.name, v)
+			}
+			out(fmt.Sprintf("%s (/%d): 0x%08x\n", r.name, r.bits, c.regs[max(r.n, 0)]))
+			return "OK"
+		}
+		return fail("register " + f[1] + " not found in current target")
 	case cmd == "fake_halt_by_itself":
 		// The firmware hits a breakpoint instruction or a watchpoint.
 		c.running = false

@@ -3,6 +3,7 @@ package gdbrsp
 import (
 	"bufio"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -91,5 +92,52 @@ func TestMonitorWaitsThroughKeepAlives(t *testing.T) {
 	b, err := c.ReadMemory(0x20000000, 4)
 	if err != nil || string(b) != "\x01\x02\x03\x04" {
 		t.Fatalf("the next request got %x, %v", b, err)
+	}
+}
+
+// Espressif's OpenOCD describes an Xtensa core by its architecture alone,
+// with no registers. The Arm numbering must not be put on it: its "g" reply
+// starts with pc, and r0..xpsr would name the wrong values.
+func TestADescriptionWithoutRegistersIsNotArm(t *testing.T) {
+	for _, c := range []struct {
+		name, xml string
+		wantErr   bool
+	}{
+		{"xtensa", `<?xml version="1.0"?><!DOCTYPE target SYSTEM "gdb-target.dtd"><target version="1.0"><architecture>xtensa</architecture></target>`, true},
+		{"arm without registers", `<target><architecture>arm</architecture></target>`, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			addr := server(t, func(req string) []string {
+				switch {
+				case strings.HasPrefix(req, "qSupported"):
+					return []string{"PacketSize=4000;qXfer:features:read+"}
+				case req == "?":
+					return []string{"S05"}
+				case strings.HasPrefix(req, "qXfer:features:read:target.xml:"):
+					return []string{"l" + c.xml}
+				case req == "g":
+					return []string{strings.Repeat("2a8c3740", 20)}
+				}
+				return []string{"E01"}
+			})
+			cl, err := Dial(addr, time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cl.Close()
+			regs, err := cl.Registers()
+			if c.wantErr {
+				if !errors.Is(err, ErrNoRegisterLayout) {
+					t.Fatalf("Registers = %v, %v; want ErrNoRegisterLayout", regs, err)
+				}
+				if err := cl.WriteRegister("pc", 1); !errors.Is(err, ErrNoRegisterLayout) {
+					t.Fatalf("WriteRegister = %v; want ErrNoRegisterLayout", err)
+				}
+				return
+			}
+			if err != nil || len(regs) == 0 || regs[0].Name != "r0" {
+				t.Fatalf("Registers = %v, %v; want the Arm core registers", regs, err)
+			}
+		})
 	}
 }

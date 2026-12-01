@@ -335,3 +335,53 @@ func TestStartFailuresAreExplained(t *testing.T) {
 		t.Errorf("the ESP flash command was not program_esp: %v", err)
 	}
 }
+
+// Espressif's OpenOCD names no registers in its target description for an
+// Xtensa core (ESP32, -S2, -S3). The registers then come from its "reg"
+// command, by their own names, not under the Arm names.
+func TestXtensaRegistersComeFromOpenOCD(t *testing.T) {
+	p, ctx := start(t, func(c *Config) {
+		c.Interface, c.Target, c.ESP, c.RTT = "", "board/esp32s3-builtin.cfg", true, false
+	})
+	wait(t, p, StateReady)
+	if _, err := p.Registers(ctx); err == nil {
+		t.Fatal("registers were read from a running CPU")
+	}
+	if err := p.Halt(ctx); err != nil {
+		t.Fatal(err)
+	}
+	regs, err := p.Registers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]uint64{}
+	for _, r := range regs {
+		got[r.Name] = r.Value
+	}
+	if _, ok := got["xpsr"]; ok {
+		t.Errorf("Arm register names on an Xtensa core: %v", regs)
+	}
+	if _, ok := got["q0"]; ok {
+		t.Errorf("a 128-bit register does not fit a value: %v", regs)
+	}
+	if got["pc"] != 0x1000 || got["a1"] != 1 || got["ps"] != 25 {
+		t.Errorf("registers = %v", regs)
+	}
+	if err := p.WriteRegister(ctx, "a1", 0x3fc9e000); err != nil {
+		t.Fatal(err)
+	}
+	regs, _ = p.Registers(ctx)
+	for _, r := range regs {
+		if r.Name == "a1" && r.Value != 0x3fc9e000 {
+			t.Errorf("a1 = %#x after writing it", r.Value)
+		}
+	}
+	for _, bad := range []string{"nosuch", "a1; shutdown", "[shutdown]"} {
+		if err := p.WriteRegister(ctx, bad, 1); err == nil {
+			t.Errorf("WriteRegister(%q) succeeded", bad)
+		}
+	}
+	if s := p.Status(); s.State != StateReady {
+		t.Errorf("after bad register names the probe is %s: %s", s.State, s.LastError)
+	}
+}
