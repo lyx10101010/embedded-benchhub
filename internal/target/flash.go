@@ -11,6 +11,35 @@ import (
 // ErrNoFlasher means the console has no flashing tool configured.
 var ErrNoFlasher = errors.New("this console has no flashing tool: set one in the device's settings (serial consoles only)")
 
+// ErrFlashing means the chip is being flashed already. A chip takes one
+// flash at a time: esptool resets it into its loader, which breaks a flash
+// through the probe and the other way round, and a board's serial ports
+// may all lead to the same chip.
+var ErrFlashing = errors.New("the chip is being flashed")
+
+// flashRun is a flash in progress: what it writes, and whether it is a
+// serial flash, during which the probe keeps off the chip as well.
+type flashRun struct {
+	what   string
+	serial bool
+}
+
+// beginFlash marks the chip as being flashed, or says what flashes it.
+// end clears the mark.
+func (t *Target) beginFlash(what string, serial bool) (end func(), err error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.flash.what != "" {
+		return nil, fmt.Errorf("%w (%s); wait until it is done", ErrFlashing, t.flash.what)
+	}
+	t.flash = flashRun{what: what, serial: serial}
+	return func() {
+		t.mu.Lock()
+		t.flash = flashRun{}
+		t.mu.Unlock()
+	}, nil
+}
+
 // MaxFlashParts caps the files of one serial flash.
 const MaxFlashParts = 16
 
@@ -80,6 +109,11 @@ func (t *Target) SerialFlash(ctx context.Context, a Actor, console string, parts
 	defer done()
 	name, tool := spec.Console.Name(), spec.Flasher.Tool()
 	what := describeParts(parts, eraseAll)
+	end, err := t.beginFlash(fmt.Sprintf("%s on %s: %s", tool, name, what), true)
+	if err != nil {
+		return SerialFlashResult{}, err
+	}
+	defer end()
 
 	// The tool owns the line like a file transfer does: keys typed now
 	// would go nowhere.

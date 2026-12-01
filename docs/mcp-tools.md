@@ -149,6 +149,7 @@ At most four devices are connected at once. A connection whose owner makes no Bl
 | `no_probe` | The board has no debug probe. | — |
 | `tool_off` | REST only: the owner has not turned on flashing or Bluetooth LE for agents. Over MCP the tools are not offered at all. | Ask the owner to turn it on under **Settings → AI tools**. |
 | `no_flasher` | `serial_flash`: the console has no flashing tool. | Use a console that `list_targets` shows with `flasher`, or ask the human to set one. |
+| `flash_running` | `serial_flash`, `probe_flash` or `probe_erase` while the chip is being flashed already, or another probe tool while esptool has the chip. One chip takes one flash at a time, whichever port or probe it comes through. | Wait for the other flash to end. |
 | `transfer_running` | A file is being sent on this console; nothing else can be typed until it ends. | Wait for it. |
 | `no_receiver` | `console_send_file`: the device never answered. | Stop in the bootloader and pass its receive command as `command`. |
 | `transfer_failed` | `console_send_file`: too many retries, or the device cancelled. | Read the console; try a lower baud rate. |

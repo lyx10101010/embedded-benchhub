@@ -60,6 +60,8 @@ What happens:
 
 If the tool fails, its own output is shown, and the port comes back all the same. Taking control while it runs stops it; the chip may then hold half an image and has to be flashed again.
 
+One chip takes one flash at a time. While esptool runs, a flash or erase through the debug probe, or through the board's other serial port, is refused (`flash_running`), and so are the probe's other operations: esptool has reset the chip into its loader, and a halt or reset would break the flash. The same holds the other way round while the probe flashes.
+
 From a script:
 
 ```sh

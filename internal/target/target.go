@@ -133,6 +133,8 @@ type Target struct {
 	debugPort int
 	debugger  string
 	power     Power
+	// flash is the flash running on the chip, if any (flash.go).
+	flash flashRun
 	// powerCycle is the off time of a power cycle.
 	powerCycle time.Duration
 

@@ -119,6 +119,14 @@ func (t *Target) probeSession(ctx context.Context, a Actor) (Probe, context.Cont
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	// esptool has the chip in its loader; a halt or reset now breaks it.
+	t.mu.Lock()
+	f := t.flash
+	t.mu.Unlock()
+	if f.serial {
+		done()
+		return nil, nil, nil, fmt.Errorf("%w (%s); wait until it is done", ErrFlashing, f.what)
+	}
 	t.touch(a)
 	return p, sctx, done, nil
 }
@@ -277,6 +285,11 @@ func (t *Target) ProbeFlash(ctx context.Context, a Actor, file string, addr *uin
 	if label == "" {
 		label = filepath.Base(file)
 	}
+	end, err := t.beginFlash("flashing "+label+" through the debug probe", false)
+	if err != nil {
+		return "", err
+	}
+	defer end()
 	t.probeEvent(a, "flashing %s", label)
 	start := time.Now()
 	out, err := p.Flash(context.WithoutCancel(ctx), file, at)
@@ -295,6 +308,11 @@ func (t *Target) ProbeErase(ctx context.Context, a Actor) (string, error) {
 		return "", err
 	}
 	defer done()
+	end, err := t.beginFlash("erasing it through the debug probe", false)
+	if err != nil {
+		return "", err
+	}
+	defer end()
 	out, err := p.Erase(context.WithoutCancel(ctx))
 	if err != nil {
 		t.probeEvent(a, "erase failed: %v", err)
