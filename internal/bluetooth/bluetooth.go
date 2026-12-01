@@ -153,6 +153,9 @@ type Hub struct {
 	heard      map[string]string // address → name from the last scans
 	connecting map[string]bool
 	closed     bool
+	// opWait is how long a read, write or subscription waits for the
+	// device to answer.
+	opWait time.Duration
 }
 
 // link is the state of one device.
@@ -180,6 +183,7 @@ func New(adapter ble.Adapter) *Hub {
 		links:      map[string]*link{},
 		heard:      map[string]string{},
 		connecting: map[string]bool{},
+		opWait:     OpWait,
 	}
 	go h.closeIdleLoop()
 	return h
@@ -519,6 +523,12 @@ func (h *Hub) open(a target.Actor, address string, mine bool) (*link, ble.Conn, 
 // there or on the way; see ble.DeviceError.
 type DeviceError = ble.DeviceError
 
+// OpWait is how long a read, write or subscription waits for the device.
+// Without it, a device that stops answering (halted under a debugger, hung
+// firmware) holds the call until the adapter gives the link up, half a
+// minute later.
+const OpWait = 10 * time.Second
+
 // linkLoss is how long a failed operation waits to learn whether the
 // connection ended under it. On Windows the operation on a device that has
 // just reset fails first, and the adapter reports the end a moment later.
@@ -527,9 +537,15 @@ const linkLoss = 1500 * time.Millisecond
 // failed is the error of an operation on connection c of l. When the
 // device went away during it, the caller learns that instead of the
 // adapter's words for the failed operation.
-func (h *Hub) failed(ctx context.Context, l *link, c ble.Conn, err error) error {
+func (h *Hub) failed(ctx, op context.Context, l *link, c ble.Conn, err error) error {
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	if errors.Is(op.Err(), context.DeadlineExceeded) {
+		return &ble.DeviceError{Err: fmt.Errorf("%s gave no answer within %s: is it halted or busy?", h.label(l.address), h.opWait)}
+	}
 	var de *ble.DeviceError
-	if err == nil || !errors.As(err, &de) || ctx.Err() != nil {
+	if !errors.As(err, &de) {
 		return err
 	}
 	t := time.NewTimer(linkLoss)
@@ -551,8 +567,10 @@ func (h *Hub) Read(ctx context.Context, a target.Actor, address, service, charac
 	if err != nil {
 		return nil, err
 	}
-	b, err := c.Read(ctx, service, characteristic)
-	return b, h.failed(ctx, l, c, err)
+	op, cancel := context.WithTimeout(ctx, h.opWait)
+	defer cancel()
+	b, err := c.Read(op, service, characteristic)
+	return b, h.failed(ctx, op, l, c, err)
 }
 
 // Write writes a characteristic. Only the connection's owner may.
@@ -564,8 +582,10 @@ func (h *Hub) Write(ctx context.Context, a target.Actor, address, service, chara
 	if err != nil {
 		return err
 	}
-	if err := c.Write(ctx, service, characteristic, data, noResponse); err != nil {
-		err = h.failed(ctx, l, c, err)
+	op, cancel := context.WithTimeout(ctx, h.opWait)
+	defer cancel()
+	if err := c.Write(op, service, characteristic, data, noResponse); err != nil {
+		err = h.failed(ctx, op, l, c, err)
 		h.event(&a, "writing characteristic %s of %s failed: %v", characteristic, h.label(l.address), err)
 		return err
 	}
@@ -594,8 +614,10 @@ func (h *Hub) Subscribe(ctx context.Context, a target.Actor, address, service, c
 	if on {
 		got = func(b []byte) { h.add(l, c, name, b) }
 	}
-	if err := c.Subscribe(ctx, service, characteristic, got); err != nil {
-		return h.failed(ctx, l, c, err)
+	op, cancel := context.WithTimeout(ctx, h.opWait)
+	defer cancel()
+	if err := c.Subscribe(op, service, characteristic, got); err != nil {
+		return h.failed(ctx, op, l, c, err)
 	}
 	h.mu.Lock()
 	// The connection may have ended meanwhile; ending cleared the list.

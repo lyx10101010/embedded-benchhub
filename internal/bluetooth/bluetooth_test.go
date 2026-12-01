@@ -316,6 +316,35 @@ func TestAnOperationFailsAsTheDeviceEndsTheConnection(t *testing.T) {
 	}
 }
 
+// A device that stops answering, as one halted under a debugger, must not
+// hold a call until the adapter gives the link up half a minute later.
+func TestADeviceThatStopsAnswering(t *testing.T) {
+	sensor := fakedev.NewPeripheral("SimSensor", sensorAddr)
+	h := newHub(t, sensor)
+	h.opWait = 200 * time.Millisecond
+	ctx := context.Background()
+	if _, err := h.Connect(ctx, agent, sensorAddr); err != nil {
+		t.Fatal(err)
+	}
+	sensor.SetStalled(true)
+	start := time.Now()
+	err := h.Write(ctx, agent, sensorAddr, "", fakedev.BLEUARTRX, []byte("hi"), false)
+	var de *DeviceError
+	if !errors.As(err, &de) || !strings.Contains(err.Error(), "gave no answer within 200ms") {
+		t.Fatalf("write to a device that does not answer: %v", err)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("the write waited %v", d)
+	}
+	if _, err := h.Read(ctx, agent, sensorAddr, "", fakedev.BLEBatteryLevel); !errors.As(err, &de) {
+		t.Fatalf("read: %v", err)
+	}
+	sensor.SetStalled(false)
+	if _, err := h.Read(ctx, agent, sensorAddr, "", fakedev.BLEBatteryLevel); err != nil {
+		t.Fatalf("read once it answers again: %v", err)
+	}
+}
+
 // idle collects a burst of notifications in one call.
 func TestNotificationsCollectABurst(t *testing.T) {
 	sensor := fakedev.NewPeripheral("SimSensor", sensorAddr)

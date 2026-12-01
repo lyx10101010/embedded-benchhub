@@ -86,7 +86,7 @@ What worked on a Raspberry Pi Pico 2, and on any Cortex-M:
 1. The console goes quiet and `probe_status` shows `halted`: the firmware is in a fault handler. `probe_registers` shows the PC there, and the LR is an `EXC_RETURN` value such as `0xffffffe9`.
 2. Read the exception frame at SP with `probe_read_memory` (r0–r3, r12, LR, PC, xPSR, 32 bytes) and the fault registers at `0xe000ed28` (CFSR, HFSR, DFSR, MMFAR, BFAR, 20 bytes). The stacked PC and LR, passed through `arm-none-eabi-addr2line -e app.elf`, name the line.
 3. A hang: halt, read the PC, go, a few times. The same PC every time is the loop.
-4. Memory that changes behind your back: a write watchpoint on it (`probe_monitor "wp <address> <length> w"`) stops the CPU at the instruction that writes it.
+4. Memory that changes behind your back: a write watchpoint on it stops the CPU at the instruction that writes it. OpenOCD sets watchpoints only on a halted CPU: `probe_halt`, `probe_monitor "wp <address> <length> w"`, `probe_go`; `probe_status` shows `halted` once it hits. Remove it with `rwp <address>`. A device halted for long loses its Bluetooth connection.
 5. A stack overflow that corrupts memory silently: on a Cortex-M33, set the stack limit with `probe_write_register` (`msplim_s` to the bottom of the stack, CPU halted). The next overflow faults at once with CFSR `0x00100000` (STKOF), at the instruction that moved SP.
 - **Your own GDB** attaches as described in [debugging.md](debugging.md).
 

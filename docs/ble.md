@@ -81,7 +81,9 @@ Things to know:
 - **Four connections at most.** A fifth gets `ble_too_many`.
 - **Unused connections are closed.** When the owner makes no Bluetooth call for 10 minutes, benchhub closes the connection and notes this in the activity. The owner's next call says why the connection is gone.
 - **Notifications are kept by the server.** It keeps the last 1000 for each device, each with a sequence number, and they stay readable after the connection ends. `idle_ms` collects a burst: after the first notification, the call keeps collecting until the device has been quiet that long.
-- **A device that resets drops the connection.** The next call on it fails with "the device ended the connection", and the activity has an entry. `ble_connect` opens a new connection; subscriptions have to be turned on again.
+- **A device that resets drops the connection.** The call under way or the next one fails with `ble_not_connected`, "the device ended the connection", and the activity has an entry. `ble_connect` opens a new connection; subscriptions have to be turned on again.
+- **A device that stops answering** (halted under a debugger, hung firmware) fails a read, write or subscription after 10 seconds with `ble_failed`, "gave no answer". Other failures that come from the device or the adapter, such as a characteristic that needs pairing, are `ble_failed` too.
+- **On Windows the link outlives `ble_disconnect` by a few seconds**: the device still counts itself connected for 3 to 4 seconds and does not advertise meanwhile. A `ble_connect` right after still works; it may take longer while benchhub looks for the device.
 - **A connected device usually stops advertising**, so it is missing from a scan while benchhub, or a phone, is connected to it.
 - **UUIDs** are written short for the standard ones (`2a19`) and in full otherwise. Both forms are accepted for either.
 - On Linux the list of characteristics does not say which of them can be read, written or subscribed to. The device answers when you try.

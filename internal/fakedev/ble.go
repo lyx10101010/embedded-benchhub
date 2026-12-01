@@ -75,11 +75,12 @@ type Peripheral struct {
 	// RSSI is the signal strength it is heard with.
 	RSSI int
 
-	mu     sync.Mutex
-	silent bool
-	conn   *bleConn
-	level  byte
-	writes []string
+	mu      sync.Mutex
+	silent  bool
+	stalled bool
+	conn    *bleConn
+	level   byte
+	writes  []string
 }
 
 // NewPeripheral returns an advertising board.
@@ -130,6 +131,31 @@ func (p *Peripheral) Drop() {
 	p.mu.Unlock()
 	if c != nil {
 		c.end()
+	}
+}
+
+// SetStalled makes the board stop answering, as one halted under a
+// debugger: operations wait until their context ends.
+func (p *Peripheral) SetStalled(on bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.stalled = on
+}
+
+// stall waits while the board does not answer.
+func (c *bleConn) stall(ctx context.Context) error {
+	for {
+		c.p.mu.Lock()
+		stalled := c.p.stalled
+		c.p.mu.Unlock()
+		if !stalled {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 }
 
@@ -240,7 +266,10 @@ func (c *bleConn) find(service, characteristic, need string) (string, error) {
 	return ch.UUID, nil
 }
 
-func (c *bleConn) Read(_ context.Context, service, characteristic string) ([]byte, error) {
+func (c *bleConn) Read(ctx context.Context, service, characteristic string) ([]byte, error) {
+	if err := c.stall(ctx); err != nil {
+		return nil, err
+	}
 	u, err := c.find(service, characteristic, ble.PropRead)
 	if err != nil {
 		return nil, err
@@ -253,7 +282,10 @@ func (c *bleConn) Read(_ context.Context, service, characteristic string) ([]byt
 	return []byte{c.p.level}, nil
 }
 
-func (c *bleConn) Write(_ context.Context, service, characteristic string, data []byte, noResponse bool) error {
+func (c *bleConn) Write(ctx context.Context, service, characteristic string, data []byte, noResponse bool) error {
+	if err := c.stall(ctx); err != nil {
+		return err
+	}
 	need := ble.PropWrite
 	if noResponse {
 		need = ble.PropWriteNoResponse
@@ -273,7 +305,10 @@ func (c *bleConn) Write(_ context.Context, service, characteristic string, data 
 	return nil
 }
 
-func (c *bleConn) Subscribe(_ context.Context, service, characteristic string, got func([]byte)) error {
+func (c *bleConn) Subscribe(ctx context.Context, service, characteristic string, got func([]byte)) error {
+	if err := c.stall(ctx); err != nil {
+		return err
+	}
 	u, err := c.find(service, characteristic, ble.PropNotify)
 	if err != nil {
 		return err
