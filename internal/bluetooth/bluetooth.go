@@ -541,23 +541,25 @@ func (h *Hub) failed(ctx, op context.Context, l *link, c ble.Conn, err error) er
 	if err == nil || ctx.Err() != nil {
 		return err
 	}
-	if errors.Is(op.Err(), context.DeadlineExceeded) {
-		return &ble.DeviceError{Err: fmt.Errorf("%s gave no answer within %s: is it halted or busy?", h.label(l.address), h.opWait)}
-	}
+	silent := errors.Is(op.Err(), context.DeadlineExceeded)
 	var de *ble.DeviceError
-	if !errors.As(err, &de) {
+	if !silent && !errors.As(err, &de) {
 		return err
 	}
+	// A device that reset fails the operation, or does not answer at all,
+	// until the adapter learns the link is gone.
 	t := time.NewTimer(linkLoss)
 	defer t.Stop()
 	select {
 	case <-c.Done():
 		return &NotConnectedError{Address: l.address, Why: "the device ended the connection"}
 	case <-t.C:
-		return err
 	case <-ctx.Done():
-		return err
 	}
+	if silent {
+		return &ble.DeviceError{Err: fmt.Errorf("%s gave no answer within %s: is it halted, busy or gone?", h.label(l.address), h.opWait)}
+	}
+	return err
 }
 
 // Read reads a characteristic. Anyone may: reading does not change the

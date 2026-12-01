@@ -330,10 +330,10 @@ func TestADeviceThatStopsAnswering(t *testing.T) {
 	start := time.Now()
 	err := h.Write(ctx, agent, sensorAddr, "", fakedev.BLEUARTRX, []byte("hi"), false)
 	var de *DeviceError
-	if !errors.As(err, &de) || !strings.Contains(err.Error(), "gave no answer within 200ms") {
+	if !errors.As(err, &de) || !strings.Contains(err.Error(), "gave no answer within 200ms: is it halted, busy or gone?") {
 		t.Fatalf("write to a device that does not answer: %v", err)
 	}
-	if d := time.Since(start); d > time.Second {
+	if d := time.Since(start); d > 200*time.Millisecond+linkLoss+time.Second {
 		t.Fatalf("the write waited %v", d)
 	}
 	if _, err := h.Read(ctx, agent, sensorAddr, "", fakedev.BLEBatteryLevel); !errors.As(err, &de) {
@@ -342,6 +342,16 @@ func TestADeviceThatStopsAnswering(t *testing.T) {
 	sensor.SetStalled(false)
 	if _, err := h.Read(ctx, agent, sensorAddr, "", fakedev.BLEBatteryLevel); err != nil {
 		t.Fatalf("read once it answers again: %v", err)
+	}
+
+	// A board that reset gives no answer either, until the adapter learns
+	// the link is gone: that is what the caller should hear.
+	sensor.SetStalled(true)
+	time.AfterFunc(300*time.Millisecond, sensor.Drop)
+	_, err = h.Read(ctx, agent, sensorAddr, "", fakedev.BLEBatteryLevel)
+	var nc *NotConnectedError
+	if !errors.As(err, &nc) || !strings.Contains(err.Error(), "the device ended the connection") {
+		t.Fatalf("read as the silent device's link ends: %v", err)
 	}
 }
 
