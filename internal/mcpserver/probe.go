@@ -361,7 +361,7 @@ func (t *tools) probeWriteRegister(ctx context.Context, req *mcp.CallToolRequest
 	}
 	v, err := api.ParseAddr(in.Value)
 	if err != nil {
-		return nil, nil, toolErr(err, "")
+		return nil, nil, fmt.Errorf("bad value %q: give a number, like \"0x20001000\"", in.Value)
 	}
 	if err := tg.ProbeWriteRegister(ctx, a, in.Name, v); err != nil {
 		return nil, nil, toolErr(err, "")

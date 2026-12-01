@@ -253,6 +253,10 @@ func TestAgentInterruptsAutobootAndRunsCommands(t *testing.T) {
 	if isErr || !strings.Contains(out, "next=") || !strings.Contains(out, "root@OpenWrt:/# ") || strings.Contains(out, "\x1b") {
 		t.Fatalf("read: %v %q", isErr, out)
 	}
+	// An offset is never negative: it is not output that was lost.
+	if out, isErr = call(t, agent, "console_read", map[string]any{"since": -5}); !isErr || strings.Contains(out, "lost") {
+		t.Fatalf("read since -5: %v %q", isErr, out)
+	}
 
 	// The session log records who sent what.
 	out, isErr = call(t, agent, "get_log", map[string]any{"limit": 500})

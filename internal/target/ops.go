@@ -275,9 +275,12 @@ func (t *Target) Read(ctx context.Context, console string, since *int64, maxByte
 	ring := spec.Console.Ring()
 	start, end := ring.Bounds()
 	var from int64
-	if since == nil {
+	switch {
+	case since == nil:
 		from = max(start, end-int64(maxBytes))
-	} else {
+	case *since < 0:
+		return ReadResult{}, fmt.Errorf("since must be an offset of 0 or more, such as the next value of an earlier read; got %d", *since)
+	default:
 		from = *since
 	}
 	if from >= end && wait > 0 {
