@@ -303,3 +303,22 @@ targets:
 		t.Fatalf("reset_on_connect: openocd %v, jlink %v", c.Targets[0].Probe.ResetOnConnect, c.Targets[1].Probe.ResetOnConnect)
 	}
 }
+
+func TestAnESP32HasNoRTT(t *testing.T) {
+	on, off := true, false
+	for _, c := range []struct {
+		probe Probe
+		want  bool
+	}{
+		{Probe{Driver: ProbeOpenOCD, Target: "board/esp32s3-builtin.cfg"}, false},
+		// The web form saves the checkbox, which is ticked by default.
+		{Probe{Driver: ProbeOpenOCD, Target: "board/esp32s3-builtin.cfg", RTT: &on}, false},
+		{Probe{Driver: ProbeOpenOCD, Target: "target/rp2350.cfg"}, true},
+		{Probe{Driver: ProbeOpenOCD, Target: "target/rp2350.cfg", RTT: &off}, false},
+		{Probe{Driver: ProbeJLink, Device: "ESP32-C3", RTT: &on}, true},
+	} {
+		if got := c.probe.RTTEnabled(); got != c.want {
+			t.Errorf("%s %s%s, rtt %v: RTTEnabled %v, want %v", c.probe.Driver, c.probe.Target, c.probe.Device, c.probe.RTT != nil, got, c.want)
+		}
+	}
+}

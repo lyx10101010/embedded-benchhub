@@ -228,12 +228,14 @@ func (p *Probe) Chip() string {
 // RTTConsole is the name of the console a probe's RTT channel becomes.
 const RTTConsole = "rtt"
 
-// RTTEnabled reports whether the probe's RTT console is on.
+// RTTEnabled reports whether the probe's RTT console is on. Never for an
+// ESP32 through OpenOCD: Espressif's OpenOCD has no "rtt setup" and exits
+// on it, whatever a saved setting says.
 func (p *Probe) RTTEnabled() bool {
-	if p.RTT == nil {
-		return !p.IsESP()
+	if p.IsESP() {
+		return false
 	}
-	return *p.RTT
+	return p.RTT == nil || *p.RTT
 }
 
 // Console is one console resource of a target.

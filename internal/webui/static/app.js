@@ -335,6 +335,7 @@
   document.querySelectorAll('input[name="driver"]').forEach((r) => (r.onchange = () => setDriver(currentDriver())));
   $("f-probe").onchange = syncProbeFields;
   $("f-pkind").onchange = syncProbeFields;
+  $("f-otarget").addEventListener("input", syncRTTField);
   $("f-oadapter").onchange = syncProbeFields;
   $("f-jspeed").onchange = () => ($("f-jspeed-custom").hidden = $("f-jspeed").value !== "custom");
   $("probe-flash").onclick = () => $("probe-file").click();
@@ -1589,8 +1590,16 @@
     syncDeviceTabs();
     $("probe-fields").hidden = !on;
     $("probe-advanced").hidden = !on;
+    syncRTTField();
     const first = ocd ? $("f-otarget") : $("f-jdevice");
     if (on && !first.value) first.focus();
+  }
+
+  // syncRTTField hides the RTT setting for an ESP32 through OpenOCD, which
+  // has none (config.Probe.RTTEnabled).
+  function syncRTTField() {
+    const esp = $("f-pkind").value === "openocd" && /esp32/i.test($("f-otarget").value);
+    $("f-jrtt").closest("label").hidden = esp;
   }
 
   function suggestName() {
