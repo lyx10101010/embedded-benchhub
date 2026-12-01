@@ -20,6 +20,8 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/api"
 	"github.com/lyx10101010/embedded-benchhub/internal/auth"
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
+	"github.com/lyx10101010/embedded-benchhub/internal/drivers/ble"
+	"github.com/lyx10101010/embedded-benchhub/internal/fakedev"
 )
 
 // servedBench runs benchhub on real ports, as main does.
@@ -337,4 +339,59 @@ func TestPublicKeysFromSettingsLogIn(t *testing.T) {
 	}); err == nil {
 		t.Fatal("a removed key still logs in")
 	}
+}
+
+// Stopping, as for the restart after an update, must neither wait for
+// requests that wait for news, such as a page's long polls, nor fail
+// because of them: main restarts only after a clean stop.
+func TestStoppingEndsWaitingRequests(t *testing.T) {
+	old := BLEAdapter
+	BLEAdapter = func() ble.Adapter { return fakedev.NewRadio() }
+	t.Cleanup(func() { BLEAdapter = old })
+	path := filepath.Join(t.TempDir(), "benchhub.yaml")
+	cfg, _, err := config.LoadOrCreate(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := freePort(t)
+	cfg.Listen = fmt.Sprintf("127.0.0.1:%d", port)
+	a, err := New(cfg, "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.Close)
+	if err := a.Listen(""); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.Start(ctx)
+	served := make(chan error, 1)
+	go func() { served <- a.Serve(ctx) }()
+
+	// The Bluetooth page waits up to 25 s for the next activity.
+	polled := make(chan struct{})
+	go func() {
+		defer close(polled)
+		req, _ := http.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:%d/api/v1/ble/events?timeout_ms=25000", port), nil)
+		req.Header.Set(auth.LocalHeader, "1")
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	time.Sleep(300 * time.Millisecond)
+	start := time.Now()
+	cancel()
+	select {
+	case err := <-served:
+		if err != nil {
+			t.Fatalf("stopping failed: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Serve did not return")
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("stopping waited %v for the long poll", d)
+	}
+	<-polled
 }

@@ -78,7 +78,11 @@ func (a *App) Serve(ctx context.Context) error {
 		a.mu.Unlock()
 		return errors.New("call Listen once before Serve")
 	}
-	srv := &http.Server{Handler: a.handler, ReadHeaderTimeout: 10 * time.Second}
+	// Requests end with ctx: long polls (a page waiting for activity, an
+	// agent waiting for output) return at once when benchhub stops,
+	// instead of holding up the restart after an update.
+	srv := &http.Server{Handler: a.handler, ReadHeaderTimeout: 10 * time.Second,
+		BaseContext: func(net.Listener) context.Context { return ctx }}
 	a.net.srv, a.net.ctx, a.net.fatal = srv, ctx, make(chan error, 1)
 	web := a.net.web
 	if a.net.ssh != nil {
@@ -99,8 +103,10 @@ func (a *App) Serve(ctx context.Context) error {
 	a.mu.Unlock()
 	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if serr := srv.Shutdown(sctx); err == nil {
-		err = serr
+	if serr := srv.Shutdown(sctx); serr != nil {
+		// A request that does not end is no reason to fail the stop.
+		a.logger.Warn("closing web connections that did not end", "error", serr)
+		_ = srv.Close()
 	}
 	return err
 }

@@ -300,13 +300,21 @@ func runServe(args []string) error {
 		}})
 		defer stopTray()
 	}
-	if err := a.Serve(ctx); err != nil {
+	err = a.Serve(ctx)
+	if err != nil {
 		logger.Error("benchhub stopped", "error", err)
-		return err
+	} else {
+		logger.Info("benchhub stopped")
 	}
-	logger.Info("benchhub stopped")
+	return afterServe(err, again)
+}
+
+// afterServe is what runServe returns once the server has stopped. An
+// update's restart goes ahead even when stopping went wrong: the new
+// program is in place, and nobody may be at the bench to start it.
+func afterServe(err error, again *restartError) error {
 	if again != nil {
 		return again
 	}
-	return nil
+	return err
 }
