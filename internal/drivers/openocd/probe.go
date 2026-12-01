@@ -194,6 +194,9 @@ func (p *Probe) args() []string {
 	cmd("gdb_port " + strconv.Itoa(p.gdbPort))
 	cmd("telnet_port disabled")
 	cmd("tcl_port disabled")
+	// Without it OpenOCD answers a memory read that failed with zeros,
+	// which look like memory. The old name works in every OpenOCD.
+	cmd("gdb_report_data_abort enable")
 	script(p.cfg.Interface)
 	if p.cfg.Serial != "" {
 		cmd("adapter serial " + p.cfg.Serial)
@@ -542,7 +545,11 @@ func (p *Probe) ReadMemory(ctx context.Context, addr uint64, n int) ([]byte, err
 	if err != nil {
 		return nil, err
 	}
-	return c.ReadMemory(addr, n)
+	b, err := c.ReadMemory(addr, n)
+	if err != nil && p.cfg.ESP && p.Status().Run == RunRunning {
+		return b, fmt.Errorf("%w; Espressif's OpenOCD reads an ESP32's memory only while the CPU is halted: halt it first", err)
+	}
+	return b, err
 }
 
 // WriteMemory writes data at addr (RAM or peripherals).

@@ -385,3 +385,32 @@ func TestXtensaRegistersComeFromOpenOCD(t *testing.T) {
 		t.Errorf("after bad register names the probe is %s: %s", s.State, s.LastError)
 	}
 }
+
+// OpenOCD answers a memory read that failed with zeros unless told to
+// report it. A failed read must be an error, not memory full of zeros.
+func TestAFailedReadIsAnError(t *testing.T) {
+	p, ctx := start(t, nil)
+	wait(t, p, StateReady)
+	if got, err := p.ReadMemory(ctx, 0x60000000, 4); err == nil {
+		t.Errorf("an address the chip cannot read gave %x", got)
+	}
+	if _, err := p.ReadMemory(ctx, 0x20000010, 4); err != nil {
+		t.Errorf("RAM of a running Arm chip: %v", err)
+	}
+
+	// An Xtensa core's memory is read only while it is halted.
+	esp, ctx := start(t, func(c *Config) {
+		c.Interface, c.Target, c.ESP, c.RTT = "", "board/esp32s3-builtin.cfg", true, false
+	})
+	wait(t, esp, StateReady)
+	got, err := esp.ReadMemory(ctx, 0x20000010, 4)
+	if err == nil || !strings.Contains(err.Error(), "halt") {
+		t.Errorf("reading a running ESP32 = %x, %v; want an error that says to halt it", got, err)
+	}
+	if err := esp.Halt(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := esp.ReadMemory(ctx, 0x20000010, 4); err != nil {
+		t.Errorf("reading a halted ESP32: %v", err)
+	}
+}

@@ -89,7 +89,7 @@ func (t *tools) registerProbe(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "probe_go", Annotations: rw(),
 		Description: "Resume the halted CPU. Needs control."}, t.probeGo)
 	mcp.AddTool(s, &mcp.Tool{Name: "probe_read_memory", Annotations: ro(),
-		Description: "Read target memory (works while the CPU runs). Returns a hex dump."}, t.probeReadMemory)
+		Description: "Read target memory. Works while an Arm CPU runs; an ESP32 must be halted first. Returns a hex dump."}, t.probeReadMemory)
 	mcp.AddTool(s, &mcp.Tool{Name: "probe_write_memory", Annotations: rw(),
 		Description: "Write bytes to RAM or peripheral registers, not to flash. Needs control."}, t.probeWriteMemory)
 	mcp.AddTool(s, &mcp.Tool{Name: "probe_registers", Annotations: ro(),

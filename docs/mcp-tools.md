@@ -79,7 +79,7 @@ For boards with a J-Link (`list_targets` shows `probe`). They take `target` only
 | `probe_erase` (Flash group) | yes | Erase the whole chip. |
 | `probe_reset` | yes | Reset; the CPU runs again unless `halt` is true. |
 | `probe_halt`, `probe_go` | yes | Halt or resume the CPU. |
-| `probe_read_memory` | no | `address`, `length` (up to 64 KiB). Returns a hex dump. benchhub does not halt the CPU for it; if the probe refuses (`gdb server error E01`), check `probe_log`. |
+| `probe_read_memory` | no | `address`, `length` (up to 64 KiB). Returns a hex dump. benchhub does not halt the CPU for it: an Arm chip is read while it runs, an ESP32 only while halted. Memory the probe cannot read is an error (`gdb server error E01`), never zeros; `probe_log` says why. |
 | `probe_write_memory` | yes | `address`, `data` as hex bytes in memory order (`"efbeadde"` writes 0xdeadbeef). RAM and peripherals only; flash goes through `probe_flash`. |
 | `probe_registers` | no | Core registers, by the core's own names: `r0`…`xpsr` on Arm, `pc`, `a0`…`a15`, `ps`, `exccause`, … on an ESP32's Xtensa core. The CPU must be halted. |
 | `probe_write_register` | yes | `name` as `probe_registers` shows it, `value`. The CPU must be halted. |

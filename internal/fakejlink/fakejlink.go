@@ -318,12 +318,15 @@ type cpu struct {
 	openocd bool
 	// xtensa is an ESP32-S3 behind Espressif's OpenOCD: its target
 	// description names no registers, and "reg" lists them.
-	xtensa  bool
-	running bool
-	regs    [26]uint32
-	flash   []byte
-	ram     []byte
-	ticks   int
+	xtensa bool
+	// reportAbort is "gdb report_data_abort enable": a failed memory read
+	// is an error. Without it OpenOCD answers with zeros.
+	reportAbort bool
+	running     bool
+	regs        [26]uint32
+	flash       []byte
+	ram         []byte
+	ticks       int
 
 	// OpenOCD's RTT: where the firmware keeps its control block (-1: it
 	// has none), where OpenOCD last found it (-1: not searched or not
@@ -601,6 +604,14 @@ func (c *cpu) serveGDB(conn net.Conn) {
 			var addr, n uint64
 			fmt.Sscanf(pkt[1:], "%x,%x", &addr, &n)
 			mem, ok := c.mem(addr, int(n))
+			c.mu.Lock()
+			if c.xtensa && c.running {
+				ok = false // an Xtensa core's memory is read through the halted CPU
+			}
+			if !ok && c.openocd && !c.reportAbort {
+				mem, ok = make([]byte, n), true
+			}
+			c.mu.Unlock()
 			if !ok {
 				reply("E01")
 				continue
@@ -767,6 +778,8 @@ func openocd(args []string) int {
 		switch {
 		case len(f) == 2 && f[0] == "gdb_port":
 			gdbPort = f[1]
+		case cmd == "gdb_report_data_abort enable", cmd == "gdb report_data_abort enable":
+			c.reportAbort = true
 		case len(f) == 5 && f[0] == "rtt" && f[1] == "server" && f[2] == "start":
 			rttPort = f[3]
 		case len(f) == 2 && f[0] == "bindto" && f[1] != "127.0.0.1":
