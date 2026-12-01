@@ -102,4 +102,5 @@ The probe bar shows **Not connected** with OpenOCD's own reason; `probe_log` has
 | "Can't find target/…cfg" | The script is not part of this OpenOCD. Check the name, or use a newer build (Espressif's for ESP32). |
 | "open failed", "unable to find a matching CMSIS-DAP device", "No J-Link device found" | The probe is not plugged in, another program has it, or its Windows driver is missing. |
 | "init mode failed", "Error connecting DP", "Examination failed" | The probe is fine but the chip does not answer: board off, wiring, wrong script, or a speed that is too high. |
+| "error writing data", "CMSIS-DAP command mismatch", then OpenOCD stops (`probe_log`) | The probe speaks CMSIS-DAP v1 over USB HID (the log says which), and large transfers fail now and then. benchhub restarts OpenOCD; flash again, and reconnect the device if its serial console on the same probe has gone quiet. For good, update the probe's firmware to one with CMSIS-DAP v2 (USB bulk), which is also much faster. |
 | "Target not halted" on erase or flash | Try **Reset** first; some chips need `reset init` (send it with `probe_monitor`). |
