@@ -142,7 +142,7 @@ At most four devices are connected at once. A connection whose owner makes no Bl
 | `disconnected` | The board is disconnected: its ports are closed. | `acquire_control`, then `connect`. |
 | `in_use` | Another connected board uses the same serial port or J-Link. The message names it. | Ask the human; `connect` with `take_over` switches. |
 | `console_busy` | An earlier `console_exec` timed out and the console is not back at its prompt: the command may still be running. Nothing was written. The message includes the recent output. | Wait and call again, or stop the command: send `\x03`, or pass `interrupt: true`. |
-| `continuation_prompt` | The shell shows `>`: it holds an unfinished line (unclosed quote, or a line it cut at about 500 characters) and would take new input as the rest of it. | Send `\x03`, or pass `interrupt: true`; shorten or fix the command. |
+| `continuation_prompt` | The shell shows `>`: it holds an unfinished line (unclosed quote, or a line it cut at about 500 characters) and would take new input as the rest of it. | Send `\x03`, or pass `interrupt: true`; shorten or fix the command. A device whose own prompt is `>`: set the console's prompt to match it, or pass `prompt`. |
 | `not_connected` | The board is connected but its serial port is closed (unplugged, in use by another program). | Check the console's `state` and `last_error` in `list_targets`; `connecting` or `reconnecting` resolves within seconds. |
 | `unsupported` | The port lacks the feature (for example break). | — |
 | `not_found` | Unknown target or console, or an unknown upload id. | Check `list_targets`; upload the file again. |

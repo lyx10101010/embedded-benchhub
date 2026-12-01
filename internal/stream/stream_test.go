@@ -1054,3 +1054,36 @@ func TestConsoleStates(t *testing.T) {
 	waitFor(t, func() bool { st := c2.Status(); return st.State == StateConnecting && st.LastError == "access denied" })
 	waitFor(t, func() bool { return c2.Status().State == StateFailed })
 }
+
+// Some devices' own prompt is ">", which looks like a shell's continuation
+// prompt when the console's prompt pattern does not match it. A command that
+// printed output before the ">" ran: the error must not say that nothing
+// ran, and must say how to make ">" the prompt.
+func TestExecWhenTheDevicesOwnPromptIsAngleBracket(t *testing.T) {
+	old := contIdle
+	contIdle = 50 * time.Millisecond
+	defer func() { contIdle = old }()
+	r := NewRing(8192)
+	r.Write([]byte("boot done\r\n")) // the first call runs, the second finds ">"
+	write := func(p []byte) error {
+		cmd := strings.TrimRight(string(p), "\r\n")
+		r.Write([]byte(cmd + "\r\nboard 0.1.0\r\n> "))
+		return nil
+	}
+	var st ExecState
+	run := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := ExecWith(ctx, r, "version", "\r", regexp.MustCompile(`root@\S+# $`), &st, false, write)
+		return err
+	}
+	for i := range 2 {
+		err := run()
+		if !errors.Is(err, ErrContinuation) {
+			t.Fatalf("call %d: err = %v, want ErrContinuation", i, err)
+		}
+		if strings.Contains(err.Error(), "Nothing ran") || !strings.Contains(err.Error(), "own prompt") {
+			t.Errorf("call %d: %v", i, err)
+		}
+	}
+}

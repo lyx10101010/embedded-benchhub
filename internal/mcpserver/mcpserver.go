@@ -65,6 +65,7 @@ How to work:
    have console_exec send Ctrl-C first. The same goes for a shell left at
    its ">" continuation prompt (code "continuation_prompt"): an unclosed
    quote, or a line longer than the shell takes (about 500 characters).
+   On a device whose own prompt is ">", pass prompt "> ?$".
 8. A console whose status shows "auto_login": true logs in by itself:
    after a reboot benchhub answers the board's login prompts. Do not type
    a user name or password there; just wait for the shell prompt with

@@ -451,9 +451,15 @@ func ExecWith(ctx context.Context, r *Ring, cmd, newline string, prompt *regexp.
 			"Many shells take about 500 characters per line; split long commands", info.got, info.want)
 	}
 	if errors.Is(err, errStuck) {
-		err = fmt.Errorf("%w: the command line (%d characters) has an unclosed quote or bracket, or the shell cut it "+
-			"(many shells keep about 500 characters per line). Nothing ran. "+
-			`Send "\x03" with console_write to drop the line`, ErrContinuation, len(cmd))
+		if strings.TrimSpace(m.Before) != "" {
+			// A continuation prompt follows the echo at once. Output in
+			// between means the command ran and ">" is the device's prompt.
+			err = fmt.Errorf("%w: the command printed output and then \">\". %s", ErrContinuation, ownPromptHint)
+		} else {
+			err = fmt.Errorf("%w: the command line (%d characters) has an unclosed quote or bracket, or the shell cut it "+
+				"(many shells keep about 500 characters per line). Nothing ran. "+
+				`Send "\x03" with console_write to drop the line. %s`, ErrContinuation, len(cmd), ownPromptHint)
+		}
 	}
 	if err == nil {
 		st.Pending = false
@@ -484,7 +490,7 @@ func execReady(r *Ring, end int64, prompt *regexp.Regexp, st *ExecState) error {
 		st.Pending = false
 		return nil
 	case isContinuation(line):
-		return fmt.Errorf(`%w. Send "\x03" with console_write to drop that line, then run the command again`, ErrContinuation)
+		return fmt.Errorf(`%w. Send "\x03" with console_write to drop that line, then run the command again. %s`, ErrContinuation, ownPromptHint)
 	case st.Pending:
 		return fmt.Errorf("%w: it may still be running, and a new command line would run after it or be read by it. "+
 			`Read the console to see; send "\x03" with console_write to stop it. Last line: %q`, ErrBusy, line)
@@ -514,6 +520,10 @@ func tailText(r *Ring, end, n int64) string {
 func lastLine(text string) string {
 	return text[strings.LastIndexByte(text, '\n')+1:]
 }
+
+// ownPromptHint is for devices whose own prompt is ">", which looks like a
+// shell's continuation prompt to a pattern that does not match it.
+const ownPromptHint = `If ">" is this device's own prompt, set the console's prompt to match it, or pass prompt "> ?$"`
 
 // isContinuation reports whether line is a shell's continuation prompt.
 func isContinuation(line string) bool {
