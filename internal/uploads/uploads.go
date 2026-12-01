@@ -125,8 +125,13 @@ func (s *Store) save(clean string, r io.Reader) (File, error) {
 	path := filepath.Join(s.dir, id+"__"+clean)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		return File{}, err
+	// The id is the content's hash, so a file already at path holds these
+	// bytes. A flash may have it open, and Windows refuses to replace an
+	// open file: keep it.
+	if st, err := os.Stat(path); err != nil || !st.Mode().IsRegular() || st.Size() != n {
+		if err := os.Rename(tmp.Name(), path); err != nil {
+			return File{}, err
+		}
 	}
 	now := time.Now()
 	_ = os.Chtimes(path, now, now)

@@ -3,8 +3,10 @@ package uploads
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSaveGetAndValidate(t *testing.T) {
@@ -63,5 +65,44 @@ func TestOnlyRecentFilesAreKept(t *testing.T) {
 	}
 	if _, err := s.Get(first.ID); err == nil {
 		t.Fatal("the oldest upload was not pruned")
+	}
+}
+
+// The same file uploaded again lands at the same path. A flash may be
+// reading the copy there, and Windows refuses to replace an open file, so
+// the existing copy stays; it counts as new for pruning.
+func TestUploadingTheSameFileAgainKeepsTheCopyInUse(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.SaveAny("app.bin", strings.NewReader("firmware"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(first.Path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.Stat(first.Path)
+	again, err := s.SaveAny("app.bin", strings.NewReader("firmware"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.ID != first.ID || again.Path != first.Path {
+		t.Fatalf("saved %+v, then %+v", first, again)
+	}
+	after, err := os.Stat(first.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, after) {
+		t.Error("the file was replaced")
+	}
+	if time.Since(after.ModTime()) > time.Minute {
+		t.Errorf("the file's time is still %v", after.ModTime())
+	}
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(first.Path), ".upload-*")); len(left) != 0 {
+		t.Errorf("temporary files left: %v", left)
 	}
 }
