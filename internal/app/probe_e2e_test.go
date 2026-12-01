@@ -333,6 +333,17 @@ func TestOpenOCDBoardFromTheWebUIToTheAgent(t *testing.T) {
 	if out, isErr := call(t, cs, "acquire_control", map[string]any{"target": "stm-01"}); isErr {
 		t.Fatal(out)
 	}
+	// Registers belong to a halted CPU; a running one is refused, not
+	// written behind the firmware's back.
+	for _, tool := range []string{"probe_registers", "probe_write_register"} {
+		args := map[string]any{"target": "stm-01", "name": "r0", "value": "0x1"}
+		if tool == "probe_registers" {
+			args = map[string]any{"target": "stm-01"}
+		}
+		if out, isErr := call(t, cs, tool, args); !isErr || !strings.Contains(out, "target_running") {
+			t.Fatalf("%s on a running CPU: %s", tool, out)
+		}
+	}
 	if out, isErr := call(t, cs, "probe_flash", flash); isErr || !strings.Contains(out, "Verified OK") {
 		t.Fatalf("flash: %s", out)
 	}

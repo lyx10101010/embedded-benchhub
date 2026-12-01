@@ -103,7 +103,7 @@ func mapProbeErr(err error) error {
 		return probeErr{err, target.ErrProbeNotReady}
 	case errors.Is(err, jlink.ErrDebugger), errors.Is(err, openocd.ErrDebugger):
 		return probeErr{err, target.ErrDebugger}
-	case errors.Is(err, jlink.ErrRunning):
+	case errors.Is(err, jlink.ErrRunning), errors.Is(err, openocd.ErrRunning):
 		return probeErr{err, target.ErrTargetRunning}
 	}
 	return err

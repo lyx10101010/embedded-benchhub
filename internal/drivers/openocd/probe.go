@@ -93,6 +93,8 @@ var (
 	ErrNotReady = errors.New("the debug probe is not connected")
 	// ErrDebugger means a person's debugger has the GDB server.
 	ErrDebugger = errors.New("a debugger is attached to the probe; it has the chip until it disconnects")
+	// ErrRunning means the operation needs a halted CPU.
+	ErrRunning = errors.New("the CPU is running; halt it first")
 	// ErrNotFound means no OpenOCD program was found.
 	ErrNotFound = errors.New("OpenOCD not found: install it and make sure \"openocd\" runs from a new command prompt, or set its path in the device's settings")
 )
@@ -571,6 +573,9 @@ func (p *Probe) Registers(ctx context.Context) ([]Register, error) {
 	if err != nil {
 		return nil, err
 	}
+	if p.Status().Run == RunRunning {
+		return nil, ErrRunning
+	}
 	regs, err := c.Registers()
 	if errors.Is(err, gdbrsp.ErrNoRegisterLayout) {
 		return p.listedRegisters()
@@ -590,9 +595,6 @@ var regName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.]*$`)
 // core whose GDB description names none (Xtensa). Registers wider than 64
 // bits, the vector registers, are left out.
 func (p *Probe) listedRegisters() ([]Register, error) {
-	if s := p.Status(); s.Run == RunRunning {
-		return nil, errors.New("the CPU is running; halt it first")
-	}
 	out, err := p.command("reg", "")
 	if err != nil {
 		return nil, err
@@ -622,6 +624,9 @@ func (p *Probe) WriteRegister(ctx context.Context, name string, value uint64) er
 	c, err := p.ready()
 	if err != nil {
 		return err
+	}
+	if p.Status().Run == RunRunning {
+		return ErrRunning
 	}
 	err = c.WriteRegister(name, value)
 	if errors.Is(err, gdbrsp.ErrNoRegisterLayout) {
