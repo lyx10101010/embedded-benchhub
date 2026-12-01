@@ -177,8 +177,8 @@ func (s *Server) probeUpload(w http.ResponseWriter, r *http.Request) {
 // FlashRequest is the body of the flash endpoint.
 type FlashRequest struct {
 	FileID string `json:"file_id"`
-	// Address is the load address of a raw .bin file.
-	Address Addr `json:"address,omitempty"`
+	// Address is the load address of a raw .bin file, which needs one.
+	Address *Addr `json:"address,omitempty"`
 }
 
 func (s *Server) probeFlash(w http.ResponseWriter, r *http.Request) {
@@ -203,7 +203,12 @@ func (s *Server) probeFlash(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, notFound{err})
 		return
 	}
-	log, err := t.ProbeFlash(r.Context(), actor(r), f.Path, uint64(req.Address), f.Name)
+	var addr *uint64
+	if req.Address != nil {
+		v := uint64(*req.Address)
+		addr = &v
+	}
+	log, err := t.ProbeFlash(r.Context(), actor(r), f.Path, addr, f.Name)
 	if err != nil {
 		status, body := Classify(err)
 		body.Partial = log

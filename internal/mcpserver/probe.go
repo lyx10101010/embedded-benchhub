@@ -182,11 +182,13 @@ func (t *tools) probeFlash(ctx context.Context, req *mcp.CallToolRequest, in fla
 	if t.opts.Uploads == nil {
 		return nil, nil, errors.New("uploads are not available on this server")
 	}
-	var addr uint64
+	var addr *uint64
 	if in.Address != "" {
-		if addr, err = api.ParseAddr(in.Address); err != nil {
+		v, err := api.ParseAddr(in.Address)
+		if err != nil {
 			return nil, nil, toolErr(err, "")
 		}
+		addr = &v
 	}
 	id := in.FileID
 	switch {

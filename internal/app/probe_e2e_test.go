@@ -333,6 +333,12 @@ func TestOpenOCDBoardFromTheWebUIToTheAgent(t *testing.T) {
 	if out, isErr := call(t, cs, "acquire_control", map[string]any{"target": "stm-01"}); isErr {
 		t.Fatal(out)
 	}
+	// A .bin has no address of its own. Without one it would be written
+	// at 0x0, which on an ESP32 is the bootloader.
+	noAddr := map[string]any{"target": "stm-01", "file_name": "app.bin", "content_base64": flash["content_base64"]}
+	if out, isErr := call(t, cs, "probe_flash", noAddr); !isErr || !strings.Contains(out, "address") {
+		t.Fatalf("a .bin without its address: %s", out)
+	}
 	// Registers belong to a halted CPU; a running one is refused, not
 	// written behind the firmware's back.
 	for _, tool := range []string{"probe_registers", "probe_write_register"} {

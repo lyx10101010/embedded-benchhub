@@ -79,6 +79,10 @@ var (
 	ErrDebugger = errors.New("a debugger is attached to the probe; it has the chip until it disconnects")
 	// ErrTargetRunning means the operation needs a halted CPU.
 	ErrTargetRunning = errors.New("the CPU is running; halt it first")
+	// ErrNoAddress means a raw .bin file came without the flash address
+	// it goes to. Writing it at 0 would overwrite what is there, such as
+	// an ESP32's bootloader.
+	ErrNoAddress = errors.New("a .bin file holds no address: give the flash address it goes to, like \"0x10000\"")
 )
 
 // MaxMemoryRead caps one memory read.
@@ -257,7 +261,14 @@ func (t *Target) ProbeLog() (string, error) {
 // ProbeFlash programs a firmware file. label names it in the timeline. The
 // operation is not cancelled if control is taken back meanwhile: stopping a
 // flash halfway would leave the chip half-written.
-func (t *Target) ProbeFlash(ctx context.Context, a Actor, file string, addr uint64, label string) (string, error) {
+func (t *Target) ProbeFlash(ctx context.Context, a Actor, file string, addr *uint64, label string) (string, error) {
+	var at uint64
+	switch {
+	case addr != nil:
+		at = *addr
+	case strings.EqualFold(filepath.Ext(file), ".bin"):
+		return "", ErrNoAddress
+	}
 	p, _, done, err := t.probeSession(ctx, a)
 	if err != nil {
 		return "", err
@@ -268,7 +279,7 @@ func (t *Target) ProbeFlash(ctx context.Context, a Actor, file string, addr uint
 	}
 	t.probeEvent(a, "flashing %s", label)
 	start := time.Now()
-	out, err := p.Flash(context.WithoutCancel(ctx), file, addr)
+	out, err := p.Flash(context.WithoutCancel(ctx), file, at)
 	if err != nil {
 		t.probeEvent(a, "flashing %s failed: %v", label, err)
 		return out, err
