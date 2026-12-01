@@ -2,7 +2,7 @@
 
 Most Espressif boards have no debug probe, only a USB serial port, and are programmed through it with Espressif's [esptool](https://github.com/espressif/esptool). benchhub runs esptool for you on the port of a serial console, so that one cable serves both the console and flashing, and an agent can build, flash and read the boot log without a person in between.
 
-> **Not yet tried on real hardware.** This has run against a simulated esptool only. The parts that depend on the board are listed under [What may differ on your board](#what-may-differ-on-your-board).
+> **Status.** Tried on an ESP32-S3-DevKitM-1, through both its ports: the USB-to-UART bridge and the chip's own USB port (USB-Serial-JTAG). Separate files and a merged image flashed, and the boot log was complete from the ROM's first line both ways. Other boards may differ in the ways listed under [What may differ on your board](#what-may-differ-on-your-board).
 
 For flashing through a debug probe instead (ESP32-C3 and -S3 have JTAG on their USB port), see [openocd.md](openocd.md). The serial way needs nothing but the cable and works on every ESP32 and ESP8266 board.
 
@@ -87,5 +87,5 @@ Files are uploaded first with `POST /api/v1/targets/<device>/files?name=app.bin`
 
 - **The reset after flashing.** It needs the usual auto-reset circuit (RTS to the chip's enable pin) or the USB port built into the chip. On a port without modem lines, benchhub says the chip was not reset: press the board's reset button.
 - **Entering the bootloader.** esptool does this through DTR and RTS as well. A board without the circuit needs its BOOT button held while it is reset; then flash.
-- **Boards with the chip's own USB port** (ESP32-C3, -S3): the serial port disappears for a moment when the chip resets. benchhub reopens it within about a second, so the first lines of the boot log can be missing. Give the console the adapter's USB serial number rather than a port name, so that it is found again if the name changes.
+- **Boards with the chip's own USB port** (ESP32-C3, -S3): the serial port may disappear for a moment when the chip resets. benchhub reopens it within about a second, so the first lines of the boot log can be missing; on the ESP32-S3-DevKitM-1 nothing was missing. Give the console the adapter's USB serial number rather than a port name, so that it is found again if the name changes.
 - **esptool versions.** benchhub passes the option names of esptool 4 (`write_flash`, `--after no_reset`). esptool 5 renamed them (`write-flash`, `no-reset`) and is expected to accept the old names; this has not been checked.

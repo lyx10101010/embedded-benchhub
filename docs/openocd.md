@@ -2,7 +2,7 @@
 
 A SEGGER J-Link is driven by SEGGER's software. Every other probe goes through [OpenOCD](https://openocd.org/): ST-Link, CMSIS-DAP / DAPLink, the JTAG built into newer ESP32 chips, and whatever else OpenOCD has an interface script for. benchhub starts the OpenOCD you installed, as it starts the J-Link GDB Server, and offers the same buttons and the same tools for agents.
 
-> **Status.** This driver is new. On real hardware it has flashed, reset, halted and read an RP2350 (Raspberry Pi Pico 2 W) through a CMSIS-DAP probe; other probes and chips have run against a simulated OpenOCD only. Please report what you find with the output of **probe_log**.
+> **Status.** This driver is new. On real hardware it has flashed, reset, halted and read an RP2350 (Raspberry Pi Pico 2 W) through a CMSIS-DAP probe, and an ESP32-S3 through its own USB JTAG with Espressif's OpenOCD; other probes and chips have run against a simulated OpenOCD only. Please report what you find with the output of **probe_log**.
 
 ## What to install
 
@@ -83,13 +83,16 @@ Set **Speed** too, for example 4000 kHz: `target/rp2350.cfg` sets none.
 
 ### Finding a crash
 
-What worked on a Raspberry Pi Pico 2, and on any Cortex-M:
+What worked on a Raspberry Pi Pico 2, and on any Cortex-M (an ESP32 after the list):
 
 1. The console goes quiet and `probe_status` shows `halted`: the firmware is in a fault handler. `probe_registers` shows the PC there, and the LR is an `EXC_RETURN` value such as `0xffffffe9`.
 2. Read the exception frame at SP with `probe_read_memory` (r0–r3, r12, LR, PC, xPSR, 32 bytes) and the fault registers at `0xe000ed28` (CFSR, HFSR, DFSR, MMFAR, BFAR, 20 bytes). The stacked PC and LR, passed through `arm-none-eabi-addr2line -e app.elf`, name the line.
 3. A hang: halt, read the PC, go, a few times. The same PC every time is the loop.
-4. Memory that changes behind your back: a write watchpoint on it stops the CPU at the instruction that writes it. OpenOCD sets watchpoints only on a halted CPU: `probe_halt`, `probe_monitor "wp <address> <length> w"`, `probe_go`; `probe_status` shows `halted` once it hits. Remove it with `rwp <address>`. A device halted for long loses its Bluetooth connection.
-5. A stack overflow that corrupts memory silently: on a Cortex-M33, set the stack limit with `probe_write_register` (`msplim_s` to the bottom of the stack, CPU halted). The next overflow faults at once with CFSR `0x00100000` (STKOF), at the instruction that moved SP.
+4. On a chip with two cores, look at both: after `probe_monitor "targets <chip>.cpu1"`, `probe_monitor "reg pc"` reads the second core (and on an ESP32 so does `probe_registers`); `targets <chip>.cpu0` goes back.
+5. Memory that changes behind your back: a write watchpoint on it stops the CPU at the instruction that writes it. OpenOCD sets watchpoints only on a halted CPU: `probe_halt`, `probe_monitor "wp <address> <length> w"`, `probe_go`; `probe_status` shows `halted` once it hits. Remove it with `rwp <address>`. A device halted for long loses its Bluetooth connection.
+6. A stack overflow that corrupts memory silently: on a Cortex-M33, set the stack limit with `probe_write_register` (`msplim_s` to the bottom of the stack, CPU halted). The next overflow faults at once with CFSR `0x00100000` (STKOF), at the instruction that moved SP.
+
+On an ESP32 (tried on an ESP32-S3 through its own USB JTAG), ESP-IDF's panic handler sees the debugger: instead of printing a backtrace and restarting, it stops the CPU at the faulting instruction ("Setting breakpoint at 0x… and returning"), and `probe_status` shows `halted`. `probe_registers` then shows `exccause` (28 LoadProhibited, 29 StoreProhibited, 20 InstrFetchProhibited, …), `excvaddr` (the address it tried to use) and `pc`; `xtensa-esp32s3-elf-addr2line -e app.elf <pc>` names the line. `a0` is the return address with its top two bits holding the register window: replace them with `0x4` (`0x8200e01a` → `0x4200e01a`). An address in ROM (`0x4000_0000`–`0x4006_0000` on the S3) resolves against ESP-IDF's ROM ELF files (`$ESP_ROM_ELF_DIR`). Resuming faults again; `probe_reset` restarts. A watchpoint stops with `debugcause` `0x4`.
 - **Your own GDB** attaches as described in [debugging.md](debugging.md).
 
 OpenOCD's ports stay on the bench PC: benchhub starts it bound to `127.0.0.1` with its telnet and Tcl ports off.
