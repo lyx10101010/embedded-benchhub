@@ -3,10 +3,13 @@ package relay
 import (
 	"errors"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/creack/pty"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/drivers/serial"
 )
 
 // The board understands exactly these four bytes per command; a wrong
@@ -50,9 +53,13 @@ func TestLCUSFramesOnARealPort(t *testing.T) {
 }
 
 func TestLCUSErrors(t *testing.T) {
-	b := &LCUS{Port: "/nonexistent/port"}
-	if err := b.Set(1, true); err == nil {
-		t.Fatal("a missing port was accepted")
+	b := &LCUS{Port: "/nonexistent/port", ListPorts: func() ([]serial.PortInfo, error) {
+		return []serial.PortInfo{{Name: "COM18", IsUSB: true, VID: "1A86", PID: "7523", Product: "USB-SERIAL CH340 (COM18)"}}, nil
+	}}
+	// The board's adapter is named after its USB socket on Windows: say
+	// which ports there are.
+	if err := b.Set(1, true); err == nil || !strings.Contains(err.Error(), "USB serial ports now: COM18 (USB-SERIAL CH340)") {
+		t.Fatalf("a missing port: %v", err)
 	}
 	if err := (&LCUS{Port: "x"}).Set(0, true); err == nil {
 		t.Fatal("relay 0 was accepted")

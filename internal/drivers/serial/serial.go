@@ -3,7 +3,10 @@
 package serial
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
+	"regexp"
 	"strings"
 	"time"
 
@@ -50,8 +53,10 @@ func Opener(cfg Config) (stream.Opener, error) {
 	if list == nil {
 		list = List
 	}
-	// Only the console's own goroutine opens the port, so name needs no lock.
+	// Only the console's own goroutine opens the port, so name and kind
+	// need no lock. kind is the USB adapter seen when the port last opened.
 	name := cfg.Port
+	var kind *PortInfo
 	return func() (stream.Port, error) {
 		if cfg.USBSerial != "" {
 			ports, err := list()
@@ -64,7 +69,21 @@ func Opener(cfg Config) (stream.Opener, error) {
 		}
 		p, err := bug.Open(name, mode)
 		if err != nil {
-			return nil, fmt.Errorf("open %s: %w", name, err)
+			err = fmt.Errorf("open %s: %w", name, err)
+			if NotThere(err) {
+				if ports, lerr := list(); lerr == nil {
+					err = fmt.Errorf("%w%s", err, WhereNow(name, kind, ports))
+				}
+			}
+			return nil, err
+		}
+		if ports, err := list(); err == nil {
+			for _, pi := range ports {
+				if SameName(pi.Name, name) && pi.IsUSB && pi.VID != "" {
+					pi := pi
+					kind = &pi
+				}
+			}
 		}
 		if err := p.SetReadTimeout(readTimeout); err != nil {
 			_ = p.Close()
@@ -104,6 +123,61 @@ func Resolve(ports []PortInfo, port, usbSerial string) (string, error) {
 	return "", fmt.Errorf("%d ports have the USB serial number %s (%s): choose the port again in the device settings",
 		len(found), usbSerial, strings.Join(found, ", "))
 }
+
+// WhereNow tells where the adapter of a port that is not there may be. An
+// adapter without a unique USB serial number is named by Windows after the
+// USB socket it is in, so in another socket it is another port. kind is
+// the adapter last seen on the port, or nil: then it lists the USB serial
+// ports. It does not choose: an identical adapter may be another board's.
+func WhereNow(name string, kind *PortInfo, ports []PortInfo) string {
+	var same, usb []string
+	for _, p := range ports {
+		if !p.IsUSB || SameName(p.Name, name) {
+			continue
+		}
+		label := p.Name
+		if product := productName(p); product != "" {
+			label += " (" + product + ")"
+		}
+		usb = append(usb, label)
+		if kind != nil && strings.EqualFold(p.VID, kind.VID) && strings.EqualFold(p.PID, kind.PID) {
+			same = append(same, p.Name)
+		}
+	}
+	const why = ". Unplugged, or in another USB socket?"
+	switch {
+	case len(same) > 0:
+		what := kind.VID + ":" + kind.PID
+		if product := productName(*kind); product != "" {
+			what = product + ", " + what
+		}
+		return fmt.Sprintf("%s The same kind of adapter (%s) is at %s now: if one is this board's, choose it in the device's settings",
+			why, what, strings.Join(same, ", "))
+	case len(usb) > 0:
+		return why + " USB serial ports now: " + strings.Join(usb, ", ")
+	}
+	return why
+}
+
+// NotThere tells whether opening failed because there is no such port.
+func NotThere(err error) bool {
+	var pe *bug.PortError
+	return (errors.As(err, &pe) && pe.Code() == bug.PortNotFound) || errors.Is(err, fs.ErrNotExist)
+}
+
+// productName is a port's product without the port name Windows adds,
+// "(COM19)", which may be an older name than the port's.
+func productName(p PortInfo) string {
+	s := strings.TrimSpace(p.Product)
+	if i := strings.LastIndex(s, " ("); i > 0 && strings.HasSuffix(s, ")") {
+		if in := s[i+2 : len(s)-1]; SameName(in, p.Name) || comName.MatchString(in) {
+			s = s[:i]
+		}
+	}
+	return s
+}
+
+var comName = regexp.MustCompile(`^COM\d+$`)
 
 // SameName tells whether two port names mean one port: Windows port names
 // ignore case and may carry the \\.\ prefix.

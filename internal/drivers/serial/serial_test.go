@@ -147,3 +147,43 @@ func TestOpenerFollowsTheAdapter(t *testing.T) {
 		t.Fatalf("missing adapter: %v", err)
 	}
 }
+
+// An adapter without a unique USB serial number is named by Windows after
+// the USB socket it is in: plugged into another socket, it is another port.
+// The message for the missing port says where the same kind of adapter is
+// now, as seen when the port last opened, or which USB ports there are.
+func TestAMissingPortSaysWhereTheAdapterIs(t *testing.T) {
+	master, slave, err := pty.Open()
+	if err != nil {
+		t.Skipf("no pty available: %v", err)
+	}
+	name := slave.Name()
+	_ = slave.Close()
+	ports := []PortInfo{
+		{Name: name, IsUSB: true, VID: "10C4", PID: "EA60", Product: "Silicon Labs CP210x USB to UART Bridge (COM15)"},
+		{Name: "COM8", IsUSB: true, VID: "10C4", PID: "EA60", SerialNumber: "0001"},
+		{Name: "COM18", IsUSB: true, VID: "1A86", PID: "7523", Product: "USB-SERIAL CH340 (COM18)"},
+	}
+	open, err := Opener(Config{Port: name, Baud: 115200, ListPorts: func() ([]PortInfo, error) { return ports, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = p.Close()
+	// Unplugged, and back in another socket.
+	_ = master.Close()
+	ports = append(ports[1:], PortInfo{Name: "COM19", IsUSB: true, VID: "10C4", PID: "EA60", Product: "Silicon Labs CP210x USB to UART Bridge (COM19)"})
+	_, err = open()
+	if err == nil || !strings.Contains(err.Error(), "The same kind of adapter (Silicon Labs CP210x USB to UART Bridge, 10C4:EA60) is at COM8, COM19 now") {
+		t.Fatalf("missing port: %v", err)
+	}
+
+	// A port never opened since benchhub started: the USB ports there are.
+	open, _ = Opener(Config{Port: "/dev/ttyUSB-gone", Baud: 115200, ListPorts: func() ([]PortInfo, error) { return ports, nil }})
+	if _, err := open(); err == nil || !strings.Contains(err.Error(), "USB serial ports now: COM8, COM18 (USB-SERIAL CH340), COM19 (Silicon Labs CP210x USB to UART Bridge)") {
+		t.Fatalf("missing port never seen: %v", err)
+	}
+}

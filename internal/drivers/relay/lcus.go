@@ -5,6 +5,8 @@ import (
 	"time"
 
 	bug "go.bug.st/serial"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/drivers/serial"
 )
 
 // LCUSChannels is the largest LCUS board.
@@ -19,6 +21,9 @@ const LCUSChannels = 8
 type LCUS struct {
 	// Port is the serial port, for example COM7 or /dev/ttyUSB1.
 	Port string
+	// ListPorts lists the serial ports when Port is not there, to say
+	// where the board may be; nil uses serial.List.
+	ListPorts func() ([]serial.PortInfo, error)
 }
 
 // String returns the port name.
@@ -37,7 +42,17 @@ func (b *LCUS) Set(channel int, energized bool) error {
 	frame[3] = frame[0] + frame[1] + frame[2]
 	port, err := bug.Open(b.Port, &bug.Mode{BaudRate: 9600, DataBits: 8, Parity: bug.NoParity, StopBits: bug.OneStopBit})
 	if err != nil {
-		return fmt.Errorf("relay on %s: %w", b.Port, err)
+		err = fmt.Errorf("relay on %s: %w", b.Port, err)
+		if serial.NotThere(err) {
+			list := b.ListPorts
+			if list == nil {
+				list = serial.List
+			}
+			if ports, lerr := list(); lerr == nil {
+				err = fmt.Errorf("%w%s", err, serial.WhereNow(b.Port, nil, ports))
+			}
+		}
+		return err
 	}
 	defer port.Close()
 	if _, err := port.Write(frame); err != nil {

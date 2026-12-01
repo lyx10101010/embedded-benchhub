@@ -104,7 +104,7 @@ benchhub opens its page in the browser when it starts, unless a tab from before 
 | Symptom | Cause |
 |---|---|
 | "Port closed" in the header, `Access is denied` in the log file | Another program has the COM port open. |
-| The COM number changed after replugging | The adapter has no USB serial number, or the device was saved before benchhub looked for one. Edit the device, choose the port again and keep **Find this adapter by its USB serial number** ticked if it is offered. |
+| The COM number changed after replugging | Windows names an adapter without a unique USB serial number (every CH340, many CP210x) after the USB socket it is in: in another socket it gets another COM number. Plug it back into the same socket, or edit the device and choose the port again; keep **Find this adapter by its USB serial number** ticked if it is offered. The console's error, and a relay's, says where the same kind of adapter is now ("The same kind of adapter (…, 10C4:EA60) is at COM19 now"). To pin a number, set it in Device Manager: the port's **Properties → Port Settings → Advanced → COM Port Number**. |
 | The window with benchhub's messages is gone | It closes on purpose once the icon is in the notification area. Right-click the icon and choose **Open log file**, or open `logs\benchhub.log`. |
 | Garbage characters | Wrong baud rate. |
 | The activity panel says "automatic login stopped" | The board kept asking: the user name or password in the device's settings is wrong, or the prompt texts match something else. Fix them and save; the login is tried again. |
