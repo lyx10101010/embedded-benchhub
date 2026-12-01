@@ -675,6 +675,11 @@ func (p *Probe) Flash(ctx context.Context, file string, addr uint64) (string, er
 	// Tcl takes a braced word as it is; forward slashes also on Windows.
 	path := "{" + filepath.ToSlash(file) + "}"
 	cmd := "program " + path + " verify reset"
+	if p.cfg.ESP && !strings.EqualFold(filepath.Ext(file), ".bin") {
+		// program_esp would write an ELF or HEX at the addresses inside
+		// it, which on an ESP32 are not flash offsets.
+		return "", fmt.Errorf("an ESP32 is flashed with the .bin files of its build (bootloader, partition table, application), each at its offset; %s is not one", filepath.Base(file))
+	}
 	if p.cfg.ESP {
 		cmd = "program_esp " + path + fmt.Sprintf(" 0x%x verify reset", addr)
 	} else if strings.EqualFold(filepath.Ext(file), ".bin") {

@@ -334,6 +334,14 @@ func TestStartFailuresAreExplained(t *testing.T) {
 	if _, err := esp.Flash(ctx, "app.bin", 0x10000); err == nil || !strings.Contains(err.Error(), `invalid command name "program_esp"`) {
 		t.Errorf("the ESP flash command was not program_esp: %v", err)
 	}
+	// program_esp writes an ELF or HEX at the addresses inside it, which on
+	// an ESP32 are not flash offsets. ESP32 images are the build's .bin
+	// files, each at its offset.
+	for _, f := range []string{"app.elf", "app.hex"} {
+		if _, err := esp.Flash(ctx, f, 0); err == nil || !strings.Contains(err.Error(), ".bin") {
+			t.Errorf("flashing %s to an ESP32: %v", f, err)
+		}
+	}
 }
 
 // Espressif's OpenOCD names no registers in its target description for an
