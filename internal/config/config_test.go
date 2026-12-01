@@ -279,3 +279,27 @@ func TestDailyUpdateCheck(t *testing.T) {
 		}
 	}
 }
+
+// Resetting after connecting is OpenOCD's setting; a J-Link probe drops it.
+func TestResetOnConnectIsOpenOCDs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.yaml")
+	body := `listen: 127.0.0.1:7300
+targets:
+  - name: pico
+    consoles: [{port: /dev/ttyUSB0}]
+    probe: {driver: openocd, adapter: interface/cmsis-dap.cfg, target: target/rp2350.cfg, reset_on_connect: true}
+  - name: nrf
+    consoles: [{port: /dev/ttyUSB1}]
+    probe: {driver: jlink, device: nRF52840_xxAA, reset_on_connect: true}
+`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Targets[0].Probe.ResetOnConnect || c.Targets[1].Probe.ResetOnConnect {
+		t.Fatalf("reset_on_connect: openocd %v, jlink %v", c.Targets[0].Probe.ResetOnConnect, c.Targets[1].Probe.ResetOnConnect)
+	}
+}

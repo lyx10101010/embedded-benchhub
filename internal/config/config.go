@@ -169,6 +169,10 @@ type Probe struct {
 	OpenOCD string `yaml:"openocd,omitempty" json:"openocd,omitempty"`
 	// Commands are extra OpenOCD commands, run before "init".
 	Commands []string `yaml:"commands,omitempty" json:"commands,omitempty"`
+	// ResetOnConnect resets the chip each time OpenOCD has connected,
+	// for chips whose running firmware does not survive OpenOCD
+	// connecting (an RP2350). OpenOCD only.
+	ResetOnConnect bool `yaml:"reset_on_connect,omitempty" json:"reset_on_connect,omitempty"`
 	// Device is the J-Link device name, for example "nRF54L10_M33".
 	Device string `yaml:"device" json:"device"`
 	// Interface is SWD (default) or JTAG.
@@ -616,7 +620,7 @@ func NormalizeTarget(t *Target) error {
 			default:
 				return fmt.Errorf("target %q: interface must be SWD or JTAG", t.Name)
 			}
-			p.Adapter, p.Target, p.OpenOCD, p.Commands = "", "", "", nil
+			p.Adapter, p.Target, p.OpenOCD, p.Commands, p.ResetOnConnect = "", "", "", nil, false
 		case ProbeOpenOCD:
 			if p.Target == "" {
 				return fmt.Errorf("target %q: OpenOCD needs the chip's script, for example target/stm32f4x.cfg", t.Name)

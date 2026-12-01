@@ -235,6 +235,25 @@ func TestRTTWaitsForFirmware(t *testing.T) {
 	}
 }
 
+// OpenOCD halts the CPU when benchhub connects. Usually it just runs on;
+// with ResetOnConnect it starts over, for chips whose running firmware
+// OpenOCD upsets when it connects (an RP2350).
+func TestResetOnConnect(t *testing.T) {
+	for _, reset := range []bool{false, true} {
+		p, _ := start(t, func(c *Config) { c.ResetOnConnect = reset })
+		if st := wait(t, p, StateReady); st.Run != RunRunning {
+			t.Fatalf("reset=%v: the CPU does not run: %+v", reset, st)
+		}
+		log, _ := os.ReadFile(fakejlink.LogPath())
+		if got := strings.Contains(string(log), "openocd reset run"); got != reset {
+			t.Errorf("reset=%v: the chip was reset: %v\n%s", reset, got, log)
+		}
+		if got := strings.Contains(string(log), "openocd resume"); got == reset {
+			t.Errorf("reset=%v: the CPU was resumed: %v\n%s", reset, got, log)
+		}
+	}
+}
+
 func TestStartFailuresAreExplained(t *testing.T) {
 	if _, err := New(Config{Interface: "interface/stlink.cfg"}); err == nil {
 		t.Error("a probe without a target script was accepted")

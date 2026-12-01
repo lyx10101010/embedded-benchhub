@@ -2,7 +2,7 @@
 
 A SEGGER J-Link is driven by SEGGER's software. Every other probe goes through [OpenOCD](https://openocd.org/): ST-Link, CMSIS-DAP / DAPLink, the JTAG built into newer ESP32 chips, and whatever else OpenOCD has an interface script for. benchhub starts the OpenOCD you installed, as it starts the J-Link GDB Server, and offers the same buttons and the same tools for agents.
 
-> **Status.** This driver is new. It has run against a simulated OpenOCD only, not yet against real hardware. The commands it sends are OpenOCD's documented ones, but expect rough edges, and please report what you find with the output of **probe_log**.
+> **Status.** This driver is new. On real hardware it has flashed, reset, halted and read an RP2350 (Raspberry Pi Pico 2 W) through a CMSIS-DAP probe; other probes and chips have run against a simulated OpenOCD only. Please report what you find with the output of **probe_log**.
 
 ## What to install
 
@@ -33,6 +33,7 @@ In the device's settings open **Debug probe**, tick **This board has a debug pro
 | **Probe serial number** | Only with several probes of the same kind attached. |
 | **Speed (kHz)** | Empty keeps the script's default. Some scripts, `target/rp2350.cfg` among them, set none, and OpenOCD then runs at 100 kHz, which makes flashing slow: enter 4000, for example. Lower it for long or poor wiring. |
 | **Extra OpenOCD commands** (Advanced) | One per line, run before `init`, for example `transport select swd`. |
+| **Reset the chip after connecting** (Advanced) | OpenOCD halts the CPU when benchhub connects, and benchhub lets it run on. Ticked, benchhub resets the chip instead, each time OpenOCD has started. Tick it for the RP2350: see below. |
 
 Examples:
 
@@ -59,11 +60,18 @@ targets:
       # openocd: C:\tools\openocd      # the program or its folder
       # serial: 066DFF…                 # with several probes attached
       # commands: ["transport select swd"]
+      # reset_on_connect: true          # for an RP2350
 ```
+
+### Raspberry Pi Pico 2 (RP2350)
+
+Tick **Reset the chip after connecting**. When OpenOCD connects to an RP2350 it reads the flash chip's ID by running a few instructions on the chip, and these turn off the coprocessors the running firmware has set up (the GPIO coprocessor and the FPU). The firmware stops with a HardFault the next time it uses them, typically within a second. Without the setting, press **Reset** after connecting. It happens once each time OpenOCD starts: flashing and resetting afterwards are fine.
+
+Set **Speed** too, for example 4000 kHz: `target/rp2350.cfg` sets none.
 
 ## What works how
 
-- **Reset, halt, run, memory, registers**: as with a J-Link. OpenOCD halts the CPU when benchhub connects to it; benchhub lets it run again at once.
+- **Reset, halt, run, memory, registers**: as with a J-Link. OpenOCD halts the CPU when benchhub connects to it; benchhub lets it run again at once, or resets it when **Reset the chip after connecting** is ticked.
 - **Flash**: a `.hex`, `.elf` or `.bin` is programmed, verified and started (`program … verify reset`). A `.bin` needs its address.
 - **ESP32**: flashed one `.bin` at a time with its address, as the build prints them (for example the bootloader at `0x0` or `0x1000`, the partition table at `0x8000`, the application at `0x10000`). The chip's USB port is also its serial console: add a serial console on that port to the same device. Without a probe, the same chips are flashed through that serial port with esptool: see [esp32.md](esp32.md).
 - **Erase**: erases the first flash bank and leaves the CPU halted.

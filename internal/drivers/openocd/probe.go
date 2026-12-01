@@ -41,6 +41,11 @@ type Config struct {
 	Speed int
 	// Commands are extra OpenOCD commands, run before "init".
 	Commands []string
+	// ResetOnConnect resets and runs the chip each time OpenOCD has
+	// started, instead of letting the CPU it halted run on. Some chips'
+	// firmware does not survive OpenOCD connecting: on an RP2350,
+	// OpenOCD's flash probe turns off the coprocessors the firmware uses.
+	ResetOnConnect bool
 	// RTT turns on the RTT server for channel 0.
 	RTT bool
 	// RTTAddress and RTTSize say where to look for the RTT control block
@@ -411,8 +416,12 @@ func (p *Probe) serveOnce(ctx context.Context) error {
 	}
 	first, _, _ := strings.Cut(strings.TrimSpace(out.String()), "\n")
 	// OpenOCD halts the CPU when a debugger attaches. Let it run again, as
-	// it did before benchhub connected.
-	if _, err := client.Monitor("resume"); err != nil {
+	// it did before benchhub connected, or start it over.
+	if p.cfg.ResetOnConnect {
+		if _, err := client.Monitor("reset run"); err != nil {
+			p.logInfo("could not reset the target", "error", err)
+		}
+	} else if _, err := client.Monitor("resume"); err != nil {
 		p.logInfo("could not resume the target", "error", err)
 	}
 	p.mu.Lock()

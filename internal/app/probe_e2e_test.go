@@ -301,10 +301,10 @@ func TestOpenOCDBoardFromTheWebUIToTheAgent(t *testing.T) {
 	settings := b.json("GET", "/api/v1/admin/settings", "", nil, 200)
 	agent, viewer := settings["agent_token"].(string), settings["viewer_token"].(string)
 	b.json("PATCH", "/api/v1/admin/settings", "", map[string]any{"mcp_tools_on": []string{"flash"}}, 200)
-	probe := map[string]any{"driver": "openocd", "adapter": "interface/stlink.cfg", "target": "target/stm32f4x.cfg", "openocd": tools}
+	probe := map[string]any{"driver": "openocd", "adapter": "interface/stlink.cfg", "target": "target/stm32f4x.cfg", "openocd": tools, "reset_on_connect": true}
 	b.json("POST", "/api/v1/admin/targets", "", map[string]any{"name": "stm-01", "consoles": []any{}, "probe": probe}, 201)
 	saved := b.savedTargets()[0].Probe
-	if saved.Driver != "openocd" || saved.Target != "target/stm32f4x.cfg" || saved.Device != "" || saved.Interface != "" {
+	if saved.Driver != "openocd" || saved.Target != "target/stm32f4x.cfg" || saved.Device != "" || saved.Interface != "" || !saved.ResetOnConnect {
 		t.Fatalf("saved probe: %+v", saved)
 	}
 	b.json("POST", "/api/v1/targets/stm-01/connect", "", nil, 200)
@@ -313,6 +313,9 @@ func TestOpenOCDBoardFromTheWebUIToTheAgent(t *testing.T) {
 	st := waitProbe(t, tg, "ready")
 	if st.Driver != "openocd" || st.Device != "stm32f4x" || st.Run != "running" || !strings.Contains(st.Software, "Open On-Chip Debugger") {
 		t.Fatalf("probe status: %+v", st)
+	}
+	if log, _ := os.ReadFile(fakejlink.LogPath()); !strings.Contains(string(log), "openocd reset run") {
+		t.Fatalf("the chip was not reset after connecting:\n%s", log)
 	}
 	if cs := tg.Status().Consoles; len(cs) != 1 || cs[0].Name != "rtt" || cs[0].Port != "RTT (stm32f4x)" {
 		t.Fatalf("RTT console: %+v", cs)

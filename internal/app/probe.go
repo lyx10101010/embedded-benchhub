@@ -50,7 +50,7 @@ func (a *App) newProbe(tc config.Target) (*probe, *config.Console, error) {
 	if pc.Driver == config.ProbeOpenOCD {
 		d, err := openocd.New(openocd.Config{
 			Program: pc.OpenOCD, Interface: pc.Adapter, Target: pc.Target, Serial: pc.Serial, Speed: pc.Speed,
-			Commands: pc.Commands, RTT: pc.RTTEnabled(), RTTAddress: pc.RTTAddress, ESP: pc.IsESP(), Logger: a.logger,
+			Commands: pc.Commands, ResetOnConnect: pc.ResetOnConnect, RTT: pc.RTTEnabled(), RTTAddress: pc.RTTAddress, ESP: pc.IsESP(), Logger: a.logger,
 		})
 		if err != nil {
 			return nil, nil, fmt.Errorf("device %s probe: %w", tc.Name, err)

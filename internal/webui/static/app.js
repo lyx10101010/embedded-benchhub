@@ -1255,6 +1255,7 @@
     $("f-ospeed").value = (ocd && p.speed) || "";
     $("f-oprogram").value = (ocd && p.openocd) || "";
     $("f-ocommands").value = ocd ? (p.commands || []).join("\n") : "";
+    $("f-oreset").checked = ocd && !!p.reset_on_connect;
     syncProbeFields();
     const pw = cfg.power;
     $("f-power").checked = !!pw;
@@ -1701,6 +1702,7 @@
         speed: Number($("f-ospeed").value) || 0,
         openocd: $("f-oprogram").value.trim(),
         commands: $("f-ocommands").value.split("\n").map((l) => l.trim()).filter(Boolean),
+        reset_on_connect: $("f-oreset").checked,
         rtt: $("f-jrtt").checked,
         rtt_address: $("f-jrttaddr").value.trim(),
         gdb_port: Number($("f-jgdb").value) || 0,

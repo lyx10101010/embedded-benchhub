@@ -446,6 +446,7 @@
               <label class="field ocd-only"><span>Extra OpenOCD commands</span>
                 <textarea id="f-ocommands" rows="2" spellcheck="false" autocomplete="off" placeholder="transport select swd"></textarea>
                 <small>One per line, run before <code>init</code>.</small></label>
+              <label class="check ocd-only"><input type="checkbox" id="f-oreset"> <span>Reset the chip after connecting: for chips whose running firmware does not survive OpenOCD connecting, such as the RP2350 (Raspberry Pi Pico 2)</span></label>
               <label class="field jl-only"><span>J-Link software folder</span>
                 <input id="f-jtools" autocomplete="off" spellcheck="false" placeholder="Found automatically">
                 <small>For example C:\Program Files\SEGGER\JLink_V842.</small></label>
