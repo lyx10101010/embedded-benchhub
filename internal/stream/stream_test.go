@@ -707,6 +707,11 @@ func TestExecStopsAtAContinuationPrompt(t *testing.T) {
 	if !errors.Is(err, ErrContinuation) {
 		t.Fatalf("err = %v, want ErrContinuation", err)
 	}
+	// Nothing came between the echo and ">": the line is unfinished, and
+	// nothing ran.
+	if !strings.Contains(err.Error(), "Nothing ran") || strings.Contains(err.Error(), "printed output") {
+		t.Fatalf("an unclosed quote: %v", err)
+	}
 	if d := time.Since(t0); d > 2*time.Second {
 		t.Fatalf("took %v, want an answer soon after the output stops at \">\"", d)
 	}

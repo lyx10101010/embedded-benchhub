@@ -451,7 +451,9 @@ func ExecWith(ctx context.Context, r *Ring, cmd, newline string, prompt *regexp.
 			"Many shells take about 500 characters per line; split long commands", info.got, info.want)
 	}
 	if errors.Is(err, errStuck) {
-		if strings.TrimSpace(m.Before) != "" {
+		// The output ends with the ">" line itself; look before it.
+		printed := m.Before[:strings.LastIndexByte(m.Before, '\n')+1]
+		if strings.TrimSpace(printed) != "" {
 			// A continuation prompt follows the echo at once. Output in
 			// between means the command ran and ">" is the device's prompt.
 			err = fmt.Errorf("%w: the command printed output and then \">\". %s", ErrContinuation, ownPromptHint)
