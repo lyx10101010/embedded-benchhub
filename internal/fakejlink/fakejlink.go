@@ -330,6 +330,8 @@ type cpu struct {
 	rttAt, rttFound int
 	rttChanged      bool
 	rttStarted      bool
+	// workAreaBackup is OpenOCD's -work-area-backup of the target.
+	workAreaBackup int
 }
 
 // rttStart acts as OpenOCD's rtt_start: it searches only when it has not
@@ -718,7 +720,7 @@ func openocd(args []string) int {
 		}
 	}
 	fmt.Println("Open On-Chip Debugger 0.12.0 (fake)")
-	c := &cpu{openocd: true, running: true, flash: loadImage(), ram: make([]byte, ramSize), rttFound: -1}
+	c := &cpu{openocd: true, running: true, flash: loadImage(), ram: make([]byte, ramSize), rttFound: -1, workAreaBackup: 1}
 	if _, err := os.Stat(blankPath()); err == nil {
 		c.rttAt = -1
 	}
@@ -823,6 +825,7 @@ func (c *cpu) openocdCommand(cmd string, out func(string)) string {
 		out(fmt.Sprintf("rtt: Control block found at 0x%x\n", ramBase+c.rttFound))
 	case cmd == "rtt stop":
 		c.rttStarted = false
+		logf("openocd rtt stop")
 	case len(f) >= 2 && f[0] == "rtt" && f[1] == "setup":
 		c.rttChanged = true
 	case cmd == "[target current] curstate":
@@ -831,6 +834,15 @@ func (c *cpu) openocdCommand(cmd string, out func(string)) string {
 		} else {
 			out("halted")
 		}
+	case cmd == "[target current] cget -work-area-backup":
+		out(strconv.Itoa(c.workAreaBackup))
+	case len(f) == 5 && cmd == "[target current] configure -work-area-backup "+f[4]:
+		n, err := strconv.Atoi(f[4])
+		if err != nil {
+			return fail("expected 0 or 1")
+		}
+		c.workAreaBackup = n
+		logf("openocd work-area-backup %d", n)
 	case cmd == "fake_halt_by_itself":
 		// The firmware hits a breakpoint instruction or a watchpoint.
 		c.running = false
@@ -861,7 +873,7 @@ func (c *cpu) openocdCommand(cmd string, out func(string)) string {
 		// The new firmware's control block is wherever its image says.
 		// OpenOCD goes on reading where it found the old one.
 		c.rttAt = bytes.Index(c.flash, rttID)
-		logf("openocd program %s at 0x%x (%d bytes)", filepath.Base(path), addr, len(data))
+		logf("openocd program %s at 0x%x (%d bytes) backup=%d rtt=%v", filepath.Base(path), addr, len(data), c.workAreaBackup, c.rttStarted)
 		out("** Programming Started **\n** Programming Finished **\n** Verified OK **\n** Resetting Target **\n")
 	case cmd == "flash erase_sector 0 0 last":
 		if c.running {

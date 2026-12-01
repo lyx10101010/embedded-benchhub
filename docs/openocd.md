@@ -72,12 +72,22 @@ Set **Speed** too, for example 4000 kHz: `target/rp2350.cfg` sets none.
 ## What works how
 
 - **Reset, halt, run, memory, registers**: as with a J-Link. OpenOCD halts the CPU when benchhub connects to it; benchhub lets it run again at once, or resets it when **Reset the chip after connecting** is ticked.
-- **Flash**: a `.hex`, `.elf` or `.bin` is programmed, verified and started (`program … verify reset`). A `.bin` needs its address.
-- **ESP32**: flashed one `.bin` at a time with its address, as the build prints them (for example the bootloader at `0x0` or `0x1000`, the partition table at `0x8000`, the application at `0x10000`). The chip's USB port is also its serial console: add a serial console on that port to the same device. Without a probe, the same chips are flashed through that serial port with esptool: see [esp32.md](esp32.md).
+- **Flash**: a `.hex`, `.elf` or `.bin` is programmed, verified and started (`program … verify reset`). A `.bin` needs its address. While it flashes, RTT is stopped and OpenOCD does not save the RAM its flash algorithm borrows (`-work-area-backup 0`): the reset at the end throws that RAM away, and writing it back was slow and failed on a DAPLink's HID transport.
 - **CPU state**: benchhub asks OpenOCD every second whether the CPU runs, so a chip that stopped by itself (a fault handler's breakpoint instruction, a watchpoint set with `probe_monitor "wp …"`) shows as halted.
+- **ESP32**: flashed one `.bin` at a time with its address, as the build prints them (for example the bootloader at `0x0` or `0x1000`, the partition table at `0x8000`, the application at `0x10000`). The chip's USB port is also its serial console: add a serial console on that port to the same device. Without a probe, the same chips are flashed through that serial port with esptool: see [esp32.md](esp32.md).
 - **Erase**: erases the first flash bank and leaves the CPU halted.
 - **RTT**: the `rtt` console, as with a J-Link, when the firmware uses SEGGER RTT. benchhub looks for the firmware's control block after connecting, after flashing and after a reset, so a chip without RTT firmware, such as a new board, can still be flashed. If the console stays silent, set the control block's address under **Advanced** (`arm-none-eabi-nm app.elf | grep _SEGGER_RTT` prints it). Not offered for ESP32 chips.
-- **Monitor commands** (`probe_monitor`) are OpenOCD commands: `reset init`, `flash info 0`, `mdw 0x20000000 4`.
+- **Monitor commands** (`probe_monitor`) are OpenOCD commands: `reset init`, `flash info 0`, `mdw 0x20000000 4`, `wp 0x20000aba 1 w` (stop when the firmware writes that byte), `rwp 0x20000aba`.
+
+### Finding a crash
+
+What worked on a Raspberry Pi Pico 2, and on any Cortex-M:
+
+1. The console goes quiet and `probe_status` shows `halted`: the firmware is in a fault handler. `probe_registers` shows the PC there, and the LR is an `EXC_RETURN` value such as `0xffffffe9`.
+2. Read the exception frame at SP with `probe_read_memory` (r0–r3, r12, LR, PC, xPSR, 32 bytes) and the fault registers at `0xe000ed28` (CFSR, HFSR, DFSR, MMFAR, BFAR, 20 bytes). The stacked PC and LR, passed through `arm-none-eabi-addr2line -e app.elf`, name the line.
+3. A hang: halt, read the PC, go, a few times. The same PC every time is the loop.
+4. Memory that changes behind your back: a write watchpoint on it (`probe_monitor "wp <address> <length> w"`) stops the CPU at the instruction that writes it.
+5. A stack overflow that corrupts memory silently: on a Cortex-M33, set the stack limit with `probe_write_register` (`msplim_s` to the bottom of the stack, CPU halted). The next overflow faults at once with CFSR `0x00100000` (STKOF), at the instruction that moved SP.
 - **Your own GDB** attaches as described in [debugging.md](debugging.md).
 
 OpenOCD's ports stay on the bench PC: benchhub starts it bound to `127.0.0.1` with its telnet and Tcl ports off.

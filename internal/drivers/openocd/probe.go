@@ -582,6 +582,11 @@ func (p *Probe) WriteRegister(ctx context.Context, name string, value uint64) er
 func (p *Probe) long(what, cmd, run string) (string, error) {
 	p.opMu.Lock()
 	defer p.opMu.Unlock()
+	return p.longLocked(what, cmd, run)
+}
+
+// longLocked is long for a caller that holds opMu.
+func (p *Probe) longLocked(what, cmd, run string) (string, error) {
 	c, err := p.ready()
 	if err != nil {
 		return "", err
@@ -614,14 +619,40 @@ func (p *Probe) Flash(ctx context.Context, file string, addr uint64) (string, er
 	} else if strings.EqualFold(filepath.Ext(file), ".bin") {
 		cmd += fmt.Sprintf(" 0x%x", addr)
 	}
-	out, err := p.long("flashing", cmd, RunRunning)
-	if err == nil {
-		p.opMu.Lock()
-		p.restartRTT()
-		p.opMu.Unlock()
-		p.kickRTT()
-	}
+	p.opMu.Lock()
+	defer p.opMu.Unlock()
+	restore := p.beforeFlashLocked(true)
+	out, err := p.longLocked("flashing", cmd, RunRunning)
+	restore()
 	return out, err
+}
+
+// beforeFlashLocked readies OpenOCD for rewriting the chip and returns
+// what undoes it. RTT stops: its control block is about to go, and its
+// polling would read the chip while it is rewritten. OpenOCD's backup of
+// the RAM its flash algorithm uses is turned off: flashing ends with a
+// reset that throws that RAM away, and writing it back (62 KB on an
+// RP2350) is slow and failed on a CMSIS-DAP probe's HID transport.
+// Afterwards RTT is looked for again when new firmware runs. The caller
+// holds opMu.
+func (p *Probe) beforeFlashLocked(newFirmware bool) (restore func()) {
+	p.restartRTT()
+	backup, err := p.command("[target current] cget -work-area-backup", "")
+	backup = strings.TrimSpace(backup)
+	if err != nil || (backup != "0" && backup != "1") {
+		backup = ""
+	} else if _, err := p.command("[target current] configure -work-area-backup 0", ""); err != nil {
+		backup = ""
+	}
+	return func() {
+		if backup != "" {
+			_, _ = p.command("[target current] configure -work-area-backup "+backup, "")
+		}
+		p.restartRTT()
+		if newFirmware {
+			p.kickRTT()
+		}
+	}
 }
 
 // watchRun keeps the run state in step with the chip, which may stop by
@@ -668,12 +699,11 @@ func (p *Probe) Erase(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("erasing failed: %w", err)
 	}
-	out, err := p.long("erasing", "flash erase_sector 0 0 last", RunHalted)
-	if err == nil {
-		p.opMu.Lock()
-		p.restartRTT()
-		p.opMu.Unlock()
-	}
+	p.opMu.Lock()
+	defer p.opMu.Unlock()
+	restore := p.beforeFlashLocked(false)
+	out, err := p.longLocked("erasing", "flash erase_sector 0 0 last", RunHalted)
+	restore()
 	return out, err
 }
 
@@ -690,16 +720,15 @@ func (p *Probe) Monitor(ctx context.Context, command string) (string, error) {
 	case f[0] == "resume", f[0] == "reset":
 		run = RunRunning
 	}
+	if len(f) > 0 && (f[0] == "program" || f[0] == "program_esp") {
+		// New firmware: as Flash.
+		restore := p.beforeFlashLocked(true)
+		defer restore()
+	}
 	out, err := p.command(command, run)
-	if err == nil && len(f) > 0 {
-		// New firmware, or the old one starting over: look for RTT again.
-		switch f[0] {
-		case "program", "program_esp":
-			p.restartRTT()
-			p.kickRTT()
-		case "reset":
-			p.kickRTT()
-		}
+	if err == nil && len(f) > 0 && f[0] == "reset" {
+		// The firmware starts over: look for RTT again.
+		p.kickRTT()
 	}
 	return out, err
 }

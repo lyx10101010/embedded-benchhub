@@ -274,6 +274,41 @@ func TestRunStateFollowsTheChip(t *testing.T) {
 	}
 }
 
+// Flashing resets the chip, so OpenOCD need not save the RAM its flash
+// algorithm uses, and RTT must not read the chip while it is rewritten.
+func TestFlashingStopsRTTAndRAMBackup(t *testing.T) {
+	p, ctx := start(t, nil)
+	wait(t, p, StateReady)
+	c := stream.NewConsole(stream.ConsoleOptions{Name: "rtt", Open: p.RTTOpener(), RetryInterval: 100 * time.Millisecond})
+	go c.Run(ctx)
+	tick := regexp.MustCompile(`app: tick \d+`)
+	ectx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if _, err := stream.Expect(ectx, c.Ring(), 0, tick); err != nil {
+		t.Fatalf("no RTT output before flashing: %v", err)
+	}
+	image := bytes.Repeat([]byte{0xA5}, 0x400)
+	copy(image[0x80:], "SEGGER RTT")
+	fw := filepath.Join(t.TempDir(), "app.bin")
+	if err := os.WriteFile(fw, image, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, end := c.Ring().Bounds()
+	if _, err := p.Flash(ctx, fw, 0x8000); err != nil {
+		t.Fatal(err)
+	}
+	log, _ := os.ReadFile(fakejlink.LogPath())
+	if !strings.Contains(string(log), "app.bin at 0x8000 (1024 bytes) backup=0 rtt=false") {
+		t.Errorf("flashed with RAM backup or RTT on:\n%s", log)
+	}
+	if i, j := strings.Index(string(log), "openocd program"), strings.LastIndex(string(log), "openocd work-area-backup 1"); i < 0 || j < i {
+		t.Errorf("the RAM backup setting was not put back:\n%s", log)
+	}
+	if _, err := stream.Expect(ectx, c.Ring(), end, tick); err != nil {
+		t.Fatalf("no RTT output after flashing: %v", err)
+	}
+}
+
 func TestStartFailuresAreExplained(t *testing.T) {
 	if _, err := New(Config{Interface: "interface/stlink.cfg"}); err == nil {
 		t.Error("a probe without a target script was accepted")
