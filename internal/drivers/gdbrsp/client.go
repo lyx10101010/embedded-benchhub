@@ -74,6 +74,22 @@ func Dial(addr string, timeout time.Duration) (*Client, error) {
 // Close ends the connection.
 func (c *Client) Close() error { return c.conn.Close() }
 
+// Detach tells the server that the debugger leaves: it takes out the
+// breakpoints and watchpoints it set and lets the target run. Close the
+// client afterwards.
+func (c *Client) Detach() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	r, err := c.request("D")
+	if err != nil {
+		return err
+	}
+	if r != "OK" {
+		return fmt.Errorf("detach: unexpected reply %q", r)
+	}
+	return nil
+}
+
 func (c *Client) handshake() error {
 	sup, err := c.request("qSupported:multiprocess-;swbreak+;hwbreak+;qRelocInsn-;xmlRegisters=arm")
 	if err != nil {

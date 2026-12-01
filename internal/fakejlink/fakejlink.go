@@ -675,6 +675,9 @@ func (c *cpu) serveGDB(conn net.Conn) {
 			c.mu.Unlock()
 			reply("OK")
 		case pkt == "k" || strings.HasPrefix(pkt, "D"):
+			if pkt != "k" {
+				logf("gdbserver detach")
+			}
 			reply("OK")
 			return
 		default:

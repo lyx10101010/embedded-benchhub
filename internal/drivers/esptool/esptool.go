@@ -69,7 +69,7 @@ func Find(program string) ([]string, error) {
 	if py, err := python(); err == nil {
 		probe := exec.Command(py, "-m", "esptool", "version")
 		proc.HideWindow(probe)
-		if probe.Run() == nil {
+		if proc.Run(probe) == nil {
 			return []string{py, "-m", "esptool"}, nil
 		}
 	}
@@ -141,7 +141,7 @@ func (c Config) Flash(ctx context.Context, parts []Part, eraseAll bool) (string,
 	out := &proc.Tail{Max: 256 << 10}
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.WaitDelay = 2 * time.Second
-	err = cmd.Run()
+	err = proc.Run(cmd)
 	log := clean(out.String())
 	if ctx.Err() != nil {
 		return log, context.Cause(ctx)

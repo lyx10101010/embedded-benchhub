@@ -381,7 +381,7 @@ func (p *Probe) serveOnce(ctx context.Context) error {
 	p.mu.Lock()
 	p.state = StateStarting
 	p.mu.Unlock()
-	if err := cmd.Start(); err != nil {
+	if err := proc.Start(cmd); err != nil {
 		return fmt.Errorf("start OpenOCD: %w", err)
 	}
 	exited := make(chan struct{})

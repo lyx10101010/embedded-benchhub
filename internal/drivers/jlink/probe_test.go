@@ -445,3 +445,30 @@ func TestMonitorAndServerLog(t *testing.T) {
 		}
 	}
 }
+
+// On Windows the GDB Server can only be killed, which leaves the target as
+// it was: halted, perhaps with breakpoints and watchpoints set, and with
+// its debug logic on. Before stopping it, benchhub lets the target run and
+// detaches, so that the server takes its breakpoints out and lets go.
+func TestStoppingLetsTheTargetRunAndDetaches(t *testing.T) {
+	p, err := New(Config{ToolsDir: fakeTools(t), Device: "nRF54L10_M33"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { p.Run(ctx); close(done) }()
+	waitState(t, p, StateReady)
+	if err := p.Halt(ctx); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(fakejlink.LogPath())
+	cancel()
+	<-done
+	log, _ := os.ReadFile(fakejlink.LogPath())
+	after := string(log[len(before):])
+	g, d := strings.Index(after, "gdbserver go"), strings.Index(after, "gdbserver detach")
+	if g < 0 || d < 0 || g > d {
+		t.Fatalf("stopping did not resume and then detach: %q", after)
+	}
+}

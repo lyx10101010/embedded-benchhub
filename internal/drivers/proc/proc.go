@@ -5,6 +5,7 @@ package proc
 
 import (
 	"net"
+	"os/exec"
 	"strings"
 	"sync"
 )
@@ -69,4 +70,26 @@ func LastLines(s string, n int) string {
 		lines = lines[len(lines)-n:]
 	}
 	return strings.Join(lines, " / ")
+}
+
+// Start starts a vendor tool so that it ends with benchhub. On Windows a
+// child process outlives its parent: a GDB Server left behind by a benchhub
+// that was closed or killed held on to the probe, and the next benchhub
+// could not reach the target until the probe lost power. There, the child
+// joins a job object that Windows closes, killing the child, when benchhub
+// ends in any way. Elsewhere the tools stop when their pipes close.
+func Start(cmd *exec.Cmd) error {
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	endWithUs(cmd)
+	return nil
+}
+
+// Run is Start followed by Wait.
+func Run(cmd *exec.Cmd) error {
+	if err := Start(cmd); err != nil {
+		return err
+	}
+	return cmd.Wait()
 }

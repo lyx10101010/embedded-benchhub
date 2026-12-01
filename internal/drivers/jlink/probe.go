@@ -260,7 +260,7 @@ func (p *Probe) serveOnce(ctx context.Context) error {
 	p.mu.Lock()
 	p.state = StateStarting
 	p.mu.Unlock()
-	if err := cmd.Start(); err != nil {
+	if err := proc.Start(cmd); err != nil {
 		return fmt.Errorf("start J-Link GDB Server: %w", err)
 	}
 	// exited is closed when the server exits; waitErr holds why. A closed
@@ -314,8 +314,10 @@ func (p *Probe) serveOnce(ctx context.Context) error {
 	case <-exited:
 		result = fmt.Errorf("J-Link GDB Server stopped (%v): %s", waitErr, out.LastLines(3))
 	case <-ctx.Done():
+		p.letGo()
 		stopServer()
 	case <-p.stop:
+		p.letGo()
 		stopServer()
 	}
 	p.mu.Lock()
@@ -330,6 +332,33 @@ func (p *Probe) serveOnce(ctx context.Context) error {
 		_ = client.Close()
 	}
 	return result
+}
+
+// letGo leaves the target the way it would be without a debugger before
+// the GDB Server is stopped. On Windows the server can only be killed,
+// which skips its own clean-up: the target stayed halted, with benchhub's
+// breakpoints and watchpoints still set, and once one hit, nothing would
+// let it run again. Resuming and detaching make the server take them out.
+// Nothing is done while an operation, such as a flash, still runs.
+func (p *Probe) letGo() {
+	if !p.opMu.TryLock() {
+		return
+	}
+	defer p.opMu.Unlock()
+	p.mu.Lock()
+	c := p.client
+	p.client = nil
+	p.mu.Unlock()
+	if c == nil {
+		return // a person's debugger has it, or it never connected
+	}
+	if _, err := c.Monitor("go"); err != nil {
+		p.logInfo("could not resume the target before stopping", "error", err)
+	}
+	if err := c.Detach(); err != nil {
+		p.logInfo("could not detach before stopping", "error", err)
+	}
+	_ = c.Close()
 }
 
 // Attach gives the GDB Server to a person's debugger. benchhub's own
@@ -762,7 +791,7 @@ func (p *Probe) offline(ctx context.Context, what, after, prog string, args []st
 		proc.HideWindow(cmd)
 		var out bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &out
-		err := cmd.Run()
+		err := proc.Run(cmd)
 		log := format(out.String())
 		fmt.Fprintf(p.log, "\n--- %s %s %s\n%s\n", time.Now().Format("2006-01-02 15:04:05"), prog, strings.Join(args, " "), log)
 		p.logInfo("flasher finished", "program", filepath.Base(prog), "task", what, "error", err)

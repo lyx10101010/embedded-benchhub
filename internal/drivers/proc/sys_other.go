@@ -16,3 +16,5 @@ func Interrupt(cmd *exec.Cmd) {
 		_ = cmd.Process.Signal(os.Interrupt)
 	}
 }
+
+func endWithUs(*exec.Cmd) {}
