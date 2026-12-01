@@ -254,6 +254,26 @@ func TestResetOnConnect(t *testing.T) {
 	}
 }
 
+// The chip may stop by itself: a HardFault handler's breakpoint
+// instruction, a watchpoint. The run state must follow without being asked.
+func TestRunStateFollowsTheChip(t *testing.T) {
+	p, ctx := start(t, nil)
+	wait(t, p, StateReady)
+	if _, err := p.Monitor(ctx, "fake_halt_by_itself"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for p.Status().Run != RunHalted {
+		if time.Now().After(deadline) {
+			t.Fatalf("the halted chip still shows as %q", p.Status().Run)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if _, err := p.Registers(ctx); err != nil {
+		t.Fatalf("registers of the halted chip: %v", err)
+	}
+}
+
 func TestStartFailuresAreExplained(t *testing.T) {
 	if _, err := New(Config{Interface: "interface/stlink.cfg"}); err == nil {
 		t.Error("a probe without a target script was accepted")

@@ -825,6 +825,15 @@ func (c *cpu) openocdCommand(cmd string, out func(string)) string {
 		c.rttStarted = false
 	case len(f) >= 2 && f[0] == "rtt" && f[1] == "setup":
 		c.rttChanged = true
+	case cmd == "[target current] curstate":
+		if c.running {
+			out("running")
+		} else {
+			out("halted")
+		}
+	case cmd == "fake_halt_by_itself":
+		// The firmware hits a breakpoint instruction or a watchpoint.
+		c.running = false
 	case len(f) >= 2 && f[0] == "program":
 		// program {file} verify reset [address]
 		// The file is a braced Tcl word and may contain spaces.

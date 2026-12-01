@@ -430,9 +430,10 @@ func (p *Probe) serveOnce(ctx context.Context) error {
 	p.rttOn = false // a new OpenOCD has not started RTT
 	p.mu.Unlock()
 	p.logInfo("OpenOCD connected", "interface", p.cfg.Interface)
+	done := make(chan struct{})
+	defer close(done)
+	go p.watchRun(done)
 	if p.cfg.RTT {
-		done := make(chan struct{})
-		defer close(done)
 		go p.findRTT(done)
 		p.kickRTT()
 	}
@@ -621,6 +622,41 @@ func (p *Probe) Flash(ctx context.Context, file string, addr uint64) (string, er
 		p.kickRTT()
 	}
 	return out, err
+}
+
+// watchRun keeps the run state in step with the chip, which may stop by
+// itself (a breakpoint instruction in a fault handler, a watchpoint), until
+// done.
+func (p *Probe) watchRun(done <-chan struct{}) {
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-t.C:
+			p.pollRun()
+		}
+	}
+}
+
+// pollRun asks OpenOCD whether the CPU runs, unless an operation is under
+// way: that one sets the state itself.
+func (p *Probe) pollRun() {
+	if !p.opMu.TryLock() {
+		return
+	}
+	defer p.opMu.Unlock()
+	out, err := p.command("[target current] curstate", "")
+	if err != nil {
+		return
+	}
+	switch strings.TrimSpace(out) {
+	case "halted":
+		p.setRun(RunHalted)
+	case "running":
+		p.setRun(RunRunning)
+	}
 }
 
 // Erase erases the first flash bank. The CPU is halted for it and stays
