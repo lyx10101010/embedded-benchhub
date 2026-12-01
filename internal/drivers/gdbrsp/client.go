@@ -209,6 +209,8 @@ func (c *Client) Monitor(cmd string) (string, error) {
 		switch {
 		case r == "OK":
 			return out.String(), nil
+		case r == "O":
+			// OpenOCD's keep-alive during a long command: not its end.
 		case len(r) > 1 && r[0] == 'O':
 			if b, err := hex.DecodeString(r[1:]); err == nil {
 				out.Write(b)
