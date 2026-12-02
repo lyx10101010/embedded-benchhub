@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -38,6 +39,23 @@ type Opener func() (Port, error)
 
 // ErrNotConnected is returned when writing to a console whose port is closed.
 var ErrNotConnected = errors.New("console is not connected")
+
+// ErrNotTakingInput is returned when the device does not accept what is
+// written to it, for example a USB serial port whose firmware never reads.
+var ErrNotTakingInput = errors.New("the device is not taking input")
+
+// OutputPurger is implemented by ports that can abort pending writes.
+type OutputPurger interface {
+	ResetOutputBuffer() error
+}
+
+// writeStall is how long a write may make no progress before it is given
+// up. A chunk of writeChunk bytes takes 0.3 s at 9600 baud.
+var writeStall = 5 * time.Second
+
+// writeChunk is the most a single port write sends, so that a slow line
+// still makes progress within writeStall.
+const writeChunk = 256
 
 // ErrUnsupported is returned when the port lacks a requested capability.
 var ErrUnsupported = errors.New("operation not supported by this port")
@@ -371,18 +389,70 @@ func (c *Console) currentPort() (Port, error) {
 
 // Write sends p to the device. Writes from different callers never
 // interleave.
+//
+// A device may never take what is written: a USB serial port whose firmware
+// does not read it holds the write forever, and the port stays open in the
+// operating system while it waits. So a write that makes no progress for
+// writeStall is aborted, and the caller hears why.
 func (c *Console) Write(p []byte) error {
 	port, err := c.currentPort()
 	if err != nil {
 		return err
 	}
-	c.writeLock.Lock()
-	defer c.writeLock.Unlock()
+	if !c.lockWrite() {
+		return fmt.Errorf("%w: an earlier write to it is still waiting", ErrNotTakingInput)
+	}
+	var sent atomic.Int64
+	done := make(chan error, 1)
+	go func() {
+		defer c.writeLock.Unlock()
+		done <- c.writeAll(port, p, &sent)
+	}()
+	stall := time.NewTimer(writeStall)
+	defer stall.Stop()
+	var last int64
+	for {
+		select {
+		case err := <-done:
+			return err
+		case <-stall.C:
+			if n := sent.Load(); n != last {
+				last = n
+				stall.Reset(writeStall)
+				continue
+			}
+			if pp, ok := port.(OutputPurger); ok {
+				_ = pp.ResetOutputBuffer()
+			}
+			select { // the aborted write returns and lets go of the lock
+			case <-done:
+			case <-time.After(time.Second):
+			}
+			return fmt.Errorf("%w: it took nothing for %s (does its firmware read this port?)", ErrNotTakingInput, writeStall)
+		}
+	}
+}
+
+// lockWrite takes the write lock, waiting at most writeStall for a write
+// that is still under way.
+func (c *Console) lockWrite() bool {
+	deadline := time.Now().Add(writeStall)
+	for !c.writeLock.TryLock() {
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return true
+}
+
+func (c *Console) writeAll(port Port, p []byte, sent *atomic.Int64) error {
 	for len(p) > 0 {
-		n, err := port.Write(p)
+		n, err := port.Write(p[:min(len(p), writeChunk)])
 		c.mu.Lock()
 		c.tx += int64(n)
 		c.mu.Unlock()
+		sent.Add(int64(n))
 		if err != nil {
 			return err
 		}
@@ -401,7 +471,9 @@ func (c *Console) Break(d time.Duration) error {
 	if !ok {
 		return ErrUnsupported
 	}
-	c.writeLock.Lock()
+	if !c.lockWrite() {
+		return fmt.Errorf("%w: an earlier write to it is still waiting", ErrNotTakingInput)
+	}
 	defer c.writeLock.Unlock()
 	return b.Break(d)
 }

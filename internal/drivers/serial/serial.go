@@ -229,7 +229,17 @@ type port struct {
 
 func (p *port) Read(b []byte) (int, error)  { return p.p.Read(b) }
 func (p *port) Write(b []byte) (int, error) { return p.p.Write(b) }
-func (p *port) Close() error                { return p.p.Close() }
+
+// Close aborts pending writes first. On Windows, closing the handle does not
+// cancel a write that waits for a device which never takes it, and the port
+// stays open in the system until that write ends.
+func (p *port) Close() error {
+	_ = p.p.ResetOutputBuffer()
+	return p.p.Close()
+}
+
+// ResetOutputBuffer drops unsent output and aborts pending writes.
+func (p *port) ResetOutputBuffer() error { return p.p.ResetOutputBuffer() }
 
 // Break holds the TX line low for d, which many bootloaders and kernels
 // treat as a special key (for example the Linux magic SysRq on serial).

@@ -1092,3 +1092,69 @@ func TestExecWhenTheDevicesOwnPromptIsAngleBracket(t *testing.T) {
 		}
 	}
 }
+
+// stuckPort takes no input, like a USB serial device whose firmware never
+// reads: a write waits until the output is purged or the port is closed.
+type stuckPort struct {
+	pipePort
+	wmu     sync.Mutex
+	purge   chan struct{}
+	purges  int
+	written int
+}
+
+func (p *stuckPort) Write(b []byte) (int, error) {
+	p.wmu.Lock()
+	purge := p.purge
+	p.wmu.Unlock()
+	select {
+	case <-purge:
+		return 0, errors.New("the write was aborted")
+	case <-p.closeCh:
+		return 0, errors.New("port closed")
+	}
+}
+
+func (p *stuckPort) ResetOutputBuffer() error {
+	p.wmu.Lock()
+	defer p.wmu.Unlock()
+	p.purges++
+	close(p.purge)
+	p.purge = make(chan struct{})
+	return nil
+}
+
+// A device that takes no input must not hang the console: the write gives
+// up, aborts what is pending, and the next caller gets the same answer
+// instead of waiting behind it.
+func TestAWriteTheDeviceNeverTakesGivesUp(t *testing.T) {
+	old := writeStall
+	writeStall = 100 * time.Millisecond
+	defer func() { writeStall = old }()
+	pr, _ := io.Pipe()
+	p := &stuckPort{pipePort: pipePort{in: pr, closeCh: make(chan struct{})}, purge: make(chan struct{})}
+	c := NewConsole(ConsoleOptions{Name: "usb", Open: func() (Port, error) { return p, nil }, RetryInterval: 10 * time.Millisecond})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go c.Run(ctx)
+	waitFor(t, func() bool { return c.Status().Connected })
+
+	for i := 0; i < 2; i++ {
+		done := make(chan error, 1)
+		go func() { done <- c.Write([]byte("version\r")) }()
+		select {
+		case err := <-done:
+			if !errors.Is(err, ErrNotTakingInput) || !strings.Contains(err.Error(), "not taking input") {
+				t.Fatalf("write %d: %v", i, err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("write %d still waits for the device", i)
+		}
+	}
+	p.wmu.Lock()
+	purges := p.purges
+	p.wmu.Unlock()
+	if purges != 2 {
+		t.Errorf("pending output was aborted %d times, want 2", purges)
+	}
+}

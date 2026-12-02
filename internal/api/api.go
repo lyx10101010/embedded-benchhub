@@ -169,6 +169,9 @@ func Classify(err error) (int, ErrorBody) {
 	case errors.Is(err, stream.ErrNotConnected):
 		body.Code = "not_connected"
 		return http.StatusServiceUnavailable, body
+	case errors.Is(err, stream.ErrNotTakingInput):
+		body.Code = "not_taking_input"
+		return http.StatusGatewayTimeout, body
 	case errors.Is(err, stream.ErrUnsupported):
 		body.Code = "unsupported"
 		return http.StatusNotImplemented, body
