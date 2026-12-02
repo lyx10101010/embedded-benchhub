@@ -89,6 +89,10 @@ func Opener(cfg Config) (stream.Opener, error) {
 			_ = p.Close()
 			return nil, fmt.Errorf("set read timeout on %s: %w", name, err)
 		}
+		if err := limitWrites(p); err != nil {
+			_ = p.Close()
+			return nil, fmt.Errorf("set write timeout on %s: %w", name, err)
+		}
 		if cfg.USBSerial != "" && cfg.OnPort != nil {
 			cfg.OnPort(name)
 		}
@@ -231,9 +235,10 @@ func (p *port) Read(b []byte) (int, error)  { return p.p.Read(b) }
 func (p *port) Write(b []byte) (int, error) { return p.p.Write(b) }
 
 // Close aborts pending writes first. On Windows, closing the handle does not
-// cancel a write that waits for a device which never takes it, and the port
-// stays open in the system until that write ends.
+// end a write that waits for a device which never takes it on every driver,
+// and the port stays open in the system while it waits.
 func (p *port) Close() error {
+	cancelPending(p.p)
 	_ = p.p.ResetOutputBuffer()
 	return p.p.Close()
 }

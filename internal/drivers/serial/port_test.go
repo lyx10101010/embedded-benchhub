@@ -34,3 +34,30 @@ func TestClosingAbortsPendingWrites(t *testing.T) {
 		t.Fatalf("calls %v, want purge then close", r.calls)
 	}
 }
+
+type withHandle struct {
+	bug.Port
+	handle uintptr
+}
+
+type namedHandle uintptr
+
+type withNamedHandle struct {
+	handle namedHandle
+}
+
+// The Windows handle is read out of the library's port to set a write
+// timeout and cancel pending writes; anything else is left alone.
+func TestHandleOf(t *testing.T) {
+	if h, ok := handleOf(&withHandle{handle: 42}); !ok || h != 42 {
+		t.Errorf("handle %d %v", h, ok)
+	}
+	if h, ok := handleOf(&withNamedHandle{handle: 7}); !ok || h != 7 {
+		t.Errorf("a handle of a named type: %d %v", h, ok)
+	}
+	for _, p := range []any{&withHandle{}, &recordingPort{}, withHandle{handle: 1}, nil, (*withHandle)(nil), 3} {
+		if _, ok := handleOf(p); ok {
+			t.Errorf("a handle found in %#v", p)
+		}
+	}
+}

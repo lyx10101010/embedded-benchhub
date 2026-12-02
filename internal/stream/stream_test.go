@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -1156,5 +1157,34 @@ func TestAWriteTheDeviceNeverTakesGivesUp(t *testing.T) {
 	p.wmu.Unlock()
 	if purges != 2 {
 		t.Errorf("pending output was aborted %d times, want 2", purges)
+	}
+}
+
+// timeoutPort's driver gives up a write itself, as a Windows serial port
+// with a write timeout does: the write returns, having sent nothing.
+type timeoutPort struct {
+	pipePort
+	writes atomic.Int32
+}
+
+func (p *timeoutPort) Write([]byte) (int, error) { p.writes.Add(1); return 0, nil }
+
+func TestAWriteThatSendsNothingIsNotRetried(t *testing.T) {
+	pr, _ := io.Pipe()
+	p := &timeoutPort{pipePort: pipePort{in: pr, closeCh: make(chan struct{})}}
+	c := NewConsole(ConsoleOptions{Name: "usb", Open: func() (Port, error) { return p, nil }, RetryInterval: 10 * time.Millisecond})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go c.Run(ctx)
+	waitFor(t, func() bool { return c.Status().Connected })
+	start := time.Now()
+	if err := c.Write([]byte("version\r")); !errors.Is(err, ErrNotTakingInput) {
+		t.Fatalf("err = %v", err)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("the write took %v", d)
+	}
+	if n := p.writes.Load(); n != 1 {
+		t.Errorf("the port was written %d times", n)
 	}
 }

@@ -456,6 +456,11 @@ func (c *Console) writeAll(port Port, p []byte, sent *atomic.Int64) error {
 		if err != nil {
 			return err
 		}
+		if n == 0 {
+			// The driver gave up the write itself (a serial port's write
+			// timeout): the device took nothing.
+			return fmt.Errorf("%w: it took nothing written to it (does its firmware read this port?)", ErrNotTakingInput)
+		}
 		p = p[n:]
 	}
 	return nil
