@@ -420,19 +420,19 @@ func gdbServer(args []string) int {
 
 func hasFlag(f map[string]string, name string) bool { _, ok := f[name]; return ok }
 
+// rttSearch is how long the fake J-Link takes to find the RTT control block
+// after a connection to its RTT port. The real one took up to about 0.3 s
+// for an nRF54L10; what the host sent before it was lost.
+const rttSearch = 250 * time.Millisecond
+
 func (c *cpu) serveRTT(conn net.Conn) {
 	defer conn.Close()
-	// The real banner can arrive in pieces: the process line came on its
-	// own, after the first read, on a J-Link V9 with V9.96a.
-	if !c.openocd {
-		fmt.Fprintf(conn, "SEGGER J-Link V8.00 - Real time terminal output\r\nJ-Link (fake), SN=000000123\r\n")
-		time.Sleep(700 * time.Millisecond)
-		fmt.Fprintf(conn, "Process: JLinkGDBServerCL.exe\r\n\r\n")
-	}
+	connected := time.Now()
 	done := make(chan struct{})
 	// The firmware's RTT down buffer is 16 bytes, of which 15 can be used,
 	// and the firmware empties it every 10 ms. What the host sends while
-	// it is full is lost, as with the real J-Link software.
+	// it is full is lost, as with the real J-Link software; so is what it
+	// sends before the J-Link has found the control block.
 	var (
 		mu   sync.Mutex
 		down []byte
@@ -442,13 +442,22 @@ func (c *cpu) serveRTT(conn net.Conn) {
 		for {
 			n, err := conn.Read(buf)
 			mu.Lock()
-			down = append(down, buf[:min(n, 15-len(down))]...)
+			if c.openocd || time.Since(connected) >= rttSearch {
+				down = append(down, buf[:min(n, 15-len(down))]...)
+			}
 			mu.Unlock()
 			if err != nil {
 				return
 			}
 		}
 	}()
+	// The real banner can arrive in pieces: the process line came on its
+	// own, after the first read, on a J-Link V9 with V9.96a.
+	if !c.openocd {
+		fmt.Fprintf(conn, "SEGGER J-Link V8.00 - Real time terminal output\r\nJ-Link (fake), SN=000000123\r\n")
+		time.Sleep(700 * time.Millisecond)
+		fmt.Fprintf(conn, "Process: JLinkGDBServerCL.exe\r\n\r\n")
+	}
 	go func() {
 		defer close(done)
 		var line []byte

@@ -941,7 +941,9 @@ func (p *Probe) RTTOpener() stream.Opener {
 		if err != nil {
 			return nil, fmt.Errorf("RTT: %w", err)
 		}
-		return &rttPort{Conn: conn}, nil
+		// Writing waits until the J-Link has had time to find the
+		// firmware's control block; see rttSettle.
+		return &rttPort{Conn: conn, nextSend: time.Now().Add(rttSettle)}, nil
 	}
 }
 
@@ -964,9 +966,16 @@ type rttPort struct {
 // at a time, with time for the firmware to take them (it polls about every
 // 10 ms). That is about 250 bytes a second: slow for a file, fine for
 // commands.
+//
+// The J-Link software accepts a connection to its RTT port before it has
+// found the firmware's control block, and drops what is written until it
+// has: a command sent as soon as the console opened never arrived. For an
+// nRF54L10 the search took up to about 0.3 s, so a new connection takes
+// input only after rttSettle.
 const (
-	rttChunk = 8
-	rttPause = 30 * time.Millisecond
+	rttChunk  = 8
+	rttPause  = 30 * time.Millisecond
+	rttSettle = time.Second
 )
 
 // Write sends p to the firmware in pieces that fit its RTT buffer.

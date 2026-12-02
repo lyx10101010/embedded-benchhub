@@ -197,6 +197,32 @@ func TestRTTConsole(t *testing.T) {
 	}
 }
 
+// The J-Link software drops RTT input until it has found the firmware's
+// control block, a moment after the connection opens. A command written as
+// soon as the console is open must still arrive.
+func TestRTTInputRightAfterTheConsoleOpens(t *testing.T) {
+	p, ctx := startProbe(t, "nRF54L10_M33")
+	waitState(t, p, StateReady)
+	c := stream.NewConsole(stream.ConsoleOptions{Name: "rtt", Open: p.RTTOpener(), RetryInterval: 10 * time.Millisecond})
+	go c.Run(ctx)
+	deadline := time.Now().Add(5 * time.Second)
+	for c.Status().State != stream.StateOpen {
+		if time.Now().After(deadline) {
+			t.Fatalf("the RTT console did not open: %+v", c.Status())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := c.Write([]byte("help\r")); err != nil {
+		t.Fatal(err)
+	}
+	ectx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if _, err := stream.Expect(ectx, c.Ring(), 0, regexp.MustCompile(`rtt echo: help`)); err != nil {
+		data, _, _ := c.Ring().ReadFrom(0, 0)
+		t.Fatalf("input written as the RTT console opened was lost: got %q", data)
+	}
+}
+
 func TestFlashAndErase(t *testing.T) {
 	p, ctx := startProbe(t, "nRF54L10_M33")
 	waitState(t, p, StateReady)
