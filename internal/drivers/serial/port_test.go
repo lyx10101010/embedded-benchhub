@@ -1,6 +1,8 @@
 package serial
 
 import (
+	"errors"
+	"fmt"
 	"testing"
 
 	bug "go.bug.st/serial"
@@ -59,5 +61,32 @@ func TestHandleOf(t *testing.T) {
 		if _, ok := handleOf(p); ok {
 			t.Errorf("a handle found in %#v", p)
 		}
+	}
+}
+
+// timingOutPort's writes fail the way a Windows write that ran into its
+// timeout does.
+type timingOutPort struct {
+	bug.Port
+	err error
+}
+
+func (p *timingOutPort) Write(b []byte) (int, error) { return 0, p.err }
+
+// The write timeout is the device not taking input, and says so.
+func TestAWriteTimeoutIsInputNotTaken(t *testing.T) {
+	timeout := errors.New("The semaphore timeout period has expired.")
+	old := writeTimeoutErr
+	writeTimeoutErr = timeout
+	defer func() { writeTimeoutErr = old }()
+
+	p := &port{p: &timingOutPort{err: fmt.Errorf("write: %w", timeout)}}
+	if _, err := p.Write([]byte("x")); !errors.Is(err, stream.ErrNotTakingInput) {
+		t.Errorf("a write timeout: %v", err)
+	}
+	other := errors.New("device unplugged")
+	p = &port{p: &timingOutPort{err: other}}
+	if _, err := p.Write([]byte("x")); err != other {
+		t.Errorf("another error: %v", err)
 	}
 }

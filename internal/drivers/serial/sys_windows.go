@@ -12,6 +12,9 @@ import (
 // open in the system until the device is unplugged.
 const writeTimeout = 3 * time.Second
 
+// writeTimeoutErr is how a write that ran into writeTimeout fails.
+var writeTimeoutErr error = windows.ERROR_SEM_TIMEOUT
+
 // limitWrites makes the driver end a write the device has not taken within
 // writeTimeout; the write then returns having sent less, or nothing.
 func limitWrites(p any) error {

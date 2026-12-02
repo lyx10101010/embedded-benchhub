@@ -231,8 +231,17 @@ type port struct {
 	mode bug.Mode
 }
 
-func (p *port) Read(b []byte) (int, error)  { return p.p.Read(b) }
-func (p *port) Write(b []byte) (int, error) { return p.p.Write(b) }
+func (p *port) Read(b []byte) (int, error) { return p.p.Read(b) }
+
+// Write reports a write the device did not take within writeTimeout as
+// stream.ErrNotTakingInput.
+func (p *port) Write(b []byte) (int, error) {
+	n, err := p.p.Write(b)
+	if err != nil && writeTimeoutErr != nil && errors.Is(err, writeTimeoutErr) {
+		err = fmt.Errorf("%w: it took nothing written to it (does its firmware read this port?)", stream.ErrNotTakingInput)
+	}
+	return n, err
+}
 
 // Close aborts pending writes first. On Windows, closing the handle does not
 // end a write that waits for a device which never takes it on every driver,
