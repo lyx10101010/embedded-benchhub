@@ -321,19 +321,38 @@ func RemoveOld(exe string) {
 	_ = os.Remove(OldPath(exe))
 }
 
-// IsRelease reports whether v is a release version, "vX.Y.Z". Development
-// builds carry "dev", a commit hash or "vX.Y.Z-N-gHASH" instead.
-func IsRelease(v string) bool {
-	_, ok := parse(v)
+// FromRelease reports whether v is a release or a build made from one, as
+// git describe names it: "vX.Y.Z-N-gHASH", "vX.Y.Z-dirty" or both. Such a
+// build is updated like the release it is made from. Other development
+// builds ("dev", a bare commit) are not updated.
+func FromRelease(v string) bool {
+	_, ok := releaseOf(v)
 	return ok
 }
 
-// Newer reports whether latest is a later release than current. A current
-// version that is not a release is never older: a development build is not
-// replaced by a release automatically.
+// releaseOf returns the release that v is or is made from.
+func releaseOf(v string) ([3]int, bool) {
+	v = strings.TrimSuffix(v, "-dirty")
+	if base, rest, ok := strings.Cut(v, "-"); ok {
+		n, hash, ok := strings.Cut(rest, "-g")
+		if !ok || !digits(n, "0123456789") || !digits(hash, "0123456789abcdef") {
+			return [3]int{}, false
+		}
+		v = base
+	}
+	return parse(v)
+}
+
+func digits(s, set string) bool {
+	return s != "" && strings.Trim(s, set) == ""
+}
+
+// Newer reports whether latest is a later release than current. A build
+// made from a release counts as that release, so the next release replaces
+// it; other development builds are never older.
 func Newer(latest, current string) bool {
 	l, ok1 := parse(latest)
-	c, ok2 := parse(current)
+	c, ok2 := releaseOf(current)
 	if !ok1 || !ok2 {
 		return false
 	}

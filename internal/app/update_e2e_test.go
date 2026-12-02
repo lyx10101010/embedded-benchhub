@@ -158,6 +158,30 @@ func TestADevelopmentBuildDoesNotInstallReleases(t *testing.T) {
 	}
 }
 
+// A build made locally from a release, such as one being tried out before
+// it is released, updates to the next release like that release would.
+func TestALocalBuildUpdatesToTheNextRelease(t *testing.T) {
+	b := newUpdateBench(t, "v0.1.0-2-gabc1234")
+	st := b.json("POST", "/api/v1/admin/update/check", "", nil, 200)
+	if st["latest"] != "v0.2.0" || st["newer"] != true || st["can_install"] != true {
+		t.Fatalf("a local build of v0.1.0: %v", st)
+	}
+	b.json("POST", "/api/v1/admin/update/install", "", nil, 200)
+	if got := b.program(); got != "benchhub v0.2.0" {
+		t.Errorf("the program is %q after the update", got)
+	}
+
+	// One made after the latest release is not replaced by it.
+	b = newUpdateBench(t, "v0.2.0-1-gabc1234")
+	st = b.json("POST", "/api/v1/admin/update/check", "", nil, 200)
+	if st["newer"] != false || st["can_install"] != false {
+		t.Fatalf("a local build of v0.2.0: %v", st)
+	}
+	if status, _ := b.call("POST", "/api/v1/admin/update/install", "", nil); status != 409 {
+		t.Errorf("install over a later local build answered %d, want 409", status)
+	}
+}
+
 func TestUpdateNeedsAWayToRestart(t *testing.T) {
 	b := newEmptyBenchVersion(t, "v0.1.0")
 	gh := updatetest.New(t, "v0.2.0", []byte("x"))

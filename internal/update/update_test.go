@@ -25,8 +25,15 @@ func TestNewer(t *testing.T) {
 		{"v0.1.0", "v0.2.0", false},
 		{"v0.2.0", "dev", false},
 		{"v0.2.0", "fd92771", false},
-		{"v0.2.0", "v0.1.0-3-gabc1234", false},
-		{"v0.2.0", "v0.1.0-dirty", false},
+		// A local build made from a release (git describe) is that release
+		// and some commits: the next release replaces it, the same one not.
+		{"v0.2.0", "v0.1.0-3-gabc1234", true},
+		{"v0.2.0", "v0.1.0-dirty", true},
+		{"v0.2.0", "v0.1.0-3-gabc1234-dirty", true},
+		{"v0.1.0", "v0.1.0-3-gabc1234", false},
+		{"v0.1.0", "v0.2.0-3-gabc1234", false},
+		{"v0.2.0-1-gabc1234", "v0.1.0", false},
+		{"v0.2.0", "v0.1.0-rc1", false},
 		{"0.2.0", "v0.1.0", false},
 		{"garbage", "v0.1.0", false},
 	} {
@@ -36,13 +43,13 @@ func TestNewer(t *testing.T) {
 	}
 }
 
-func TestIsRelease(t *testing.T) {
+func TestFromRelease(t *testing.T) {
 	for v, want := range map[string]bool{
-		"v0.1.0": true, "v12.0.3": true,
-		"dev": false, "fd92771": false, "v0.1.0-3-gabc1234": false, "v0.1.0-dirty": false, "v0.1": false, "v0.1.0.1": false,
+		"v0.1.0": true, "v0.1.0-3-gabc1234": true, "v0.1.0-dirty": true, "v0.1.0-3-gabc1234-dirty": true,
+		"dev": false, "fd92771": false, "fd92771-dirty": false, "v0.1.0-rc1": false, "v0.1.0-3": false, "v0.1.0-3-g": false, "v0.1": false,
 	} {
-		if got := update.IsRelease(v); got != want {
-			t.Errorf("IsRelease(%q) = %v, want %v", v, got, want)
+		if got := update.FromRelease(v); got != want {
+			t.Errorf("FromRelease(%q) = %v, want %v", v, got, want)
 		}
 	}
 }

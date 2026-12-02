@@ -95,7 +95,7 @@ func (a *App) UpdateStatus() api.UpdateStatus {
 // whyNotLocked says why this benchhub cannot replace itself, or "".
 func (a *App) whyNotLocked() string {
 	switch {
-	case !update.IsRelease(a.version):
+	case !update.FromRelease(a.version):
 		return fmt.Sprintf("this is a development build (%s); download a release from GitHub to update it", a.version)
 	case a.upd.exe == "" || a.upd.restart == nil:
 		return "this benchhub was not started in a way that lets it restart itself"
