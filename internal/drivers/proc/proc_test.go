@@ -45,3 +45,22 @@ func TestRunWaitsForTheTool(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Since gives what was written after a mark, so an operation can quote the
+// program's own messages about it; what the tail no longer keeps is gone.
+func TestTailSince(t *testing.T) {
+	tail := &Tail{Max: 16}
+	_, _ = tail.Write([]byte("old line\n"))
+	m := tail.Mark()
+	if got := tail.Since(m); got != "" {
+		t.Fatalf("nothing written yet: %q", got)
+	}
+	_, _ = tail.Write([]byte("Error: x\n"))
+	if got := tail.Since(m); got != "Error: x\n" {
+		t.Fatalf("Since = %q", got)
+	}
+	_, _ = tail.Write([]byte("0123456789abcdef"))
+	if got := tail.Since(m); got != "0123456789abcdef" {
+		t.Fatalf("more than the tail keeps: %q", got)
+	}
+}

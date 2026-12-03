@@ -30,7 +30,16 @@ type Client struct {
 	// but no registers, so their numbering is unknown.
 	noLayout bool
 	reply    time.Duration
+	// hasMemMap says the server offers its memory map; flash holds the
+	// flash regions from it, read on the first write (nil: not yet read).
+	hasMemMap bool
+	flash     []region
+	// broken is the connection error that ended this client.
+	broken error
 }
+
+// region is a span of target memory, [start, start+length).
+type region struct{ start, length uint64 }
 
 // SetReplyTimeout sets how long a reply may take (default one minute). A
 // monitor command that programs flash can be silent for longer.
@@ -56,6 +65,16 @@ var ErrUnsupported = errors.New("not supported by the GDB server")
 // without its registers, as Espressif's OpenOCD does for Xtensa: which
 // value in a register reply is which register is unknown.
 var ErrNoRegisterLayout = errors.New("the GDB server does not say which registers this core has")
+
+// ErrConnection means the connection to the server broke (it closed it, or
+// a reply never came): the client is of no further use. A refusal from
+// the server, such as an error reply, is not ErrConnection.
+var ErrConnection = errors.New("lost the connection to the GDB server")
+
+// ErrFlashWrite means a memory write would reach flash, which the server's
+// memory map marks as such. GDB does not write flash with memory packets
+// either: OpenOCD answers OK and the chip ignores the write.
+var ErrFlashWrite = errors.New("this is flash, which memory writes do not program")
 
 // Dial connects to the GDB server at addr and does the opening handshake.
 func Dial(addr string, timeout time.Duration) (*Client, error) {
@@ -95,6 +114,7 @@ func (c *Client) handshake() error {
 	if err != nil {
 		return fmt.Errorf("gdb handshake: %w", err)
 	}
+	c.hasMemMap = strings.Contains(sup, "qXfer:memory-map:read+")
 	if strings.Contains(sup, "QStartNoAckMode+") {
 		if r, err := c.request("QStartNoAckMode"); err == nil && r == "OK" {
 			c.noAck = true
@@ -121,7 +141,7 @@ func (c *Client) send(payload string) error {
 	for attempt := 0; attempt < 3; attempt++ {
 		_ = c.conn.SetDeadline(time.Now().Add(30 * time.Second))
 		if _, err := io.WriteString(c.conn, pkt); err != nil {
-			return err
+			return c.lost(err)
 		}
 		if c.noAck {
 			return nil
@@ -129,7 +149,7 @@ func (c *Client) send(payload string) error {
 		for {
 			b, err := c.r.ReadByte()
 			if err != nil {
-				return err
+				return c.lost(err)
 			}
 			if b == '+' {
 				return nil
@@ -152,7 +172,7 @@ func (c *Client) recv() (string, error) {
 	for {
 		b, err := c.r.ReadByte()
 		if err != nil {
-			return "", err
+			return "", c.lost(err)
 		}
 		if b == '$' {
 			break
@@ -160,12 +180,12 @@ func (c *Client) recv() (string, error) {
 	}
 	data, err := c.r.ReadBytes('#')
 	if err != nil {
-		return "", err
+		return "", c.lost(err)
 	}
 	data = data[:len(data)-1]
 	sum := make([]byte, 2)
 	if _, err := io.ReadFull(c.r, sum); err != nil {
-		return "", err
+		return "", c.lost(err)
 	}
 	want, _ := strconv.ParseUint(string(sum), 16, 8)
 	if !c.noAck {
@@ -200,7 +220,20 @@ func expandRLE(b []byte) string {
 	return string(out)
 }
 
+// lost marks the client as broken by a connection error and returns it as
+// ErrConnection. After a read timed out, a late reply could be taken for
+// the answer to the next request, so a timeout breaks the client too.
+func (c *Client) lost(err error) error {
+	if c.broken == nil {
+		c.broken = fmt.Errorf("%w: %v", ErrConnection, err)
+	}
+	return c.broken
+}
+
 func (c *Client) request(payload string) (string, error) {
+	if c.broken != nil {
+		return "", c.broken
+	}
 	if err := c.send(payload); err != nil {
 		return "", err
 	}
@@ -221,6 +254,9 @@ func replyErr(r string) error {
 func (c *Client) Monitor(cmd string) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.broken != nil {
+		return "", c.broken
+	}
 	if err := c.send("qRcmd," + hex.EncodeToString([]byte(cmd))); err != nil {
 		return "", err
 	}
@@ -277,10 +313,21 @@ func (c *Client) ReadMemory(addr uint64, n int) ([]byte, error) {
 	return out[:n], nil
 }
 
-// WriteMemory writes data at addr.
+// WriteMemory writes data at addr. It refuses, with ErrFlashWrite, a write
+// that reaches a flash region of the server's memory map.
 func (c *Client) WriteMemory(addr uint64, data []byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	flash, err := c.flashRegions()
+	if err != nil {
+		return err
+	}
+	end := addr + uint64(len(data))
+	for _, f := range flash {
+		if addr < f.start+f.length && f.start < end {
+			return fmt.Errorf("write 0x%x: %w (0x%x-0x%x)", addr, ErrFlashWrite, f.start, f.start+f.length-1)
+		}
+	}
 	for off := 0; off < len(data); off += maxChunk {
 		chunk := data[off:min(off+maxChunk, len(data))]
 		r, err := c.request(fmt.Sprintf("M%x,%x:%s", addr+uint64(off), len(chunk), hex.EncodeToString(chunk)))
@@ -295,6 +342,65 @@ func (c *Client) WriteMemory(addr uint64, data []byte) error {
 		}
 	}
 	return nil
+}
+
+// flashRegions returns the flash regions of the server's memory map,
+// reading the map once. A server without one has none.
+func (c *Client) flashRegions() ([]region, error) {
+	if !c.hasMemMap || c.flash != nil {
+		return c.flash, nil
+	}
+	doc, err := c.xfer("memory-map", "")
+	if err != nil {
+		if errors.Is(err, ErrConnection) {
+			return nil, err
+		}
+		c.hasMemMap = false // unreadable: as if there were none
+		return nil, nil
+	}
+	var m struct {
+		Memory []struct {
+			Type   string `xml:"type,attr"`
+			Start  string `xml:"start,attr"`
+			Length string `xml:"length,attr"`
+		} `xml:"memory"`
+	}
+	if err := xml.Unmarshal([]byte(doc), &m); err != nil {
+		c.hasMemMap = false
+		return nil, nil
+	}
+	c.flash = []region{}
+	for _, r := range m.Memory {
+		start, err1 := strconv.ParseUint(r.Start, 0, 64)
+		length, err2 := strconv.ParseUint(r.Length, 0, 64)
+		if r.Type == "flash" && err1 == nil && err2 == nil && length > 0 {
+			c.flash = append(c.flash, region{start, length})
+		}
+	}
+	return c.flash, nil
+}
+
+// xfer reads a whole qXfer object, such as a target description annex or
+// the memory map.
+func (c *Client) xfer(object, annex string) (string, error) {
+	var doc strings.Builder
+	for off := 0; ; {
+		r, err := c.request(fmt.Sprintf("qXfer:%s:read:%s:%x,%x", object, annex, off, 0xfff))
+		if err != nil {
+			return "", err
+		}
+		if err := replyErr(r); err != nil {
+			return "", err
+		}
+		doc.WriteString(r[1:])
+		off += len(r) - 1
+		if r[0] == 'l' {
+			return doc.String(), nil
+		}
+		if r[0] != 'm' || len(r) == 1 {
+			return "", errors.New("bad qXfer reply")
+		}
+	}
 }
 
 // fallbackRegs is the GDB numbering of the ARMv7-M/ARMv8-M core registers,
@@ -362,29 +468,15 @@ func (c *Client) targetRegisters(annex string, seen map[string]bool, arch *strin
 		return nil, nil
 	}
 	seen[annex] = true
-	var doc strings.Builder
-	for off := 0; ; {
-		r, err := c.request(fmt.Sprintf("qXfer:features:read:%s:%x,%x", annex, off, 0xfff))
-		if err != nil {
-			return nil, err
-		}
-		if err := replyErr(r); err != nil {
-			return nil, err
-		}
-		doc.WriteString(r[1:])
-		off += len(r) - 1
-		if r[0] == 'l' {
-			break
-		}
-		if r[0] != 'm' || len(r) == 1 {
-			return nil, errors.New("bad target description reply")
-		}
+	doc, err := c.xfer("features", annex)
+	if err != nil {
+		return nil, err
 	}
 	var t xmlTarget
-	if err := xml.Unmarshal([]byte(doc.String()), &t); err != nil {
+	if err := xml.Unmarshal([]byte(doc), &t); err != nil {
 		// A bare <feature> document.
 		var f xmlFeature
-		if err2 := xml.Unmarshal([]byte(doc.String()), &f); err2 != nil {
+		if err2 := xml.Unmarshal([]byte(doc), &f); err2 != nil {
 			return nil, err
 		}
 		t.Features = []xmlFeature{f}
@@ -445,11 +537,7 @@ func (c *Client) Registers() ([]Register, error) {
 	out := make([]Register, 0, len(layout))
 	off := 0 // in hex digits
 	for _, reg := range layout {
-		bits := reg.Bits
-		if bits <= 0 {
-			bits = 32
-		}
-		size := bits / 4
+		size := 2 * regBytes(reg.Bits) // in hex digits
 		var val string
 		if off+size <= len(g) {
 			val = g[off : off+size]
@@ -488,11 +576,7 @@ func (c *Client) WriteRegister(name string, value uint64) error {
 		if !strings.EqualFold(reg.Name, name) {
 			continue
 		}
-		bits := reg.Bits
-		if bits <= 0 {
-			bits = 32
-		}
-		r, err := c.request(fmt.Sprintf("P%x=%s", reg.Num, encodeLE(value, bits/8)))
+		r, err := c.request(fmt.Sprintf("P%x=%s", reg.Num, encodeLE(value, regBytes(reg.Bits))))
 		if err != nil {
 			return err
 		}
@@ -504,6 +588,16 @@ func (c *Client) WriteRegister(name string, value uint64) error {
 		return nil
 	}
 	return fmt.Errorf("unknown register %q", name)
+}
+
+// regBytes is how many bytes a register of the given width takes in the
+// protocol: whole bytes, so 1 for primask (1 bit) and control (3 bits).
+// GDB servers check it; OpenOCD drops the connection on a wrong size.
+func regBytes(bits int) int {
+	if bits <= 0 {
+		bits = 32
+	}
+	return (bits + 7) / 8
 }
 
 func decodeLE(h string) uint64 {

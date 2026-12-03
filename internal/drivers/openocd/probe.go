@@ -353,6 +353,15 @@ func (p *Probe) Run(ctx context.Context) {
 
 // explain turns OpenOCD's last output into the reason it gave up.
 func explain(out string) string {
+	if errs := errorLines(out); errs != "" {
+		return errs
+	}
+	return proc.LastLines(out, 3)
+}
+
+// errorLines returns the last three of OpenOCD's "Error:" lines in out, on
+// one line.
+func errorLines(out string) string {
 	var errs []string
 	for _, l := range strings.Split(strings.ReplaceAll(out, "\r", ""), "\n") {
 		if l = strings.TrimSpace(l); strings.HasPrefix(l, "Error:") {
@@ -362,10 +371,54 @@ func explain(out string) string {
 	if len(errs) > 3 {
 		errs = errs[len(errs)-3:]
 	}
-	if len(errs) > 0 {
-		return strings.Join(errs, " / ")
+	return strings.Join(errs, " / ")
+}
+
+// errorsSince returns OpenOCD's error messages printed after mark (from
+// p.log.Mark). OpenOCD prints them before it answers, but its output comes
+// through a pipe and may arrive a moment after the answer.
+func (p *Probe) errorsSince(mark int64) string {
+	for try := 0; ; try++ {
+		if why := errorLines(p.log.Since(mark)); why != "" || try == 10 {
+			return why
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	return proc.LastLines(out, 3)
+}
+
+// failed adds OpenOCD's own reason to err, an error from client c, and
+// notices a lost connection. OpenOCD drops the GDB connection after some
+// errors ("gdb sent 32 bits for a 1-bit register"); every later request on
+// c would fail, so c is taken out of use and OpenOCD is started over, which
+// connects anew. Until then the status says why the probe is not ready.
+func (p *Probe) failed(c *gdbrsp.Client, mark int64, err error) error {
+	why := p.errorsSince(mark)
+	if !errors.Is(err, gdbrsp.ErrConnection) {
+		if why != "" {
+			return fmt.Errorf("%w: %s", err, why)
+		}
+		return err
+	}
+	msg := "lost the connection to OpenOCD"
+	if why != "" {
+		msg += " after: " + why
+	}
+	msg += "; starting it again"
+	p.mu.Lock()
+	mine := p.client == c
+	if mine {
+		p.client, p.state, p.lastErr, p.run = nil, StateStarting, msg, RunUnknown
+	}
+	p.mu.Unlock()
+	if mine {
+		_ = c.Close()
+		p.logInfo("lost the GDB connection to OpenOCD", "error", err)
+		select {
+		case p.stop <- struct{}{}:
+		default:
+		}
+	}
+	return fmt.Errorf("%w: %s", ErrNotReady, msg)
 }
 
 // serveOnce starts OpenOCD, connects to it and waits until it exits or ctx
@@ -494,7 +547,11 @@ func (p *Probe) command(cmd, run string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	mark := p.log.Mark()
 	out, err := c.Monitor(cmd)
+	if errors.Is(err, gdbrsp.ErrConnection) {
+		return out, p.failed(c, mark, err)
+	}
 	if err != nil {
 		if msg := strings.TrimSpace(out); msg != "" {
 			return out, fmt.Errorf("OpenOCD: %s", proc.LastLines(msg, 3))
@@ -547,14 +604,19 @@ func (p *Probe) ReadMemory(ctx context.Context, addr uint64, n int) ([]byte, err
 	if err != nil {
 		return nil, err
 	}
+	mark := p.log.Mark()
 	b, err := c.ReadMemory(addr, n)
-	if err != nil && p.cfg.ESP && p.Status().Run == RunRunning {
+	if err != nil {
+		err = p.failed(c, mark, err)
+	}
+	if err != nil && !errors.Is(err, ErrNotReady) && p.cfg.ESP && p.Status().Run == RunRunning {
 		return b, fmt.Errorf("%w; Espressif's OpenOCD reads an ESP32's memory only while the CPU is halted: halt it first", err)
 	}
 	return b, err
 }
 
-// WriteMemory writes data at addr (RAM or peripherals).
+// WriteMemory writes data at addr (RAM or peripherals). A write that
+// reaches flash fails with gdbrsp.ErrFlashWrite: Flash programs it.
 func (p *Probe) WriteMemory(ctx context.Context, addr uint64, data []byte) error {
 	p.opMu.Lock()
 	defer p.opMu.Unlock()
@@ -562,7 +624,14 @@ func (p *Probe) WriteMemory(ctx context.Context, addr uint64, data []byte) error
 	if err != nil {
 		return err
 	}
-	return c.WriteMemory(addr, data)
+	mark := p.log.Mark()
+	if err := c.WriteMemory(addr, data); err != nil {
+		if errors.Is(err, gdbrsp.ErrFlashWrite) {
+			return err
+		}
+		return p.failed(c, mark, err)
+	}
+	return nil
 }
 
 // Registers reads the CPU registers; the CPU must be halted.
@@ -576,11 +645,15 @@ func (p *Probe) Registers(ctx context.Context) ([]Register, error) {
 	if p.Status().Run == RunRunning {
 		return nil, ErrRunning
 	}
+	mark := p.log.Mark()
 	regs, err := c.Registers()
 	if errors.Is(err, gdbrsp.ErrNoRegisterLayout) {
 		return p.listedRegisters()
 	}
-	return regs, err
+	if err != nil {
+		return regs, p.failed(c, mark, err)
+	}
+	return regs, nil
 }
 
 // regLine is one register in the listing of OpenOCD's "reg" command:
@@ -628,7 +701,11 @@ func (p *Probe) WriteRegister(ctx context.Context, name string, value uint64) er
 	if p.Status().Run == RunRunning {
 		return ErrRunning
 	}
+	mark := p.log.Mark()
 	err = c.WriteRegister(name, value)
+	if err != nil && !errors.Is(err, gdbrsp.ErrNoRegisterLayout) {
+		return p.failed(c, mark, err)
+	}
 	if errors.Is(err, gdbrsp.ErrNoRegisterLayout) {
 		if !regName.MatchString(name) {
 			return fmt.Errorf("unknown register %q", name)

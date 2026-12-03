@@ -36,6 +36,8 @@ type Tail struct {
 	// Max is how many bytes are kept.
 	Max int
 	buf []byte
+	// total counts every byte ever written, for Mark and Since.
+	total int64
 }
 
 // Write appends p.
@@ -43,6 +45,7 @@ func (t *Tail) Write(p []byte) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.buf = append(t.buf, p...)
+	t.total += int64(len(p))
 	if len(t.buf) > t.Max {
 		t.buf = t.buf[len(t.buf)-t.Max:]
 	}
@@ -54,6 +57,24 @@ func (t *Tail) String() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return string(t.buf)
+}
+
+// Mark returns the position of the next byte written, for Since.
+func (t *Tail) Mark() int64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.total
+}
+
+// Since returns what was written after mark, as far as it is still kept.
+func (t *Tail) Since(mark int64) string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	n := min(t.total-mark, int64(len(t.buf)))
+	if n <= 0 {
+		return ""
+	}
+	return string(t.buf[int64(len(t.buf))-n:])
 }
 
 // LastLines returns the last n lines on one line.

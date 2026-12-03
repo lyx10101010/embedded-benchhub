@@ -118,6 +118,8 @@ Probe operations follow the console rules: agents need control; people take it o
 - **It halts on attach.** OpenOCD halts the CPU when a GDB client connects; the driver resumes it at once, so connecting a device does not stop the board.
 - **Everything goes through the one connection.** Reset, flashing (`program`, or `program_esp` for ESP32 chips) and erasing are OpenOCD commands sent as GDB monitor commands, so OpenOCD is not stopped for flashing as the J-Link GDB Server is.
 - **RTT** comes from OpenOCD's own RTT server and is not offered for ESP32 chips.
+- **A dropped connection is a restart.** OpenOCD closes a GDB connection after some protocol errors and goes on running. `gdbrsp` reports a broken connection as `ErrConnection`, never as a reply; the driver then takes the client out of use, shows why, and restarts OpenOCD through the same path as a debugger that could not hand the probe back.
+- **Flash is not memory.** `gdbrsp` reads the server's memory map, as GDB does, and refuses memory writes into flash regions: OpenOCD would accept them and the chip ignore them.
 
 Both drivers have the same operations; `internal/app` holds either behind one small interface and adapts it to `target.Probe`.
 

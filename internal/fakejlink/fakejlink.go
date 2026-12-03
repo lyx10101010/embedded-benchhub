@@ -323,10 +323,12 @@ type cpu struct {
 	// is an error. Without it OpenOCD answers with zeros.
 	reportAbort bool
 	running     bool
-	regs        [26]uint32
-	flash       []byte
-	ram         []byte
-	ticks       int
+	// regs are numbered as GDB numbers them: r0-r15, xpsr at 25, and for
+	// OpenOCD the system registers after it (see sysRegs).
+	regs  [26 + len(sysRegs)]uint32
+	flash []byte
+	ram   []byte
+	ticks int
 
 	// OpenOCD's RTT: where the firmware keeps its control block (-1: it
 	// has none), where OpenOCD last found it (-1: not searched or not
@@ -524,6 +526,40 @@ const profileXML = `<?xml version="1.0"?>
 <reg name="pc" bitsize="32" type="code_ptr"/><reg name="xpsr" bitsize="32" regnum="25"/>
 </feature>`
 
+// openocdTargetXML is how OpenOCD describes a Cortex-M: the core registers
+// and the system registers, some of them narrower than a byte.
+const openocdTargetXML = `<?xml version="1.0"?>
+<!DOCTYPE target SYSTEM "gdb-target.dtd">
+<target><architecture>arm</architecture><xi:include href="arm-m-profile.xml"/><xi:include href="arm-m-system.xml"/></target>`
+
+const systemXML = `<?xml version="1.0"?>
+<feature name="org.gnu.gdb.arm.m-system">
+<reg name="msp" bitsize="32" regnum="26"/><reg name="psp" bitsize="32"/><reg name="primask" bitsize="1"/>
+<reg name="basepri" bitsize="8"/><reg name="faultmask" bitsize="1"/><reg name="control" bitsize="3"/>
+</feature>`
+
+// sysRegs are the registers of systemXML, numbered from 26, with their
+// width in bits.
+var sysRegs = [...]struct {
+	name string
+	bits int
+}{{"msp", 32}, {"psp", 32}, {"primask", 1}, {"basepri", 8}, {"faultmask", 1}, {"control", 3}}
+
+// regWidth is the width in bits of register n, and its name.
+func regWidth(n uint64) (int, string) {
+	if n >= 26 && n < 26+uint64(len(sysRegs)) {
+		r := sysRegs[n-26]
+		return r.bits, r.name
+	}
+	return 32, fmt.Sprintf("r%d", n)
+}
+
+// memoryMapXML is OpenOCD's memory map: the flash bank and the RAM.
+var memoryMapXML = fmt.Sprintf(`<?xml version="1.0"?>
+<!DOCTYPE memory-map PUBLIC "+//IDN gnu.org//DTD GDB Memory Map V1.0//EN" "http://sourceware.org/gdb/gdb-memory-map.dtd">
+<memory-map><memory type="flash" start="0x0" length="0x%x"><property name="blocksize">0x4000</property></memory>
+<memory type="ram" start="0x%x" length="0x%x"/></memory-map>`, flashSize, ramBase, ramSize)
+
 const xtensaXML = `<?xml version="1.0"?>
 <!DOCTYPE target SYSTEM "gdb-target.dtd">
 <target version="1.0">
@@ -578,6 +614,10 @@ func (c *cpu) serveGDB(conn net.Conn) {
 		pkt := string(data[:len(data)-1])
 		switch {
 		case strings.HasPrefix(pkt, "qSupported"):
+			if c.openocd && !c.xtensa {
+				reply("PacketSize=4000;qXfer:features:read+;qXfer:memory-map:read+;QStartNoAckMode+")
+				continue
+			}
 			reply("PacketSize=4000;qXfer:features:read+;QStartNoAckMode+")
 		case pkt == "QStartNoAckMode":
 			reply("OK")
@@ -587,6 +627,9 @@ func (c *cpu) serveGDB(conn net.Conn) {
 		case strings.HasPrefix(pkt, "qXfer:features:read:"):
 			parts := strings.Split(strings.TrimPrefix(pkt, "qXfer:features:read:"), ":")
 			doc := map[string]string{"target.xml": targetXML, "arm-m-profile.xml": profileXML}[parts[0]]
+			if c.openocd {
+				doc = map[string]string{"target.xml": openocdTargetXML, "arm-m-profile.xml": profileXML, "arm-m-system.xml": systemXML}[parts[0]]
+			}
 			if c.xtensa {
 				doc = map[string]string{"target.xml": xtensaXML}[parts[0]]
 			}
@@ -606,8 +649,26 @@ func (c *cpu) serveGDB(conn net.Conn) {
 				prefix = "l"
 			}
 			reply(prefix + doc[off:end])
+		case c.openocd && strings.HasPrefix(pkt, "qXfer:memory-map:read::"):
+			var off, n int
+			fmt.Sscanf(strings.TrimPrefix(pkt, "qXfer:memory-map:read::"), "%x,%x", &off, &n)
+			if off >= len(memoryMapXML) {
+				reply("l")
+				continue
+			}
+			end := min(off+n, len(memoryMapXML))
+			if end == len(memoryMapXML) {
+				reply("l" + memoryMapXML[off:end])
+			} else {
+				reply("m" + memoryMapXML[off:end])
+			}
 		case strings.HasPrefix(pkt, "qRcmd,"):
 			cmdb, _ := hex.DecodeString(strings.TrimPrefix(pkt, "qRcmd,"))
+			if c.openocd && strings.TrimSpace(string(cmdb)) == "fake_drop_gdb" {
+				// OpenOCD gives up a GDB connection after some errors.
+				fmt.Println("Info : dropped 'gdb' connection")
+				return
+			}
 			reply(c.monitor(string(cmdb), reply))
 		case strings.HasPrefix(pkt, "m"):
 			var addr, n uint64
@@ -622,6 +683,11 @@ func (c *cpu) serveGDB(conn net.Conn) {
 			}
 			c.mu.Unlock()
 			if !ok {
+				if c.openocd {
+					fmt.Printf("Error: Failed to read memory at 0x%08x\n", addr)
+					reply("E0E")
+					continue
+				}
 				reply("E01")
 				continue
 			}
@@ -631,6 +697,12 @@ func (c *cpu) serveGDB(conn net.Conn) {
 			head, body, _ := strings.Cut(pkt[1:], ":")
 			fmt.Sscanf(head, "%x,%x", &addr, &n)
 			b, _ := hex.DecodeString(body)
+			if c.openocd && addr+n <= flashSize {
+				// OpenOCD passes it on; locked flash ignores the write.
+				logf("gdbserver write to flash 0x%x", addr)
+				reply("OK")
+				continue
+			}
 			if !c.write(addr, b) {
 				reply("E01")
 				continue
@@ -665,6 +737,15 @@ func (c *cpu) serveGDB(conn net.Conn) {
 				reply("E05") // registers need a halted CPU
 				continue
 			}
+			if c.openocd && n >= 26 && n < uint64(len(c.regs)) {
+				bits, _ := regWidth(n)
+				var b []byte
+				for i := 0; i < (bits+7)/8; i++ {
+					b = append(b, byte(v>>(8*i)))
+				}
+				reply(hex.EncodeToString(b))
+				continue
+			}
 			if (n > 15 && n != 25) || n >= uint64(len(c.regs)) {
 				reply("xxxxxxxx")
 				continue
@@ -674,6 +755,22 @@ func (c *cpu) serveGDB(conn net.Conn) {
 			head, val, _ := strings.Cut(pkt[1:], "=")
 			n, _ := strconv.ParseUint(head, 16, 32)
 			b, _ := hex.DecodeString(val)
+			if bits, name := regWidth(n); c.openocd && len(b) != (bits+7)/8 {
+				fmt.Printf("Error: gdb sent %d bits for a %d-bit register (%s)\n", len(b)*8, bits, name)
+				fmt.Println("Info : dropped 'gdb' connection")
+				return
+			}
+			if c.openocd && n >= 26 && n < uint64(len(c.regs)) {
+				c.mu.Lock()
+				var v uint32
+				for i := len(b) - 1; i >= 0; i-- {
+					v = v<<8 | uint32(b[i])
+				}
+				c.regs[n] = v
+				c.mu.Unlock()
+				reply("OK")
+				continue
+			}
 			c.mu.Lock()
 			if c.running || n >= uint64(len(c.regs)) || len(b) < 4 {
 				c.mu.Unlock()
@@ -770,6 +867,10 @@ func openocd(args []string) int {
 	}
 	for i := range c.regs {
 		c.regs[i] = uint32(i)
+	}
+	c.regs[26] = ramBase + ramSize // msp
+	for i := 27; i < len(c.regs); i++ {
+		c.regs[i] = 0 // psp, primask, basepri, faultmask, control
 	}
 	c.regs[15] = 0x1000
 	for _, f := range scripts {

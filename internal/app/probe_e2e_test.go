@@ -356,6 +356,11 @@ func TestOpenOCDBoardFromTheWebUIToTheAgent(t *testing.T) {
 	if out, isErr := call(t, cs, "probe_read_memory", map[string]any{"target": "stm-01", "address": "0x8000", "length": 8}); isErr || !strings.Contains(out, "de ad be ef de ad be ef") {
 		t.Fatalf("flashed memory: %s", out)
 	}
+	// Memory writes do not reach flash: OpenOCD would say OK and the chip
+	// would ignore it. The refusal says so instead of "wrote 4 bytes".
+	if out, isErr := call(t, cs, "probe_write_memory", map[string]any{"target": "stm-01", "address": "0x8000", "data": "00000000"}); !isErr || !strings.Contains(out, "this is flash") {
+		t.Fatalf("a memory write to flash: %v %s", isErr, out)
+	}
 	if out, isErr := call(t, cs, "probe_reset", map[string]any{"target": "stm-01", "halt": true}); isErr {
 		t.Fatal(out)
 	}

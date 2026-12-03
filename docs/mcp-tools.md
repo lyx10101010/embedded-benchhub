@@ -75,16 +75,16 @@ For boards with a J-Link (`list_targets` shows `probe`). They take `target` only
 | Tool | Needs control | What it does |
 |---|---|---|
 | `probe_status` | no | Probe state (`starting`, `ready`, `busy`, `error`), CPU state (`running`, `halted`, `unknown`), last error, the J-Link software in use and the flasher. With OpenOCD the CPU state also follows a chip that stopped by itself, at a fault handler's breakpoint or a watchpoint, within about a second. |
-| `probe_flash` (Flash group) | yes | Program firmware, then reset and run it. Pass `file_id` from an HTTP upload, or `content_base64` with `file_name`. A `.bin` needs `address`. Nordic chips go through nrfutil when it is installed (files are converted to Intel HEX for it), others through J-Link Commander. The reply ends with what the flasher reported: one line per nrfutil task, or the end of J-Link Commander's output. When nrfutil cannot identify the chip (`Unknown device family`), benchhub runs it once more after two seconds; the reply then shows both attempts and says so. |
+| `probe_flash` (Flash group) | yes | Program firmware, then reset and run it. Pass `file_id` from an HTTP upload, or `content_base64` with `file_name`. A `.bin` needs `address`. Nordic chips go through nrfutil when it is installed (files are converted to Intel HEX for it), others through J-Link Commander; with OpenOCD, OpenOCD's `program`. The reply ends with what the flasher reported: one line per nrfutil task, or the end of J-Link Commander's or OpenOCD's output. When nrfutil cannot identify the chip (`Unknown device family`), benchhub runs it once more after two seconds; the reply then shows both attempts and says so. |
 | `probe_erase` (Flash group) | yes | Erase the whole chip. |
 | `probe_reset` | yes | Reset; the CPU runs again unless `halt` is true. |
 | `probe_halt`, `probe_go` | yes | Halt or resume the CPU. |
-| `probe_read_memory` | no | `address`, `length` (up to 64 KiB). Returns a hex dump. benchhub does not halt the CPU for it: an Arm chip is read while it runs, an ESP32 only while halted. Memory the probe cannot read is an error (`gdb server error E01`), never zeros; `probe_log` says why. |
-| `probe_write_memory` | yes | `address`, `data` as hex bytes in memory order (`"efbeadde"` writes 0xdeadbeef). RAM and peripherals only; flash goes through `probe_flash`. |
-| `probe_registers` | no | Core registers, by the core's own names: `r0`…`xpsr` on Arm, `pc`, `a0`…`a15`, `ps`, `exccause`, … on an ESP32's Xtensa core. The CPU must be halted. |
+| `probe_read_memory` | no | `address`, `length` (up to 64 KiB). Returns a hex dump. benchhub does not halt the CPU for it: an Arm chip is read while it runs, an ESP32 only while halted. Memory the probe cannot read is an error, never zeros; with OpenOCD the error carries OpenOCD's reason (`Failed to read memory at 0x60000000`), and `probe_log` has the rest. |
+| `probe_write_memory` | yes | `address`, `data` as hex bytes in memory order (`"efbeadde"` writes 0xdeadbeef). RAM and peripherals only; flash goes through `probe_flash`. A write that reaches flash, as the probe software's memory map marks it, is refused (`this is flash`): the chip would ignore it. |
+| `probe_registers` | no | Core registers, by the core's own names: `r0`…`xpsr` on Arm (with OpenOCD also `msp`, `psp`, `primask`, `basepri`, `faultmask`, `control` and the FPU's), `pc`, `a0`…`a15`, `ps`, `exccause`, … on an ESP32's Xtensa core. The CPU must be halted. |
 | `probe_write_register` | yes | `name` as `probe_registers` shows it, `value`. The CPU must be halted. |
-| `probe_monitor` | yes | `command`: a J-Link GDB Server monitor command (`regs`, `memU32 0x20000000`, `reset 0`, …). Returns its output. |
-| `probe_log` | no | The recent output of the J-Link GDB Server and of each flash or erase run (nrfutil or J-Link Commander), with their command lines; `lines` (default 60). The server logs each request and why one failed. |
+| `probe_monitor` | yes | `command`: a J-Link GDB Server monitor command (`regs`, `memU32 0x20000000`, `reset 0`, …), or with OpenOCD an OpenOCD command (`reset init`, `mdw 0x20000000 4`, `wp 0x20000100 4 w`, …). Returns its output. |
+| `probe_log` | no | The recent output of the J-Link GDB Server and of each flash or erase run (nrfutil or J-Link Commander), with their command lines, or OpenOCD's output; `lines` (default 60). The server logs each request and why one failed. |
 
 If the board's firmware uses SEGGER RTT, its channel 0 is a console named `rtt`: use `console_read`, `console_write` and `console_exec` on it as on a serial port.
 
@@ -160,7 +160,7 @@ At most four devices are connected at once. A connection whose owner makes no Bl
 | `ble_failed` | The request reached the device, and the device or the adapter failed it: for example a characteristic that needs pairing, or a device going out of range. The message has the adapter's words. | Retry; check that the device still runs (its console). |
 | `ble_unsupported` | benchhub has no Bluetooth support on this system (macOS). | — |
 | `no_power` | The board has no power switch. | Reboot it another way (`reboot`, `probe_reset`), or ask the human. |
-| `probe_not_ready` | The J-Link is not connected (yet). The message has the reason, for example the J-Link software is missing or the board is off. | Check `probe_status`; ask the human. |
+| `probe_not_ready` | The probe is not connected (yet). The message has the reason, for example the J-Link software or OpenOCD is missing, the board is off, or benchhub lost its connection to OpenOCD and is starting it again. | Check `probe_status`; ask the human. |
 | `debugger_attached` | A person's own debugger (GDB) has the probe. | Wait for the person; `probe_status` shows who. Consoles still work. |
 | `target_running` | Registers need a halted CPU. | `probe_halt` first. |
 

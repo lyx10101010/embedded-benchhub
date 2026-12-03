@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lyx10101010/embedded-benchhub/internal/drivers/gdbrsp"
 	"github.com/lyx10101010/embedded-benchhub/internal/fakejlink"
 	"github.com/lyx10101010/embedded-benchhub/internal/stream"
 )
@@ -399,8 +400,9 @@ func TestXtensaRegistersComeFromOpenOCD(t *testing.T) {
 func TestAFailedReadIsAnError(t *testing.T) {
 	p, ctx := start(t, nil)
 	wait(t, p, StateReady)
-	if got, err := p.ReadMemory(ctx, 0x60000000, 4); err == nil {
-		t.Errorf("an address the chip cannot read gave %x", got)
+	// The error says why, in OpenOCD's words, not only "E0E".
+	if got, err := p.ReadMemory(ctx, 0x60000000, 4); err == nil || !strings.Contains(err.Error(), "Failed to read memory at 0x60000000") {
+		t.Errorf("an address the chip cannot read gave %x, %v; want an error with OpenOCD's reason", got, err)
 	}
 	if _, err := p.ReadMemory(ctx, 0x20000010, 4); err != nil {
 		t.Errorf("RAM of a running Arm chip: %v", err)
@@ -420,5 +422,70 @@ func TestAFailedReadIsAnError(t *testing.T) {
 	}
 	if _, err := esp.ReadMemory(ctx, 0x20000010, 4); err != nil {
 		t.Errorf("reading a halted ESP32: %v", err)
+	}
+}
+
+// OpenOCD describes primask and faultmask as 1 bit wide and control as 3
+// bits. They are listed, and writing one keeps the connection: OpenOCD
+// drops it when a register write has the wrong size.
+func TestNarrowRegisters(t *testing.T) {
+	p, ctx := start(t, nil)
+	wait(t, p, StateReady)
+	if err := p.Halt(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.WriteRegister(ctx, "primask", 1); err != nil {
+		t.Fatalf("write primask: %v\n%s", err, p.Log())
+	}
+	regs, err := p.Registers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]uint64{}
+	for _, r := range regs {
+		got[r.Name] = r.Value
+	}
+	for name, want := range map[string]uint64{"primask": 1, "control": 0, "faultmask": 0, "msp": 0x20040000} {
+		if v, ok := got[name]; !ok || v != want {
+			t.Errorf("%s = %#x (listed: %v), want %#x", name, v, ok, want)
+		}
+	}
+	if st := p.Status(); st.State != StateReady {
+		t.Errorf("after the writes: %+v\n%s", st, p.Log())
+	}
+}
+
+// When OpenOCD drops benchhub's GDB connection, the probe does not stay
+// "ready" with every operation failing on a dead socket: it says what
+// happened, starts OpenOCD over, and then works again.
+func TestALostConnectionIsNoticed(t *testing.T) {
+	p, ctx := start(t, nil)
+	wait(t, p, StateReady)
+	_, err := p.Monitor(ctx, "fake_drop_gdb")
+	if !errors.Is(err, ErrNotReady) || !strings.Contains(err.Error(), "lost the connection to OpenOCD") {
+		t.Fatalf("the operation that lost the connection: %v", err)
+	}
+	if st := p.Status(); st.State == StateReady || !strings.Contains(st.LastError, "lost the connection") {
+		t.Fatalf("after losing the connection: %+v", st)
+	}
+	if _, err := p.ReadMemory(ctx, 0x20000010, 4); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("the next operation: %v; want ErrNotReady", err)
+	}
+	wait(t, p, StateReady)
+	if _, err := p.ReadMemory(ctx, 0x20000010, 4); err != nil {
+		t.Fatalf("after OpenOCD started again: %v\n%s", err, p.Log())
+	}
+}
+
+// Flash is programmed by Flash, not by memory writes: OpenOCD would answer
+// OK while the chip ignored the write.
+func TestFlashIsNotWrittenAsMemory(t *testing.T) {
+	p, ctx := start(t, nil)
+	wait(t, p, StateReady)
+	if err := p.WriteMemory(ctx, 0x100, []byte{1, 2, 3, 4}); !errors.Is(err, gdbrsp.ErrFlashWrite) {
+		t.Fatalf("a write to flash: %v; want ErrFlashWrite", err)
+	}
+	if err := p.WriteMemory(ctx, 0x20000100, []byte{1, 2, 3, 4}); err != nil {
+		t.Fatalf("a write to RAM: %v", err)
 	}
 }

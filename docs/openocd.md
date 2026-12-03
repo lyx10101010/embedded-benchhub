@@ -2,7 +2,7 @@
 
 A SEGGER J-Link is driven by SEGGER's software. Every other probe goes through [OpenOCD](https://openocd.org/): ST-Link, CMSIS-DAP / DAPLink, the JTAG built into newer ESP32 chips, and whatever else OpenOCD has an interface script for. benchhub starts the OpenOCD you installed, as it starts the J-Link GDB Server, and offers the same buttons and the same tools for agents.
 
-> **Status.** This driver is new. On real hardware it has flashed, reset, halted and read an RP2350 (Raspberry Pi Pico 2 W) through a CMSIS-DAP probe, and an ESP32-S3 through its own USB JTAG with Espressif's OpenOCD; other probes and chips have run against a simulated OpenOCD only. Please report what you find with the output of **probe_log**.
+> **Status.** This driver is new. On real hardware it has flashed, reset, halted and read an RP2350 (Raspberry Pi Pico 2 W) through a CMSIS-DAP probe, an STM32F401 (NUCLEO-F401RE) through its on-board ST-Link, including watchpoints, faults and register writes, and an ESP32-S3 through its own USB JTAG with Espressif's OpenOCD; other probes and chips have run against a simulated OpenOCD only. Please report what you find with the output of **probe_log**.
 
 ## What to install
 
@@ -78,6 +78,9 @@ Set **Speed** too, for example 4000 kHz: `target/rp2350.cfg` sets none.
 - **ESP32 memory**: Espressif's OpenOCD reads an ESP32's memory through the halted CPU: `probe_halt` first, `probe_go` after.
 - **ESP32 registers**: Espressif's OpenOCD names no registers to GDB for the Xtensa cores (ESP32, -S2, -S3), so benchhub reads them with OpenOCD's `reg` command: `pc`, `a0`…`a15` (the current register window), `ar0`…`ar63`, `ps`, `sar`, `exccause`, `excvaddr`, `epc1`, … The 128-bit vector registers are left out.
 - **Erase**: erases the first flash bank and leaves the CPU halted.
+- **Memory writes** (`probe_write_memory`) reach RAM and peripherals. One that reaches flash, as OpenOCD's memory map marks it, is refused: OpenOCD would answer OK and the chip would ignore it (an STM32 only sets error flags in its flash controller). Program flash with **Flash**.
+- **Errors** carry OpenOCD's own words where it gave some, such as `Failed to read memory at 0x60000000`.
+- **A lost connection.** OpenOCD closes benchhub's GDB connection after some protocol errors. benchhub notices it on the next operation, shows **Not connected** with the reason, and starts OpenOCD again, which takes a few seconds; the CPU then runs (or is reset, with **Reset the chip after connecting**).
 - **RTT**: the `rtt` console, as with a J-Link, when the firmware uses SEGGER RTT. benchhub looks for the firmware's control block after connecting, after flashing and after a reset, so a chip without RTT firmware, such as a new board, can still be flashed. If the console stays silent, set the control block's address under **Advanced** (`arm-none-eabi-nm app.elf | grep _SEGGER_RTT` prints it). Not offered for ESP32 chips.
 - **Monitor commands** (`probe_monitor`) are OpenOCD commands: `reset init`, `flash info 0`, `mdw 0x20000000 4`, `wp 0x20000aba 1 w` (stop when the firmware writes that byte), `rwp 0x20000aba`.
 
