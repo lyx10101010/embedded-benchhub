@@ -843,7 +843,9 @@ func (a *App) settingsLocked() api.Settings {
 	idle, _ := a.cfg.IdleReleaseDuration()
 	listen := a.webAddrLocked()
 	if a.net.web != nil {
-		listen = a.net.web.Addr().String()
+		// As configured ("0.0.0.0", not the "[::]" Go reports for it),
+		// with the port that is open.
+		listen = net.JoinHostPort(hostOf(listen), strconv.Itoa(listenerPort(a.net.web)))
 	}
 	st := api.Settings{
 		Version:     a.version,
@@ -854,12 +856,17 @@ func (a *App) settingsLocked() api.Settings {
 		ViewerToken: a.cfg.Secret(config.RoleViewer),
 		IdleRelease: idle.String(),
 		Addresses:   []api.Address{},
+		Host:        hostOf(a.webAddrLocked()),
 		SSH:         a.cfg.SSHAddress() != "",
 		SSHPort:     a.cfg.SSHPort(),
 	}
 	st.SSHKeys = append([]string{}, a.cfg.SSHAuthorizedKeys...)
 	st.MCPTools = toolGroups(a.cfg)
 	st.UpdateCheck = a.cfg.DailyUpdateCheck()
+	st.LANAddresses = []api.LANAddress{}
+	for _, la := range lanAddresses() {
+		st.LANAddresses = append(st.LANAddresses, api.LANAddress{IP: la.ip, Interface: la.iface})
+	}
 	if a.net.ssh != nil {
 		st.SSHPort = listenerPort(a.net.ssh.ln)
 	} else if st.SSH && a.net.sshErr != nil {

@@ -676,6 +676,9 @@
         <section class="d-panel" id="s-panel-network" role="tabpanel" hidden>
           <h3>Web page</h3>
           <div class="grid2">
+            <label class="field"><span>Listen on</span>
+              <select id="s-host"></select>
+              <small>Where other computers reach benchhub. This computer's browser always reaches it at 127.0.0.1.</small></label>
             <label class="field"><span>Web page port</span>
               <input id="s-port" type="number" min="1" max="65535" required>
               <small>Also used by AI agents (MCP) and share links.</small></label>

@@ -1,12 +1,14 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -53,11 +55,11 @@ func (a *App) Listen(listen string) error {
 	}
 	a.net.override = listen
 	addr := a.webAddrLocked()
-	ln, err := net.Listen("tcp", addr)
+	ln, err := openWeb(addr)
 	if err != nil {
 		return fmt.Errorf("cannot listen on %s: %w (is benchhub already running?)", addr, err)
 	}
-	a.net.web = track(ln)
+	a.net.web = ln
 	if addr := a.cfg.SSHAddress(); addr != "" {
 		ln, err := a.listenSSHLocked(addr)
 		if err != nil {
@@ -138,6 +140,58 @@ func (a *App) webAddrLocked() string {
 	return a.cfg.Listen
 }
 
+// openWeb opens the web port at addr. On one LAN address it also opens the
+// same port on 127.0.0.1: the browser on the bench machine is the
+// administrator only over loopback (auth.IsLocal), and must keep its way to
+// Settings.
+func openWeb(addr string) (*trackedListener, error) {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	host, _, _ := net.SplitHostPort(addr)
+	if !needsLoopback(host) {
+		return track(ln), nil
+	}
+	lo, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(listenerPort(ln))))
+	if err != nil {
+		_ = ln.Close()
+		return nil, fmt.Errorf("this machine's browser needs the same port on 127.0.0.1: %w", err)
+	}
+	return track(joinListeners(ln, lo)), nil
+}
+
+// needsLoopback tells whether a web port on host leaves out 127.0.0.1.
+func needsLoopback(host string) bool {
+	if host == "" || strings.EqualFold(host, "localhost") {
+		return false
+	}
+	ip := net.ParseIP(host)
+	return ip == nil || !ip.IsLoopback() && !ip.IsUnspecified()
+}
+
+// checkHost checks an address for the web port given in Settings.
+func checkHost(host string) error {
+	if ip := net.ParseIP(host); ip == nil {
+		return fmt.Errorf("listen address %q: give an IP address of this machine, such as 0.0.0.0 (every network) or 127.0.0.1 (this machine only)", host)
+	}
+	return nil
+}
+
+// withHost replaces the host of a host:port address.
+func withHost(addr, host string) string {
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		port = "0"
+	}
+	return net.JoinHostPort(host, port)
+}
+
+func hostOf(addr string) string {
+	host, _, _ := net.SplitHostPort(addr)
+	return host
+}
+
 // listenSSHLocked opens an SSH port, creating the host key on first use.
 func (a *App) listenSSHLocked(addr string) (net.Listener, error) {
 	if a.net.hostKey == nil {
@@ -181,9 +235,10 @@ func (a *App) stopSSHLocked() {
 	a.net.ssh = nil
 	if p.cancel != nil {
 		p.cancel()
-	} else {
-		_ = p.ln.Close()
 	}
+	// Closed here too, not only by the server once it sees the cancel, so
+	// the port is free when this returns.
+	_ = p.ln.Close()
 }
 
 // portMove is a change of ports that is open but not in use yet.
@@ -192,6 +247,7 @@ type portMove struct {
 	override string           // the -listen address with the new port
 	ssh      bool             // the SSH server changes
 	sshLn    net.Listener     // its new port; nil turns it off
+	undo     []func()         // reopen what planning had to close early
 }
 
 func (m *portMove) abort() {
@@ -201,6 +257,9 @@ func (m *portMove) abort() {
 	if m.sshLn != nil {
 		_ = m.sshLn.Close()
 	}
+	for _, f := range m.undo {
+		f()
+	}
 }
 
 // planPortsLocked applies the port fields of u to next, and opens the new
@@ -208,13 +267,27 @@ func (m *portMove) abort() {
 // before anything changes.
 func (a *App) planPortsLocked(next *config.Config, u api.SettingsUpdate) (*portMove, error) {
 	m := &portMove{}
+	if u.Host != nil {
+		host := strings.TrimSpace(*u.Host)
+		if err := checkHost(host); err != nil {
+			return nil, errConfig{err}
+		}
+		next.Listen = withHost(next.Listen, host)
+		if a.net.override != "" {
+			m.override = withHost(a.net.override, host)
+		}
+		// SSH listens where the web page does.
+		if next.SSHAddress() != "" {
+			next.SSHListen = withHost(next.SSHAddress(), host)
+		}
+	}
 	if u.Port != nil {
 		if *u.Port < 1 || *u.Port > 65535 {
 			return nil, errConfig{errors.New("the web port must be between 1 and 65535")}
 		}
 		next.Listen = withPort(next.Listen, *u.Port)
 		if a.net.override != "" {
-			m.override = withPort(a.net.override, *u.Port)
+			m.override = withPort(cmp.Or(m.override, a.net.override), *u.Port)
 		}
 	}
 	if u.SSH != nil || u.SSHPort != nil {
@@ -236,7 +309,7 @@ func (a *App) planPortsLocked(next *config.Config, u api.SettingsUpdate) (*portM
 			next.SSHListen = withPort(next.SSHAddress(), port)
 		default:
 			// SSH listens where the web page does.
-			next.SSHListen = withPort(a.webAddrLocked(), port)
+			next.SSHListen = withPort(cmp.Or(m.override, a.net.override, next.Listen), port)
 		}
 	}
 	if err := next.CheckAddresses(); err != nil {
@@ -252,16 +325,29 @@ func (a *App) planPortsLocked(next *config.Config, u api.SettingsUpdate) (*portM
 	if next.SSHAddress() != "" && next.SSHPort() == webPort {
 		return nil, errConfig{fmt.Errorf("the SSH port %d is already the web port; choose another", webPort)}
 	}
-	if u.Port != nil && *u.Port != listenerPort(a.net.web) {
-		addr := next.Listen
-		if m.override != "" {
-			addr = m.override
+	from := net.JoinHostPort(hostOf(a.webAddrLocked()), strconv.Itoa(listenerPort(a.net.web)))
+	to := net.JoinHostPort(hostOf(cmp.Or(m.override, a.net.override, next.Listen)), strconv.Itoa(webPort))
+	if to != from {
+		ln, err := openWeb(to)
+		if err != nil && webPort == listenerPort(a.net.web) {
+			// The same port on another address: Linux does not let 0.0.0.0
+			// share a port with one address, and 127.0.0.1 may be open for
+			// this machine's browser already. Close the old port first;
+			// its connections, such as this request's, stay open.
+			_ = a.net.web.Listener.Close()
+			if ln, err = openWeb(to); err != nil {
+				a.reopenWebLocked(from)
+			} else {
+				m.undo = append(m.undo, func() { a.reopenWebLocked(from) })
+			}
 		}
-		ln, err := net.Listen("tcp", addr)
 		if err != nil {
-			return nil, errConfig{fmt.Errorf("cannot use port %d: %w", *u.Port, err)}
+			if u.Port != nil && *u.Port != listenerPort(a.net.web) {
+				return nil, errConfig{fmt.Errorf("cannot use port %d: %w", *u.Port, err)}
+			}
+			return nil, errConfig{fmt.Errorf("cannot listen on %s: %w", to, err)}
 		}
-		m.web = track(ln)
+		m.web = ln
 	}
 	// Saving the SSH settings again also retries a port that was taken.
 	addr := next.SSHAddress()
@@ -270,6 +356,17 @@ func (a *App) planPortsLocked(next *config.Config, u api.SettingsUpdate) (*portM
 		m.ssh = true
 		if addr != "" {
 			ln, err := a.listenSSHLocked(addr)
+			if err != nil && a.net.ssh != nil && listenerPort(a.net.ssh.ln) == next.SSHPort() {
+				// The same port on another address, as for the web port.
+				// Its sessions end with the move anyway.
+				old := a.cfg.SSHAddress()
+				a.stopSSHLocked()
+				if ln, err = a.listenSSHLocked(addr); err != nil {
+					a.reopenSSHLocked(old)
+				} else {
+					m.undo = append(m.undo, func() { a.reopenSSHLocked(old) })
+				}
+			}
 			if err != nil {
 				m.abort()
 				return nil, errConfig{err}
@@ -278,6 +375,41 @@ func (a *App) planPortsLocked(next *config.Config, u api.SettingsUpdate) (*portM
 		}
 	}
 	return m, nil
+}
+
+// reopenWebLocked opens the web port at addr again after a move that
+// closed it failed. Without it benchhub cannot be reached, so Serve ends.
+func (a *App) reopenWebLocked(addr string) {
+	ln, err := openWeb(addr)
+	if err != nil {
+		a.logger.Error("cannot open the web port again", "listen", addr, "error", err)
+		if a.net.fatal != nil {
+			select {
+			case a.net.fatal <- fmt.Errorf("cannot open the web port again on %s: %w", addr, err):
+			default:
+			}
+		}
+		return
+	}
+	a.net.web = ln
+	if a.net.srv != nil {
+		go a.serveWeb(a.net.srv, ln)
+	}
+}
+
+// reopenSSHLocked opens the SSH port at addr again after a move that
+// closed it failed.
+func (a *App) reopenSSHLocked(addr string) {
+	ln, err := a.listenSSHLocked(addr)
+	if err != nil {
+		a.net.sshErr = err
+		a.logger.Warn("cannot open the SSH port again", "error", err)
+		return
+	}
+	a.net.ssh = &sshPort{ln: ln}
+	if a.net.ctx != nil {
+		a.serveSSHLocked()
+	}
 }
 
 // commitLocked puts the ports of m in use and closes the old ones.
@@ -386,3 +518,74 @@ func (c *trackedConn) Close() error {
 	})
 	return c.Conn.Close()
 }
+
+// multiListener accepts on several listeners as one; its address is the
+// first one's.
+type multiListener struct {
+	ls    []net.Listener
+	conns chan net.Conn
+	errs  chan error
+	done  chan struct{}
+	once  sync.Once
+}
+
+func joinListeners(ls ...net.Listener) net.Listener {
+	m := &multiListener{ls: ls, conns: make(chan net.Conn), errs: make(chan error), done: make(chan struct{})}
+	for _, l := range ls {
+		go m.accept(l)
+	}
+	return m
+}
+
+func (m *multiListener) accept(l net.Listener) {
+	for {
+		c, err := l.Accept()
+		if errors.Is(err, net.ErrClosed) {
+			return
+		}
+		if err != nil {
+			// http.Server decides: it tries again after a temporary
+			// error (too many open files) and stops after any other.
+			select {
+			case m.errs <- err:
+			case <-m.done:
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+			continue
+		}
+		select {
+		case m.conns <- c:
+		case <-m.done:
+			_ = c.Close()
+			return
+		}
+	}
+}
+
+// Accept implements net.Listener.
+func (m *multiListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-m.conns:
+		return c, nil
+	case err := <-m.errs:
+		return nil, err
+	case <-m.done:
+		return nil, net.ErrClosed
+	}
+}
+
+// Close implements net.Listener.
+func (m *multiListener) Close() error {
+	m.once.Do(func() { close(m.done) })
+	var first error
+	for _, l := range m.ls {
+		if err := l.Close(); err != nil && first == nil && !errors.Is(err, net.ErrClosed) {
+			first = err
+		}
+	}
+	return first
+}
+
+// Addr implements net.Listener.
+func (m *multiListener) Addr() net.Addr { return m.ls[0].Addr() }

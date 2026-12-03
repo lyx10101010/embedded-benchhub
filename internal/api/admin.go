@@ -87,6 +87,13 @@ type Settings struct {
 	Listen string `json:"listen"`
 	// Port is the port of Listen.
 	Port int `json:"port"`
+	// Host is the address of Listen: "0.0.0.0" for every network,
+	// "127.0.0.1" for this machine only, or one of its LAN addresses. On a
+	// LAN address benchhub also listens on 127.0.0.1, where this machine's
+	// browser is the administrator.
+	Host string `json:"host"`
+	// LANAddresses are this machine's LAN addresses, which Host may be.
+	LANAddresses []LANAddress `json:"lan_addresses"`
 	// LocalOnly is true when benchhub only listens on loopback.
 	LocalOnly bool `json:"local_only"`
 	// Addresses are base URLs other machines can use, one per LAN address.
@@ -115,6 +122,12 @@ type Settings struct {
 	MCPTools []ToolGroup `json:"mcp_tools"`
 	// UpdateCheck says benchhub asks GitHub once a day for a newer release.
 	UpdateCheck bool `json:"update_check"`
+}
+
+// LANAddress is an address of the bench machine on a network.
+type LANAddress struct {
+	IP        string `json:"ip"`
+	Interface string `json:"interface,omitempty"`
 }
 
 // ToolGroup is a group of MCP tools that the owner can keep from agents.
@@ -154,6 +167,9 @@ type SettingsUpdate struct {
 	IdleRelease *string `json:"idle_release,omitempty"`
 	// Port moves the web page, REST and MCP to another port at once.
 	Port *int `json:"port,omitempty"`
+	// Host moves them to another address of this machine at once:
+	// "0.0.0.0", "127.0.0.1" or a LAN address. The SSH server moves along.
+	Host *string `json:"host,omitempty"`
 	// SSH turns the SSH server on or off; turning it off ends its sessions.
 	SSH *bool `json:"ssh,omitempty"`
 	// SSHPort moves the SSH server to another port.

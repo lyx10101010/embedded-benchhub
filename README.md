@@ -190,7 +190,7 @@ A serial console is usually a root shell. benchhub protects it like one:
   - people use the share link (role `human`) or the watch-only link (`viewer`);
   - agents use the agent token (`agent`).
   Only the bench PC can add devices, change settings or see the tokens. A token that leaks can be replaced with one click under **Connect AI & people**.
-- benchhub listens on your LAN (`0.0.0.0:7300`) so agents on other machines can reach it. Use `-listen 127.0.0.1:7300` to keep it on one machine for a run. **Settings → Network** changes the web port and turns the SSH server (port 7322) on or off; both apply at once. SSH is off until you turn it on.
+- benchhub listens on your LAN (`0.0.0.0:7300`) so agents on other machines can reach it. Use `-listen 127.0.0.1:7300` to keep it on one machine for a run. **Settings → Network** changes where it listens (every network, this computer only, or one of its addresses; this computer's browser always keeps `127.0.0.1`), the web port, and turns the SSH server (port 7322) on or off; changes apply at once. SSH is off until you turn it on.
 - **Never expose it to the internet.**
 - A person who stops typing for 10 minutes gives control back automatically, so an agent is not locked out forever. Change this in **Settings → General**, from 1 minute to 1 hour, or never.
 

@@ -395,3 +395,106 @@ func TestStoppingEndsWaitingRequests(t *testing.T) {
 	}
 	<-polled
 }
+
+func TestListenAddressChangesInSettings(t *testing.T) {
+	b := newServedBench(t, "127.0.0.1:0", "")
+	port := b.app.Settings().Port
+	local := fmt.Sprintf("127.0.0.1:%d", port)
+
+	// Every network, on the same port: the bench machine's browser still
+	// reaches it and stays the administrator.
+	code, st, body := b.admin(port, "PATCH", "/api/v1/admin/settings", map[string]any{"host": "0.0.0.0"})
+	if code != 200 || st.Host != "0.0.0.0" || st.Listen != fmt.Sprintf("0.0.0.0:%d", port) || st.LocalOnly {
+		t.Fatalf("every network: %d %s", code, body)
+	}
+	if code, _, body := b.admin(port, "GET", "/api/v1/admin/settings", nil); code != 200 {
+		t.Fatalf("after the move: %d %s", code, body)
+	}
+	if h, _, _ := net.SplitHostPort(b.saved().Listen); h != "0.0.0.0" {
+		t.Fatalf("saved listen %q", b.saved().Listen)
+	}
+
+	// SSH listens where the web page does, and moves with it.
+	sshPort := freePort(t)
+	if code, _, body := b.admin(port, "PATCH", "/api/v1/admin/settings", map[string]any{"ssh": true, "ssh_port": sshPort}); code != 200 {
+		t.Fatalf("SSH on: %d %s", code, body)
+	}
+	code, st, body = b.admin(port, "PATCH", "/api/v1/admin/settings", map[string]any{"host": "127.0.0.1"})
+	if code != 200 || st.Host != "127.0.0.1" || st.Listen != local || !st.LocalOnly || st.SSHError != "" {
+		t.Fatalf("this machine only: %d %s", code, body)
+	}
+	if got := b.saved().SSHListen; got != fmt.Sprintf("127.0.0.1:%d", sshPort) {
+		t.Fatalf("saved ssh_listen %q; want it to follow the web page", got)
+	}
+	c, err := sshLogin(t, sshPort, st.ShareToken)
+	if err != nil {
+		t.Fatalf("SSH after the move: %v", err)
+	}
+	_ = c.Close()
+
+	// Addresses that are not this machine's are refused; nothing changes.
+	for host, want := range map[string]string{"bench-pc": "IP address", "192.0.2.1": "cannot listen on 192.0.2.1"} {
+		code, _, body := b.admin(port, "PATCH", "/api/v1/admin/settings", map[string]any{"host": host, "idle_release": "7"})
+		if code != 400 || !strings.Contains(body, want) {
+			t.Fatalf("host %s: %d %s", host, code, body)
+		}
+	}
+	if c := b.saved(); c.Listen != "127.0.0.1:0" && c.Listen != local || c.IdleRelease != "" {
+		t.Fatalf("a refused change was saved: %q %q", c.Listen, c.IdleRelease)
+	}
+	if code, st, body := b.admin(port, "GET", "/api/v1/admin/settings", nil); code != 200 || st.Listen != local {
+		t.Fatalf("after a refused move: %d %s", code, body)
+	}
+}
+
+// lanIP returns one of this machine's LAN addresses, or skips the test.
+func lanIP(t *testing.T) string {
+	t.Helper()
+	for _, a := range lanAddresses() {
+		if l, err := net.Listen("tcp", net.JoinHostPort(a.ip, "0")); err == nil {
+			_ = l.Close()
+			return a.ip
+		}
+	}
+	t.Skip("this machine has no LAN address to listen on")
+	return ""
+}
+
+// On one LAN address only, benchhub also listens on 127.0.0.1: the browser
+// on the bench machine is the administrator only there, and would
+// otherwise lose Settings.
+func TestALANAddressKeepsThisMachinesBrowser(t *testing.T) {
+	ip := lanIP(t)
+	b := newServedBench(t, "127.0.0.1:0", "")
+	port := b.app.Settings().Port
+	code, st, body := b.admin(port, "PATCH", "/api/v1/admin/settings", map[string]any{"host": ip})
+	if code != 200 || st.Host != ip || st.Listen != net.JoinHostPort(ip, fmt.Sprint(port)) || st.LocalOnly {
+		t.Fatalf("LAN address: %d %s", code, body)
+	}
+	if code, _, body := b.admin(port, "GET", "/api/v1/admin/settings", nil); code != 200 {
+		t.Fatalf("this machine's browser lost Settings: %d %s", code, body)
+	}
+	lan := func() error {
+		c, err := net.DialTimeout("tcp", net.JoinHostPort(ip, fmt.Sprint(port)), 2*time.Second)
+		if err == nil {
+			_ = c.Close()
+		}
+		return err
+	}
+	if err := lan(); err != nil {
+		t.Fatalf("not reachable on the LAN address: %v", err)
+	}
+	// And back to this machine only: the LAN address closes.
+	if code, _, body := b.admin(port, "PATCH", "/api/v1/admin/settings", map[string]any{"host": "127.0.0.1"}); code != 200 {
+		t.Fatalf("back: %d %s", code, body)
+	}
+	if err := lan(); err == nil {
+		t.Fatal("the LAN address still accepts connections")
+	}
+
+	// The same holds when benchhub starts with a LAN address.
+	b2 := newServedBench(t, net.JoinHostPort(ip, "0"), "")
+	if code, _, body := b2.admin(b2.app.Settings().Port, "GET", "/api/v1/admin/settings", nil); code != 200 {
+		t.Fatalf("started on a LAN address, this machine's browser: %d %s", code, body)
+	}
+}

@@ -1856,6 +1856,7 @@
     const sel = $("s-idle");
     if (![...sel.options].some((o) => o.value === String(minutes))) sel.appendChild(new Option(`${minutes} minutes`, String(minutes)));
     sel.value = String(minutes);
+    fillHosts(st);
     $("s-port").value = st.port || "";
     $("s-ssh").checked = !!st.ssh;
     $("s-ssh-port").value = st.ssh_port || "";
@@ -1865,12 +1866,34 @@
     $("s-ssh-error").textContent = st.ssh && st.ssh_error ? `The SSH server is not running: ${st.ssh_error}` : "";
     $("s-ssh-error").hidden = !$("s-ssh-error").textContent;
     renderToolGroups(st.mcp_tools || []);
-    $("s-listen").textContent = st.listen;
+    $("s-listen").textContent = listenText(st);
     $("s-config").textContent = st.config_path;
     $("s-version").textContent = st.version;
     $("settings-error").hidden = true;
     showSettingsTab(typeof tab === "string" ? tab : "general");
     $("settings-dialog").showModal();
+  }
+
+  // fillHosts offers the addresses benchhub can listen on: every network,
+  // this computer only, or one of its LAN addresses.
+  function fillHosts(st) {
+    const sel = $("s-host");
+    sel.replaceChildren(new Option("Every network (0.0.0.0)", "0.0.0.0"), new Option("This computer only (127.0.0.1)", "127.0.0.1"));
+    for (const a of st.lan_addresses || []) sel.appendChild(new Option(`${a.ip} only${a.interface ? ` (${a.interface})` : ""}`, a.ip));
+    if (st.host && ![...sel.options].some((o) => o.value === st.host)) sel.appendChild(new Option(st.host, st.host));
+    sel.value = st.host || "0.0.0.0";
+  }
+
+  function hostLabel(host) {
+    return [...$("s-host").options].find((o) => o.value === host)?.text || host;
+  }
+
+  // listenText says where benchhub listens; on one LAN address, also on
+  // 127.0.0.1 for this computer's browser.
+  function listenText(st) {
+    const h = st.host || "";
+    const local = !h || h === "0.0.0.0" || h === "::" || h === "localhost" || h.startsWith("127.") || h === "::1";
+    return local ? st.listen : `${st.listen} and 127.0.0.1:${st.port}`;
   }
 
   // showSettingsTab shows one page of the settings dialog: general, network
@@ -1979,8 +2002,12 @@
     if (ssh && sshPort === port) return settingsError("network", "The SSH port must differ from the web page port.");
     const moving = before.port && port !== before.port;
     if (moving && !confirm(`Move the web page to port ${port}?\n\nAI agents and share links set up with port ${before.port} stop working. Set them up again from Connect AI & people.`)) return;
+    const host = $("s-host").value;
+    const rehost = before.host && host !== before.host;
+    if (rehost && host !== "0.0.0.0" && !confirm(`Listen on ${hostLabel(host)}?\n\nAI agents and people who reach benchhub on another address lose their connection.${host === "127.0.0.1" ? " Other computers cannot reach it any more." : ""}`)) return;
     const body = {
       idle_release: $("s-idle").value,
+      host,
       port,
       ssh,
       mcp_tools_off: toolsOff(),
