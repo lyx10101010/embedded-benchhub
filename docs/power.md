@@ -68,7 +68,7 @@ A board powered from USB needs its 5 V wire switched instead; use a USB cable wi
    - **Relay board**: the serial relay or the USB HID relay.
    - **Relay's serial port** (serial relay): the relay's own port, not the console's. `benchhub ports` lists them; an LCUS board shows as a CH340.
    - **Relay board's name** (HID relay): needed only when several are plugged in. The dialog lists the names it finds.
-   - **Relay number**: 1 on a single-relay board.
+   - **Relay number**: which relay the supply goes through, as numbered on the relay board (K1 is 1); 1 on a single-relay board. It is not the number of relays the board has. Each relay of a 2-, 4- or 8-relay board can switch another device: give each device its own relay number.
    - **Wired through**: NC or NO, as you wired it.
    - **Cycle off time**: how long a power cycle keeps the board off. Two seconds suits most boards; use more for boards with large capacitors.
 3. Save and **Connect** the device. A **Power** group appears above the terminal: **Power cycle…**, **Off…** and **On**.
