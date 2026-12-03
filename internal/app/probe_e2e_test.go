@@ -145,6 +145,10 @@ func TestJLinkBoardFromTheWebUIToTheAgent(t *testing.T) {
 	if !strings.Contains(out, "ef be ad de") {
 		t.Fatalf("RAM write: %s", out)
 	}
+	// Bad data is a request error with a code, as every other error is.
+	if out, isErr := call(t, cs, "probe_write_memory", map[string]any{"target": "nrf-01", "address": "0x20000100", "data": "xyz"}); !isErr || !strings.HasPrefix(out, "[bad_request] ") {
+		t.Fatalf("bad data: %v %s", isErr, out)
+	}
 	out, _ = call(t, cs, "probe_go", map[string]any{"target": "nrf-01"})
 	if !strings.Contains(out, `"run": "running"`) {
 		t.Fatalf("go: %s", out)

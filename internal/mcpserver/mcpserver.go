@@ -268,6 +268,12 @@ func asJSON(v any) string {
 
 // toolErr turns an error into a readable tool error with a stable code and
 // any partial output.
+// badArgs reports a mistake in a tool's arguments with its code, as
+// toolErr reports every other error: "[bad_request] ...".
+func badArgs(format string, a ...any) error {
+	return toolErr(fmt.Errorf(format, a...), "")
+}
+
 func toolErr(err error, partial string) error {
 	_, body := api.Classify(err)
 	msg := fmt.Sprintf("[%s] %s", body.Code, body.Error)

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -59,19 +58,19 @@ func (t *tools) sendFile(ctx context.Context, req *mcp.CallToolRequest, in sendF
 		return nil, nil, toolErr(err, "")
 	}
 	if t.opts.Uploads == nil {
-		return nil, nil, errors.New("uploads are not available on this server")
+		return nil, nil, badArgs("uploads are not available on this server")
 	}
 	id := in.FileID
 	switch {
 	case id != "" && in.ContentBase64 != "":
-		return nil, nil, errors.New("give either file_id or content_base64, not both")
+		return nil, nil, badArgs("give either file_id or content_base64, not both")
 	case in.ContentBase64 != "":
 		if in.FileName == "" {
-			return nil, nil, errors.New("file_name is required with content_base64, for example uImage.bin")
+			return nil, nil, badArgs("file_name is required with content_base64, for example uImage.bin")
 		}
 		data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(in.ContentBase64))
 		if err != nil {
-			return nil, nil, fmt.Errorf("content_base64 is not valid base64: %v", err)
+			return nil, nil, badArgs("content_base64 is not valid base64: %v", err)
 		}
 		f, err := t.opts.Uploads.SaveAny(in.FileName, bytes.NewReader(data))
 		if err != nil {
@@ -79,7 +78,7 @@ func (t *tools) sendFile(ctx context.Context, req *mcp.CallToolRequest, in sendF
 		}
 		id = f.ID
 	case id == "":
-		return nil, nil, errors.New("give file_id (from the HTTP upload) or content_base64 with file_name")
+		return nil, nil, badArgs("give file_id (from the HTTP upload) or content_base64 with file_name")
 	}
 	f, err := t.opts.Uploads.Get(id)
 	if err != nil {
@@ -91,7 +90,7 @@ func (t *tools) sendFile(ctx context.Context, req *mcp.CallToolRequest, in sendF
 	}
 	protocol := strings.ToLower(strings.TrimSpace(in.Protocol))
 	if protocol == "" {
-		return nil, nil, fmt.Errorf("protocol is required: %s (U-Boot loadb) or %s (U-Boot loady)", xfer.Kermit, xfer.Ymodem)
+		return nil, nil, badArgs("protocol is required: %s (U-Boot loadb) or %s (U-Boot loady)", xfer.Kermit, xfer.Ymodem)
 	}
 	res, err := tg.SendFile(ctx, a, in.Console, target.SendFileOptions{Protocol: protocol, Name: f.Name, Data: data, Command: in.Command})
 	if err != nil {

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -113,7 +112,7 @@ func (t *tools) probeMonitor(ctx context.Context, req *mcp.CallToolRequest, in m
 		return nil, nil, err
 	}
 	if strings.TrimSpace(in.Command) == "" {
-		return nil, nil, errors.New("command is required")
+		return nil, nil, badArgs("command is required")
 	}
 	tg, _, err := t.probeTarget(in.Target)
 	if err != nil {
@@ -180,7 +179,7 @@ func (t *tools) probeFlash(ctx context.Context, req *mcp.CallToolRequest, in fla
 		return nil, nil, toolErr(err, "")
 	}
 	if t.opts.Uploads == nil {
-		return nil, nil, errors.New("uploads are not available on this server")
+		return nil, nil, badArgs("uploads are not available on this server")
 	}
 	var addr *uint64
 	if in.Address != "" {
@@ -193,14 +192,14 @@ func (t *tools) probeFlash(ctx context.Context, req *mcp.CallToolRequest, in fla
 	id := in.FileID
 	switch {
 	case id != "" && in.ContentBase64 != "":
-		return nil, nil, errors.New("give either file_id or content_base64, not both")
+		return nil, nil, badArgs("give either file_id or content_base64, not both")
 	case in.ContentBase64 != "":
 		if in.FileName == "" {
-			return nil, nil, errors.New("file_name is required with content_base64, for example app.hex")
+			return nil, nil, badArgs("file_name is required with content_base64, for example app.hex")
 		}
 		data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(in.ContentBase64))
 		if err != nil {
-			return nil, nil, fmt.Errorf("content_base64 is not valid base64: %v", err)
+			return nil, nil, badArgs("content_base64 is not valid base64: %v", err)
 		}
 		f, err := t.opts.Uploads.Save(in.FileName, bytes.NewReader(data))
 		if err != nil {
@@ -208,7 +207,7 @@ func (t *tools) probeFlash(ctx context.Context, req *mcp.CallToolRequest, in fla
 		}
 		id = f.ID
 	case id == "":
-		return nil, nil, errors.New("give file_id (from the HTTP upload) or content_base64 with file_name")
+		return nil, nil, badArgs("give file_id (from the HTTP upload) or content_base64 with file_name")
 	}
 	f, err := t.opts.Uploads.Get(id)
 	if err != nil {
@@ -319,7 +318,7 @@ func (t *tools) probeWriteMemory(ctx context.Context, req *mcp.CallToolRequest, 
 	}
 	data, err := hex.DecodeString(strings.ReplaceAll(strings.TrimPrefix(in.Data, "0x"), " ", ""))
 	if err != nil {
-		return nil, nil, errors.New("data must be hex bytes, for example \"efbeadde\"")
+		return nil, nil, badArgs("data must be hex bytes, for example \"efbeadde\"")
 	}
 	if err := tg.ProbeWriteMemory(ctx, a, addr, data); err != nil {
 		return nil, nil, toolErr(err, "")
@@ -361,7 +360,7 @@ func (t *tools) probeWriteRegister(ctx context.Context, req *mcp.CallToolRequest
 	}
 	v, err := api.ParseAddr(in.Value)
 	if err != nil {
-		return nil, nil, fmt.Errorf("bad value %q: give a number, like \"0x20001000\"", in.Value)
+		return nil, nil, badArgs("bad value %q: give a number, like \"0x20001000\"", in.Value)
 	}
 	if err := tg.ProbeWriteRegister(ctx, a, in.Name, v); err != nil {
 		return nil, nil, toolErr(err, "")

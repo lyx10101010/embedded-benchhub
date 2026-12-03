@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -62,25 +61,25 @@ func (t *tools) serialFlash(ctx context.Context, req *mcp.CallToolRequest, in se
 		return nil, nil, toolErr(err, "")
 	}
 	if t.opts.Uploads == nil {
-		return nil, nil, errors.New("uploads are not available on this server")
+		return nil, nil, badArgs("uploads are not available on this server")
 	}
 	files := make([]api.SerialFlashFile, 0, len(in.Files))
 	for i, f := range in.Files {
 		addr, err := api.ParseAddr(f.Address)
 		if err != nil {
-			return nil, nil, fmt.Errorf("files[%d]: address is required, like \"0x10000\": %v", i, err)
+			return nil, nil, badArgs("files[%d]: address is required, like \"0x10000\": %v", i, err)
 		}
 		id := f.FileID
 		switch {
 		case id != "" && f.ContentBase64 != "":
-			return nil, nil, fmt.Errorf("files[%d]: give either file_id or content_base64, not both", i)
+			return nil, nil, badArgs("files[%d]: give either file_id or content_base64, not both", i)
 		case f.ContentBase64 != "":
 			if f.FileName == "" {
-				return nil, nil, fmt.Errorf("files[%d]: file_name is required with content_base64", i)
+				return nil, nil, badArgs("files[%d]: file_name is required with content_base64", i)
 			}
 			data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(f.ContentBase64))
 			if err != nil {
-				return nil, nil, fmt.Errorf("files[%d]: content_base64 is not valid base64: %v", i, err)
+				return nil, nil, badArgs("files[%d]: content_base64 is not valid base64: %v", i, err)
 			}
 			up, err := t.opts.Uploads.SaveAny(f.FileName, bytes.NewReader(data))
 			if err != nil {
@@ -88,7 +87,7 @@ func (t *tools) serialFlash(ctx context.Context, req *mcp.CallToolRequest, in se
 			}
 			id = up.ID
 		case id == "":
-			return nil, nil, fmt.Errorf("files[%d]: give file_id (from the HTTP upload) or content_base64 with file_name", i)
+			return nil, nil, badArgs("files[%d]: give file_id (from the HTTP upload) or content_base64 with file_name", i)
 		}
 		files = append(files, api.SerialFlashFile{FileID: id, Address: api.Addr(addr)})
 	}

@@ -2,7 +2,6 @@ package mcpserver
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"regexp"
 	"time"
@@ -128,7 +127,7 @@ func (t *tools) powerCycle(ctx context.Context, req *mcp.CallToolRequest, in pow
 			return nil, nil, toolErr(err, "")
 		}
 	} else if in.Send != "" {
-		return nil, nil, errors.New("send needs expect: the pattern to wait for before replying")
+		return nil, nil, badArgs("send needs expect: the pattern to wait for before replying")
 	}
 	console, since := consoleEnd(tg, in.Console)
 	if err := tg.PowerCycle(ctx, a, time.Duration(in.OffMS)*time.Millisecond); err != nil {
