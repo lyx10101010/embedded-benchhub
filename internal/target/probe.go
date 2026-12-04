@@ -106,7 +106,8 @@ func (t *Target) Probe() (Probe, error) {
 }
 
 // probeSession checks control like a console write: agents must hold
-// control, people take it on the fly when the target is free.
+// control, people take it on the fly when the target is free. It needs
+// operate access to the whole board, because it acts on the whole chip.
 func (t *Target) probeSession(ctx context.Context, a Actor) (Probe, context.Context, context.CancelFunc, error) {
 	p, err := t.Probe()
 	if err != nil {
@@ -115,7 +116,7 @@ func (t *Target) probeSession(ctx context.Context, a Actor) (Probe, context.Cont
 	if err := t.live(); err != nil {
 		return nil, nil, nil, err
 	}
-	sctx, done, err := t.Session(ctx, a, a.Role == RoleHuman)
+	sctx, done, err := t.Session(ctx, a, "", a.Kind == KindHuman)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -332,16 +333,19 @@ func (t *Target) SetDebugPort(port int) {
 
 // AttachDebugger gives the probe to a person's own debugger, such as GDB:
 // it returns the connection to the probe's GDB server. Attaching is taking
-// control, as typing is, and it can be done at any time by a person; an
-// agent that held the board loses it. While the debugger is attached the
-// probe operations of everyone else fail with ErrDebugger.
+// control, as Acquire does: a person who manages the board can do it at
+// any time, and whoever held the board loses it. While the debugger is
+// attached the probe operations of everyone else fail with ErrDebugger.
 //
 // The returned context ends when the person loses control; the caller
 // must then close the connection. release gives the probe back.
 func (t *Target) AttachDebugger(ctx context.Context, a Actor) (conn io.ReadWriteCloser, sctx context.Context, release func(), err error) {
-	if a.Role != RoleHuman {
+	if a.Kind != KindHuman {
 		// Only people debug: an agent has the probe tools.
-		return nil, nil, nil, ErrReadOnly
+		return nil, nil, nil, fmt.Errorf("%w: only people attach a debugger; agents use the probe tools", ErrForbidden)
+	}
+	if err := t.mayOperate(a, ""); err != nil {
+		return nil, nil, nil, err
 	}
 	p, err := t.Probe()
 	if err != nil {
@@ -359,7 +363,7 @@ func (t *Target) AttachDebugger(ctx context.Context, a Actor) (conn io.ReadWrite
 	if _, err := t.Acquire(a); err != nil {
 		return nil, nil, nil, err
 	}
-	sctx, done, err := t.Session(ctx, a, false)
+	sctx, done, err := t.Session(ctx, a, "", false)
 	if err != nil {
 		return nil, nil, nil, err
 	}

@@ -154,8 +154,8 @@ func Classify(err error) (int, ErrorBody) {
 	case errors.Is(err, target.ErrRevoked):
 		body.Code = "revoked"
 		return http.StatusConflict, body
-	case errors.Is(err, target.ErrReadOnly):
-		body.Code = "read_only"
+	case errors.Is(err, target.ErrForbidden):
+		body.Code = "forbidden"
 		return http.StatusForbidden, body
 	case errors.Is(err, stream.ErrContinuation):
 		body.Code = "continuation_prompt"
@@ -274,7 +274,7 @@ var offText = map[string]string{
 // agentMayUse refuses an agent when the owner has not turned the group of
 // tools on. Hiding the MCP tools alone would leave this way around them.
 func (s *Server) agentMayUse(w http.ResponseWriter, r *http.Request, group string) bool {
-	if actor(r).Role != target.RoleAgent || s.AgentsMayUse == nil || s.AgentsMayUse(group) {
+	if actor(r).Kind != target.KindAgent || s.AgentsMayUse == nil || s.AgentsMayUse(group) {
 		return true
 	}
 	writeErr(w, toolOff{offText[group]})
@@ -305,8 +305,9 @@ func principal(r *http.Request) auth.Principal {
 
 func actor(r *http.Request) target.Actor { return principal(r).Actor }
 
+// target looks up the request's target among those the caller may see.
 func (s *Server) target(r *http.Request) (*target.Target, error) {
-	t, err := s.Registry.Get(r.PathValue("target"))
+	t, err := s.Registry.GetFor(actor(r), r.PathValue("target"))
 	if err != nil {
 		return nil, notFound{err}
 	}
@@ -359,9 +360,9 @@ func (s *Server) wsTicket(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"ticket": s.Auth.IssueTicket(principal(r))})
 }
 
-func (s *Server) listTargets(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) listTargets(w http.ResponseWriter, r *http.Request) {
 	out := []target.Status{}
-	for _, t := range s.Registry.All() {
+	for _, t := range s.Registry.Visible(actor(r)) {
 		out = append(out, t.Status())
 	}
 	writeJSON(w, http.StatusOK, out)

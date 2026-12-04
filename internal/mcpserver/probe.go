@@ -59,8 +59,8 @@ type probeIn struct {
 	Target string `json:"target,omitempty" jsonschema:"target name; may be omitted when there is only one target"`
 }
 
-func (t *tools) probeTarget(name string) (*target.Target, target.Probe, error) {
-	tg, err := t.opts.Registry.Get(name)
+func (t *tools) probeTarget(a target.Actor, name string) (*target.Target, target.Probe, error) {
+	tg, err := t.lookup(a, name)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -114,7 +114,7 @@ func (t *tools) probeMonitor(ctx context.Context, req *mcp.CallToolRequest, in m
 	if strings.TrimSpace(in.Command) == "" {
 		return nil, nil, badArgs("command is required")
 	}
-	tg, _, err := t.probeTarget(in.Target)
+	tg, _, err := t.probeTarget(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -133,8 +133,12 @@ type probeLogIn struct {
 	Lines int `json:"lines,omitempty" jsonschema:"how many of the last lines to show (default 60)"`
 }
 
-func (t *tools) probeLog(_ context.Context, _ *mcp.CallToolRequest, in probeLogIn) (*mcp.CallToolResult, any, error) {
-	tg, _, err := t.probeTarget(in.Target)
+func (t *tools) probeLog(_ context.Context, req *mcp.CallToolRequest, in probeLogIn) (*mcp.CallToolResult, any, error) {
+	a, err := actorFrom(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	tg, _, err := t.probeTarget(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -153,8 +157,12 @@ func (t *tools) probeLog(_ context.Context, _ *mcp.CallToolRequest, in probeLogI
 	return text(log), nil, nil
 }
 
-func (t *tools) probeStatus(_ context.Context, _ *mcp.CallToolRequest, in probeIn) (*mcp.CallToolResult, any, error) {
-	_, p, err := t.probeTarget(in.Target)
+func (t *tools) probeStatus(_ context.Context, req *mcp.CallToolRequest, in probeIn) (*mcp.CallToolResult, any, error) {
+	a, err := actorFrom(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	_, p, err := t.probeTarget(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -174,7 +182,7 @@ func (t *tools) probeFlash(ctx context.Context, req *mcp.CallToolRequest, in fla
 	if err != nil {
 		return nil, nil, err
 	}
-	tg, _, err := t.probeTarget(in.Target)
+	tg, _, err := t.probeTarget(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -226,7 +234,7 @@ func (t *tools) probeErase(ctx context.Context, req *mcp.CallToolRequest, in pro
 	if err != nil {
 		return nil, nil, err
 	}
-	tg, _, err := t.probeTarget(in.Target)
+	tg, _, err := t.probeTarget(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -265,7 +273,7 @@ func (t *tools) runControl(_ context.Context, req *mcp.CallToolRequest, name str
 	if err != nil {
 		return nil, nil, err
 	}
-	tg, p, err := t.probeTarget(name)
+	tg, p, err := t.probeTarget(a, name)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -281,8 +289,12 @@ type readMemIn struct {
 	Length  int    `json:"length" jsonschema:"number of bytes (1 to 65536)"`
 }
 
-func (t *tools) probeReadMemory(ctx context.Context, _ *mcp.CallToolRequest, in readMemIn) (*mcp.CallToolResult, any, error) {
-	tg, _, err := t.probeTarget(in.Target)
+func (t *tools) probeReadMemory(ctx context.Context, req *mcp.CallToolRequest, in readMemIn) (*mcp.CallToolResult, any, error) {
+	a, err := actorFrom(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	tg, _, err := t.probeTarget(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -308,7 +320,7 @@ func (t *tools) probeWriteMemory(ctx context.Context, req *mcp.CallToolRequest, 
 	if err != nil {
 		return nil, nil, err
 	}
-	tg, _, err := t.probeTarget(in.Target)
+	tg, _, err := t.probeTarget(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -326,8 +338,12 @@ func (t *tools) probeWriteMemory(ctx context.Context, req *mcp.CallToolRequest, 
 	return text(fmt.Sprintf("wrote %d bytes at 0x%08x", len(data), addr)), nil, nil
 }
 
-func (t *tools) probeRegisters(ctx context.Context, _ *mcp.CallToolRequest, in probeIn) (*mcp.CallToolResult, any, error) {
-	tg, _, err := t.probeTarget(in.Target)
+func (t *tools) probeRegisters(ctx context.Context, req *mcp.CallToolRequest, in probeIn) (*mcp.CallToolResult, any, error) {
+	a, err := actorFrom(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	tg, _, err := t.probeTarget(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -354,7 +370,7 @@ func (t *tools) probeWriteRegister(ctx context.Context, req *mcp.CallToolRequest
 	if err != nil {
 		return nil, nil, err
 	}
-	tg, _, err := t.probeTarget(in.Target)
+	tg, _, err := t.probeTarget(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}

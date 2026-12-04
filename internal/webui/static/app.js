@@ -477,7 +477,7 @@
     document.querySelectorAll(".admin-only").forEach((n) => (n.hidden = !state.admin));
     $("whoami").textContent = state.admin
       ? `This machine · ${me.version}`
-      : `Signed in as ${me.actor.name} (${me.actor.role})`;
+      : `Signed in as ${me.actor.name} (${me.actor.kind})`;
     await refreshTargets();
     if (state.admin) {
       loadUpdate();
@@ -2265,7 +2265,7 @@
   // ---- control & status -----------------------------------------------------
 
   function isMe(a) {
-    return !!a && !!state.you && a.name === state.you.name && a.role === state.you.role;
+    return !!a && !!state.you && a.name === state.you.name && a.kind === state.you.kind;
   }
 
   function holdsControl() {
@@ -2278,7 +2278,7 @@
 
   function who(a) {
     if (!a) return "Nobody";
-    if (a.role === "agent") return `AI agent "${a.name}"`;
+    if (a.kind === "agent") return `AI agent "${a.name}"`;
     return a.name === "local" ? "The person at the bench machine" : a.name;
   }
 
@@ -2318,7 +2318,7 @@
     const viewer = state.you && state.you.role === "viewer";
     $("take").hidden = viewer || mine;
     $("release").hidden = viewer || !mine;
-    $("release").textContent = state.you && state.you.role === "agent" ? "Release" : "Hand to AI";
+    $("release").textContent = state.you && state.you.kind === "agent" ? "Release" : "Hand to AI";
     for (const id of ["key-esc", "key-ctrlc", "break", "send-file", "flash-chip"]) $(id).disabled = viewer;
     if (heldByOther() && !viewer) {
       showBanner(`${who(state.control.holder)} has control.`);
@@ -2382,8 +2382,8 @@
 
   function addEvent(e, list = $("timeline")) {
     const li = document.createElement("li");
-    if (e.actor) li.classList.add(e.actor.role);
-    const name = e.actor ? (e.actor.role === "agent" ? "AI " + e.actor.name : shortName(e.actor)) : "system";
+    if (e.actor) li.classList.add(e.actor.kind);
+    const name = e.actor ? (e.actor.kind === "agent" ? "AI " + e.actor.name : shortName(e.actor)) : "system";
     const meta = el("div", "meta-line");
     meta.append(el("span", "", new Date(e.time).toLocaleTimeString()), el("span", "who", name), el("span", "", e.kind));
     li.append(meta, el("div", "detail", e.detail));
@@ -2505,7 +2505,7 @@
 
   function ownerName(a) {
     if (isMe(a)) return "you";
-    return a.role === "agent" ? "AI " + a.name : shortName(a);
+    return a.kind === "agent" ? "AI " + a.name : shortName(a);
   }
 
   function ago(t) {
@@ -2529,7 +2529,7 @@
     const viewer = state.you && state.you.role === "viewer";
     for (const c of conns) {
       const row = el("div", "ble-row" + (c.address === state.ble.open ? " picked" : ""));
-      const badge = el("span", "badge " + c.owner.role, ownerName(c.owner));
+      const badge = el("span", "badge " + c.owner.kind, ownerName(c.owner));
       badge.title = `Connected by ${who(c.owner)}`;
       const subs = c.subscribed && c.subscribed.length ? ` · notifications from ${c.subscribed.length}` : "";
       row.append(
@@ -2543,7 +2543,7 @@
       details.type = "button";
       details.onclick = () => (c.address === state.ble.open ? closeBLEDetail() : openBLEDetail(c.address));
       actions.append(details);
-      if (!viewer && (isMe(c.owner) || (state.you && state.you.role === "human"))) {
+      if (!viewer && (isMe(c.owner) || (state.you && state.you.kind === "human"))) {
         const off = el("button", "btn small danger", "Disconnect");
         off.type = "button";
         off.onclick = () => disconnectBLE(c);

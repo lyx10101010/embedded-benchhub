@@ -134,7 +134,7 @@ func (t *Target) SendFile(ctx context.Context, a Actor, console string, opt Send
 	if len(opt.Data) > MaxTransfer {
 		return SendFileResult{}, fmt.Errorf("the file is larger than %d MiB", MaxTransfer>>20)
 	}
-	sctx, done, err := t.Session(ctx, a, a.Role == RoleHuman)
+	sctx, done, err := t.Session(ctx, a, spec.Console.Name(), a.Kind == KindHuman)
 	if err != nil {
 		return SendFileResult{}, err
 	}

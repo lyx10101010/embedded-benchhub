@@ -17,7 +17,7 @@ func TestLogGroupsLinesAndRecordsActors(t *testing.T) {
 	rx := l.RX("uart0")
 	rx([]byte("U-Boot 1.1"))
 	rx([]byte(".3\r\nHit any key"))
-	tg.Events().Add(target.Event{Kind: "control", Actor: &target.Actor{Role: target.RoleAgent, Name: "claude"}, Detail: "acquired control"})
+	tg.Events().Add(target.Event{Kind: "control", Actor: &target.Actor{Kind: target.KindAgent, Name: "claude"}, Detail: "acquired control"})
 	time.Sleep(flushDelay + 100*time.Millisecond)
 
 	got, err := l.Read(Query{})

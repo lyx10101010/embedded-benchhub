@@ -111,6 +111,7 @@ func flashTarget(t *testing.T, noLine bool) (*Target, *fakeFlasher, func() strin
 		time.Sleep(2 * time.Millisecond)
 	}
 	tg := New("board", "", specs, NewEventLog(0))
+	tg.SetAccess(benchAccess)
 	return tg, f, func() string {
 		mu.Lock()
 		defer mu.Unlock()
@@ -123,7 +124,7 @@ var app = []FlashPart{{File: "/tmp/app.bin", Name: "app.bin", Address: 0x10000}}
 func TestSerialFlashNeedsControl(t *testing.T) {
 	tg, f, _ := flashTarget(t, false)
 	ctx := context.Background()
-	if _, err := tg.SerialFlash(ctx, viewer, "uart0", app, false); !errors.Is(err, ErrReadOnly) {
+	if _, err := tg.SerialFlash(ctx, viewer, "uart0", app, false); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("viewer: %v", err)
 	}
 	if _, err := tg.SerialFlash(ctx, claude, "uart0", app, false); !errors.Is(err, ErrNotHolder) {

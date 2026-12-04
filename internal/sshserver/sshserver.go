@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -79,7 +80,7 @@ func LoadOrCreateHostKey(path string) (ssh.Signer, error) {
 
 func (s *Server) config() *ssh.ServerConfig {
 	perms := func(a target.Actor) *ssh.Permissions {
-		return &ssh.Permissions{Extensions: map[string]string{"role": string(a.Role), "name": a.Name}}
+		return &ssh.Permissions{Extensions: map[string]string{"kind": string(a.Kind), "name": a.Name}}
 	}
 	cfg := &ssh.ServerConfig{
 		PasswordCallback: func(c ssh.ConnMetadata, pw []byte) (*ssh.Permissions, error) {
@@ -135,7 +136,7 @@ func (s *Server) handleConn(ctx context.Context, c net.Conn, cfg *ssh.ServerConf
 	// Stopping the server (SSH turned off in Settings) ends the session.
 	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
 	go ssh.DiscardRequests(reqs)
-	actor := target.Actor{Role: target.Role(conn.Permissions.Extensions["role"]), Name: conn.Permissions.Extensions["name"]}
+	actor := target.Actor{Kind: target.Kind(conn.Permissions.Extensions["kind"]), Name: conn.Permissions.Extensions["name"]}
 	if s.Logger != nil {
 		s.Logger.Info("ssh session", "user", conn.User(), "actor", actor.String(), "from", c.RemoteAddr().String())
 	}
@@ -176,15 +177,15 @@ func (s *Server) forward(ctx context.Context, nc ssh.NewChannel, user string, ac
 		return
 	}
 	name, _, _ := strings.Cut(user, "/")
-	t, err := s.Registry.Get(name)
+	t, err := s.Registry.GetFor(actor, name)
 	if err != nil || name == "" {
 		_ = nc.Reject(ssh.ConnectionFailed, fmt.Sprintf("unknown device %q: log in with the device as the user name", name))
 		return
 	}
 	// Refuse before accepting, so the client's debugger sees a failed
 	// connection and not one that closes at once.
-	if actor.Role != target.RoleHuman {
-		_ = nc.Reject(ssh.Prohibited, "this token is read-only")
+	if actor.Kind != target.KindHuman || t.Level(actor, "") < target.LevelOperate {
+		_ = nc.Reject(ssh.Prohibited, "this login may not debug this device")
 		return
 	}
 	if _, err := t.Probe(); err != nil {
@@ -250,12 +251,18 @@ func (s *Server) notice(w io.Writer, format string, args ...any) {
 	_, _ = fmt.Fprintf(w, "\r\n\x1b[33m[benchhub] "+format+"\x1b[0m\r\n", args...)
 }
 
-// lookup resolves "device" or "device/console".
-func (s *Server) lookup(user string) (*target.Target, *stream.Console, error) {
+// lookup resolves "device" or "device/console" among the devices actor
+// may see.
+func (s *Server) lookup(user string, actor target.Actor) (*target.Target, *stream.Console, error) {
 	tname, cname, _ := strings.Cut(user, "/")
-	t, err := s.Registry.Get(tname)
+	t, err := s.Registry.GetFor(actor, tname)
 	if err != nil {
-		return nil, nil, fmt.Errorf("unknown device %q; devices: %s", tname, strings.Join(s.Registry.Names(), ", "))
+		var names []string
+		for _, v := range s.Registry.Visible(actor) {
+			names = append(names, v.Name)
+		}
+		sort.Strings(names)
+		return nil, nil, fmt.Errorf("unknown device %q; devices: %s", tname, strings.Join(names, ", "))
 	}
 	c, err := t.Console(cname)
 	if err != nil {
@@ -270,7 +277,7 @@ func (s *Server) lookup(user string) (*target.Target, *stream.Console, error) {
 var queries = regexp.MustCompile(`\x1b\[(?:[0-9]*n|[>=]?[0-9]*c|\?[0-9;]*\$p)`)
 
 func (s *Server) attach(ctx context.Context, ch ssh.Channel, user string, actor target.Actor) uint32 {
-	t, console, err := s.lookup(user)
+	t, console, err := s.lookup(user, actor)
 	if err != nil {
 		_, _ = fmt.Fprintf(ch, "benchhub: %v\r\nConnect with: ssh -p <port> <device>@<bench-pc>\r\n", err)
 		return 1
@@ -286,7 +293,7 @@ func (s *Server) attach(ctx context.Context, ch ssh.Channel, user string, actor 
 		return err
 	}
 	who := "watch only"
-	if actor.Role != target.RoleViewer {
+	if t.Level(actor, console.Name()) >= target.LevelOperate {
 		who = "Ctrl-] for the menu"
 	}
 	_ = write([]byte(fmt.Sprintf("\x1b[2m[benchhub] %s · %s · %s\x1b[0m\r\n", t.Name, console.Name(), who)))
@@ -312,7 +319,7 @@ func (s *Server) attach(ctx context.Context, ch ssh.Channel, user string, actor 
 			evs, evCh := t.Events().Since(lastSeq)
 			for _, e := range evs {
 				lastSeq = e.Seq
-				if e.Kind == "control" && e.Actor != nil && *e.Actor != actor && strings.HasPrefix(e.Detail, "took control from "+actor.String()) {
+				if e.Kind == "control" && e.Actor != nil && !e.Actor.Same(actor) && strings.HasPrefix(e.Detail, "took control from "+actor.String()) {
 					wmu.Lock()
 					s.notice(ch, "%s took control", e.Actor.Name)
 					wmu.Unlock()
@@ -384,7 +391,7 @@ func (s *Server) send(ctx context.Context, ch ssh.Channel, wmu *sync.Mutex, t *t
 		return
 	}
 	if api.IsTerminalReport(string(data)) {
-		if c := t.Control(); c.Holder == nil || *c.Holder != actor {
+		if c := t.Control(); c.Holder == nil || !c.Holder.Same(actor) {
 			return
 		}
 	}
@@ -397,7 +404,7 @@ func (s *Server) send(ctx context.Context, ch ssh.Channel, wmu *sync.Mutex, t *t
 	defer wmu.Unlock()
 	var held *target.HeldError
 	switch {
-	case errors.Is(err, target.ErrReadOnly):
+	case errors.Is(err, target.ErrForbidden):
 		s.notice(ch, "this login can only watch")
 	case errors.As(err, &held):
 		s.notice(ch, "%s has control; your keys are not sent. Ctrl-] then t takes control", held.Holder)

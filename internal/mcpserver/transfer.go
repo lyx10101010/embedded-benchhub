@@ -53,7 +53,7 @@ func (t *tools) sendFile(ctx context.Context, req *mcp.CallToolRequest, in sendF
 	if err != nil {
 		return nil, nil, err
 	}
-	tg, err := t.target(in.where)
+	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}

@@ -410,7 +410,7 @@ func TestTwoProfilesShareOneSerialPort(t *testing.T) {
 	}
 	evs, _ := a.Events().Since(0)
 	last := evs[len(evs)-1]
-	if last.Kind != "connection" || last.Actor == nil || last.Actor.Role != target.RoleAgent ||
+	if last.Kind != "connection" || last.Actor == nil || last.Actor.Kind != target.KindAgent ||
 		last.Detail != "disconnected so that board-b can use "+dev.Path {
 		t.Fatalf("board-a timeline: %+v", last)
 	}

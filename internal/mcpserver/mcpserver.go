@@ -171,7 +171,7 @@ func Handler(opts Options) http.Handler {
 		if !ok {
 			return nil, mcpauth.ErrInvalidToken
 		}
-		return &mcpauth.TokenInfo{UserID: a.Name, Scopes: []string{string(a.Role)}}, nil
+		return &mcpauth.TokenInfo{UserID: a.Name, Scopes: []string{string(a.Kind)}}, nil
 	}
 	return mcpauth.RequireBearerToken(verify, &mcpauth.RequireBearerTokenOptions{AllowMissingExpiration: true})(h)
 }
@@ -252,7 +252,7 @@ type tools struct{ opts Options }
 func actorFrom(req *mcp.CallToolRequest) (target.Actor, error) {
 	if req != nil && req.Extra != nil && req.Extra.TokenInfo != nil && len(req.Extra.TokenInfo.Scopes) > 0 {
 		ti := req.Extra.TokenInfo
-		return target.Actor{Role: target.Role(ti.Scopes[0]), Name: ti.UserID}, nil
+		return target.Actor{Kind: target.Kind(ti.Scopes[0]), Name: ti.UserID}, nil
 	}
 	return target.Actor{}, errors.New("unauthenticated")
 }
@@ -289,8 +289,10 @@ type where struct {
 	Console string `json:"console,omitempty" jsonschema:"console name; defaults to the target's first console"`
 }
 
-func (t *tools) target(w where) (*target.Target, error) {
-	return t.opts.Registry.Get(w.Target)
+// lookup finds a target among those a may see, so a hidden board reads
+// like a missing one.
+func (t *tools) lookup(a target.Actor, name string) (*target.Target, error) {
+	return t.opts.Registry.GetFor(a, name)
 }
 
 func ro() *mcp.ToolAnnotations { return &mcp.ToolAnnotations{ReadOnlyHint: true} }
@@ -349,7 +351,7 @@ func (t *tools) listTargets(_ context.Context, req *mcp.CallToolRequest, _ empty
 		return nil, nil, err
 	}
 	var out []target.Status
-	for _, tg := range t.opts.Registry.All() {
+	for _, tg := range t.opts.Registry.Visible(a) {
 		out = append(out, tg.Status())
 	}
 	return text(fmt.Sprintf("you are %s\n%s", a, asJSON(out))), nil, nil
@@ -359,8 +361,12 @@ type statusIn struct {
 	Target string `json:"target,omitempty" jsonschema:"target name; may be omitted when there is only one target"`
 }
 
-func (t *tools) status(_ context.Context, _ *mcp.CallToolRequest, in statusIn) (*mcp.CallToolResult, any, error) {
-	tg, err := t.opts.Registry.Get(in.Target)
+func (t *tools) status(_ context.Context, req *mcp.CallToolRequest, in statusIn) (*mcp.CallToolResult, any, error) {
+	a, err := actorFrom(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -372,7 +378,7 @@ func (t *tools) acquire(_ context.Context, req *mcp.CallToolRequest, in statusIn
 	if err != nil {
 		return nil, nil, err
 	}
-	tg, err := t.opts.Registry.Get(in.Target)
+	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -393,7 +399,7 @@ func (t *tools) connect(ctx context.Context, req *mcp.CallToolRequest, in connec
 	if err != nil {
 		return nil, nil, err
 	}
-	tg, err := t.opts.Registry.Get(in.Target)
+	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -408,7 +414,7 @@ func (t *tools) disconnect(ctx context.Context, req *mcp.CallToolRequest, in sta
 	if err != nil {
 		return nil, nil, err
 	}
-	tg, err := t.opts.Registry.Get(in.Target)
+	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -423,7 +429,7 @@ func (t *tools) release(_ context.Context, req *mcp.CallToolRequest, in statusIn
 	if err != nil {
 		return nil, nil, err
 	}
-	tg, err := t.opts.Registry.Get(in.Target)
+	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -438,8 +444,12 @@ type readIn struct {
 	Raw      bool   `json:"raw,omitempty" jsonschema:"keep escape sequences and show control bytes as \\xHH"`
 }
 
-func (t *tools) read(ctx context.Context, _ *mcp.CallToolRequest, in readIn) (*mcp.CallToolResult, any, error) {
-	tg, err := t.target(in.where)
+func (t *tools) read(ctx context.Context, req *mcp.CallToolRequest, in readIn) (*mcp.CallToolResult, any, error) {
+	a, err := actorFrom(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -468,7 +478,7 @@ func (t *tools) write(ctx context.Context, req *mcp.CallToolRequest, in writeIn)
 	if err != nil {
 		return nil, nil, err
 	}
-	tg, err := t.target(in.where)
+	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -496,8 +506,8 @@ type expectIn struct {
 	TimeoutMS int    `json:"timeout_ms,omitempty" jsonschema:"how long to wait (default 10000, max 120000)"`
 }
 
-func (t *tools) expectArgs(in expectIn) (*target.Target, *regexp.Regexp, int64, error) {
-	tg, err := t.target(in.where)
+func (t *tools) expectArgs(a target.Actor, in expectIn) (*target.Target, *regexp.Regexp, int64, error) {
+	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, 0, err
 	}
@@ -530,8 +540,12 @@ func matchText(m stream.Match) string {
 	return b.String()
 }
 
-func (t *tools) expect(ctx context.Context, _ *mcp.CallToolRequest, in expectIn) (*mcp.CallToolResult, any, error) {
-	tg, re, since, err := t.expectArgs(in)
+func (t *tools) expect(ctx context.Context, req *mcp.CallToolRequest, in expectIn) (*mcp.CallToolResult, any, error) {
+	a, err := actorFrom(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	tg, re, since, err := t.expectArgs(a, in)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -552,7 +566,7 @@ func (t *tools) expectSend(ctx context.Context, req *mcp.CallToolRequest, in exp
 	if err != nil {
 		return nil, nil, err
 	}
-	tg, re, since, err := t.expectArgs(in.expectIn)
+	tg, re, since, err := t.expectArgs(a, in.expectIn)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -580,7 +594,7 @@ func (t *tools) exec(ctx context.Context, req *mcp.CallToolRequest, in execIn) (
 	if err != nil {
 		return nil, nil, err
 	}
-	tg, err := t.target(in.where)
+	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -617,7 +631,7 @@ func (t *tools) breakLine(ctx context.Context, req *mcp.CallToolRequest, in brea
 	if err != nil {
 		return nil, nil, err
 	}
-	tg, err := t.target(in.where)
+	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -638,7 +652,7 @@ func (t *tools) setLines(ctx context.Context, req *mcp.CallToolRequest, in lines
 	if err != nil {
 		return nil, nil, err
 	}
-	tg, err := t.target(in.where)
+	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -661,7 +675,7 @@ func (t *tools) config(ctx context.Context, req *mcp.CallToolRequest, in configI
 	if err != nil {
 		return nil, nil, err
 	}
-	tg, err := t.target(in.where)
+	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -677,8 +691,12 @@ type logIn struct {
 	Limit int    `json:"limit,omitempty" jsonschema:"return only the last N entries (default 200)"`
 }
 
-func (t *tools) getLog(_ context.Context, _ *mcp.CallToolRequest, in logIn) (*mcp.CallToolResult, any, error) {
-	tg, err := t.target(in.where)
+func (t *tools) getLog(_ context.Context, req *mcp.CallToolRequest, in logIn) (*mcp.CallToolResult, any, error) {
+	a, err := actorFrom(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}

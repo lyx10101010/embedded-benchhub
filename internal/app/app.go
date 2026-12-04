@@ -158,9 +158,33 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 func tokensOf(cfg *config.Config) []auth.Token {
 	out := make([]auth.Token, 0, len(cfg.Tokens))
 	for _, t := range cfg.Tokens {
-		out = append(out, auth.Token{Name: t.Name, Role: target.Role(t.Role), Secret: t.Secret})
+		kind := target.KindHuman
+		if t.Role == config.RoleAgent {
+			kind = target.KindAgent
+		}
+		out = append(out, auth.Token{Name: t.Name, Kind: kind, Secret: t.Secret})
 	}
 	return out
+}
+
+// interimAccess gives every board the access the role tokens had: human
+// tokens and SSH keys manage, agent tokens operate, viewer tokens and
+// everyone else watch. Named users with their own grants replace it.
+func interimAccess(cfg *config.Config) target.Access {
+	level := map[string]target.Level{
+		config.RoleHuman:  target.LevelManage,
+		config.RoleAgent:  target.LevelOperate,
+		config.RoleViewer: target.LevelView,
+	}
+	acc := target.Access{Default: target.LevelView}
+	for _, t := range cfg.Tokens {
+		acc.Grants = append(acc.Grants, target.Grant{User: t.Name, Level: level[t.Role]})
+	}
+	keys, _ := cfg.AuthorizedKeys() // validated when the config was loaded or saved
+	for _, k := range keys {
+		acc.Grants = append(acc.Grants, target.Grant{User: k.Name, Level: target.LevelManage})
+	}
+	return acc
 }
 
 // build creates a target and its consoles from configuration. events and lg
@@ -214,6 +238,7 @@ func (a *App) build(tc config.Target, events *target.EventLog, lg *audit.Log, ri
 	}
 	lg.Attach(t)
 	a.mu.Lock()
+	t.SetAccess(interimAccess(a.cfg))
 	a.logs[tc.Name] = lg
 	a.consoles[tc.Name] = consoles
 	if probe != nil {
@@ -426,7 +451,7 @@ func (a *App) idleLoop(ctx context.Context) {
 		}
 		if d > 0 {
 			for _, t := range a.Registry.All() {
-				t.ReleaseIdle(d)
+				t.ReleaseIdle(d, 0)
 			}
 		}
 	}
@@ -1027,6 +1052,9 @@ func (a *App) UpdateSettings(u api.SettingsUpdate) (api.Settings, error) {
 	}
 	a.cfg = next
 	_ = a.setSSHKeys(next) // validated above
+	for _, t := range a.Registry.All() {
+		t.SetAccess(interimAccess(next))
+	}
 	a.commitLocked(move)
 	a.idle.Store(int64(idle))
 	select {
@@ -1044,7 +1072,7 @@ func (a *App) setSSHKeys(cfg *config.Config) error {
 	}
 	m := make(map[string]target.Actor, len(keys))
 	for _, k := range keys {
-		m[string(k.Key.Marshal())] = target.Actor{Role: target.RoleHuman, Name: k.Name}
+		m[string(k.Key.Marshal())] = target.Actor{Kind: target.KindHuman, Name: k.Name}
 	}
 	a.sshKeys.Store(&m)
 	return nil

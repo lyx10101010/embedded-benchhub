@@ -151,7 +151,7 @@ func TestSendFileIsRefused(t *testing.T) {
 	}
 	_, id := b.upload(agentSecret, "fw.bin", file)
 	body := map[string]any{"protocol": "kermit", "command": "loadb", "file_id": id}
-	if code, got := b.rest("POST", send, viewerSecret, body); code != http.StatusForbidden || got["code"] != "read_only" {
+	if code, got := b.rest("POST", send, viewerSecret, body); code != http.StatusForbidden || got["code"] != "forbidden" {
 		t.Fatalf("viewer: %d %v", code, got)
 	}
 	if code, got := b.rest("POST", send, agentSecret, body); code != http.StatusConflict || got["code"] != "not_holder" {

@@ -11,10 +11,10 @@ import (
 
 func TestLookupAndMiddleware(t *testing.T) {
 	a := New([]Token{
-		{Name: "me", Role: target.RoleHuman, Secret: "human-secret-123456"},
-		{Name: "bot", Role: target.RoleAgent, Secret: "agent-secret-123456"},
+		{Name: "me", Kind: target.KindHuman, Secret: "human-secret-123456"},
+		{Name: "bot", Kind: target.KindAgent, Secret: "agent-secret-123456"},
 	})
-	if got, ok := a.Lookup("agent-secret-123456"); !ok || got.Name != "bot" || got.Role != target.RoleAgent {
+	if got, ok := a.Lookup("agent-secret-123456"); !ok || got.Name != "bot" || got.Kind != target.KindAgent {
 		t.Fatalf("lookup = %+v %v", got, ok)
 	}
 	if _, ok := a.Lookup("agent-secret-12345"); ok {
@@ -73,8 +73,8 @@ func TestRequireAdmin(t *testing.T) {
 		status int
 	}{
 		{LocalAdmin(), 204},
-		{Principal{Actor: target.Actor{Role: target.RoleHuman, Name: "share"}}, 403},
-		{Principal{Actor: target.Actor{Role: target.RoleAgent, Name: "agent"}}, 403},
+		{Principal{Actor: target.Actor{Kind: target.KindHuman, Name: "share"}}, 403},
+		{Principal{Actor: target.Actor{Kind: target.KindAgent, Name: "agent"}}, 403},
 	} {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest("POST", "/", nil)
@@ -86,8 +86,8 @@ func TestRequireAdmin(t *testing.T) {
 }
 
 func TestSetTokens(t *testing.T) {
-	a := New([]Token{{Name: "bot", Role: target.RoleAgent, Secret: "old-secret-12345678"}})
-	a.SetTokens([]Token{{Name: "bot", Role: target.RoleAgent, Secret: "new-secret-12345678"}})
+	a := New([]Token{{Name: "bot", Kind: target.KindAgent, Secret: "old-secret-12345678"}})
+	a.SetTokens([]Token{{Name: "bot", Kind: target.KindAgent, Secret: "new-secret-12345678"}})
 	if _, ok := a.Lookup("old-secret-12345678"); ok {
 		t.Fatal("old secret still accepted")
 	}

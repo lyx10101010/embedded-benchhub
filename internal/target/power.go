@@ -74,7 +74,8 @@ func (t *Target) PowerStatus() (PowerStatus, error) {
 }
 
 // powerSession checks control like a console write: agents must hold
-// control, people take it on the fly when the target is free.
+// control, people take it on the fly when the target is free. It needs
+// operate access to the whole board, because it acts on the whole chip.
 func (t *Target) powerSession(ctx context.Context, a Actor) (Power, context.Context, context.CancelFunc, error) {
 	p, err := t.powerOf()
 	if err != nil {
@@ -83,7 +84,7 @@ func (t *Target) powerSession(ctx context.Context, a Actor) (Power, context.Cont
 	if err := t.live(); err != nil {
 		return nil, nil, nil, err
 	}
-	sctx, done, err := t.Session(ctx, a, a.Role == RoleHuman)
+	sctx, done, err := t.Session(ctx, a, "", a.Kind == KindHuman)
 	if err != nil {
 		return nil, nil, nil, err
 	}

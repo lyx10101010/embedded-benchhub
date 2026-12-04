@@ -47,7 +47,7 @@ func (t *Target) Write(ctx context.Context, a Actor, console string, data []byte
 	if err != nil {
 		return err
 	}
-	sctx, done, err := t.Session(ctx, a, opt.AutoAcquire)
+	sctx, done, err := t.Session(ctx, a, spec.Console.Name(), opt.AutoAcquire)
 	if err != nil {
 		return err
 	}
@@ -76,7 +76,7 @@ func (t *Target) Break(ctx context.Context, a Actor, console string, d time.Dura
 	if d > MaxBreak {
 		d = MaxBreak
 	}
-	_, done, err := t.Session(ctx, a, a.Role == RoleHuman)
+	_, done, err := t.Session(ctx, a, spec.Console.Name(), a.Kind == KindHuman)
 	if err != nil {
 		return err
 	}
@@ -95,7 +95,7 @@ func (t *Target) SetLines(ctx context.Context, a Actor, console string, dtr, rts
 	if err != nil {
 		return err
 	}
-	_, done, err := t.Session(ctx, a, a.Role == RoleHuman)
+	_, done, err := t.Session(ctx, a, spec.Console.Name(), a.Kind == KindHuman)
 	if err != nil {
 		return err
 	}
@@ -124,7 +124,7 @@ func (t *Target) SetBaud(ctx context.Context, a Actor, console string, baud int)
 	if baud <= 0 {
 		return fmt.Errorf("invalid baud rate %d", baud)
 	}
-	_, done, err := t.Session(ctx, a, a.Role == RoleHuman)
+	_, done, err := t.Session(ctx, a, spec.Console.Name(), a.Kind == KindHuman)
 	if err != nil {
 		return err
 	}
@@ -154,7 +154,7 @@ func (t *Target) ExpectSend(ctx context.Context, a Actor, console string, since 
 	if err != nil {
 		return stream.Match{}, err
 	}
-	sctx, done, err := t.Session(ctx, a, false)
+	sctx, done, err := t.Session(ctx, a, spec.Console.Name(), false)
 	if err != nil {
 		return stream.Match{}, err
 	}
@@ -184,7 +184,7 @@ func (t *Target) Exec(ctx context.Context, a Actor, console, cmd string, prompt 
 	if prompt == nil {
 		return stream.ExecResult{}, fmt.Errorf("console %q has no prompt configured; pass a prompt pattern", spec.Console.Name())
 	}
-	sctx, done, err := t.Session(ctx, a, false)
+	sctx, done, err := t.Session(ctx, a, spec.Console.Name(), false)
 	if err != nil {
 		return stream.ExecResult{}, err
 	}

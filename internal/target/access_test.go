@@ -1,0 +1,235 @@
+package target
+
+import (
+	"context"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/stream"
+)
+
+var (
+	agentX  = Actor{Kind: KindAgent, Name: "agent-x"}
+	manager = Actor{Kind: KindHuman, Name: "manager"}
+)
+
+// twoConsoleTarget is a board with the consoles shell and uart, both open.
+func twoConsoleTarget(t *testing.T, acc Access) *Target {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	var specs []ConsoleSpec
+	for _, name := range []string{"shell", "uart"} {
+		pr, _ := io.Pipe()
+		port := &loopPort{r: pr}
+		c := stream.NewConsole(stream.ConsoleOptions{Name: name, Open: func() (stream.Port, error) { return port, nil }})
+		go c.Run(ctx)
+		specs = append(specs, ConsoleSpec{Console: c})
+	}
+	deadline := time.Now().Add(time.Second)
+	for !(specs[0].Console.Status().Connected && specs[1].Console.Status().Connected) && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	tg := New("board", "", specs, NewEventLog(0))
+	tg.SetAccess(acc)
+	return tg
+}
+
+func TestParseLevel(t *testing.T) {
+	for _, l := range []Level{LevelNone, LevelView, LevelOperate, LevelManage} {
+		b, err := l.MarshalText()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var back Level
+		if err := back.UnmarshalText(b); err != nil || back != l {
+			t.Fatalf("%s: round trip gave %v, %v", b, back, err)
+		}
+	}
+	for _, s := range []string{"", "admin", "View"} {
+		if _, err := ParseLevel(s); err == nil {
+			t.Errorf("ParseLevel(%q) accepted", s)
+		}
+	}
+}
+
+func TestLevelGrantOverridesDefault(t *testing.T) {
+	tg := twoConsoleTarget(t, Access{Default: LevelView, Grants: []Grant{
+		{User: "agent-x", Level: LevelOperate, Consoles: []string{"shell"}},
+		{User: "bob", Level: LevelNone},
+	}})
+	if got := tg.Level(agentX, "shell"); got != LevelOperate {
+		t.Errorf("shell: %v", got)
+	}
+	if got := tg.Level(agentX, "uart"); got != LevelView {
+		t.Errorf("uart: %v", got)
+	}
+	if got := tg.Level(agentX, ""); got != LevelView {
+		t.Errorf("board: %v", got)
+	}
+	if !tg.Visible(agentX) {
+		t.Error("agent-x cannot see the board")
+	}
+	if tg.Visible(bob) {
+		t.Error("a none grant did not hide the board")
+	}
+	if !tg.Visible(alice) {
+		t.Error("the default view does not show the board")
+	}
+	// The status shows the best level a has anywhere on the board.
+	if got := tg.StatusFor(agentX).YourLevel; got != "operate" {
+		t.Errorf("agent-x your_level %q", got)
+	}
+	if got := tg.StatusFor(alice).YourLevel; got != "view" {
+		t.Errorf("alice your_level %q", got)
+	}
+}
+
+func TestAgentCappedAtOperate(t *testing.T) {
+	tg := twoConsoleTarget(t, Access{Default: LevelView, Grants: []Grant{{User: "agent-x", Level: LevelManage}}})
+	if got := tg.Level(agentX, ""); got != LevelOperate {
+		t.Fatalf("agent level %v, want operate", got)
+	}
+}
+
+func TestAdminIsManage(t *testing.T) {
+	tg := twoConsoleTarget(t, Access{Default: LevelNone})
+	if got := tg.Level(Actor{Kind: KindHuman, Name: "root", Admin: true}, ""); got != LevelManage {
+		t.Fatalf("admin level %v", got)
+	}
+	if got := tg.Level(alice, ""); got != LevelNone {
+		t.Fatalf("plain user level %v", got)
+	}
+}
+
+func TestOperateCannotTakeOver(t *testing.T) {
+	tg := twoConsoleTarget(t, Access{Default: LevelView, Grants: []Grant{
+		{User: "alice", Level: LevelOperate},
+		{User: "bob", Level: LevelOperate},
+	}})
+	if _, err := tg.Acquire(alice); err != nil {
+		t.Fatal(err)
+	}
+	var held *HeldError
+	if _, err := tg.Acquire(bob); !errors.As(err, &held) || !held.Holder.Same(alice) {
+		t.Fatalf("bob acquire err = %v", err)
+	}
+	if c := tg.Control(); c.Holder == nil || !c.Holder.Same(alice) {
+		t.Fatalf("control = %+v", c)
+	}
+}
+
+func TestManageTakesOver(t *testing.T) {
+	tg := twoConsoleTarget(t, Access{Default: LevelView, Grants: []Grant{
+		{User: "agent-x", Level: LevelOperate},
+		{User: "manager", Level: LevelManage},
+	}})
+	if _, err := tg.Acquire(agentX); err != nil {
+		t.Fatal(err)
+	}
+	sctx, done, err := tg.Session(context.Background(), agentX, "shell", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	c, err := tg.Acquire(manager)
+	if err != nil || c.Holder == nil || !c.Holder.Same(manager) {
+		t.Fatalf("manager acquire = %+v, %v", c, err)
+	}
+	select {
+	case <-sctx.Done():
+		if !errors.Is(context.Cause(sctx), ErrRevoked) {
+			t.Fatalf("cause = %v", context.Cause(sctx))
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the agent's session was not cancelled")
+	}
+}
+
+func TestViewCannotAcquireOrWrite(t *testing.T) {
+	tg := twoConsoleTarget(t, Access{Default: LevelView})
+	ctx := context.Background()
+	if _, err := tg.Acquire(alice); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("acquire: %v", err)
+	}
+	if err := tg.Write(ctx, alice, "shell", []byte("x"), WriteOptions{AutoAcquire: true}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("write: %v", err)
+	}
+	if err := tg.Connect(ctx, alice, false); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("connect: %v", err)
+	}
+	if c := tg.Control(); c.State != "free" {
+		t.Fatalf("control = %+v", c)
+	}
+}
+
+func TestConsoleGrantLimitsWrites(t *testing.T) {
+	tg := twoConsoleTarget(t, Access{Default: LevelView, Grants: []Grant{
+		{User: "agent-x", Level: LevelOperate, Consoles: []string{"shell"}},
+	}})
+	tg.SetPower(&fakePower{}, 0)
+	tg.SetProbe(newSlowProbe())
+	ctx := context.Background()
+	if _, err := tg.Acquire(agentX); err != nil {
+		t.Fatal(err)
+	}
+	if err := tg.Write(ctx, agentX, "shell", []byte("ls\r"), WriteOptions{}); err != nil {
+		t.Fatalf("write shell: %v", err)
+	}
+	if err := tg.Write(ctx, agentX, "uart", []byte("ls\r"), WriteOptions{}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("write uart: %v", err)
+	}
+	if err := tg.PowerSet(ctx, agentX, false); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("power: %v", err)
+	}
+	if err := tg.ProbeReset(ctx, agentX, false); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("probe reset: %v", err)
+	}
+	if err := tg.Connect(ctx, agentX, false); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("connect: %v", err)
+	}
+}
+
+func TestReleaseIdleAgents(t *testing.T) {
+	tg := twoConsoleTarget(t, Access{Default: LevelView, Grants: []Grant{{User: "agent-x", Level: LevelOperate}}})
+	if _, err := tg.Acquire(agentX); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(10 * time.Millisecond)
+	if tg.ReleaseIdle(0, 0) {
+		t.Fatal("limits of 0 released someone")
+	}
+	if !tg.ReleaseIdle(0, time.Millisecond) || tg.Control().State != "free" {
+		t.Fatalf("idle agent not released: %+v", tg.Control())
+	}
+}
+
+func TestRegistryGetForHidesBoards(t *testing.T) {
+	a := New("a", "", nil, nil)
+	a.SetAccess(Access{Default: LevelNone})
+	b := New("b", "", nil, nil)
+	b.SetAccess(Access{Default: LevelView})
+	r := NewRegistry(a, b)
+	u := Actor{Kind: KindHuman, Name: "u"}
+
+	_, hidden := r.GetFor(u, "a")
+	_, missing := r.GetFor(u, "nope")
+	if !errors.Is(hidden, ErrUnknown) || !errors.Is(missing, ErrUnknown) {
+		t.Fatalf("errors %v / %v", hidden, missing)
+	}
+	if strings.Replace(hidden.Error(), `"a"`, `"nope"`, 1) != missing.Error() {
+		t.Fatalf("a hidden board reads differently from a missing one:\n%v\n%v", hidden, missing)
+	}
+	if got, err := r.GetFor(u, ""); err != nil || got != b {
+		t.Fatalf("only visible board: %v, %v", got, err)
+	}
+	if got, err := r.GetFor(u, "b"); err != nil || got != b {
+		t.Fatalf("visible board: %v, %v", got, err)
+	}
+	if vis := r.Visible(u); len(vis) != 1 || vis[0] != b {
+		t.Fatalf("visible %v", vis)
+	}
+}

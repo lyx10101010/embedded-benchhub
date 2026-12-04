@@ -14,12 +14,21 @@ import (
 )
 
 var (
-	alice  = Actor{Role: RoleHuman, Name: "alice"}
-	bob    = Actor{Role: RoleHuman, Name: "bob"}
-	claude = Actor{Role: RoleAgent, Name: "claude"}
-	other  = Actor{Role: RoleAgent, Name: "other"}
-	viewer = Actor{Role: RoleViewer, Name: "viewer"}
+	alice  = Actor{Kind: KindHuman, Name: "alice"}
+	bob    = Actor{Kind: KindHuman, Name: "bob"}
+	claude = Actor{Kind: KindAgent, Name: "claude"}
+	other  = Actor{Kind: KindAgent, Name: "other"}
+	viewer = Actor{Kind: KindHuman, Name: "viewer"}
 )
+
+// benchAccess is how the test boards are shared: the people manage them,
+// the agents operate them and viewer, like anyone else, only watches.
+var benchAccess = Access{Default: LevelView, Grants: []Grant{
+	{User: "alice", Level: LevelManage},
+	{User: "bob", Level: LevelManage},
+	{User: "claude", Level: LevelOperate},
+	{User: "other", Level: LevelOperate},
+}}
 
 // loopPort echoes nothing and records writes.
 type loopPort struct {
@@ -62,24 +71,25 @@ func newTarget(t *testing.T) (*Target, *loopPort, *io.PipeWriter) {
 		time.Sleep(2 * time.Millisecond)
 	}
 	tg := New("board", "", []ConsoleSpec{{Console: c, Prompt: regexp.MustCompile(`MT7628 # $`)}}, NewEventLog(0))
+	tg.SetAccess(benchAccess)
 	return tg, port, pw
 }
 
 func TestControlRules(t *testing.T) {
 	tg, _, _ := newTarget(t)
-	if _, err := tg.Acquire(viewer); !errors.Is(err, ErrReadOnly) {
+	if _, err := tg.Acquire(viewer); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("viewer acquire err = %v", err)
 	}
 	if _, err := tg.Acquire(claude); err != nil {
 		t.Fatal(err)
 	}
 	var held *HeldError
-	if _, err := tg.Acquire(other); !errors.As(err, &held) || held.Holder != claude {
+	if _, err := tg.Acquire(other); !errors.As(err, &held) || !held.Holder.Same(claude) {
 		t.Fatalf("second agent err = %v", err)
 	}
 	// A human always wins.
 	c, err := tg.Acquire(alice)
-	if err != nil || c.Holder == nil || *c.Holder != alice {
+	if err != nil || c.Holder == nil || !c.Holder.Same(alice) {
 		t.Fatalf("human acquire = %+v, %v", c, err)
 	}
 	if _, err := tg.Acquire(claude); !errors.As(err, &held) {
@@ -103,7 +113,7 @@ func TestAgentWriteRequiresControl(t *testing.T) {
 	if err := tg.Write(ctx, claude, "", []byte("x"), WriteOptions{}); !errors.Is(err, ErrNotHolder) {
 		t.Fatalf("err = %v, want ErrNotHolder", err)
 	}
-	if err := tg.Write(ctx, viewer, "", []byte("x"), WriteOptions{AutoAcquire: true}); !errors.Is(err, ErrReadOnly) {
+	if err := tg.Write(ctx, viewer, "", []byte("x"), WriteOptions{AutoAcquire: true}); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("viewer write err = %v", err)
 	}
 	if _, err := tg.Acquire(claude); err != nil {
@@ -125,7 +135,7 @@ func TestAgentWriteRequiresControl(t *testing.T) {
 	if err := tg.Write(ctx, alice, "", []byte("q"), WriteOptions{AutoAcquire: true, Quiet: true}); err != nil {
 		t.Fatal(err)
 	}
-	if c := tg.Control(); c.Holder == nil || *c.Holder != alice {
+	if c := tg.Control(); c.Holder == nil || !c.Holder.Same(alice) {
 		t.Fatalf("control = %+v", c)
 	}
 	if err := tg.Write(ctx, claude, "", []byte("x"), WriteOptions{}); err == nil {
@@ -209,35 +219,35 @@ func TestPrintable(t *testing.T) {
 	}
 }
 
-func TestReleaseIdleOnlyFreesIdleHumans(t *testing.T) {
+func TestReleaseIdleFreesIdleHumans(t *testing.T) {
 	tg, _, _ := newTarget(t)
 	if _, err := tg.Acquire(alice); err != nil {
 		t.Fatal(err)
 	}
-	if tg.ReleaseIdle(time.Hour) {
+	if tg.ReleaseIdle(time.Hour, 0) {
 		t.Fatal("released a human who was just active")
 	}
 	time.Sleep(30 * time.Millisecond)
-	if tg.ReleaseIdle(0) {
+	if tg.ReleaseIdle(0, 0) {
 		t.Fatal("idle release 0 must mean never")
 	}
 	// Typing keeps control.
 	if err := tg.Write(context.Background(), alice, "", []byte("x"), WriteOptions{Quiet: true}); err != nil {
 		t.Fatal(err)
 	}
-	if tg.ReleaseIdle(20 * time.Millisecond) {
+	if tg.ReleaseIdle(20*time.Millisecond, 0) {
 		t.Fatal("released right after typing")
 	}
 	time.Sleep(30 * time.Millisecond)
-	if !tg.ReleaseIdle(20*time.Millisecond) || tg.Control().State != "free" {
+	if !tg.ReleaseIdle(20*time.Millisecond, 0) || tg.Control().State != "free" {
 		t.Fatalf("idle human not released: %+v", tg.Control())
 	}
-	// The agent can now take over, and agents are never released for idling.
+	// The agent can now take over, and an agent limit of 0 never releases it.
 	if _, err := tg.Acquire(claude); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(30 * time.Millisecond)
-	if tg.ReleaseIdle(time.Millisecond) {
+	if tg.ReleaseIdle(time.Millisecond, 0) {
 		t.Fatal("an agent was released as idle")
 	}
 	evs, _ := tg.Events().Since(0)

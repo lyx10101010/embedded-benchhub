@@ -47,7 +47,7 @@ func (e *Error) Error() string { return e.Message }
 
 // Actor is who an operation is done as.
 type Actor struct {
-	Role string `json:"role"`
+	Kind string `json:"kind"`
 	Name string `json:"name"`
 }
 

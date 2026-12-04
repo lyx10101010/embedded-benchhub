@@ -105,7 +105,7 @@ func TestPersonAttachesTheirOwnGDB(t *testing.T) {
 	}
 	// Attaching is taking control: the agent that held the board lost it.
 	st := tg.Status()
-	if st.Control.Holder == nil || st.Control.Holder.Role != target.RoleHuman {
+	if st.Control.Holder == nil || st.Control.Holder.Kind != target.KindHuman {
 		t.Fatalf("control after attaching: %+v", st.Control)
 	}
 	if st.Probe.Debugger == "" {
@@ -221,7 +221,7 @@ func TestGDBThroughTheSSHServer(t *testing.T) {
 	if got, err := g.ask("m20000000,4"); err != nil || len(got) != 8 {
 		t.Fatalf("read through the tunnel: %q, %v", got, err)
 	}
-	if h := tg.Status().Control.Holder; h == nil || h.Role != target.RoleHuman {
+	if h := tg.Status().Control.Holder; h == nil || h.Kind != target.KindHuman {
 		t.Fatalf("control: %+v", tg.Status().Control)
 	}
 	_ = conn.Close()

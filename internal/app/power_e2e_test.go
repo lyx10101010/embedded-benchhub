@@ -110,7 +110,7 @@ func TestPowerIsRefusedWithoutControl(t *testing.T) {
 		t.Fatalf("a viewer reads the state: %d %v", code, body)
 	}
 	for _, op := range []string{"/off", "/on", "/cycle"} {
-		if code, body := b.rest("POST", p+op, viewerSecret, nil); code != http.StatusForbidden || body["code"] != "read_only" {
+		if code, body := b.rest("POST", p+op, viewerSecret, nil); code != http.StatusForbidden || body["code"] != "forbidden" {
 			t.Fatalf("viewer %s: %d %v", op, code, body)
 		}
 		if code, body := b.rest("POST", p+op, agentSecret, nil); code != http.StatusConflict || body["code"] != "not_holder" {

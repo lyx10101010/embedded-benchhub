@@ -102,7 +102,7 @@ func (t *Target) SerialFlash(ctx context.Context, a Actor, console string, parts
 	if len(parts) > MaxFlashParts {
 		return SerialFlashResult{}, fmt.Errorf("more than %d files", MaxFlashParts)
 	}
-	sctx, done, err := t.Session(ctx, a, a.Role == RoleHuman)
+	sctx, done, err := t.Session(ctx, a, "", a.Kind == KindHuman)
 	if err != nil {
 		return SerialFlashResult{}, err
 	}

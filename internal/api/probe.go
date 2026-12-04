@@ -149,11 +149,14 @@ func (s *Server) probeStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) probeUpload(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.probeTarget(w, r); !ok {
+	t, ok := s.probeTarget(w, r)
+	if !ok {
 		return
 	}
-	if actor(r).Role == target.RoleViewer {
-		writeErr(w, target.ErrReadOnly)
+	// A firmware file is only good for the probe, which acts on the whole
+	// board.
+	if t.Level(actor(r), "") < target.LevelOperate {
+		writeErr(w, fmt.Errorf("%w: you need operate access to the board to flash it", target.ErrForbidden))
 		return
 	}
 	if s.Uploads == nil {

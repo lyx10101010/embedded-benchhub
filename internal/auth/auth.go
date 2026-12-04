@@ -36,15 +36,14 @@ const LocalName = "local"
 // Token is a configured credential.
 type Token struct {
 	Name   string
-	Role   target.Role
+	Kind   target.Kind
 	Secret string
 }
 
-// Principal is an authenticated caller.
+// Principal is an authenticated caller. Its actor's Admin flag marks the
+// administrator, who may add devices, change settings and see secrets.
 type Principal struct {
 	target.Actor
-	// Admin callers may add devices, change settings and see secrets.
-	Admin bool `json:"admin"`
 }
 
 // Auth checks credentials.
@@ -85,7 +84,7 @@ func (a *Auth) Lookup(secret string) (target.Actor, bool) {
 	)
 	for _, t := range a.tokens {
 		if subtle.ConstantTimeCompare([]byte(secret), []byte(t.Secret)) == 1 {
-			found, ok = target.Actor{Role: t.Role, Name: t.Name}, true
+			found, ok = target.Actor{Kind: t.Kind, Name: t.Name}, true
 		}
 	}
 	return found, ok
@@ -110,7 +109,7 @@ func (a *Auth) FromRequest(r *http.Request) (Principal, bool) {
 
 // LocalAdmin is the principal of the browser on the bench machine.
 func LocalAdmin() Principal {
-	return Principal{Actor: target.Actor{Role: target.RoleHuman, Name: LocalName}, Admin: true}
+	return Principal{Actor: target.Actor{Kind: target.KindHuman, Name: LocalName, Admin: true}}
 }
 
 // IsLocal reports whether r comes from this machine and was addressed to

@@ -68,8 +68,12 @@ func consoleEnd(tg *target.Target, name string) (string, int64) {
 	return c.Name(), end
 }
 
-func (t *tools) powerStatus(_ context.Context, _ *mcp.CallToolRequest, in probeIn) (*mcp.CallToolResult, any, error) {
-	tg, err := t.opts.Registry.Get(in.Target)
+func (t *tools) powerStatus(_ context.Context, req *mcp.CallToolRequest, in probeIn) (*mcp.CallToolResult, any, error) {
+	a, err := actorFrom(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -81,7 +85,7 @@ func (t *tools) powerSet(ctx context.Context, req *mcp.CallToolRequest, name str
 	if err != nil {
 		return nil, nil, err
 	}
-	tg, err := t.opts.Registry.Get(name)
+	tg, err := t.lookup(a, name)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -114,7 +118,7 @@ func (t *tools) powerCycle(ctx context.Context, req *mcp.CallToolRequest, in pow
 	if err != nil {
 		return nil, nil, err
 	}
-	tg, err := t.opts.Registry.Get(in.Target)
+	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}

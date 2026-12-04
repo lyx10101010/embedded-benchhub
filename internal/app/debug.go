@@ -41,7 +41,7 @@ func (a *App) serveGDB(ctx context.Context, t *target.Target, ln net.Listener) {
 	stop := context.AfterFunc(ctx, func() { _ = ln.Close() })
 	defer stop()
 	defer t.SetDebugPort(0)
-	local := target.Actor{Role: target.RoleHuman, Name: auth.LocalName}
+	local := auth.LocalAdmin().Actor
 	for {
 		conn, err := ln.Accept()
 		if err != nil {

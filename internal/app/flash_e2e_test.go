@@ -91,7 +91,7 @@ func TestAgentFlashesOverTheSerialPort(t *testing.T) {
 	}
 
 	// The rules of control hold.
-	if code, got := b.rest("POST", flashURL, viewerSecret, one); code != http.StatusForbidden || got["code"] != "read_only" {
+	if code, got := b.rest("POST", flashURL, viewerSecret, one); code != http.StatusForbidden || got["code"] != "forbidden" {
 		t.Fatalf("viewer: %d %v", code, got)
 	}
 	app := base64.StdEncoding.EncodeToString([]byte("APPLICATION"))

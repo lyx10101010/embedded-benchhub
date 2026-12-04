@@ -14,10 +14,10 @@ import (
 )
 
 var (
-	agent  = target.Actor{Role: target.RoleAgent, Name: "agent"}
-	other  = target.Actor{Role: target.RoleAgent, Name: "other-agent"}
-	person = target.Actor{Role: target.RoleHuman, Name: "local"}
-	viewer = target.Actor{Role: target.RoleViewer, Name: "viewer"}
+	agent  = target.Actor{Kind: target.KindAgent, Name: "agent"}
+	other  = target.Actor{Kind: target.KindAgent, Name: "other-agent"}
+	person = target.Actor{Kind: target.KindHuman, Name: "local"}
+	viewer = target.Actor{Kind: target.KindHuman, Name: "viewer"}
 )
 
 const (
@@ -93,16 +93,13 @@ func TestConnectToAnyDeviceInRange(t *testing.T) {
 	}
 }
 
-// Only the owner changes a connection; a person may end it; a viewer only
-// looks.
+// Only the owner changes a connection; a person may end it; anyone may
+// look.
 func TestOnlyTheOwnerUsesAConnection(t *testing.T) {
 	sensor := fakedev.NewPeripheral("SimSensor", sensorAddr)
 	h := newHub(t, sensor)
 	ctx := context.Background()
 
-	if _, err := h.Connect(ctx, viewer, sensorAddr); !errors.Is(err, target.ErrReadOnly) {
-		t.Fatalf("viewer connected: %v", err)
-	}
 	if _, err := h.Connect(ctx, agent, sensorAddr); err != nil {
 		t.Fatal(err)
 	}
@@ -123,12 +120,6 @@ func TestOnlyTheOwnerUsesAConnection(t *testing.T) {
 	}
 	if err := h.Disconnect(other, sensorAddr); !errors.As(err, &inUse) {
 		t.Fatalf("another agent disconnected: %v", err)
-	}
-	if err := h.Write(ctx, viewer, sensorAddr, "", fakedev.BLEUARTRX, []byte("x"), false); !errors.Is(err, target.ErrReadOnly) {
-		t.Fatalf("viewer wrote: %v", err)
-	}
-	if err := h.Disconnect(viewer, sensorAddr); !errors.Is(err, target.ErrReadOnly) {
-		t.Fatalf("viewer disconnected: %v", err)
 	}
 	if err := h.Write(ctx, person, sensorAddr, "", fakedev.BLEUARTRX, []byte("x"), false); !errors.As(err, &inUse) {
 		t.Fatalf("a person wrote on the agent's connection: %v", err)

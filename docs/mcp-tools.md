@@ -137,7 +137,7 @@ At most four devices are connected at once. A connection whose owner makes no Bl
 | `not_holder` | You must call `acquire_control` first. | Acquire, then retry. |
 | `held` | Someone else holds control. | Do not take it; ask the human. |
 | `revoked` | A human took control while your call was waiting. | Stop, read the console, ask before acquiring again. |
-| `read_only` | Your token is a viewer token. | — |
+| `forbidden` | Your access to this device, or to this console, does not allow the operation, for example a viewer token writing. | Ask the human for access. |
 | `timeout` | The pattern or prompt did not appear in time. The message includes the output seen so far. | Read it; adjust the pattern or the timeout. After an `exec` timeout the command may still be running: send `\x03` and expect the prompt from the offset `console_write` returned. |
 | `disconnected` | The board is disconnected: its ports are closed. | `acquire_control`, then `connect`. |
 | `in_use` | Another connected board uses the same serial port or J-Link. The message names it. | Ask the human; `connect` with `take_over` switches. |

@@ -9,6 +9,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/lyx10101010/embedded-benchhub/internal/auth"
 	"github.com/lyx10101010/embedded-benchhub/internal/stream"
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
@@ -53,6 +54,9 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid or expired ticket", http.StatusUnauthorized)
 		return
 	}
+	// The ticket stands in for the auth middleware, so the target lookup
+	// sees who is asking.
+	r = r.WithContext(auth.WithPrincipal(r.Context(), p))
 	t, err := s.target(r)
 	if err != nil {
 		writeErr(w, err)
@@ -191,7 +195,7 @@ func (s *Server) wsReader(ctx context.Context, cancel context.CancelFunc, conn *
 			if IsTerminalReport(m.Data) {
 				// A terminal answering a query is not a person typing: never
 				// take control for it, and drop it unless we hold control.
-				if c := t.Control(); c.Holder == nil || *c.Holder != actor {
+				if c := t.Control(); c.Holder == nil || !c.Holder.Same(actor) {
 					continue
 				}
 			}

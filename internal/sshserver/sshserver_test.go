@@ -26,7 +26,7 @@ const (
 	viewerTok = "viewer-token-0123456789"
 )
 
-var agent = target.Actor{Role: target.RoleAgent, Name: "claude"}
+var agent = target.Actor{Kind: target.KindAgent, Name: "claude"}
 
 // personKey is a key the server knows; strangerKey is one it does not.
 var personKey, strangerKey = newSigner(), newSigner()
@@ -99,10 +99,16 @@ func newBench(t *testing.T) *bench {
 	// History with a terminal query that must not be replayed.
 	con.Ring().Write([]byte("boot\r\n\x1b[6nready\r\n# "))
 	tg := target.New("board", "", []target.ConsoleSpec{{Console: con}}, nil)
+	// watcher has no grant, so it only watches.
+	tg.SetAccess(target.Access{Default: target.LevelView, Grants: []target.Grant{
+		{User: "share", Level: target.LevelManage},
+		{User: "alice@laptop", Level: target.LevelManage},
+		{User: "claude", Level: target.LevelOperate},
+	}})
 	a := auth.New([]auth.Token{
-		{Name: "share", Role: target.RoleHuman, Secret: humanTok},
-		{Name: "claude", Role: target.RoleAgent, Secret: agentTok},
-		{Name: "watcher", Role: target.RoleViewer, Secret: viewerTok},
+		{Name: "share", Kind: target.KindHuman, Secret: humanTok},
+		{Name: "claude", Kind: target.KindAgent, Secret: agentTok},
+		{Name: "watcher", Kind: target.KindHuman, Secret: viewerTok},
 	})
 	key, err := LoadOrCreateHostKey(filepath.Join(t.TempDir(), "hostkey"))
 	if err != nil {
@@ -114,7 +120,7 @@ func newBench(t *testing.T) *bench {
 	}
 	srv := &Server{Registry: target.NewRegistry(tg), Auth: a, HostKey: key, PublicKey: func(k ssh.PublicKey) (target.Actor, bool) {
 		if bytes.Equal(k.Marshal(), personKey.PublicKey().Marshal()) {
-			return target.Actor{Role: target.RoleHuman, Name: "alice@laptop"}, true
+			return target.Actor{Kind: target.KindHuman, Name: "alice@laptop"}, true
 		}
 		return target.Actor{}, false
 	}}
@@ -242,7 +248,7 @@ func TestPersonTypesAndUsesTheMenu(t *testing.T) {
 	// Ctrl-] t takes it back; the agent's pending calls are revoked.
 	me.send("\x1dt")
 	me.waitFor("you have control")
-	if c := b.tg.Control(); c.Holder == nil || c.Holder.Role != target.RoleHuman {
+	if c := b.tg.Control(); c.Holder == nil || c.Holder.Kind != target.KindHuman {
 		t.Fatalf("control after take: %+v", c)
 	}
 
@@ -318,7 +324,7 @@ func TestPublicKeyLogin(t *testing.T) {
 	me.waitFor("Ctrl-] for the menu")
 	me.send("id\r")
 	me.waitFor("ok")
-	if c := b.tg.Control(); c.Holder == nil || *c.Holder != (target.Actor{Role: target.RoleHuman, Name: "alice@laptop"}) {
+	if c := b.tg.Control(); c.Holder == nil || !c.Holder.Same(target.Actor{Kind: target.KindHuman, Name: "alice@laptop"}) {
 		t.Fatalf("control after typing with a key: %+v", c)
 	}
 }

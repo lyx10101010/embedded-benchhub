@@ -14,25 +14,31 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/stream"
 )
 
-// Role says how a client may act on a target.
-type Role string
+// Kind says whether an actor is a person or an AI agent.
+type Kind string
 
 const (
-	// RoleHuman may take control at any time, even from an agent.
-	RoleHuman Role = "human"
-	// RoleAgent must acquire control and loses it whenever a human takes it.
-	RoleAgent Role = "agent"
-	// RoleViewer can only watch.
-	RoleViewer Role = "viewer"
+	// KindHuman is a person. People take free control by typing.
+	KindHuman Kind = "human"
+	// KindAgent is an AI agent. It must acquire control explicitly and
+	// never manages a board.
+	KindAgent Kind = "agent"
 )
 
 // Actor identifies who is doing something.
 type Actor struct {
-	Role Role   `json:"role"`
+	Kind Kind   `json:"kind"`
 	Name string `json:"name"`
+	// Admin may do everything on every board.
+	Admin bool `json:"admin,omitempty"`
 }
 
-func (a Actor) String() string { return string(a.Role) + ":" + a.Name }
+// Same reports whether a and b are the same caller. Admin describes the
+// caller's rights, not who it is, so it is not compared.
+func (a Actor) Same(b Actor) bool { return a.Kind == b.Kind && a.Name == b.Name }
+
+// String returns kind:name, as timelines and errors show the actor.
+func (a Actor) String() string { return string(a.Kind) + ":" + a.Name }
 
 // Errors returned by control operations.
 var (
@@ -41,8 +47,6 @@ var (
 	ErrRevoked = errors.New("control revoked")
 	// ErrNotHolder means the caller must acquire control first.
 	ErrNotHolder = errors.New("you do not hold control of this target; call acquire_control first")
-	// ErrReadOnly means the caller's role cannot write at all.
-	ErrReadOnly = errors.New("this token is read-only")
 	// ErrUnknown wraps lookups of targets or consoles that do not exist.
 	ErrUnknown = errors.New("not found")
 )
@@ -59,7 +63,7 @@ func (e *HeldError) Error() string {
 
 // Control is a snapshot of who controls a target.
 type Control struct {
-	State  string    `json:"state"` // "free", "human" or "agent"
+	State  string    `json:"state"` // "free" or the holder's kind
 	Holder *Actor    `json:"holder,omitempty"`
 	Since  time.Time `json:"since,omitzero"`
 }
@@ -123,6 +127,7 @@ type Target struct {
 	events   *EventLog
 
 	mu     sync.Mutex
+	access Access
 	holder *holder
 	txHook func(console string, a Actor, p []byte)
 	done   chan struct{}
@@ -167,25 +172,30 @@ func (t *Target) Close() {
 	close(t.done)
 }
 
-// touch records activity by a, so an active human is not released as idle.
+// touch records activity by a, so an active holder is not released as idle.
 func (t *Target) touch(a Actor) {
 	t.mu.Lock()
-	if t.holder != nil && t.holder.actor == a {
+	if t.holder != nil && t.holder.actor.Same(a) {
 		t.holder.lastActive = time.Now()
 	}
 	t.mu.Unlock()
 }
 
-// ReleaseIdle releases control held by a human who has been inactive for at
-// least idle, so agents can work again. Agents are never released. It
-// reports whether control was released.
-func (t *Target) ReleaseIdle(idle time.Duration) bool {
-	if idle <= 0 {
-		return false
-	}
+// ReleaseIdle releases control held by someone who has been inactive past
+// the limit for their kind, so others can work again. A limit of 0 means
+// never. It reports whether control was released.
+func (t *Target) ReleaseIdle(human, agent time.Duration) bool {
 	t.mu.Lock()
 	h := t.holder
-	if h == nil || h.actor.Role != RoleHuman || time.Since(h.lastActive) < idle {
+	if h == nil {
+		t.mu.Unlock()
+		return false
+	}
+	idle := human
+	if h.actor.Kind == KindAgent {
+		idle = agent
+	}
+	if idle <= 0 || time.Since(h.lastActive) < idle {
 		t.mu.Unlock()
 		return false
 	}
@@ -241,6 +251,7 @@ func New(name, description string, consoles []ConsoleSpec, events *EventLog) *Ta
 		consoles:    make(map[string]*ConsoleSpec),
 		events:      events,
 		done:        make(chan struct{}),
+		access:      Access{Default: LevelView},
 	}
 	for i := range consoles {
 		spec := consoles[i]
@@ -309,16 +320,19 @@ func (t *Target) controlLocked() Control {
 		return Control{State: "free"}
 	}
 	a := t.holder.actor
-	return Control{State: string(a.Role), Holder: &a, Since: t.holder.since}
+	return Control{State: string(a.Kind), Holder: &a, Since: t.holder.since}
 }
 
-// Acquire gives control to a. Humans always win: a human takes control from
-// an agent immediately, and the agent's pending calls fail with ErrRevoked.
-// An agent only gets control when the target is free (or it already holds it).
+// Acquire gives control to a, who needs operate access to the board or to
+// one of its consoles. A free target goes to anyone allowed. Someone who
+// manages the board takes control from the holder at once, and the
+// holder's pending calls fail with ErrRevoked; anyone else gets a
+// HeldError.
 func (t *Target) Acquire(a Actor) (Control, error) {
-	if a.Role == RoleViewer {
-		return t.Control(), ErrReadOnly
+	if t.maxLevel(a) < LevelOperate {
+		return t.Control(), fmt.Errorf("%w: you may only watch this device", ErrForbidden)
 	}
+	manage := t.Level(a, "") == LevelManage
 	t.mu.Lock()
 	if t.closed {
 		t.mu.Unlock()
@@ -326,12 +340,12 @@ func (t *Target) Acquire(a Actor) (Control, error) {
 	}
 	h := t.holder
 	switch {
-	case h != nil && h.actor == a:
+	case h != nil && h.actor.Same(a):
 		h.lastActive = time.Now()
 		c := t.controlLocked()
 		t.mu.Unlock()
 		return c, nil
-	case h != nil && a.Role == RoleAgent:
+	case h != nil && !manage:
 		err := &HeldError{Holder: h.actor, Since: h.since}
 		c := t.controlLocked()
 		t.mu.Unlock()
@@ -360,7 +374,7 @@ func (t *Target) Acquire(a Actor) (Control, error) {
 func (t *Target) Release(a Actor) Control {
 	t.mu.Lock()
 	h := t.holder
-	if h == nil || h.actor != a {
+	if h == nil || !h.actor.Same(a) {
 		c := t.controlLocked()
 		t.mu.Unlock()
 		return c
@@ -374,20 +388,21 @@ func (t *Target) Release(a Actor) Control {
 }
 
 // Session returns a context that lives while a holds control, merged with
-// parent. Device operations that write run under this context, so a human
-// taking control back cancels them at once.
+// parent. Device operations that write run under this context, so someone
+// taking control back cancels them at once. a needs operate access to
+// console, or to the whole board when console is empty.
 //
 // If autoAcquire is set and the target is free, control is acquired on the
 // fly; browsers use this so a human can just start typing. It never takes
 // control away from someone else: that always needs an explicit Acquire.
-func (t *Target) Session(parent context.Context, a Actor, autoAcquire bool) (context.Context, context.CancelFunc, error) {
-	if a.Role == RoleViewer {
-		return nil, nil, ErrReadOnly
+func (t *Target) Session(parent context.Context, a Actor, console string, autoAcquire bool) (context.Context, context.CancelFunc, error) {
+	if err := t.mayOperate(a, console); err != nil {
+		return nil, nil, err
 	}
 	t.mu.Lock()
 	h := t.holder
 	t.mu.Unlock()
-	if h == nil || h.actor != a {
+	if h == nil || !h.actor.Same(a) {
 		if h != nil {
 			return nil, nil, &HeldError{Holder: h.actor, Since: h.since}
 		}
@@ -400,7 +415,7 @@ func (t *Target) Session(parent context.Context, a Actor, autoAcquire bool) (con
 		t.mu.Lock()
 		h = t.holder
 		t.mu.Unlock()
-		if h == nil || h.actor != a {
+		if h == nil || !h.actor.Same(a) {
 			return nil, nil, ErrNotHolder
 		}
 	}
@@ -421,6 +436,16 @@ type Status struct {
 	Consoles  []ConsoleInfo `json:"consoles"`
 	Probe     *ProbeStatus  `json:"probe,omitempty"`
 	Power     *PowerStatus  `json:"power,omitempty"`
+	// YourLevel is the caller's highest level on the board or one of its
+	// consoles; StatusFor fills it in.
+	YourLevel string `json:"your_level,omitempty"`
+}
+
+// StatusFor is Status as seen by a: it adds a's access level.
+func (t *Target) StatusFor(a Actor) Status {
+	st := t.Status()
+	st.YourLevel = t.maxLevel(a).String()
+	return st
 }
 
 // Status returns a snapshot of the target.
@@ -500,6 +525,40 @@ func (r *Registry) Get(name string) (*Target, error) {
 		return nil, fmt.Errorf("%w: unknown target %q; known targets: %v", ErrUnknown, name, r.namesLocked())
 	}
 	return t, nil
+}
+
+// GetFor is Get restricted to the targets a may see. A hidden target reads
+// exactly like a missing one, so names a may not see do not leak.
+func (r *Registry) GetFor(a Actor, name string) (*Target, error) {
+	vis := r.Visible(a)
+	names := make([]string, 0, len(vis))
+	for _, t := range vis {
+		names = append(names, t.Name)
+	}
+	sort.Strings(names)
+	if name == "" {
+		if len(vis) == 1 {
+			return vis[0], nil
+		}
+		return nil, fmt.Errorf("%w: target name required; known targets: %v", ErrUnknown, names)
+	}
+	for _, t := range vis {
+		if t.Name == name {
+			return t, nil
+		}
+	}
+	return nil, fmt.Errorf("%w: unknown target %q; known targets: %v", ErrUnknown, name, names)
+}
+
+// Visible returns the targets a may see, in configuration order.
+func (r *Registry) Visible(a Actor) []*Target {
+	var out []*Target
+	for _, t := range r.All() {
+		if t.Visible(a) {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // All returns the targets in configuration order.

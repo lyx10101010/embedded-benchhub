@@ -228,9 +228,6 @@ func TestBluetoothConnectionsHaveOwners(t *testing.T) {
 	if code, raw := b.raw("GET", "/api/v1/ble/scan?seconds=600", agentSecret); code == http.StatusOK {
 		t.Fatalf("a ten-minute scan was accepted: %s", raw)
 	}
-	if code, body := b.rest("POST", "/api/v1/ble/connect", viewerSecret, map[string]any{"address": devkitBLE}); code != http.StatusForbidden || body["code"] != "read_only" {
-		t.Fatalf("viewer connect: %d %v", code, body)
-	}
 	if code, body := b.rest("POST", "/api/v1/ble/connect", agentSecret, map[string]any{"address": "the devkit"}); code != http.StatusBadRequest {
 		t.Fatalf("connect to a bad address: %d %v", code, body)
 	}
@@ -252,12 +249,6 @@ func TestBluetoothConnectionsHaveOwners(t *testing.T) {
 	if code, body := b.rest("POST", p+"/disconnect", agent2Secret, nil); code != http.StatusConflict || body["code"] != "ble_in_use" {
 		t.Fatalf("second agent disconnect: %d %v", code, body)
 	}
-	if code, body := b.rest("POST", p+"/write", viewerSecret, write); code != http.StatusForbidden || body["code"] != "read_only" {
-		t.Fatalf("viewer write: %d %v", code, body)
-	}
-	if code, body := b.rest("POST", p+"/disconnect", viewerSecret, nil); code != http.StatusForbidden || body["code"] != "read_only" {
-		t.Fatalf("viewer disconnect: %d %v", code, body)
-	}
 	if code, body := b.rest("POST", p+"/write", humanSecret, write); code != http.StatusConflict || body["code"] != "ble_in_use" {
 		t.Fatalf("a person writes on the agent's connection: %d %v", code, body)
 	}
@@ -268,7 +259,7 @@ func TestBluetoothConnectionsHaveOwners(t *testing.T) {
 	if code, body := b.rest("GET", p+"/read?characteristic=2a19", viewerSecret, nil); code != http.StatusOK || body["hex"] != "64" {
 		t.Fatalf("read as a viewer: %d %v", code, body)
 	}
-	if code, raw := b.raw("GET", "/api/v1/ble/connections", agent2Secret); code != http.StatusOK || !strings.Contains(raw, `"owner":{"role":"agent","name":"claude"}`) {
+	if code, raw := b.raw("GET", "/api/v1/ble/connections", agent2Secret); code != http.StatusOK || !strings.Contains(raw, `"owner":{"kind":"agent","name":"claude"}`) {
 		t.Fatalf("connections: %d %s", code, raw)
 	}
 	// The owner writes.

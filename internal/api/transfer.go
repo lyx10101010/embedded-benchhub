@@ -2,12 +2,24 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 	"github.com/lyx10101010/embedded-benchhub/internal/uploads"
 )
+
+// operatesAnyConsole reports whether a may operate at least one of t's
+// consoles. A grant for the whole board covers every console.
+func operatesAnyConsole(t *target.Target, a target.Actor) bool {
+	for _, c := range t.Consoles() {
+		if t.Level(a, c.Name()) >= target.LevelOperate {
+			return true
+		}
+	}
+	return false
+}
 
 func (s *Server) transferRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/targets/{target}/files", s.upload)
@@ -17,12 +29,15 @@ func (s *Server) transferRoutes(mux *http.ServeMux) {
 
 // upload stores a file of any kind for a later transfer to the device.
 func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
-	if _, err := s.target(r); err != nil {
+	t, err := s.target(r)
+	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	if actor(r).Role == target.RoleViewer {
-		writeErr(w, target.ErrReadOnly)
+	// A file is only good for sending to a console, so someone who may
+	// only watch has no use for one.
+	if !operatesAnyConsole(t, actor(r)) {
+		writeErr(w, fmt.Errorf("%w: you may only watch this device", target.ErrForbidden))
 		return
 	}
 	if s.Uploads == nil {

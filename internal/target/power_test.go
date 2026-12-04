@@ -59,7 +59,7 @@ func TestPowerNeedsControl(t *testing.T) {
 	p := &fakePower{}
 	tg.SetPower(p, 0)
 
-	if err := tg.PowerSet(ctx, viewer, false); !errors.Is(err, ErrReadOnly) {
+	if err := tg.PowerSet(ctx, viewer, false); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("viewer: %v", err)
 	}
 	if err := tg.PowerSet(ctx, claude, false); !errors.Is(err, ErrNotHolder) {

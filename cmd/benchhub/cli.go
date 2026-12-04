@@ -418,7 +418,7 @@ func (c *cli) fail(err error) int {
 	switch e.Code {
 	case "timeout":
 		return exitTimeout
-	case "held", "not_holder", "revoked", "read_only", "console_busy", "continuation_prompt", "in_use", "transfer_running", "tool_off":
+	case "held", "not_holder", "revoked", "forbidden", "console_busy", "continuation_prompt", "in_use", "transfer_running", "tool_off":
 		return exitRefused
 	case "unauthorized":
 		fmt.Fprintln(c.stderr, "benchhub: set BENCHHUB_TOKEN to the token of a share link, or run this on the bench machine")
@@ -562,7 +562,7 @@ func controlText(c client.Control) string {
 	if c.Holder == nil {
 		return "free"
 	}
-	return c.Holder.Role + " " + c.Holder.Name
+	return c.Holder.Kind + " " + c.Holder.Name
 }
 
 func connectionText(c client.Console) string {

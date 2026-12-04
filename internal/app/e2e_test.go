@@ -315,7 +315,7 @@ func TestRESTAuthAndRoles(t *testing.T) {
 		t.Fatalf("unknown target: %d", status)
 	}
 	status, body := b.rest("POST", "/api/v1/targets/board-01/consoles/uart0/write", viewerSecret, map[string]any{"data": "x"})
-	if status != 403 || body["code"] != "read_only" {
+	if status != 403 || body["code"] != "forbidden" {
 		t.Fatalf("viewer write: %d %v", status, body)
 	}
 	status, body = b.rest("POST", "/api/v1/targets/board-01/consoles/uart0/write", agentSecret, map[string]any{"data": "x"})
@@ -484,7 +484,7 @@ func TestDevicesConnectOnlyWhenAsked(t *testing.T) {
 	}
 
 	// Same rules as typing: viewers never, agents only with control.
-	if status, body := b.rest("POST", base+"/connect", viewerSecret, nil); status != 403 || body["code"] != "read_only" {
+	if status, body := b.rest("POST", base+"/connect", viewerSecret, nil); status != 403 || body["code"] != "forbidden" {
 		t.Fatalf("viewer connect: %d %v", status, body)
 	}
 	if status, body := b.rest("POST", base+"/connect", agentSecret, nil); status != 409 || body["code"] != "not_holder" {

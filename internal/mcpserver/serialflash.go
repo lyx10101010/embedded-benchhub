@@ -56,7 +56,7 @@ func (t *tools) serialFlash(ctx context.Context, req *mcp.CallToolRequest, in se
 	if err != nil {
 		return nil, nil, err
 	}
-	tg, err := t.target(in.where)
+	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}

@@ -273,9 +273,6 @@ func advertises(adv ble.Advert, service string) bool {
 // connection is a's. When a already has it open, its services are
 // returned again.
 func (h *Hub) Connect(ctx context.Context, a target.Actor, address string) ([]Service, error) {
-	if a.Role == target.RoleViewer {
-		return nil, target.ErrReadOnly
-	}
 	addr, err := ble.Address(address)
 	if err != nil {
 		return nil, err
@@ -287,7 +284,7 @@ func (h *Hub) Connect(ctx context.Context, a target.Actor, address string) ([]Se
 	}
 	if l := h.links[addr]; l != nil && l.conn != nil {
 		defer h.mu.Unlock()
-		if l.owner != a {
+		if !l.owner.Same(a) {
 			return nil, &InUseError{Address: addr, Owner: l.owner}
 		}
 		l.used = h.now()
@@ -410,9 +407,6 @@ func (h *Hub) label(addr string) string {
 
 // Disconnect closes the connection to address. Its owner and people may.
 func (h *Hub) Disconnect(a target.Actor, address string) error {
-	if a.Role == target.RoleViewer {
-		return target.ErrReadOnly
-	}
 	addr, err := ble.Address(address)
 	if err != nil {
 		return err
@@ -423,7 +417,7 @@ func (h *Hub) Disconnect(a target.Actor, address string) error {
 		h.mu.Unlock()
 		return nil
 	}
-	if l.owner != a && a.Role != target.RoleHuman {
+	if !l.owner.Same(a) && a.Kind != target.KindHuman {
 		h.mu.Unlock()
 		return &InUseError{Address: addr, Owner: l.owner}
 	}
@@ -492,7 +486,7 @@ func (h *Hub) linkLocked(address string) (*link, error) {
 
 // touchLocked counts a call of the owner as use.
 func (h *Hub) touchLocked(l *link, a target.Actor) {
-	if l.conn != nil && l.owner == a {
+	if l.conn != nil && l.owner.Same(a) {
 		l.used = h.now()
 	}
 }
@@ -500,9 +494,6 @@ func (h *Hub) touchLocked(l *link, a target.Actor) {
 // open returns the open connection to address, counting the call as use
 // when a owns it. mine requires a to own it.
 func (h *Hub) open(a target.Actor, address string, mine bool) (*link, ble.Conn, error) {
-	if mine && a.Role == target.RoleViewer {
-		return nil, nil, target.ErrReadOnly
-	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	l, err := h.linkLocked(address)
@@ -512,7 +503,7 @@ func (h *Hub) open(a target.Actor, address string, mine bool) (*link, ble.Conn, 
 	if l.conn == nil {
 		return nil, nil, &NotConnectedError{Address: l.address, Why: l.ended}
 	}
-	if mine && l.owner != a {
+	if mine && !l.owner.Same(a) {
 		return nil, nil, &InUseError{Address: l.address, Owner: l.owner}
 	}
 	h.touchLocked(l, a)
