@@ -21,6 +21,8 @@ Serial ports belong to the `dialout` group on most distributions (`uucp` on some
 sudo usermod -aG dialout "$USER"
 ```
 
+The service runs in your user manager, which keeps the groups it started with. If it was already running, for example because lingering is on (step 4), it picks up `dialout` only after it restarts: `sudo systemctl restart user@$(id -u)`, or reboot.
+
 A debug probe or a relay on USB may need a udev rule as well; see [openocd.md](openocd.md) and [power.md](power.md).
 
 ## 3. Create the first administrator
@@ -81,6 +83,10 @@ benchhub serves plain HTTP. On a LAN, the password you type and the token your b
 
 Never expose benchhub to the internet either way: a console is usually a root shell.
 
+## Everyone on the server is an administrator
+
+benchhub takes any request that reaches it over loopback, addressed to `localhost`, for the browser on the bench machine, which is the administrator without signing in. Every account on the server can make such a request, so every account on the server can administer benchhub. On a server that others log in to, run benchhub under an account of its own and give the others users in benchhub rather than shell accounts, or trust them as administrators.
+
 ## Day to day
 
 ```sh
@@ -100,5 +106,5 @@ Older versions of benchhub kept role tokens (`tokens:`) and one list of SSH keys
 1. Stop benchhub.
 2. Delete the `tokens:` and `ssh_authorized_keys:` sections from `benchhub.yaml`.
 3. Create the users with `benchhub user add`: one administrator for yourself, one `-kind agent` user for each agent, and one user for each colleague. SSH keys go under their owner's `ssh_keys:`, or into **Settings → Users** later.
-4. Start benchhub. Boards without an `access:` block can be watched by every signed-in user and operated by none; give people and agents `operate` on a board in **Settings → Users**, or in the device's **Access** tab.
+4. Start benchhub. Boards without an `access:` block can be watched by every signed-in user and operated only by administrators; give people and agents `operate` on a board in **Settings → Users**, or in the device's **Access** tab.
 5. Run the new `claude mcp add …` command from **Connect AI & people** wherever an agent runs: the old shared agent token no longer works.

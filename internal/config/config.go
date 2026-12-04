@@ -50,7 +50,7 @@ type Config struct {
 	// AgentIdleRelease is IdleRelease for agents; empty means 10m.
 	AgentIdleRelease string `yaml:"agent_idle_release,omitempty"`
 	// SSHListen is where people's own terminals connect ("ssh -p 7322
-	// <device>@<bench-pc>"), for example "0.0.0.0:7322". Empty or "off"
+	// <user>+<device>@<bench-pc>"), for example "0.0.0.0:7322". Empty or "off"
 	// keeps the SSH server off, the default.
 	SSHListen string `yaml:"ssh_listen,omitempty"`
 	// SSHHostKey is the server's private host key file, created on first
