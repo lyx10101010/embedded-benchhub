@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -191,6 +192,73 @@ func TestConsoleGrantLimitsWrites(t *testing.T) {
 	if err := tg.Connect(ctx, agentX, false); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("connect: %v", err)
 	}
+}
+
+func TestAttachDebuggerNeedsAPersonWhoOperates(t *testing.T) {
+	tg := twoConsoleTarget(t, Access{Default: LevelView, Grants: []Grant{
+		{User: "agent-x", Level: LevelManage},
+		{User: "carol", Level: LevelOperate, Consoles: []string{"shell"}},
+	}})
+	p := newSlowProbe()
+	tg.SetProbe(p)
+	ctx := context.Background()
+	carol := Actor{Kind: KindHuman, Name: "carol"}
+	for _, a := range []Actor{agentX, alice, carol} {
+		if _, _, _, err := tg.AttachDebugger(ctx, a); !errors.Is(err, ErrForbidden) {
+			t.Errorf("%s: %v", a, err)
+		}
+	}
+	if c := tg.Control(); c.State != "free" {
+		t.Fatalf("a refused debugger took control: %+v", c)
+	}
+	if len(p.ops) != 0 {
+		t.Fatalf("the probe was used: %v", p.ops)
+	}
+}
+
+func TestYieldNeedsOperate(t *testing.T) {
+	tg := twoConsoleTarget(t, Access{Default: LevelView, Grants: []Grant{
+		{User: "agent-x", Level: LevelOperate, Consoles: []string{"shell"}},
+		{User: "manager", Level: LevelManage},
+	}})
+	c := &fakeConnector{connected: true}
+	tg.SetConnector(c)
+	for _, a := range []Actor{alice, agentX} {
+		if err := tg.Yield(a, "other-board", "COM5"); !errors.Is(err, ErrForbidden) {
+			t.Errorf("%s: %v", a, err)
+		}
+	}
+	if !c.Connected() {
+		t.Fatal("a refused yield disconnected the board")
+	}
+	if err := tg.Yield(manager, "other-board", "COM5"); err != nil || c.Connected() {
+		t.Fatalf("manager yield: %v, connected %v", err, c.Connected())
+	}
+}
+
+// fakeConnector is a connector that only remembers its state.
+type fakeConnector struct {
+	mu        sync.Mutex
+	connected bool
+}
+
+func (c *fakeConnector) Connect(Actor, bool) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.connected = true
+	return nil
+}
+
+func (c *fakeConnector) Disconnect() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.connected = false
+}
+
+func (c *fakeConnector) Connected() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.connected
 }
 
 func TestReleaseIdleAgents(t *testing.T) {
