@@ -72,6 +72,17 @@ How to work:
    console_expect. If it does not come, ask the human.
 9. Call release_control when you are done.
 
+Access: you are a named user, and the bench's owner decides per board what
+you may do. list_targets shows only the boards you may see, with
+"your_level" on each: view (read only), operate (acquire control and
+write) or manage. A board you may not see is reported as not found. The
+code "forbidden" means your access does not allow what you tried, for
+example writing to a board you may only view. Do not retry and do not
+look for another way around it: tell the human and ask the board's
+owner for access. Control
+you hold but do not use is released after a while; call acquire_control
+again if you lost it.
+
 Control keys in console_write use C escapes: "\r" Enter, "\x03" Ctrl-C,
 "\x04" Ctrl-D, "\e" Escape.`
 
