@@ -242,3 +242,25 @@ func TestUsersAndGrants(t *testing.T) {
 		}
 	}
 }
+
+// TestStreamRefusalIsFinal checks that a console stream closed because the
+// user may not watch it is not opened again, and that the reason shown is
+// the closing stream's own: a refusal remembered from an earlier stream is
+// forgotten when a new one says hello.
+func TestStreamRefusalIsFinal(t *testing.T) {
+	data, err := files.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(data)
+	hello := strings.Index(js, `case "hello":`)
+	end := strings.Index(js[hello:], "break;")
+	if hello < 0 || end < 0 || !strings.Contains(js[hello:hello+end], `state.lastError = ""`) {
+		t.Error(`the "hello" message does not forget the last stream error`)
+	}
+	for _, want := range []string{`ev.code === 1008 && ev.reason === "forbidden"`, "function mayWatch(c)"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js lacks %q", want)
+		}
+	}
+}

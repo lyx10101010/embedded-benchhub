@@ -2898,6 +2898,8 @@
   function handle(m) {
     switch (m.type) {
       case "hello":
+        // A refusal remembered from an earlier stream is not this one's.
+        state.lastError = "";
         state.you = m.you;
         setControl(m.control);
         setPort(m.status);
