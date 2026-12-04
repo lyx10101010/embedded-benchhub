@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -1018,4 +1019,22 @@ func TestTimelineDoesNotNameAHiddenBoard(t *testing.T) {
 		}
 		noBoard(t, b, "board-02", "board-01")
 	})
+}
+
+// Saving a device that does not exist is not found, whatever the body
+// says about access.
+func TestSaveOfAMissingDeviceIsNotFound(t *testing.T) {
+	b := newDisconnectedBench(t)
+	_, device := b.local("GET", "/api/v1/admin/targets/board-01", nil)
+	device["name"] = "board-99"
+	for name, change := range map[string]func(map[string]any){
+		"with access":    func(d map[string]any) { delete(d, "access_revision") },
+		"without access": func(d map[string]any) { delete(d, "access"); delete(d, "access_revision") },
+	} {
+		d := maps.Clone(device)
+		change(d)
+		if code, body := b.local("PUT", "/api/v1/admin/targets/board-99", d); code != http.StatusNotFound || body["code"] != "not_found" {
+			t.Errorf("%s: %d %v", name, code, body)
+		}
+	}
 }

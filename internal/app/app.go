@@ -805,6 +805,12 @@ func (a *App) dropBuilt(name string) {
 // UpdateTarget reconfigures a device, possibly renaming it. Its timeline
 // carries over; whoever held control loses it.
 func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error) {
+	// A device that does not exist is not found, before anything about
+	// the body is checked.
+	old, err := a.Registry.Get(name)
+	if err != nil || name == "" {
+		return config.Target{}, fmt.Errorf("%w: unknown device %q", target.ErrUnknown, name)
+	}
 	was, err := a.consoleOrigins(name, &tc)
 	if err != nil {
 		return config.Target{}, errConfig{err}
@@ -819,10 +825,6 @@ func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error)
 	}
 	if err := a.checkAccess(&tc); err != nil {
 		return config.Target{}, errConfig{err}
-	}
-	old, err := a.Registry.Get(name)
-	if err != nil || name == "" {
-		return config.Target{}, fmt.Errorf("%w: unknown device %q", target.ErrUnknown, name)
 	}
 	if tc.Name != name {
 		if _, err := a.Registry.Get(tc.Name); err == nil {
