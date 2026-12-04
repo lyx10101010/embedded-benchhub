@@ -138,6 +138,9 @@ func newBench(t *testing.T) *bench {
 		{Name: "bob", Kind: target.KindHuman, Token: bobTok},
 		{Name: "root", Kind: target.KindHuman, Admin: true, PasswordHash: hashed(t, rootPW)},
 	})
+	// The tests fail many logins on purpose; the delay after failures is
+	// auth's to test.
+	a.SetLoginBackoff(time.Millisecond, 2*time.Millisecond)
 	key, err := LoadOrCreateHostKey(filepath.Join(t.TempDir(), "hostkey"))
 	if err != nil {
 		t.Fatal(err)
@@ -376,7 +379,7 @@ func TestSplitLogin(t *testing.T) {
 
 func TestSSHPasswordNeedsUser(t *testing.T) {
 	b := newBench(t)
-	session, _, ok := b.auth.Login("alice", alicePW)
+	session, _, ok := b.auth.Login("", "alice", alicePW)
 	if !ok {
 		t.Fatal("login")
 	}

@@ -70,6 +70,8 @@ type Auth struct {
 	tickets  map[string]ticket
 	// changed is closed, and replaced, when the users change.
 	changed chan struct{}
+	// throttle slows down password logins (throttle.go).
+	throttle *throttle
 }
 
 type ticket struct {
@@ -83,7 +85,7 @@ const TicketTTL = 30 * time.Second
 // New creates an authenticator for the given users. It keeps a copy, so
 // later changes to the slice need SetUsers.
 func New(users []User) *Auth {
-	return &Auth{users: slices.Clone(users), sessions: make(map[string]session), tickets: make(map[string]ticket), changed: make(chan struct{})}
+	return &Auth{users: slices.Clone(users), sessions: make(map[string]session), tickets: make(map[string]ticket), changed: make(chan struct{}), throttle: newThrottle()}
 }
 
 // Changed returns a channel that is closed the next time the users

@@ -116,7 +116,8 @@ func (s *Server) config() *ssh.ServerConfig {
 			}
 			// Without a user part there is nobody whose password to check.
 			if user != "" {
-				if p, ok := s.Auth.Password(user, secret); ok {
+				from, _, _ := net.SplitHostPort(c.RemoteAddr().String())
+				if p, ok := s.Auth.Password(from, user, secret); ok {
 					return perms(p), nil
 				}
 			}

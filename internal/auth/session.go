@@ -59,10 +59,10 @@ func (a *Auth) checkPassword(name, password string) (User, bool) {
 	a.mu.RUnlock()
 	// Agents log in with their token only.
 	if !found || u.PasswordHash == "" || u.Kind != target.KindHuman {
-		_ = compareHash([]byte(dummyHash), []byte(password))
+		_ = a.throttle.compare([]byte(dummyHash), []byte(password))
 		return User{}, false
 	}
-	if compareHash([]byte(u.PasswordHash), []byte(password)) != nil {
+	if a.throttle.compare([]byte(u.PasswordHash), []byte(password)) != nil {
 		return User{}, false
 	}
 	return u, true
@@ -79,7 +79,11 @@ func (a *Auth) stillCurrentLocked(u User) (User, bool) {
 }
 
 // Login checks a person's name and password and starts a browser session.
-func (a *Auth) Login(name, password string) (string, Principal, bool) {
+// from is the address the login comes from: failures slow down its next
+// attempts.
+func (a *Auth) Login(from, name, password string) (id string, p Principal, ok bool) {
+	a.throttle.wait(from)
+	defer func() { a.throttle.record(from, ok) }()
 	checked, ok := a.checkPassword(name, password)
 	if !ok {
 		return "", Principal{}, false
@@ -88,7 +92,7 @@ func (a *Auth) Login(name, password string) (string, Principal, bool) {
 	if _, err := rand.Read(b); err != nil {
 		panic(err)
 	}
-	id := sessionPrefix + hex.EncodeToString(b)
+	id = sessionPrefix + hex.EncodeToString(b)
 	now := time.Now()
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -115,8 +119,10 @@ func (a *Auth) Logout(id string) {
 }
 
 // Password checks a person's name and password without starting a
-// session, for the SSH server.
-func (a *Auth) Password(name, password string) (Principal, bool) {
+// session, for the SSH server. from is as for Login.
+func (a *Auth) Password(from, name, password string) (p Principal, ok bool) {
+	a.throttle.wait(from)
+	defer func() { a.throttle.record(from, ok) }()
 	checked, ok := a.checkPassword(name, password)
 	if !ok {
 		return Principal{}, false

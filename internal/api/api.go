@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -359,12 +360,21 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	session, p, ok := s.Auth.Login(req.Name, req.Password)
+	session, p, ok := s.Auth.Login(remoteIP(r.RemoteAddr), req.Name, req.Password)
 	if !ok {
 		writeErr(w, ErrBadLogin)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"token": session, "actor": p.Actor, "admin": p.Admin})
+}
+
+// remoteIP is the address part of host:port, which failed logins are
+// counted by.
+func remoteIP(addr string) string {
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		return host
+	}
+	return addr
 }
 
 // logout ends the caller's session. A personal token stays valid: it is
