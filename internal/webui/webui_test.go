@@ -563,11 +563,14 @@ func TestDialogsBecamePages(t *testing.T) {
 	}
 }
 
-// funcBody returns the source of the function name in js, up to its closing
-// brace at the indentation it starts at.
+// funcBody returns the source of the function name in js, async or not, up
+// to its closing brace at the indentation it starts at.
 func funcBody(t *testing.T, js, name string) string {
 	t.Helper()
 	start := strings.Index(js, "\n  function "+name+"(")
+	if start < 0 {
+		start = strings.Index(js, "\n  async function "+name+"(")
+	}
 	if start < 0 {
 		t.Fatalf("app.js has no function %s", name)
 	}
@@ -650,5 +653,45 @@ func TestSplitConsoles(t *testing.T) {
 
 	if strings.Contains(funcBody(t, js, "renderDeviceList"), "No devices") {
 		t.Error("the device list repeats that there are no devices")
+	}
+}
+
+// TestUnsavedWorkOutlivesASignOut checks that an ended session does not
+// reload a page with unsaved changes: the sign-in dialog opens over it and
+// the request fails with a message, and signing in again as the same user
+// keeps the page. A user whose profile saved but whose Boards table was
+// refused is told so, with only the Boards table left unsaved.
+func TestUnsavedWorkOutlivesASignOut(t *testing.T) {
+	data, err := files.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(data)
+	api := funcBody(t, js, "api")
+	for _, want := range []string{
+		`if (res.status === 401 && state.mode !== "local" && state.you && path !== "/api/v1/login") {`,
+		"if (!state.dirty) {\n        location.reload();",
+		`if (!$("login").open) askLogin(SIGNED_OUT);`,
+		"const err = new Error(SIGNED_OUT);",
+	} {
+		if !strings.Contains(api, want) {
+			t.Errorf("api() lacks %q", want)
+		}
+	}
+	login := funcBody(t, js, "onLogin")
+	again := strings.Index(login, "if (state.you) {")
+	start := strings.Index(login, "start(me);")
+	if again < 0 || start < 0 || again > start {
+		t.Error("signing in again over unsaved changes starts the page afresh")
+	}
+	save := funcBody(t, js, "onSaveUser")
+	for _, want := range []string{
+		"if (!editing || state.profileDirty) {",
+		"Profile saved; Boards not saved: ${err.message}",
+		"state.dirty = state.boardsDirty;",
+	} {
+		if !strings.Contains(save, want) {
+			t.Errorf("onSaveUser lacks %q", want)
+		}
 	}
 }

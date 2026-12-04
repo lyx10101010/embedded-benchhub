@@ -65,6 +65,7 @@
     userGrants: [], // the grants of the user on the user page
     userGrantsRevision: "", // the revision of those grants, as loaded
     boardsDirty: false, // the user page's Boards table has changes not saved yet
+    profileDirty: false, // the user page's profile fields have changes not saved yet
     editingUser: "", // the user on the user page; "" for a new one
     freshToken: null, // {name, token, why}: a token just made, shown once on its user's page
     settingsTab: "general", // the settings page's tab
@@ -312,11 +313,17 @@
     addGrant();
   };
   $("user-form").addEventListener("submit", onSaveUser);
-  $("user-form").addEventListener("input", markDirty);
-  $("user-form").addEventListener("change", markDirty);
-  // Only a changed Boards table is saved, so that a save of the profile
-  // alone is not refused for grants changed meanwhile from a device.
-  for (const type of ["input", "change"]) $("user-boards").addEventListener(type, () => (state.boardsDirty = true));
+  // Each part is saved only when changed: the Boards table, so that a
+  // save of the profile alone is not refused for grants changed meanwhile
+  // from a device; the profile, so that it is not sent again after the
+  // server saved it but refused the Boards table.
+  for (const type of ["input", "change"]) {
+    $("user-form").addEventListener(type, (e) => {
+      markDirty();
+      if ($("user-boards").contains(e.target)) state.boardsDirty = true;
+      else state.profileDirty = true;
+    });
+  }
   $("user-token-new").onclick = () => newToken(state.editingUser);
   $("user-delete").onclick = () => deleteUser(state.editingUser);
   $("u-kind").onchange = syncUserKind;
@@ -473,6 +480,10 @@
     askLogin(stored ? "Your sign-in has ended. Sign in again." : "");
   }
 
+  // SIGNED_OUT says why the sign-in dialog opened over unsaved changes,
+  // and why what was asked failed.
+  const SIGNED_OUT = "Your sign-in has ended. Sign in again to keep your changes, then try again.";
+
   function fatal(err) {
     toast("Cannot reach benchhub: " + err.message, "error");
   }
@@ -530,6 +541,16 @@
       saveToken(secret);
       $("login-pass").value = "";
       $("token").value = "";
+      if (state.you) {
+        // Signed in again over a page with unsaved changes. The same user
+        // carries on where they were; another one starts afresh.
+        if (me.actor.name !== state.you.name || me.actor.kind !== state.you.kind) {
+          state.dirty = false;
+          return location.reload();
+        }
+        $("login").close();
+        return toast("Signed in again. Your changes are still here; save them again.");
+      }
       $("login").close();
       start(me);
     } catch (err) {
@@ -2547,6 +2568,7 @@
     }
     state.editingUser = name || "";
     state.boardsDirty = false;
+    state.profileDirty = false;
     $("user-page-title").textContent = name || "New user";
     if (u && isYou(u)) $("user-page-title").appendChild(el("span", "you", " (you)"));
     $("user-page-kind").hidden = !u;
@@ -2561,14 +2583,8 @@
     $("u-kind").disabled = !!u;
     $("u-admin").checked = !!(u && u.admin);
     $("u-ble").checked = !!(u && u.ble);
-    $("u-password").value = "";
-    $("u-password").disabled = false;
-    $("u-password-clear").checked = false;
-    $("u-password-clear-row").hidden = !(u && u.has_password);
-    $("u-password-hint").textContent = u && u.has_password
-      ? "Leave it empty to keep the password."
-      : "To sign in with a name and password. Without one, the person signs in with the token.";
     $("u-ssh-keys").value = ((u && u.ssh_keys) || []).join("\n");
+    showPasswordState(u);
     $("user-error").hidden = true;
     $("user-delete-error").hidden = true;
     syncUserKind();
@@ -2583,6 +2599,18 @@
     if (u) $("user-boards").replaceChildren(boardsTable(u));
     $("user-form").hidden = false;
     if (!u) $("u-name").focus();
+  }
+
+  // showPasswordState empties the password fields and says whether user u
+  // (null for a new one) has a password.
+  function showPasswordState(u) {
+    $("u-password").value = "";
+    $("u-password").disabled = false;
+    $("u-password-clear").checked = false;
+    $("u-password-clear-row").hidden = !(u && u.has_password);
+    $("u-password-hint").textContent = u && u.has_password
+      ? "Leave it empty to keep the password."
+      : "To sign in with a name and password. Without one, the person signs in with the token.";
   }
 
   // boardsTable is a user's Boards table: a level and consoles per board.
@@ -2691,9 +2719,12 @@
     $("u-human").hidden = agent;
   }
 
-  // onSaveUser saves the profile and, when it was changed, the Boards
-  // table, then loads the user's page again as saved. A new user's page
-  // then shows the new token.
+  // onSaveUser saves the profile and the Boards table, each when it was
+  // changed, then loads the user's page again as saved. A new user's page
+  // then shows the new token. When the profile is saved but the Boards
+  // table is refused (someone changed the user's grants meanwhile), the
+  // page stays, with the profile shown as saved and only the Boards table
+  // left unsaved.
   async function onSaveUser(e) {
     e.preventDefault();
     const editing = state.editingUser;
@@ -2715,19 +2746,28 @@
     const btn = $("user-save");
     btn.disabled = true;
     $("user-error").hidden = true;
+    let saved = null; // the profile as saved by this click
     try {
-      const u = editing
-        ? await api("PATCH", `/api/v1/admin/users/${encodeURIComponent(editing)}`, body)
-        : await api("POST", "/api/v1/admin/users", body);
-      $("u-password").value = "";
+      if (!editing || state.profileDirty) {
+        saved = editing
+          ? await api("PATCH", `/api/v1/admin/users/${encodeURIComponent(editing)}`, body)
+          : await api("POST", "/api/v1/admin/users", body);
+        state.profileDirty = false;
+        showPasswordState(saved);
+      }
+      const name = saved ? saved.name : editing;
       if (editing && state.boardsDirty) await saveBoards(editing, $("user-boards").querySelector("tbody"));
-      if (editing) toast(`Saved ${u.name}`);
-      else state.freshToken = { name: u.name, token: u.token, why: `Added ${u.name}. This is ${agent ? "its" : "their"} token.` };
+      if (editing) toast(`Saved ${name}`);
+      else state.freshToken = { name, token: saved.token, why: `Added ${name}. This is ${agent ? "its" : "their"} token.` };
       state.dirty = false;
       state.editor = null;
-      go(`/users/${encodeURIComponent(u.name)}`, true);
+      go(`/users/${encodeURIComponent(name)}`, true);
     } catch (err) {
-      formError("user-error", err.message);
+      if (!saved) return formError("user-error", err.message);
+      // The profile is saved; what is left unsaved is the Boards table.
+      state.users = state.users.map((x) => (x.name === saved.name ? saved : x));
+      state.dirty = state.boardsDirty;
+      formError("user-error", `Profile saved; Boards not saved: ${err.message}`);
     } finally {
       btn.disabled = false;
     }
@@ -4166,13 +4206,22 @@
         data = await res.json();
       } catch (_) {}
     }
-    if (res.status === 401 && state.mode !== "local" && state.you) {
+    if (res.status === 401 && state.mode !== "local" && state.you && path !== "/api/v1/login") {
       // The session ended: signed out elsewhere, the user was removed, or
       // benchhub restarted (sessions live in memory). Loading the page
-      // again finds the stored session refused and asks to sign in. Before
-      // start (state.you unset) a 401 is the answer the caller waits for.
-      location.reload();
-      return new Promise(() => {});
+      // again finds the stored session refused and asks to sign in. An
+      // editor with unsaved changes is not lost that way: the sign-in
+      // dialog opens over it, and what was asked fails, to be tried again
+      // once signed in. Before start (state.you unset), and for a sign-in,
+      // a 401 is the answer the caller waits for.
+      if (!state.dirty) {
+        location.reload();
+        return new Promise(() => {});
+      }
+      if (!$("login").open) askLogin(SIGNED_OUT);
+      const err = new Error(SIGNED_OUT);
+      err.status = res.status;
+      throw err;
     }
     if (!res.ok) {
       const err = new Error((data && data.error) || res.statusText);
