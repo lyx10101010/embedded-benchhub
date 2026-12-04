@@ -64,9 +64,6 @@
     <aside class="sidebar" id="sidebar" aria-label="Devices">
       <div class="side-head">
         <span>Devices</span>
-        <button id="add-device" type="button" class="icon-btn admin-only" title="Add a device" aria-label="Add a device">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
-        </button>
       </div>
       <nav id="device-list" class="device-list"></nav>
     </aside>
@@ -169,16 +166,10 @@
         </aside>
       </div>
 
-      <section id="empty" class="empty" hidden>
-        <div class="empty-card">
-          <h2 id="empty-title">Add your first device</h2>
-          <p id="empty-text">Pick the serial port your board is connected to.</p>
-          <div id="empty-ports" class="port-cards"></div>
-          <div class="empty-actions admin-only">
-            <button id="empty-refresh" type="button" class="btn">Refresh ports</button>
-            <button id="empty-manual" type="button" class="btn primary">Add device…</button>
-          </div>
-        </div>
+      <section id="no-devices" class="no-devices" hidden>
+        <h2>No devices yet</h2>
+        <p id="no-devices-text"></p>
+        <a id="no-devices-add" class="btn primary" href="#/add" hidden>Add a device</a>
       </section>
     </main>
   </div>
@@ -193,7 +184,7 @@
       <div id="devices-rows" class="card dev-rows"></div>
     </div>
 
-    <!-- A device's settings: #/devices/<name>/<tab>, or #/devices/new/<tab> -->
+    <!-- A device's settings: #/devices/<name>/<tab>, or a new device's #/add/device/<tab> -->
     <form id="device-form" class="device-page" novalidate hidden>
       <div class="page-body">
         <header class="editor-head">
@@ -527,10 +518,24 @@
 
   <section class="page" id="page-add" hidden>
     <div class="page-body">
-      <p class="page-intro">Add a board: its consoles, and a debug probe or power relay if it has one.</p>
-      <div class="card card-row">
-        <span class="card-text">A serial port or an SSH login</span>
-        <button id="add-open" type="button" class="btn primary">Add device…</button>
+      <div class="page-head">
+        <p class="page-intro">Add a board: its consoles, and a debug probe or power relay if it has one.</p>
+        <button id="add-refresh" type="button" class="btn">Refresh</button>
+      </div>
+      <h2 class="section-label">Found on this PC</h2>
+      <div id="add-ports" class="add-grid"></div>
+      <h2 class="section-label">Other</h2>
+      <div class="add-grid">
+        <button id="add-ssh" type="button" class="add-card">
+          <span class="add-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11v9h-11zM5 7l2 1.5L5 10M8.5 10H11"/></svg></span>
+          <span class="add-title">SSH console</span>
+          <span class="add-sub">A shell over the network</span>
+        </button>
+        <button id="add-empty" type="button" class="add-card custom">
+          <span class="add-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></span>
+          <span class="add-title">Empty device</span>
+          <span class="add-sub">Start from a blank form</span>
+        </button>
       </div>
     </div>
   </section>

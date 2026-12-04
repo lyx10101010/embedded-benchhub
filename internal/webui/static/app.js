@@ -76,7 +76,7 @@
     editor: null, // the open editor's address prefix, such as "/devices/router-01/"
     dirty: false, // the open editor has changes not saved yet
     deviceTab: "general", // the device editor's tab
-    newPort: "", // the serial port a new device's first console starts on
+    newDevice: null, // {port, driver}: how a new device's first console starts, set by newDevice()
     view: null, // "ble" while the Bluetooth page is shown
     ble: { supported: false, allowed: false, conns: [], open: "", gen: 0, since: 0, agentsOn: null },
   };
@@ -298,11 +298,13 @@
     remember("benchhub.side.width", null);
   });
   $("scrim").onclick = () => $("app").classList.remove("nav-open");
-  $("add-device").onclick = () => newDevice();
-  $("empty-manual").onclick = () => newDevice();
-  $("empty-refresh").onclick = () => renderEmpty();
   $("edit-device").onclick = () => go(`/devices/${encodeURIComponent(state.current)}/general`);
-  $("add-open").onclick = () => newDevice();
+  $("add-refresh").onclick = () => {
+    state.ports = null;
+    renderAddPage();
+  };
+  $("add-ssh").onclick = () => newDevice({ driver: "ssh" });
+  $("add-empty").onclick = () => newDevice({});
   $("users-open").onclick = openUsers;
   $("connect-open").onclick = openConnect;
   $("settings-open").onclick = () => openSettings();
@@ -650,13 +652,17 @@
       state.editor = null;
     }
     state.address = path;
-    showPage(page);
+    // The editor of a new device is part of Add device, but sits on the
+    // Devices page with the editor of the others.
+    showPage(page, page === "add" && parts[1] === "device" ? "devices" : page);
     if (page === "console") {
       const name = safeDecode(parts[1] || "");
       const named = state.targets.some((t) => t.name === name) && name;
       select(named || (currentTarget() ? state.current : state.targets[0]?.name));
     } else if (page === "devices") {
       showDevices(parts);
+    } else if (page === "add") {
+      showAdd(parts);
     }
   }
 
@@ -682,11 +688,12 @@
     }
   }
 
-  // showPage shows one page and marks its tab.
-  function showPage(name) {
+  // showPage marks the tab of page name and shows the page of section, which
+  // is the same unless one page's content is shown under another's tab.
+  function showPage(name, section) {
     state.page = name;
     renderTabs();
-    for (const p of document.querySelectorAll(".page")) p.hidden = p.id !== "page-" + name;
+    for (const p of document.querySelectorAll(".page")) p.hidden = p.id !== "page-" + (section || name);
     $("app").classList.remove("nav-open");
     if (name === "bluetooth") openBLEPage();
     else if (state.view === "ble") closeBLEPage();
@@ -717,6 +724,7 @@
     if (reloadIfUpdated()) return;
     renderDeviceList();
     if (state.page === "devices" && !state.editor) renderDeviceRows();
+    if (state.page === "add" && !state.editor) renderAddPorts();
     if (state.ble.supported && state.view !== "ble") loadBLE();
     const cur = currentTarget();
     if (cur && !cur.consoles.length) loadEvents(cur.name);
@@ -729,7 +737,7 @@
         state.current = null;
         disconnect();
       }
-    } else if (onConsole && !state.current && state.targets.length && $("empty").hidden === false) {
+    } else if (onConsole && !state.current && state.targets.length && $("no-devices").hidden === false) {
       select(state.targets[0].name);
     } else {
       renderHeader();
@@ -780,7 +788,6 @@
 
   // deviceButton is a device's row in the list and in the header's menu.
   function deviceButton(t, role) {
-    const c = t.consoles[0];
     const b = document.createElement("button");
     b.type = "button";
     b.className = "device";
@@ -790,7 +797,7 @@
     const real = t.consoles.filter((x) => x.driver !== "rtt" && mayWatch(x));
     const more = real.length > 1 ? ` +${real.length - 1}` : "";
     const sub = [real[0] && connectionText(real[0], false) + more, p && probeName(p) + " " + p.device].filter(Boolean).join(" · ");
-    b.append(deviceDot(t), el("span", "name", t.name), controlBadge(t.control), el("span", "sub", sub));
+    b.append(deviceDot(t).dot, el("span", "name", t.name), controlBadge(t.control), el("span", "sub", sub));
     b.onclick = () => {
       select(t.name);
       $("app").classList.remove("nav-open");
@@ -799,10 +806,10 @@
     return b;
   }
 
-  // deviceDot is a device's status dot, with the status as its title and,
-  // in its word property, as a short word for the Devices page. It is green
-  // when one of the device's consoles is open, or its probe is ready when
-  // it has no console.
+  // deviceDot is a device's status: {dot, word}, the dot with the status as
+  // its title and the status as a short word for the Devices page. The dot
+  // is green when one of the device's consoles is open, or its probe is
+  // ready when it has no console.
   function deviceDot(t) {
     const c = t.consoles[0];
     const p = t.probe;
@@ -815,8 +822,8 @@
     dot.title = !t.connected ? "Disconnected"
       : c ? (open.length ? (open.length === t.consoles.length ? "Port open" : `Open: ${open.map((x) => x.name).join(", ")}`) : portLabel(c).title || portLabel(c).text)
         : ok ? "Probe connected" : (p && p.last_error) || "Probe not connected";
-    dot.word = !t.connected ? "Disconnected" : ok ? "Connected" : waiting ? "Opening…" : c ? "Port not open" : "Probe not connected";
-    return dot;
+    const word = !t.connected ? "Disconnected" : ok ? "Connected" : waiting ? "Opening…" : c ? "Port not open" : "Probe not connected";
+    return { dot, word };
   }
 
   // renderDeviceRows fills the Devices page: a row per device that leads
@@ -830,9 +837,9 @@
     box.replaceChildren(...state.targets.map((t) => {
       const row = el("a", "dev-row");
       row.href = `#/devices/${encodeURIComponent(t.name)}/general`;
-      const dot = deviceDot(t);
+      const { dot, word } = deviceDot(t);
       const sub = el("span", "dev-sub");
-      sub.append(dot, el("span", "", [dot.word, t.description].filter(Boolean).join(" · ")));
+      sub.append(dot, el("span", "", [word, t.description].filter(Boolean).join(" · ")));
       const text = el("span", "dev-text");
       text.append(el("span", "dev-name", t.name), sub);
       const cons = el("span", "dev-cons");
@@ -900,7 +907,7 @@
       state.current = null;
       disconnect();
       renderDeviceList();
-      renderEmpty();
+      renderNoDevices();
       return;
     }
     const changed = name !== state.current;
@@ -908,7 +915,7 @@
     if (changed) state.console = null;
     renderDeviceList();
     renderHeader();
-    $("empty").hidden = true;
+    $("no-devices").hidden = true;
     $("stage").hidden = false;
     fitSoon();
     if (changed || (!state.ws && !state.connecting)) {
@@ -1439,39 +1446,61 @@
     }
   }
 
-  async function renderEmpty() {
+  // renderNoDevices replaces the console with a short message when the bench
+  // has no device: administrators are pointed to Add device.
+  function renderNoDevices() {
     $("stage").hidden = true;
-    $("empty").hidden = false;
+    $("no-devices").hidden = false;
     $("banner").hidden = true;
     $("focus-hint").hidden = true;
     renderHeader();
-    if (!state.admin) {
-      $("empty-title").textContent = "No devices yet";
-      $("empty-text").textContent = "Devices are added from the browser on the bench machine.";
-      $("empty-ports").replaceChildren();
-      return;
+    $("no-devices-text").textContent = state.admin
+      ? "Add a board from the Add device tab."
+      : "Devices are added from the browser on the bench machine.";
+    $("no-devices-add").hidden = !state.admin;
+  }
+
+  // ---- the Add device page ----------------------------------------------------
+
+  // renderAddPage asks the bench for its serial ports and shows them as
+  // cards. Ports seen before stay shown while it asks again.
+  async function renderAddPage() {
+    if (!state.ports) $("add-ports").replaceChildren(el("div", "add-none", "Looking for serial ports…"));
+    renderAddPorts();
+    await loadPorts();
+    renderAddPorts();
+  }
+
+  // renderAddPorts draws a card per serial port the bench has. A port that a
+  // device uses already is dimmed and ticked, and still a card: boards may
+  // share a port as separate profiles.
+  function renderAddPorts() {
+    const ports = state.ports;
+    if (!ports) return;
+    const used = {};
+    for (const t of state.targets) {
+      for (const c of t.consoles) if (c.driver === "serial") (used[c.port] ||= []).push(t.name);
     }
-    $("empty-title").textContent = "Add your first device";
-    $("empty-text").textContent = "Pick the serial port your board is connected to.";
-    const box = $("empty-ports");
-    box.replaceChildren(el("div", "none", "Looking for serial ports…"));
-    let ports = [];
-    try {
-      ports = await api("GET", "/api/v1/ports");
-    } catch (_) {}
-    box.replaceChildren();
     if (!ports.length) {
-      box.appendChild(el("div", "none", "No serial ports found. Plug in your USB-serial adapter and refresh, or add the port by name."));
+      $("add-ports").replaceChildren(el("div", "add-none", "No serial ports found. Plug in your USB-serial adapter and refresh, or add the port by name from an empty device."));
       return;
     }
-    for (const p of ports) {
-      const card = document.createElement("button");
+    $("add-ports").replaceChildren(...ports.map((p) => {
+      const card = el("button", "add-card" + (used[p.name] ? " used" : ""));
       card.type = "button";
-      card.className = "port-card";
-      card.append(el("span", "pname", p.name), el("span", "pdesc", portDescription(p)), el("span", "padd", "Add"));
-      card.onclick = () => newDevice(p.name);
-      box.appendChild(card);
-    }
+      const icon = el("span", "add-icon");
+      icon.appendChild(svgIcon("M5 2.5h6v4H5zM6.5 6.5v3M9.5 6.5v3M4 9.5h8V13H4z"));
+      const sub = el("span", "add-sub", portDescription(p));
+      card.append(icon, el("span", "add-title mono", p.name), sub);
+      if (used[p.name]) {
+        const tick = el("span", "add-tick");
+        tick.appendChild(svgIcon("M3.5 8.5l3 3 6-7"));
+        card.append(tick, el("span", "add-used", "Used by " + used[p.name].join(", ")));
+        card.title = "A device uses this port already; another can share it.";
+      }
+      card.onclick = () => newDevice({ port: p.name });
+      return card;
+    }));
   }
 
   function portDescription(p) {
@@ -1485,22 +1514,23 @@
 
   // ---- device editor --------------------------------------------------------
   //
-  // A device's settings are a page under Devices, #/devices/<name>/<tab>,
-  // and a new device's #/devices/new/<tab>. Its tabs are DEVICE_TABS.
+  // A device's settings are a page under Devices, #/devices/<name>/<tab>.
+  // A new device's are under Add device, #/add/device/<tab>, which keeps that
+  // tab selected and leaves a device called "new" its own address. The tabs
+  // are DEVICE_TABS.
 
   const DEVICE_TABS = ["general", "consoles", "probe", "power", "access"];
 
-  // newDevice opens the editor for a new device, its first console on port
-  // when one is given.
-  function newDevice(port) {
-    state.newPort = port || "";
-    go(port ? "/devices/new/consoles" : "/devices/new/general");
+  // newDevice opens the editor for a new device. With a port its first
+  // console is a serial one on that port, with driver "ssh" an SSH one; with
+  // neither the editor opens on General.
+  function newDevice({ port, driver }) {
+    state.newDevice = { port: port || "", driver: driver || "serial" };
+    go(port || driver ? "/add/device/consoles" : "/add/device/general");
   }
 
   // showDevices shows the device list, or with a device in parts (the
-  // address's parts, still encoded) that device's editor on one of its
-  // tabs. The editor loads a device once and then only switches tabs, so
-  // nothing typed is lost.
+  // address's parts, still encoded) that device's editor on one of its tabs.
   function showDevices(parts) {
     const key = parts[1];
     $("devices-view").hidden = !!key;
@@ -1508,8 +1538,25 @@
       $("device-form").hidden = true;
       return renderDeviceRows();
     }
-    state.deviceTab = DEVICE_TABS.includes(parts[2]) ? parts[2] : "general";
-    const prefix = `/devices/${key}/`;
+    showEditor(`/devices/${key}/`, safeDecode(key), parts[2]);
+  }
+
+  // showAdd shows the Add device cards, or with "device" in parts (the
+  // address's parts) the editor of a new device.
+  function showAdd(parts) {
+    if (parts[1] === "device") {
+      $("devices-view").hidden = true;
+      return showEditor("/add/device/", null, parts[2]);
+    }
+    if (parts.length > 1) setAddress("/add");
+    renderAddPage();
+  }
+
+  // showEditor shows the editor of device name (null for a new one) on tab,
+  // whose address starts with prefix. The editor loads a device once and
+  // then only switches tabs, so nothing typed is lost.
+  function showEditor(prefix, name, tab) {
+    state.deviceTab = DEVICE_TABS.includes(tab) ? tab : "general";
     if (state.editor === prefix) {
       // While the device still loads, the form is hidden and shows the
       // tab when it is ready.
@@ -1518,9 +1565,9 @@
     }
     state.editor = prefix;
     state.dirty = false;
-    const port = state.newPort;
-    state.newPort = "";
-    openDevicePage(key === "new" ? null : safeDecode(key), port);
+    const fresh = state.newDevice || { port: "", driver: "serial" };
+    state.newDevice = null;
+    openDevicePage(name, fresh);
   }
 
   // A fresh console of the given type, with a name no other console of the
@@ -1538,9 +1585,10 @@
   }
 
   // openDevicePage loads device name's settings into the editor, or a new
-  // device's (name null) with its first console on port, and shows it.
+  // device's (name null) with its first console as fresh says ({port,
+  // driver}), and shows it.
   let editorGen = 0;
-  async function openDevicePage(name, port) {
+  async function openDevicePage(name, fresh) {
     const gen = ++editorGen;
     // A later address, or leaving the editor, makes this load moot.
     const moot = () => gen !== editorGen || !state.editor;
@@ -1554,7 +1602,7 @@
     $("device-delete").hidden = !name;
     for (const d of $("device-form").querySelectorAll("details")) d.open = false;
     state.consoles = [];
-    let cfg = { name: suggestName(), description: "", consoles: [newConsole("serial", port)] };
+    let cfg = { name: suggestName(), description: "", consoles: [newConsole(fresh.driver, fresh.port)] };
     try {
       const [saved, users] = await Promise.all([
         name ? api("GET", `/api/v1/admin/targets/${encodeURIComponent(name)}`) : cfg,

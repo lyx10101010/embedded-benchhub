@@ -427,3 +427,51 @@ func TestDeviceEditorIsAPage(t *testing.T) {
 		}
 	}
 }
+
+// TestAddDeviceIsATab checks that adding a device is the Add device tab's
+// cards rather than a "+" button and an empty page, and that a new device's
+// editor has an address of its own under Add device: #/devices/new/... must
+// stay free for a device called new.
+func TestAddDeviceIsATab(t *testing.T) {
+	data, err := files.ReadFile("static/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(data)
+	data, err = files.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(data)
+	for _, id := range []string{"add-device", "empty-ports", "empty-refresh", "empty-manual", "empty-title", "empty-text", "empty", "add-open"} {
+		if strings.Contains(page, `id="`+id+`"`) {
+			t.Errorf("index.html still has #%s", id)
+		}
+	}
+	add := pageSection(t, page, "add")
+	for _, id := range []string{"add-ports", "add-refresh", "add-ssh", "add-empty"} {
+		if !strings.Contains(add, `id="`+id+`"`) {
+			t.Errorf("the Add device page lacks #%s", id)
+		}
+	}
+	for _, want := range []string{"Found on this PC", "Other", "SSH console", "Empty device"} {
+		if !strings.Contains(add, want) {
+			t.Errorf("the Add device page lacks %q", want)
+		}
+	}
+	console := pageSection(t, page, "console")
+	if !strings.Contains(console, `id="no-devices"`) || !regexp.MustCompile(`<a id="no-devices-add"[^>]*href="#/add"`).MatchString(console) {
+		t.Error("the console page has no message with a link to #/add for a bench without devices")
+	}
+	if strings.Contains(js, "devices/new") {
+		t.Error("app.js still routes a new device to #/devices/new/...")
+	}
+	for _, want := range []string{`"/add/device/consoles"`, `"/add/device/general"`, `showPage(page, page === "add" && parts[1] === "device" ? "devices" : page)`} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js lacks %q", want)
+		}
+	}
+	if strings.Contains(js, ".word") {
+		t.Error("app.js hangs a word on the status dot instead of returning it")
+	}
+}
