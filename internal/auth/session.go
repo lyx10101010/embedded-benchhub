@@ -48,8 +48,11 @@ func HashPassword(pw string) (string, error) {
 	return string(h), nil
 }
 
-// checkPassword returns the user whose name and password match. It costs
-// one bcrypt comparison whatever the outcome.
+// checkPassword returns the user whose name and password match, as that
+// user was when the comparison began. It costs one bcrypt comparison
+// whatever the outcome. The comparison is slow and runs unlocked, so the
+// caller must confirm with stillCurrentLocked that the password did not
+// change meanwhile.
 func (a *Auth) checkPassword(name, password string) (User, bool) {
 	a.mu.RLock()
 	u, found := a.userLocked(name)
@@ -65,9 +68,19 @@ func (a *Auth) checkPassword(name, password string) (User, bool) {
 	return u, true
 }
 
+// stillCurrentLocked returns the user named u.Name as configured now, if
+// the password hash is the one that was compared. a.mu must be held.
+func (a *Auth) stillCurrentLocked(u User) (User, bool) {
+	now, ok := a.userLocked(u.Name)
+	if !ok || now.PasswordHash != u.PasswordHash {
+		return User{}, false
+	}
+	return now, true
+}
+
 // Login checks a person's name and password and starts a browser session.
 func (a *Auth) Login(name, password string) (string, Principal, bool) {
-	u, ok := a.checkPassword(name, password)
+	checked, ok := a.checkPassword(name, password)
 	if !ok {
 		return "", Principal{}, false
 	}
@@ -79,6 +92,12 @@ func (a *Auth) Login(name, password string) (string, Principal, bool) {
 	now := time.Now()
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	// The password may have changed while it was compared: then it is no
+	// longer the user's, and no session starts.
+	u, ok := a.stillCurrentLocked(checked)
+	if !ok {
+		return "", Principal{}, false
+	}
 	for k, s := range a.sessions {
 		if now.After(s.expires) {
 			delete(a.sessions, k)
@@ -98,7 +117,13 @@ func (a *Auth) Logout(id string) {
 // Password checks a person's name and password without starting a
 // session, for the SSH server.
 func (a *Auth) Password(name, password string) (Principal, bool) {
-	u, ok := a.checkPassword(name, password)
+	checked, ok := a.checkPassword(name, password)
+	if !ok {
+		return Principal{}, false
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	u, ok := a.stillCurrentLocked(checked)
 	if !ok {
 		return Principal{}, false
 	}

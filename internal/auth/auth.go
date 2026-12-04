@@ -89,7 +89,7 @@ func (a *Auth) SetUsers(users []User) {
 	defer a.mu.Unlock()
 	before := a.users
 	a.users = slices.Clone(users)
-	hashOf := func(list []User, name string) (string, bool) {
+	passwordOf := func(list []User, name string) (string, bool) {
 		i := slices.IndexFunc(list, func(u User) bool { return u.Name == name })
 		if i < 0 {
 			return "", false
@@ -97,8 +97,8 @@ func (a *Auth) SetUsers(users []User) {
 		return list[i].PasswordHash, true
 	}
 	for id, s := range a.sessions {
-		now, ok := hashOf(a.users, s.user)
-		was, _ := hashOf(before, s.user)
+		now, ok := passwordOf(a.users, s.user)
+		was, _ := passwordOf(before, s.user)
 		if !ok || now != was {
 			delete(a.sessions, id)
 		}
@@ -133,6 +133,16 @@ func (a *Auth) Lookup(secret string) (Principal, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.sessionLocked(secret)
+}
+
+// Token returns the user whose personal token secret is. Unlike Lookup it
+// never accepts a browser session, for callers that must not honour one,
+// such as the SSH server.
+func (a *Auth) Token(secret string) (Principal, bool) {
+	if secret == "" {
+		return Principal{}, false
+	}
+	return a.tokenOwner(secret)
 }
 
 // tokenOwner returns the user whose token secret is.

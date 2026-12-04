@@ -295,6 +295,60 @@ func TestLoginDoesNotRevealUsers(t *testing.T) {
 	}
 }
 
+// A password that changes while the old one is being compared must not
+// still sign anyone in: the comparison is slow and runs unlocked.
+func TestLoginRacesPasswordChange(t *testing.T) {
+	users := testUsers(t)
+	a := New(users)
+	compare := compareHash
+	t.Cleanup(func() { compareHash = compare })
+	changed := slices.Clone(users)
+	changed[1].PasswordHash = hashOf(t, "bob-new-password")
+	compareHash = func(hash, pw []byte) error {
+		err := compare(hash, pw)
+		a.SetUsers(changed) // bob's password changes mid-comparison
+		return err
+	}
+	if id, p, ok := a.Login("bob", "bob-password"); ok || id != "" || p.Name != "" {
+		t.Fatalf("login with a password that changed meanwhile: %q %+v %v", id, p, ok)
+	}
+	a.mu.RLock()
+	n := len(a.sessions)
+	a.mu.RUnlock()
+	if n != 0 {
+		t.Fatalf("%d sessions exist after a refused login", n)
+	}
+	// The same for the SSH password check.
+	a.SetUsers(users)
+	if p, ok := a.Password("bob", "bob-password"); ok {
+		t.Fatalf("SSH password accepted after it changed: %+v", p)
+	}
+	compareHash = compare
+	if _, _, ok := a.Login("bob", "bob-new-password"); !ok {
+		t.Fatal("the new password does not log in")
+	}
+}
+
+func TestTokenIgnoresSessions(t *testing.T) {
+	a := New(testUsers(t))
+	id, _, ok := a.Login("bob", "bob-password")
+	if !ok {
+		t.Fatal("login failed")
+	}
+	if _, ok := a.Lookup(id); !ok {
+		t.Fatal("Lookup refuses a session")
+	}
+	if _, ok := a.Token(id); ok {
+		t.Fatal("Token accepted a browser session")
+	}
+	if _, ok := a.Token(""); ok {
+		t.Fatal("Token accepted an empty secret")
+	}
+	if p, ok := a.Token("bob-token-0123456789"); !ok || p.Name != "bob" {
+		t.Fatalf("Token = %+v %v", p, ok)
+	}
+}
+
 func TestAgentHasNoPasswordLogin(t *testing.T) {
 	// Configuration refuses an agent with a password; auth refuses it too.
 	a := New([]User{{Name: "bot", Kind: target.KindAgent, PasswordHash: hashOf(t, "bot-password"), Token: "bot-token-0123456789"}})
