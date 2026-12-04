@@ -695,3 +695,75 @@ func TestUnsavedWorkOutlivesASignOut(t *testing.T) {
 		}
 	}
 }
+
+// TestPagesLeaveNothingBehind checks that an agent's token on the Connect
+// page is taken out when the page is left, and that a device's remembered
+// split layout follows a rename and goes with a delete.
+func TestPagesLeaveNothingBehind(t *testing.T) {
+	data, err := files.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(data)
+	if !strings.Contains(funcBody(t, js, "route"), `if (page !== "connect") hideAgentToken();`) {
+		t.Error("leaving the Connect page leaves the agent's token in it")
+	}
+	hide := funcBody(t, js, "hideAgentToken")
+	for _, id := range []string{"mcp-command", "mcp-json"} {
+		if !strings.Contains(hide, `$("`+id+`").textContent = "";`) {
+			t.Errorf("hideAgentToken does not empty #%s", id)
+		}
+	}
+	if !strings.Contains(funcBody(t, js, "onSaveDevice"), "remember(panesKey(saved.name), panes);") {
+		t.Error("a renamed device forgets its split layout")
+	}
+	if !strings.Contains(funcBody(t, js, "onDeleteDevice"), "remember(panesKey(name), null);") {
+		t.Error("a deleted device's split layout is left behind")
+	}
+}
+
+// TestPollsKeepWhatIsShown checks that the lists drawn again on every poll
+// are replaced only when what they show changes, so that keyboard focus and
+// clicks survive the poll.
+func TestPollsKeepWhatIsShown(t *testing.T) {
+	data, err := files.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(data)
+	if !strings.Contains(funcBody(t, js, "showNodes"), "if (shownKeys.get(box) === key) return;") {
+		t.Error("showNodes replaces what is shown already")
+	}
+	for _, name := range []string{"renderDeviceList", "renderDeviceRows", "renderAddPorts"} {
+		body := funcBody(t, js, name)
+		if !strings.Contains(body, "showNodes(") || strings.Contains(body, "replaceChildren(") {
+			t.Errorf("%s replaces its list on every poll", name)
+		}
+	}
+}
+
+// TestNothingCoversTheControls checks that toasts rise above an editor's
+// footer, that the console's hints sit below the pane headers when there
+// are several panes, and that About & updates has no Save button.
+func TestNothingCoversTheControls(t *testing.T) {
+	data, err := files.ReadFile("static/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css := string(data)
+	for _, want := range []string{
+		"body:has(.page:not([hidden]) > form:not([hidden]) > .page-foot:not([hidden])) .toasts { bottom:",
+		`.panes:not([data-layout="1"]) > :is(.focus-hint, .offline-hint) { top:`,
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("app.css lacks %q", want)
+		}
+	}
+	data, err = files.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(funcBody(t, string(data), "showSettingsTab"), `$("settings-form").querySelector(".page-foot").hidden = name === "about";`) {
+		t.Error("About & updates shows the settings' Save and Cancel")
+	}
+}

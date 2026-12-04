@@ -69,7 +69,7 @@
     editingUser: "", // the user on the user page; "" for a new one
     freshToken: null, // {name, token, why}: a token just made, shown once on its user's page
     settingsTab: "general", // the settings page's tab
-    agents: [], // agent users, for Connect AI & people
+    agents: [], // agent users, for the Connect page
     hostKey: "",
     page: "", // the page shown, as in PAGES
     address: "", // the address shown, such as "/devices/router-01/general"
@@ -663,8 +663,10 @@
       state.editor = null;
     }
     state.address = path;
-    // A token shown on a user's page is gone once the page is left.
+    // A token shown on a user's page or on Connect is gone once the page
+    // is left.
     if (!path.startsWith("/users/")) hideToken();
+    if (page !== "connect") hideAgentToken();
     // The editor of a new device is part of Add device, but sits on the
     // Devices page with the editor of the others.
     showPage(page, page === "add" && parts[1] === "device" ? "devices" : page);
@@ -804,10 +806,25 @@
   }
 
   function renderDeviceList() {
-    const list = $("device-list");
-    list.replaceChildren();
     // Without devices the list stays empty: the console page says so.
-    for (const t of state.targets) list.appendChild(deviceButton(t));
+    showNodes($("device-list"), state.targets.map((t) => deviceButton(t)));
+  }
+
+  // shownKeys holds, for a box that showNodes fills, what it shows.
+  const shownKeys = new WeakMap();
+
+  // showNodes puts nodes in box, unless box shows the same already: lists
+  // drawn again on every poll would otherwise lose the keyboard focus, and
+  // a click whose press and release fall on either side of a redraw. What
+  // is shown is the nodes' tags, classes, titles, links and text; handlers
+  // compare equal when these do, as they act on what the nodes show.
+  function showNodes(box, nodes) {
+    const shown = (n) => n.nodeType !== Node.ELEMENT_NODE ? n.textContent
+      : [n.nodeName, ...["class", "title", "href", "aria-current"].map((a) => n.getAttribute(a)), [...n.childNodes].map(shown)];
+    const key = JSON.stringify(nodes.map(shown));
+    if (shownKeys.get(box) === key) return;
+    shownKeys.set(box, key);
+    box.replaceChildren(...nodes);
   }
 
   // deviceButton is a device's row in the list and in the header's menu.
@@ -855,10 +872,10 @@
   function renderDeviceRows() {
     const box = $("devices-rows");
     if (!state.targets.length) {
-      box.replaceChildren(el("div", "dev-none", "No devices yet. Add one from the Add device tab."));
+      showNodes(box, [el("div", "dev-none", "No devices yet. Add one from the Add device tab.")]);
       return;
     }
-    box.replaceChildren(...state.targets.map((t) => {
+    showNodes(box, state.targets.map((t) => {
       const row = el("a", "dev-row");
       row.href = `#/devices/${encodeURIComponent(t.name)}/general`;
       const { dot, word } = deviceDot(t);
@@ -1499,7 +1516,7 @@
   async function renderAddPage() {
     if (!state.ports) {
       state.portsError = "";
-      $("add-ports").replaceChildren(el("div", "add-none", "Looking for serial ports…"));
+      showNodes($("add-ports"), [el("div", "add-none", "Looking for serial ports…")]);
     }
     renderAddPorts();
     await loadPorts();
@@ -1514,7 +1531,7 @@
     const ports = state.ports;
     if (!ports) {
       if (state.portsError) {
-        $("add-ports").replaceChildren(el("div", "add-none error", `Could not list the serial ports: ${state.portsError}. Click Refresh to try again, or add the port by name from an empty device.`));
+        showNodes($("add-ports"), [el("div", "add-none error", `Could not list the serial ports: ${state.portsError}. Click Refresh to try again, or add the port by name from an empty device.`)]);
       }
       return;
     }
@@ -1523,10 +1540,10 @@
       for (const c of t.consoles) if (c.driver === "serial") (used[c.port] ||= []).push(t.name);
     }
     if (!ports.length) {
-      $("add-ports").replaceChildren(el("div", "add-none", "No serial ports found. Plug in your USB-serial adapter and refresh, or add the port by name from an empty device."));
+      showNodes($("add-ports"), [el("div", "add-none", "No serial ports found. Plug in your USB-serial adapter and refresh, or add the port by name from an empty device.")]);
       return;
     }
-    $("add-ports").replaceChildren(...ports.map((p) => {
+    showNodes($("add-ports"), ports.map((p) => {
       const card = el("button", "add-card" + (used[p.name] ? " used" : ""));
       card.type = "button";
       const icon = el("span", "add-icon");
@@ -2221,6 +2238,12 @@
         ? await api("PUT", `/api/v1/admin/targets/${encodeURIComponent(was)}`, body)
         : await api("POST", "/api/v1/admin/targets", body);
       toast(was ? `Saved ${saved.name}` : `Added ${saved.name}. Open its console and click Connect.`);
+      // The split layout remembered for the device follows its new name.
+      if (was && was !== saved.name) {
+        const panes = recall(panesKey(was));
+        if (panes !== null) remember(panesKey(saved.name), panes);
+        remember(panesKey(was), null);
+      }
       // Load the device again as saved: a second save needs the new
       // access revision and the consoles' saved names.
       state.dirty = false;
@@ -2249,6 +2272,7 @@
       state.editor = null;
       // Drops the device from the console too, if it was shown there.
       await refreshTargets();
+      remember(panesKey(name), null);
       go("/devices", true);
     } catch (err) {
       formError("device-error", err.message);
@@ -2261,8 +2285,8 @@
   const LEVELS = ["none", "view", "operate", "manage"];
 
   // grantRow draws one grant as a table row: whom or what it is for, a
-  // level and the consoles it is limited to. The Users dialog shows one per
-  // board for a user, the device editor one per user for a board. o holds:
+  // level and the consoles it is limited to. A user's page shows one per
+  // board for the user, the device editor one per user for a board. o holds:
   //   first:        the node of the first cell (the board, or a user field)
   //   level:        the grant's level; "" for no grant
   //   defaultLevel: when set, "default (level)" is offered, meaning no grant
@@ -2826,6 +2850,7 @@
         2,
       );
     } else {
+      hideAgentToken();
       renderBoardChecks();
     }
     $("page-url").textContent = a.base + "/";
@@ -2841,6 +2866,14 @@
       const user = state.mode === "local" ? "USER" : state.you.name;
       $("ssh-command").textContent = `ssh -p ${st.ssh_port} ${user}+${device}@${host}`;
     }
+  }
+
+  // hideAgentToken takes the shown agent's token out of the Connect page,
+  // so that it is not left behind in a hidden element; renderConnect puts
+  // it back.
+  function hideAgentToken() {
+    $("mcp-command").textContent = "";
+    $("mcp-json").textContent = "";
   }
 
   // renderBoardChecks offers every board to a new agent, the shown one
@@ -3007,6 +3040,8 @@
   function showSettingsTab(name) {
     state.settingsTab = name;
     showTab("s-tabs", "s-panel-", name);
+    // About saves nothing: it has buttons of its own.
+    $("settings-form").querySelector(".page-foot").hidden = name === "about";
     if (state.editor === "/settings/") setAddress("/settings/" + name);
     if (name === "about") showAbout();
   }
