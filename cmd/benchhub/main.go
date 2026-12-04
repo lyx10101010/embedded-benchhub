@@ -288,7 +288,7 @@ func runServe(args []string) error {
 	case st.SSHError != "":
 		fmt.Printf("  ssh     not started: %s (choose another port in Settings, Network)\n", st.SSHError)
 	default:
-		fmt.Printf("  ssh     ssh -p %d <device>@<this machine>   (password: your token)\n", st.SSHPort)
+		fmt.Printf("  ssh     ssh -p %d <user>+<device>@<this machine>   (password: your own)\n", st.SSHPort)
 	}
 	fmt.Println("Press Ctrl+C to stop.")
 	if !*noBrowser && !restarted {

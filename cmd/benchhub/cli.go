@@ -23,7 +23,7 @@ const (
 	exitOK      = 0
 	exitError   = 1
 	exitUsage   = 2
-	exitRefused = 3   // someone else holds control, a watch-only token, a busy console
+	exitRefused = 3   // someone else holds control, a view-only user, a busy console
 	exitTimeout = 124 // as timeout(1): the command did not return in time
 )
 
@@ -421,7 +421,7 @@ func (c *cli) fail(err error) int {
 	case "held", "not_holder", "revoked", "forbidden", "console_busy", "continuation_prompt", "in_use", "transfer_running", "tool_off":
 		return exitRefused
 	case "unauthorized":
-		fmt.Fprintln(c.stderr, "benchhub: set BENCHHUB_TOKEN to the token of a share link, or run this on the bench machine")
+		fmt.Fprintln(c.stderr, "benchhub: set BENCHHUB_TOKEN to your personal token (shown in Settings, Users), or run this on the bench machine")
 	}
 	return exitError
 }
