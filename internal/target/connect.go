@@ -123,10 +123,11 @@ func (t *Target) Disconnect(ctx context.Context, a Actor) error {
 	return nil
 }
 
-// Yield disconnects the device so that device other can use resource. a
-// needs operate access but no control of this device, and nobody else may
-// hold it.
-func (t *Target) Yield(a Actor, other, resource string) error {
+// Yield disconnects the device so that another device can use resource.
+// a needs operate access but no control of this device, and nobody else
+// may hold it. The timeline does not name the other device: some who read
+// this one's may not see it.
+func (t *Target) Yield(a Actor, resource string) error {
 	if err := t.mayOperate(a, ""); err != nil {
 		return err
 	}
@@ -141,6 +142,6 @@ func (t *Target) Yield(a Actor, other, resource string) error {
 		return nil
 	}
 	c.Disconnect()
-	t.events.Add(Event{Kind: "connection", Actor: &a, Detail: fmt.Sprintf("disconnected so that %s can use %s", other, resource)})
+	t.events.Add(Event{Kind: "connection", Actor: &a, Detail: fmt.Sprintf("disconnected so that %s can use %s", DeviceName(""), resource)})
 	return nil
 }

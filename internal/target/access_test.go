@@ -275,14 +275,14 @@ func TestYieldNeedsOperate(t *testing.T) {
 	c := &fakeConnector{connected: true}
 	tg.SetConnector(c)
 	for _, a := range []Actor{alice, agentX} {
-		if err := tg.Yield(a, "other-board", "COM5"); !errors.Is(err, ErrForbidden) {
+		if err := tg.Yield(a, "COM5"); !errors.Is(err, ErrForbidden) {
 			t.Errorf("%s: %v", a, err)
 		}
 	}
 	if !c.Connected() {
 		t.Fatal("a refused yield disconnected the board")
 	}
-	if err := tg.Yield(manager, "other-board", "COM5"); err != nil || c.Connected() {
+	if err := tg.Yield(manager, "COM5"); err != nil || c.Connected() {
 		t.Fatalf("manager yield: %v, connected %v", err, c.Connected())
 	}
 }

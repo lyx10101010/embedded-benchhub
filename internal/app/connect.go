@@ -73,7 +73,7 @@ func (a *App) connect(name string, actor target.Actor, takeOver bool) error {
 			if err != nil {
 				continue
 			}
-			if err := other.Yield(actor, name, c.resource); err != nil {
+			if err := other.Yield(actor, c.resource); err != nil {
 				return fmt.Errorf("%s is in use by %s: %w", c.resource, target.DeviceName(a.nameFor(actor, c.device)), err)
 			}
 		}
@@ -101,8 +101,10 @@ func (a *App) reconnect(t *target.Target, tc config.Target) {
 	}
 	a.mu.Unlock()
 	if len(conflicts) > 0 {
+		// Everyone who reads this timeline reads this text, and some may
+		// not see the other device: it is not named.
 		t.Events().Add(target.Event{Kind: "connection", Detail: fmt.Sprintf(
-			"not reconnected: %s is in use by device %s", conflicts[0].resource, conflicts[0].device)})
+			"not reconnected: %s is in use by %s", conflicts[0].resource, target.DeviceName(""))})
 	}
 }
 

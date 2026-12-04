@@ -964,3 +964,58 @@ func TestUserGrantsSaveDoesNotUndoADeviceSave(t *testing.T) {
 		t.Fatalf("save after reopening: %d %s", code, raw)
 	}
 }
+
+// A board's timeline and session log do not name another board that a
+// reader of them may not see: not when a reconfigured board is not
+// reconnected because the other has its port, nor when the other took the
+// port over.
+func TestTimelineDoesNotNameAHiddenBoard(t *testing.T) {
+	noBoard := func(t *testing.T, b *bench, board, hidden string) {
+		t.Helper()
+		for _, path := range []string{"/events", "/log"} {
+			_, raw := b.raw("GET", "/api/v1/targets/"+board+path, viewerSecret)
+			if strings.Contains(raw, hidden) || !strings.Contains(raw, "another device") {
+				t.Errorf("watcher reads %s of %s: %s", path, board, raw)
+			}
+		}
+	}
+
+	t.Run("not reconnected", func(t *testing.T) {
+		// board-01, which watcher sees, starts on a port of its own.
+		var second *fakedev.Device
+		b := newDisconnectedBench(t, withBoard2("none"), func(cfg *config.Config, _ *fakedev.Device) {
+			var err error
+			if second, err = fakedev.New(time.Second); err != nil {
+				t.Skipf("no pty: %v", err)
+			}
+			t.Cleanup(func() { _ = second.Close() })
+			cfg.Targets[0].Consoles[0].Port = second.Path
+		})
+		for _, name := range []string{"board-01", "board-02"} {
+			if err := b.app.connect(name, target.Actor{}, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Moved to board-02's port, board-01 stays disconnected.
+		_, device := b.local("GET", "/api/v1/admin/targets/board-01", nil)
+		device["consoles"].([]any)[0].(map[string]any)["port"] = b.dev.Path
+		if code, body := b.local("PUT", "/api/v1/admin/targets/board-01", device); code != 200 {
+			t.Fatalf("move board-01: %d %v", code, body)
+		}
+		noBoard(t, b, "board-01", "board-02")
+	})
+
+	t.Run("taken over", func(t *testing.T) {
+		// watcher sees board-02 but not board-01.
+		b := newDisconnectedBench(t, withBoard2("view"), func(cfg *config.Config, _ *fakedev.Device) {
+			cfg.Targets[0].Access.Default = "none"
+		})
+		if err := b.app.connect("board-02", target.Actor{}, false); err != nil {
+			t.Fatal(err)
+		}
+		if code, body := b.local("POST", "/api/v1/targets/board-01/connect", map[string]any{"take_over": true}); code != 200 {
+			t.Fatalf("take board-02's port over: %d %v", code, body)
+		}
+		noBoard(t, b, "board-02", "board-01")
+	})
+}
