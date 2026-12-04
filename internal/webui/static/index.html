@@ -234,6 +234,7 @@
           <button type="button" role="tab" data-tab="consoles" aria-selected="true">Consoles <span class="count" id="d-count"></span></button>
           <button type="button" role="tab" data-tab="probe" aria-selected="false">Debug probe <i class="on-dot" id="d-probe-on" title="This board has a debug probe" hidden></i></button>
           <button type="button" role="tab" data-tab="power" aria-selected="false">Power <i class="on-dot" id="d-power-on" title="This board has a power relay" hidden></i></button>
+          <button type="button" role="tab" data-tab="access" aria-selected="false">Access <span class="count" id="d-access-count"></span></button>
         </div>
         <div class="d-panels">
         <section class="d-panel" id="d-consoles" role="tabpanel">
@@ -505,6 +506,28 @@
           <datalist id="relay-serials"></datalist>
         </div>
         </section>
+        <section class="d-panel" id="d-access" role="tabpanel" hidden>
+          <h3>Everyone else</h3>
+          <div class="grid2">
+            <label class="field"><span>Users without a grant may</span>
+              <select id="f-default">
+                <option value="none">none: not see this device</option>
+                <option value="view">view: watch its consoles</option>
+                <option value="operate">operate: take free control and type</option>
+                <option value="manage">manage: also take control from others</option>
+              </select>
+              <small>Administrators may always do everything; agents operate at most.</small></label>
+          </div>
+          <h3>Grants</h3>
+          <table id="f-grants-table" class="grid-table">
+            <thead><tr><th>User</th><th>Level</th><th>Consoles</th><th></th></tr></thead>
+            <tbody id="f-grants"></tbody>
+          </table>
+          <p id="f-grants-none" class="hint">No grants: every user has the level above.</p>
+          <div class="row"><button id="f-grant-add" type="button" class="btn small">Add a grant</button></div>
+          <p class="hint">A grant limited to some consoles leaves the rest of the device at the level above. A name that is not a user on this bench is kept, for a user of another bench.</p>
+          <datalist id="f-users"></datalist>
+        </section>
         </div>
         <p id="device-error" class="form-error" hidden></p>
       </div>
@@ -727,7 +750,58 @@
         </div>
         <p id="settings-error" class="form-error" hidden></p>
       </div>
-      <footer><div class="spacer"></div><button type="button" class="btn" data-close>Cancel</button><button type="submit" class="btn primary">Save</button></footer>
+      <footer><button id="open-users" type="button" class="btn">Users…</button><div class="spacer"></div><button type="button" class="btn" data-close>Cancel</button><button type="submit" class="btn primary">Save</button></footer>
+    </form>
+  </dialog>
+
+  <!-- Users and what they may do on each board -->
+  <dialog id="users-dialog" class="dialog wide">
+    <div class="dialog-inner">
+      <header><h2>Users</h2></header>
+      <div class="dialog-body">
+        <p class="hint">People sign in with their name and password, or their token; agents use their token. Boards shows what a user may do on each device.</p>
+        <div id="users-token" class="block" hidden>
+          <p id="users-token-text" class="hint"></p>
+          <div class="copy-box"><code id="users-token-value"></code><button type="button" class="btn small" data-copy="users-token-value">Copy</button></div>
+        </div>
+        <table class="grid-table users-table">
+          <thead><tr><th>Name</th><th>Kind</th><th>Admin</th><th>Bluetooth</th><th>Password</th><th></th></tr></thead>
+          <tbody id="users-body"></tbody>
+        </table>
+        <p id="users-error" class="form-error" hidden></p>
+      </div>
+      <footer><button id="users-add" type="button" class="btn">Add user</button><div class="spacer"></div><button type="button" class="btn primary" data-close>Done</button></footer>
+    </div>
+  </dialog>
+
+  <!-- Add or edit a user -->
+  <dialog id="user-dialog" class="dialog">
+    <form id="user-form" method="dialog" novalidate>
+      <header><h2 id="user-dialog-title">Add user</h2></header>
+      <div class="dialog-body">
+        <div class="grid2">
+          <label class="field"><span>Name</span>
+            <input id="u-name" type="text" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="alice">
+            <small>Lower-case letters, digits, '.', '_' or '-'.</small></label>
+          <label class="field"><span>Kind</span>
+            <select id="u-kind"><option value="human">Person</option><option value="agent">AI agent</option></select></label>
+        </div>
+        <div class="field">
+          <label class="check"><input type="checkbox" id="u-admin"> <span>Administrator: may change devices, users and settings</span></label>
+          <label class="check"><input type="checkbox" id="u-ble"> <span>May use this bench's Bluetooth adapter</span></label>
+        </div>
+        <div id="u-human">
+          <label class="field"><span>Password</span>
+            <input id="u-password" type="password" autocomplete="new-password">
+            <small id="u-password-hint"></small></label>
+          <label class="check" id="u-password-clear-row"><input type="checkbox" id="u-password-clear"> <span>Remove the password</span></label>
+        </div>
+        <label class="field"><span>SSH public keys</span>
+          <textarea id="u-ssh-keys" rows="3" spellcheck="false" placeholder="ssh-ed25519 AAAA… alice@laptop"></textarea>
+          <small>One per line, as in authorized_keys. With a key, the user logs in over SSH without a password.</small></label>
+        <p id="user-error" class="form-error" hidden></p>
+      </div>
+      <footer><div class="spacer"></div><button type="button" class="btn" data-close>Cancel</button><button id="user-save" type="submit" class="btn primary">Add user</button></footer>
     </form>
   </dialog>
 

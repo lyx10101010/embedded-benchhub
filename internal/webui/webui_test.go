@@ -182,3 +182,63 @@ func TestSignInWithUsers(t *testing.T) {
 		}
 	}
 }
+
+// TestUsersAndGrants checks that administrators manage users from
+// Settings, and grants from both sides with one row renderer: per board in
+// the Users dialog and per user on the device dialog's Access tab. User
+// names are not trusted, so the script never builds HTML from strings.
+func TestUsersAndGrants(t *testing.T) {
+	data, err := files.ReadFile("static/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(data)
+	data, err = files.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(data)
+	dialog := func(id string) string {
+		start := strings.Index(page, `<dialog id="`+id+`"`)
+		if start < 0 {
+			t.Fatalf("index.html has no #%s", id)
+		}
+		d, _, _ := strings.Cut(page[start:], "</dialog>")
+		return d
+	}
+	if !strings.Contains(dialog("settings-dialog"), `id="open-users"`) {
+		t.Error("Settings has no Users button")
+	}
+	for _, id := range []string{"users-body", "users-add", "users-token-value", "users-error"} {
+		if !strings.Contains(dialog("users-dialog"), `id="`+id+`"`) {
+			t.Errorf("the Users dialog lacks #%s", id)
+		}
+	}
+	for _, id := range []string{"u-name", "u-kind", "u-admin", "u-ble", "u-password", "u-ssh-keys", "user-error"} {
+		if !strings.Contains(dialog("user-dialog"), `id="`+id+`"`) {
+			t.Errorf("the user form lacks #%s", id)
+		}
+	}
+	device := dialog("device-dialog")
+	if !strings.Contains(device, `data-tab="access"`) || !strings.Contains(device, `id="d-access"`) {
+		t.Error("the device dialog has no Access tab")
+	}
+	for _, id := range []string{"f-default", "f-grants", "f-grant-add"} {
+		if !strings.Contains(device, `id="`+id+`"`) {
+			t.Errorf("the Access tab lacks #%s", id)
+		}
+	}
+	if n := strings.Count(js, "grantRow({"); n < 2 {
+		t.Errorf("grantRow is called %d times, want it shared by the Users dialog and the device dialog", n)
+	}
+	for _, want := range []string{"/grants`, grants)", "body.access = "} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js lacks %q", want)
+		}
+	}
+	for _, unsafe := range []string{"innerHTML", "insertAdjacentHTML", "outerHTML"} {
+		if strings.Contains(js, unsafe) {
+			t.Errorf("app.js uses %s", unsafe)
+		}
+	}
+}

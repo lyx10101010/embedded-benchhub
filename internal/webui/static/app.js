@@ -58,6 +58,12 @@
     replaying: true,
     editing: null,
     settings: null,
+    users: [], // the users, for administrators
+    grants: [], // the grants of the device in the dialog
+    boards: [], // every board's default level and consoles, for the Users dialog
+    usersOpen: "", // the user whose Boards table is open
+    userGrants: [], // that user's grants
+    editingUser: "", // the user in the user form; "" for a new one
     agents: [], // agent users, for Connect AI & people
     hostKey: "",
     gen: 0,
@@ -309,6 +315,12 @@
   $("agent-rotate").onclick = rotateAgentToken;
   $("device-form").addEventListener("submit", onSaveDevice);
   $("device-delete").onclick = onDeleteDevice;
+  $("f-grant-add").onclick = addGrant;
+  $("open-users").onclick = openUsers;
+  $("users-add").onclick = () => openUser(null);
+  $("user-form").addEventListener("submit", onSaveUser);
+  $("u-kind").onchange = syncUserKind;
+  $("u-password-clear").onchange = () => ($("u-password").disabled = $("u-password-clear").checked);
   $("settings-form").addEventListener("submit", onSaveSettings);
   $("s-ssh").onchange = syncSSHFields;
   $("f-port-select").onchange = syncPortInput;
@@ -559,10 +571,6 @@
       state.targets = await api("GET", "/api/v1/targets");
     } catch (err) {
       if (err.status === undefined) serverGone();
-      // The session ended: signed out elsewhere, the user was removed, or
-      // benchhub restarted (sessions live in memory). Loading the page
-      // again finds the stored session refused and asks to sign in.
-      if (err.status === 401 && state.mode !== "local") location.reload();
       return;
     }
     if (retry) {
@@ -1259,9 +1267,9 @@
       for (let i = 1; ; i++) if (!taken.includes(bare + i)) return bare + i;
     };
     return driver === "ssh"
-      ? { name: pick("shell", "shell"), driver: "ssh", user: "root", newline: "\\r", prompt: PROMPTS.auto, isNew: true }
+      ? { name: pick("shell", "shell"), driver: "ssh", user: "root", newline: "\\r", prompt: PROMPTS.auto, isNew: true, key: newKey() }
       : { name: pick("uart0", "uart"), driver: "serial", port: port || "", baud: 115200, data_bits: 8, parity: "none", stop_bits: "1",
-          newline: "\\r", prompt: PROMPTS.auto, isNew: true };
+          newline: "\\r", prompt: PROMPTS.auto, isNew: true, key: newKey() };
   }
 
   async function openDeviceDialog(name, port) {
@@ -1273,17 +1281,25 @@
     for (const d of $("device-form").querySelectorAll("details")) d.open = false;
     state.consoles = [];
     let cfg = { name: suggestName(), description: "", consoles: [newConsole("serial", port)] };
-    if (name) {
-      try {
-        cfg = await api("GET", `/api/v1/admin/targets/${encodeURIComponent(name)}`);
-      } catch (err) {
-        return toast(err.message, "error");
-      }
+    try {
+      const [saved, users] = await Promise.all([
+        name ? api("GET", `/api/v1/admin/targets/${encodeURIComponent(name)}`) : cfg,
+        api("GET", "/api/v1/admin/users"),
+      ]);
+      cfg = saved;
+      state.users = users || [];
+    } catch (err) {
+      return toast(err.message, "error");
     }
     state.consoles = cfg.consoles || [];
     // Remember each saved console's name: when it is renamed, the server
-    // is told, so its history and saved passwords follow it.
-    for (const c of state.consoles) c.savedAs = c.name;
+    // is told, so its history and saved passwords follow it. The key
+    // stays as it was, so that grants follow a rename too.
+    for (const c of state.consoles) {
+      c.savedAs = c.name;
+      c.key = SAVED + c.name;
+    }
+    loadAccess(cfg.access);
     state.conIndex = -1;
     $("f-name").value = cfg.name;
     $("f-description").value = cfg.description || "";
@@ -1354,6 +1370,11 @@
   // power.
   function showDeviceTab(name) {
     showTab("d-tabs", "d-", name);
+    // The consoles may have changed since the grants were drawn.
+    if (name === "access") {
+      storeConsole();
+      renderAccess(true);
+    }
   }
 
   // syncDeviceTabs shows on the tabs what the device has: how many consoles,
@@ -1754,8 +1775,8 @@
     const body = {
       name: $("f-name").value.trim(),
       description: $("f-description").value.trim(),
-      // isNew, followUsb and savedAs are the form's own notes.
-      consoles: state.consoles.map(({ isNew, followUsb, savedAs, ...c }) =>
+      // isNew, followUsb, savedAs and key are the form's own notes.
+      consoles: state.consoles.map(({ isNew, followUsb, savedAs, key, ...c }) =>
         savedAs && savedAs !== c.name ? { ...c, renamed_from: savedAs } : c),
     };
     if ($("f-probe").checked && $("f-pkind").value === "openocd") {
@@ -1807,6 +1828,10 @@
     }
     if (!body.name) return formError("device-error", "Give the device a name.");
     if (!body.consoles.length && !body.probe) return deviceError("consoles", "Add a console, or turn on the debug probe in its tab.");
+    // Access is always sent: the server keeps the old access only for an
+    // editor that leaves it out, and this one shows it.
+    body.access = accessToSave();
+    if (!body.access) return deviceError("access", "Enter a user name in every grant, or remove the grant.");
     for (const c of body.consoles) {
       if (c.driver === "ssh" && !c.password && !c.key_file && !c.password_set &&
           !confirm(`No password or key file is set for ${c.name}. benchhub will log in as ${c.user} without one, which works only if the board allows it.\n\nSave anyway?`)) return;
@@ -1821,6 +1846,7 @@
       await refreshTargets();
       select(saved.name);
     } catch (err) {
+      if (/^access:/.test(err.message)) showDeviceTab("access");
       formError("device-error", err.message);
     }
   }
@@ -1837,6 +1863,463 @@
       select(state.targets[0]?.name);
     } catch (err) {
       formError("device-error", err.message);
+    }
+  }
+
+  // ---- who may do what on a board ---------------------------------------------
+
+  // LEVELS are the access levels, lowest first.
+  const LEVELS = ["none", "view", "operate", "manage"];
+
+  // grantRow draws one grant as a table row: whom or what it is for, a
+  // level and the consoles it is limited to. The Users dialog shows one per
+  // board for a user, the device dialog one per user for a board. o holds:
+  //   first:        the node of the first cell (the board, or a user field)
+  //   level:        the grant's level; "" for no grant
+  //   defaultLevel: when set, "default (level)" is offered, meaning no grant
+  //   consoles:     the board's consoles as [{key, name}]
+  //   picked:       keys of the consoles the grant is limited to
+  //   prefix:       what keys add to a saved console's name
+  //   agent:        hides manage, which agents never get
+  //   remove:       when set, a Remove button deletes the row and calls it
+  // The row's read() returns {level, consoles} with console keys, and
+  // setAgent(on) hides or shows manage.
+  function grantRow(o) {
+    const tr = el("tr", "grant-row");
+    const who = el("td", "grant-who");
+    who.append(o.first);
+    const level = document.createElement("select");
+    level.className = "grant-level";
+    level.setAttribute("aria-label", "Level");
+    if (o.defaultLevel) level.appendChild(new Option(`default (${o.defaultLevel})`, ""));
+    for (const l of LEVELS) level.appendChild(new Option(l, l));
+    level.value = o.level || (o.defaultLevel ? "" : "view");
+    const manage = level.querySelector('option[value="manage"]');
+    // A manage an agent already has stays visible, so that the server's
+    // refusal names what is wrong instead of the page changing it.
+    tr.setAgent = (on) => (manage.hidden = on && level.value !== "manage");
+    tr.setAgent(!!o.agent);
+
+    const cons = el("td", "grant-consoles");
+    const box = el("div", "con-checks");
+    box.title = "Tick consoles to limit the grant to them; none ticked means the whole board.";
+    const picked = o.picked || [];
+    const known = o.consoles.map((c) => c.key);
+    // A console the board no longer has stays listed: the server refuses
+    // it with a message, rather than the grant silently covering more.
+    const prefix = o.prefix || "";
+    const all = o.consoles.concat(picked.filter((k) => !known.includes(k)).map((k) => ({ key: k, name: k.slice(prefix.length), gone: true })));
+    for (const c of all) {
+      const row = el("label", "check" + (c.gone ? " gone" : ""));
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.value = c.key;
+      cb.checked = picked.includes(c.key);
+      row.append(cb, el("span", "", c.name));
+      if (c.gone) row.title = "This device has no such console";
+      box.appendChild(row);
+    }
+    if (!all.length) box.appendChild(el("span", "none", "no consoles"));
+    const syncConsoles = () => {
+      for (const cb of box.querySelectorAll("input")) cb.disabled = !level.value;
+    };
+    level.addEventListener("change", syncConsoles);
+    syncConsoles();
+    cons.appendChild(box);
+
+    const lv = el("td");
+    lv.appendChild(level);
+    tr.append(who, lv, cons);
+    if (o.remove) {
+      const td = el("td", "actions");
+      const rm = el("button", "btn small", "Remove");
+      rm.type = "button";
+      rm.onclick = () => {
+        tr.remove();
+        o.remove();
+      };
+      td.appendChild(rm);
+      tr.appendChild(td);
+    }
+    tr.read = () => ({
+      level: level.value,
+      consoles: level.value ? [...box.querySelectorAll("input:checked")].map((cb) => cb.value) : [],
+    });
+    return tr;
+  }
+
+  // boardConsoles lists the consoles a grant may name: the board's own and,
+  // with RTT on, the probe's RTT console. A console without a key is keyed
+  // by prefix and its name.
+  function boardConsoles(consoles, rtt, prefix = "") {
+    const out = consoles.map((c) => ({ key: c.key || prefix + c.name, name: c.name }));
+    if (rtt && !out.some((c) => c.name === "rtt")) out.push({ key: prefix + "rtt", name: "rtt" });
+    return out;
+  }
+
+  // ---- the device dialog's Access tab -------------------------------------------
+  //
+  // Grants name consoles by their key, which a console keeps when it is
+  // renamed in the form; saving turns keys back into names. A saved name
+  // is keyed SAVED + name, a console added in the form "+" and a number,
+  // so the two never meet.
+
+  const SAVED = "=";
+  let keySeq = 0;
+  function newKey() {
+    return "+" + ++keySeq;
+  }
+
+  function loadAccess(access) {
+    $("f-default").value = (access && access.default) || "view";
+    state.grants = ((access && access.grants) || []).map((g) => ({
+      user: g.user,
+      level: g.level,
+      consoles: (g.consoles || []).map((n) => SAVED + n),
+    }));
+    const list = $("f-users");
+    list.replaceChildren(...state.users.map((u) => new Option(u.kind === "agent" ? "agent" : "person", u.name)));
+    $("f-grants").replaceChildren();
+    renderAccess(false);
+  }
+
+  // renderAccess draws the grants. With keep, it first reads back the rows
+  // shown, so nothing typed is lost when the consoles changed.
+  function renderAccess(keep) {
+    if (keep) state.grants = readAccess();
+    const cons = deviceConsoles();
+    $("f-grants").replaceChildren(...state.grants.map((g) => accessRow(g, cons)));
+    syncAccess();
+  }
+
+  function deviceConsoles() {
+    return boardConsoles(state.consoles, $("f-probe").checked && $("f-jrtt").checked, SAVED);
+  }
+
+  // accessRow is a grant row whose first cell picks the user: one of this
+  // bench's users, or any name, for a user of another bench.
+  function accessRow(g, cons) {
+    const who = el("div");
+    const input = document.createElement("input");
+    input.className = "grant-user";
+    input.setAttribute("list", "f-users");
+    input.setAttribute("aria-label", "User");
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.placeholder = "user name";
+    input.value = g.user;
+    const note = el("small", "grant-note", "not a user on this bench");
+    who.append(input, note);
+    const row = grantRow({ first: who, level: g.level, consoles: cons, picked: g.consoles, prefix: SAVED, remove: syncAccess });
+    const sync = () => {
+      const name = input.value.trim();
+      const u = state.users.find((x) => x.name === name);
+      note.hidden = !name || !!u;
+      row.setAgent(!!u && u.kind === "agent");
+    };
+    input.addEventListener("input", sync);
+    sync();
+    row.user = input;
+    return row;
+  }
+
+  function addGrant() {
+    const row = accessRow({ user: "", level: "operate", consoles: [] }, deviceConsoles());
+    $("f-grants").appendChild(row);
+    syncAccess();
+    row.user.focus();
+  }
+
+  function readAccess() {
+    return [...$("f-grants").children].map((r) => ({ user: r.user.value.trim(), ...r.read() }));
+  }
+
+  // syncAccess shows the number of grants on the tab.
+  function syncAccess() {
+    const n = $("f-grants").children.length;
+    $("d-access-count").textContent = n || "";
+    $("f-grants-table").hidden = !n;
+    $("f-grants-none").hidden = n > 0;
+  }
+
+  // accessToSave returns the access to send with the device, or null when a
+  // grant has no user.
+  function accessToSave() {
+    const names = new Map(state.consoles.map((c) => [c.key, c.name]));
+    const grants = [];
+    for (const g of readAccess()) {
+      if (!g.user) return null;
+      const out = { user: g.user, level: g.level };
+      // A key no console has is a saved name: a console since removed,
+      // or the probe's RTT console.
+      if (g.consoles.length) out.consoles = g.consoles.map((k) => names.get(k) ?? k.slice(SAVED.length));
+      grants.push(out);
+    }
+    return { default: $("f-default").value, grants };
+  }
+
+  // ---- users --------------------------------------------------------------------
+
+  // openUsers shows the users. Each board's default level and consoles,
+  // which a user's Boards table shows, come from the board's settings.
+  async function openUsers() {
+    $("users-error").hidden = true;
+    $("users-token").hidden = true;
+    state.usersOpen = "";
+    try {
+      const [users, boards] = await Promise.all([api("GET", "/api/v1/admin/users"), loadBoards()]);
+      state.users = users || [];
+      state.boards = boards;
+    } catch (err) {
+      return toast(err.message, "error");
+    }
+    renderUsers();
+    $("users-dialog").showModal();
+  }
+
+  function loadBoards() {
+    return Promise.all(
+      state.targets.map(async (t) => {
+        try {
+          const cfg = await api("GET", `/api/v1/admin/targets/${encodeURIComponent(t.name)}`);
+          const rtt = !!cfg.probe && cfg.probe.rtt !== false;
+          return { name: t.name, default: (cfg.access && cfg.access.default) || "view", consoles: boardConsoles(cfg.consoles || [], rtt) };
+        } catch (_) {
+          return { name: t.name, default: "view", consoles: boardConsoles(t.consoles, false) };
+        }
+      }),
+    );
+  }
+
+  async function reloadUsers() {
+    state.users = (await api("GET", "/api/v1/admin/users")) || [];
+    if (!state.users.some((u) => u.name === state.usersOpen)) state.usersOpen = "";
+    renderUsers();
+  }
+
+  function isYou(u) {
+    return state.mode !== "local" && !!state.you && state.you.name === u.name;
+  }
+
+  function renderUsers() {
+    const body = $("users-body");
+    body.replaceChildren();
+    if (!state.users.length) {
+      const tr = el("tr");
+      const td = el("td", "none", "No users yet. Add one for each person and each AI agent.");
+      td.colSpan = 6;
+      tr.appendChild(td);
+      body.appendChild(tr);
+    }
+    const yes = (on) => el("td", on ? "yes" : "no", on ? "yes" : "no");
+    for (const u of state.users) {
+      const agent = u.kind === "agent";
+      const tr = el("tr", "user-row");
+      tr.dataset.user = u.name;
+      const name = el("td", "user-name");
+      name.appendChild(el("b", "", u.name));
+      if (isYou(u)) name.appendChild(el("span", "you", " (you)"));
+      const pw = agent ? el("td", "no", "–") : yes(u.has_password);
+      if (agent) pw.title = "Agents use their token";
+      tr.append(name, el("td", "", agent ? "agent" : "person"), yes(u.admin), yes(u.ble), pw);
+      const actions = el("td", "actions");
+      const open = state.usersOpen === u.name;
+      const button = (text, cls, fn) => {
+        const b = el("button", "btn small" + (cls ? " " + cls : ""), text);
+        b.type = "button";
+        b.onclick = fn;
+        actions.appendChild(b);
+        return b;
+      };
+      button(open ? "Boards ▴" : "Boards ▾", "", () => toggleBoards(u.name)).setAttribute("aria-expanded", String(open));
+      button("Edit", "", () => openUser(u));
+      button("New token", "", () => newToken(u));
+      button("Delete", "danger", () => deleteUser(u));
+      tr.appendChild(actions);
+      body.appendChild(tr);
+      if (open) body.appendChild(boardsRow(u));
+    }
+  }
+
+  async function toggleBoards(name) {
+    $("users-error").hidden = true;
+    if (state.usersOpen === name) {
+      state.usersOpen = "";
+      return renderUsers();
+    }
+    try {
+      state.userGrants = (await api("GET", `/api/v1/admin/users/${encodeURIComponent(name)}/grants`)) || [];
+    } catch (err) {
+      return formError("users-error", err.message);
+    }
+    state.usersOpen = name;
+    renderUsers();
+  }
+
+  // boardsRow is a user's Boards table: a level and consoles per board.
+  function boardsRow(u) {
+    const tr = el("tr", "user-boards");
+    const td = el("td");
+    td.colSpan = 6;
+    const box = el("div", "boards-box");
+    if (u.admin) box.appendChild(el("p", "hint", "An administrator may do everything on every board. These grants apply once that changes."));
+    if (!state.boards.length) {
+      box.appendChild(el("p", "hint", "No devices yet."));
+      td.appendChild(box);
+      tr.appendChild(td);
+      return tr;
+    }
+    const table = el("table", "grid-table");
+    const head = el("tr");
+    for (const h of ["Board", "Level", "Consoles"]) head.appendChild(el("th", "", h));
+    table.appendChild(el("thead")).appendChild(head);
+    const rows = el("tbody");
+    for (const b of state.boards) {
+      const g = state.userGrants.find((x) => x.target === b.name);
+      const row = grantRow({
+        first: el("span", "mono", b.name),
+        level: g ? g.level : "",
+        defaultLevel: b.default,
+        consoles: b.consoles,
+        picked: (g && g.consoles) || [],
+        agent: u.kind === "agent",
+      });
+      row.dataset.target = b.name;
+      rows.appendChild(row);
+    }
+    table.appendChild(rows);
+    const save = el("button", "btn small primary", "Save boards");
+    save.type = "button";
+    save.onclick = () => saveBoards(u.name, rows, save);
+    const foot = el("div", "row");
+    foot.appendChild(save);
+    box.append(table, foot);
+    td.appendChild(box);
+    tr.appendChild(td);
+    return tr;
+  }
+
+  async function saveBoards(name, rows, btn) {
+    $("users-error").hidden = true;
+    const grants = [];
+    for (const r of rows.children) {
+      const g = r.read();
+      if (!g.level) continue;
+      const out = { target: r.dataset.target, level: g.level };
+      if (g.consoles.length) out.consoles = g.consoles;
+      grants.push(out);
+    }
+    btn.disabled = true;
+    try {
+      state.userGrants = await api("PUT", `/api/v1/admin/users/${encodeURIComponent(name)}/grants`, grants);
+      toast(`Saved the boards of ${name}`);
+    } catch (err) {
+      formError("users-error", err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  // showToken shows a user's token in the Users dialog, to copy and hand
+  // to its owner.
+  function showToken(u, why) {
+    $("users-token-text").textContent = `${why} Copy it now and give it to ${u.kind === "agent" ? "whoever sets up the agent" : u.name}:`;
+    $("users-token-value").textContent = u.token;
+    $("users-token").hidden = false;
+  }
+
+  async function newToken(u) {
+    $("users-error").hidden = true;
+    if (!confirm(`Make a new token for ${u.name}? Wherever the old one is used, it stops working.`)) return;
+    try {
+      const out = await api("POST", `/api/v1/admin/users/${encodeURIComponent(u.name)}/token`);
+      showToken(out, `New token for ${u.name}.`);
+      await reloadUsers();
+    } catch (err) {
+      formError("users-error", err.message);
+    }
+  }
+
+  async function deleteUser(u) {
+    $("users-error").hidden = true;
+    if (!confirm(`Delete ${u.name}? Their grants go too, and any control they hold is released.`)) return;
+    try {
+      await api("DELETE", `/api/v1/admin/users/${encodeURIComponent(u.name)}`);
+      toast(`Deleted ${u.name}`);
+      await reloadUsers();
+    } catch (err) {
+      formError("users-error", err.message);
+    }
+  }
+
+  // openUser opens the user form, for a new user when u is null.
+  function openUser(u) {
+    state.editingUser = u ? u.name : "";
+    $("user-dialog-title").textContent = u ? `Edit ${u.name}` : "Add user";
+    $("user-save").textContent = u ? "Save" : "Add user";
+    $("u-name").value = u ? u.name : "";
+    $("u-name").disabled = !!u;
+    $("u-kind").value = u ? u.kind : "human";
+    $("u-kind").disabled = !!u;
+    $("u-admin").checked = !!(u && u.admin);
+    $("u-ble").checked = !!(u && u.ble);
+    $("u-password").value = "";
+    $("u-password").disabled = false;
+    $("u-password-clear").checked = false;
+    $("u-password-clear-row").hidden = !(u && u.has_password);
+    $("u-password-hint").textContent = u && u.has_password
+      ? "Leave it empty to keep the password."
+      : "To sign in with a name and password. Without one, the person signs in with the token.";
+    $("u-ssh-keys").value = ((u && u.ssh_keys) || []).join("\n");
+    $("user-error").hidden = true;
+    syncUserKind();
+    $("user-dialog").showModal();
+    if (!u) $("u-name").focus();
+  }
+
+  // syncUserKind leaves out what agents cannot have: administration and
+  // a password.
+  function syncUserKind() {
+    const agent = $("u-kind").value === "agent";
+    $("u-admin").disabled = agent;
+    if (agent) $("u-admin").checked = false;
+    $("u-human").hidden = agent;
+  }
+
+  async function onSaveUser(e) {
+    e.preventDefault();
+    const editing = state.editingUser;
+    const agent = $("u-kind").value === "agent";
+    const body = {
+      admin: !agent && $("u-admin").checked,
+      ble: $("u-ble").checked,
+      ssh_keys: $("u-ssh-keys").value.split("\n").map((l) => l.trim()).filter(Boolean),
+    };
+    if (!agent) {
+      if ($("u-password-clear").checked) body.password = "";
+      else if ($("u-password").value) body.password = $("u-password").value;
+    }
+    if (!editing) {
+      body.name = $("u-name").value.trim();
+      body.kind = $("u-kind").value;
+      if (!body.name) return formError("user-error", "Enter a name.");
+    }
+    const btn = $("user-save");
+    btn.disabled = true;
+    try {
+      const u = editing
+        ? await api("PATCH", `/api/v1/admin/users/${encodeURIComponent(editing)}`, body)
+        : await api("POST", "/api/v1/admin/users", body);
+      $("u-password").value = "";
+      $("user-dialog").close();
+      $("users-error").hidden = true;
+      if (editing) toast(`Saved ${u.name}`);
+      else showToken(u, `Added ${u.name}. This is ${agent ? "its" : "their"} token.`);
+      await reloadUsers();
+    } catch (err) {
+      formError("user-error", err.message);
+    } finally {
+      btn.disabled = false;
     }
   }
 
@@ -2850,6 +3333,14 @@
       try {
         data = await res.json();
       } catch (_) {}
+    }
+    if (res.status === 401 && state.mode !== "local" && state.you) {
+      // The session ended: signed out elsewhere, the user was removed, or
+      // benchhub restarted (sessions live in memory). Loading the page
+      // again finds the stored session refused and asks to sign in. Before
+      // start (state.you unset) a 401 is the answer the caller waits for.
+      location.reload();
+      return new Promise(() => {});
     }
     if (!res.ok) {
       const err = new Error((data && data.error) || res.statusText);

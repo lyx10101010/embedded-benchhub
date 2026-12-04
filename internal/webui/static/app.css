@@ -436,8 +436,8 @@ input, select, textarea {
 input, select { height: var(--input-h); padding: 0 8px; }
 textarea { min-height: 54px; padding: 6px 8px; resize: vertical; }
 :is(input, select, textarea):focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); outline: none; }
-#f-prompt, #f-port, #token, #s-ssh-keys { font-family: var(--mono); font-size: var(--fs-md); }
-#s-ssh-keys { font-size: var(--fs-sm); white-space: pre; }
+#f-prompt, #f-port, #token, #u-ssh-keys, .grant-user { font-family: var(--mono); font-size: var(--fs-md); }
+#u-ssh-keys { font-size: var(--fs-sm); white-space: pre; }
 .row { display: flex; gap: 5px; align-items: center; }
 .row.wrap { flex-wrap: wrap; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
@@ -676,3 +676,28 @@ kbd { font-family: var(--mono); font-size: var(--fs-xs); padding: 1px 5px; borde
 /* What a flashing tool printed. */
 .tool-log { max-height: 180px; overflow: auto; margin: 8px 0 0; padding: 8px; border: 1px solid var(--line); border-radius: 6px; font-size: var(--fs-sm); white-space: pre-wrap; }
 .fl-row { align-items: end; }
+
+/* Users and grants */
+.grid-table { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
+.grid-table th { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); font-size: var(--fs-xs); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.grid-table td { padding: 5px 6px; border-bottom: 1px solid var(--line-2); vertical-align: middle; }
+.grid-table td.no { color: var(--muted); }
+.grid-table td.none { color: var(--muted); padding: 10px 6px; }
+.grid-table .actions { text-align: right; white-space: nowrap; }
+.grid-table .actions .btn + .btn { margin-left: 4px; }
+.grid-table select, .grid-table input { height: var(--ctl-h-sm); background: var(--card); }
+.grid-table select.grant-level { width: auto; min-width: 110px; }
+.mono { font-family: var(--mono); }
+.user-name .you { color: var(--muted); font-weight: 400; }
+.user-boards > td { padding: 0 0 8px; }
+.boards-box { margin: 0 0 0 6px; padding: 4px 10px 8px; border-left: 2px solid var(--accent); background: var(--card-2); border-radius: 0 6px 6px 0; }
+.boards-box .row { margin-top: 8px; }
+.con-checks { display: flex; flex-wrap: wrap; gap: 2px 10px; }
+.con-checks .check { font-family: var(--mono); font-size: var(--fs-sm); }
+.con-checks .check.gone span { color: var(--danger); text-decoration: line-through; }
+.con-checks .check:has(input:disabled) { opacity: .5; cursor: default; }
+.con-checks .none { color: var(--muted); font-size: var(--fs-sm); }
+.grant-who { min-width: 150px; }
+.grant-note { display: block; margin-top: 2px; color: var(--muted); font-size: var(--fs-xs); }
+#f-grants-table { margin-top: 4px; }
+#d-access .row { margin-top: 8px; }
