@@ -39,6 +39,15 @@ Usage:
   benchhub ports         list serial ports on this machine
   benchhub init [-config FILE] [-port COM3]
                          write a configuration without starting the server
+  benchhub user add NAME [-kind human|agent] [-admin] [-ble] [-no-password]
+                         add a user to the configuration and print the
+                         token (shown once); people are asked for a
+                         password. Needed to make the first administrator
+                         on a machine without a browser.
+  benchhub user list | passwd NAME | token NAME | rm NAME
+                         list users, change a password, give a user a new
+                         token, remove a user. These edit the file, so
+                         stop benchhub first (list may run any time).
   benchhub version       print the version
 
 Client commands talk to a running benchhub (-url, or $BENCHHUB_URL; default
@@ -91,6 +100,8 @@ func main() {
 		}
 	case "init":
 		err = runInit(args)
+	case "user":
+		os.Exit(runUser(args, os.Stdin, os.Stdout, os.Stderr))
 	case "ports":
 		err = runPorts(os.Stdout)
 	case "version":
