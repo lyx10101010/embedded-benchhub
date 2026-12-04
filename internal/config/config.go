@@ -96,6 +96,10 @@ type Target struct {
 	// Access is who may do what on the board. Without it everyone may
 	// watch and only administrators may do more.
 	Access *Access `yaml:"access,omitempty" json:"access,omitempty"`
+	// AccessRevision travels with Access between benchhub and an editor:
+	// the revision of the access the editor loaded (Access.Revision). It
+	// is never saved.
+	AccessRevision string `yaml:"-" json:"access_revision,omitempty"`
 	// OldBLE is the Bluetooth setting of benchhub v0.1.0, when a device
 	// was its board's Bluetooth side. Bluetooth LE is a tool of the whole
 	// bench now: the setting is dropped when the file is read.

@@ -190,6 +190,9 @@ func Classify(err error) (int, ErrorBody) {
 	case errors.Is(err, xfer.ErrRefused), errors.Is(err, xfer.ErrTooManyRetries):
 		body.Code = "transfer_failed"
 		return http.StatusConflict, body
+	case errors.Is(err, ErrAccessChanged):
+		body.Code = "conflict"
+		return http.StatusConflict, body
 	case errors.Is(err, ErrCannotUpdate):
 		body.Code = "cannot_update"
 		return http.StatusConflict, body
@@ -253,6 +256,11 @@ var errNotFound = errors.New("not found")
 
 // ErrBadLogin refuses a login. It does not say whether the user exists.
 var ErrBadLogin = errors.New("wrong user name or password")
+
+// ErrAccessChanged refuses a device save whose access was loaded before
+// someone else changed it, so the save does not bring back a revoked
+// grant.
+var ErrAccessChanged = errors.New("the access of this device changed since you opened it; reopen the device")
 
 // ErrToolOff means the bench's owner keeps agents from this operation.
 var ErrToolOff = errors.New("this is turned off for agents on this bench")

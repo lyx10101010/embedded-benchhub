@@ -1,6 +1,9 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -363,6 +366,19 @@ func (c *Config) RemoveUser(name string) error {
 		c.dropGrants(&c.Targets[j], name)
 	}
 	return nil
+}
+
+// Revision is a short fingerprint of a, nil included. An editor sends
+// back the revision of the access it loaded, so a save does not undo a
+// change someone else made meanwhile.
+func (a *Access) Revision() string {
+	b, err := json.Marshal(a)
+	if err != nil {
+		// An Access is strings only; it always marshals.
+		panic(err)
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:8])
 }
 
 // Clone returns a deep copy of a; nil stays nil.

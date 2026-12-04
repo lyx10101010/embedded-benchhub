@@ -542,10 +542,18 @@ func (a *App) TargetConfig(name string) (config.Target, error) {
 	defer a.mu.Unlock()
 	for _, t := range a.cfg.Targets {
 		if t.Name == name {
-			return masked(t), nil
+			return savedTarget(t), nil
 		}
 	}
 	return config.Target{}, fmt.Errorf("%w: unknown device %q", target.ErrUnknown, name)
+}
+
+// savedTarget is tc as an editor gets it back after a save: masked, with
+// the revision of its access for the next save.
+func savedTarget(tc config.Target) config.Target {
+	out := masked(tc)
+	out.AccessRevision = tc.Access.Revision()
+	return out
 }
 
 // masked returns tc with passwords replaced by PasswordSet. Consoles is
@@ -600,10 +608,14 @@ func (a *App) keepPasswords(name string, tc *config.Target, was map[string]strin
 
 // keepAccess gives an edited device that was sent without access the
 // access it has, so an editor that does not know about grants keeps them.
-// Access that is sent, even empty, replaces it.
-func (a *App) keepAccess(name string, tc *config.Target) {
+// Access that is sent, even empty, replaces it. It returns the revision
+// the save must find unchanged: the one sent with the access, or the one
+// of the access kept.
+func (a *App) keepAccess(name string, tc *config.Target) string {
+	rev := tc.AccessRevision
+	tc.AccessRevision = ""
 	if tc.Access != nil {
-		return
+		return rev
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -612,6 +624,7 @@ func (a *App) keepAccess(name string, tc *config.Target) {
 			tc.Access = old.Access.Clone()
 		}
 	}
+	return tc.Access.Revision()
 }
 
 // consoleOrigins tells for each console of an edited device which console
@@ -729,6 +742,7 @@ func (a *App) movePort(targetName, consoleName, port string) {
 
 // AddTarget creates, saves and starts a device.
 func (a *App) AddTarget(tc config.Target) (config.Target, error) {
+	tc.AccessRevision = ""
 	if err := config.NormalizeTarget(&tc); err != nil {
 		return config.Target{}, errConfig{err}
 	}
@@ -761,7 +775,7 @@ func (a *App) AddTarget(tc config.Target) (config.Target, error) {
 		return config.Target{}, fmt.Errorf("saving configuration: %w", err)
 	}
 	a.logger.Info("device added", "device", tc.Name)
-	return masked(tc), nil
+	return savedTarget(tc), nil
 }
 
 // checkAccess checks a device's grants against the users.
@@ -792,7 +806,7 @@ func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error)
 		return config.Target{}, errConfig{err}
 	}
 	a.keepPasswords(name, &tc, was)
-	a.keepAccess(name, &tc)
+	rev := a.keepAccess(name, &tc)
 	if err := config.NormalizeTarget(&tc); err != nil {
 		return config.Target{}, errConfig{err}
 	}
@@ -814,6 +828,13 @@ func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error)
 		if t.Name == name {
 			idx = i
 		}
+	}
+	// Grants may have changed since the editor loaded the device, from
+	// the user's side; saving the old ones would bring back what was
+	// revoked. The check and the save are under one lock.
+	if idx >= 0 && a.cfg.Targets[idx].Access.Revision() != rev {
+		a.mu.Unlock()
+		return config.Target{}, api.ErrAccessChanged
 	}
 	next := a.cfg.Clone()
 	if idx >= 0 {
@@ -861,6 +882,13 @@ func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error)
 	if _, err := a.Registry.Replace(name, t); err != nil {
 		return config.Target{}, err
 	}
+	// build gave the board the access of tc. A change of the users or
+	// grants that was saved since then went to the old board, or to no
+	// board while the new one was not yet in the registry: apply the
+	// saved access again now that the new board is.
+	a.mu.Lock()
+	a.applyAccessLocked()
+	a.mu.Unlock()
 	if tc.Name != name {
 		a.mu.Lock()
 		delete(a.logs, name)
@@ -879,7 +907,7 @@ func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error)
 		a.reconnect(t, tc)
 	}
 	a.logger.Info("device updated", "device", tc.Name)
-	return masked(tc), nil
+	return savedTarget(tc), nil
 }
 
 // RemoveTarget stops and deletes a device. Its session logs stay on disk.

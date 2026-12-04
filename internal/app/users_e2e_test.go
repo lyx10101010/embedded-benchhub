@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -659,5 +660,59 @@ func TestShellOnlyAgentReadsOnlyItsConsole(t *testing.T) {
 		t.Error("the stream of uart0 opened for claude")
 	} else if resp == nil || resp.StatusCode != http.StatusForbidden {
 		t.Errorf("stream of uart0: %v %v", resp, err)
+	}
+}
+
+// A device dialog opened before someone changed a user's grants must not
+// save the old grants back: the save is refused, and the grants stay.
+func TestDeviceSaveDoesNotResurrectGrants(t *testing.T) {
+	b := newDisconnectedBench(t)
+	code, device := b.local("GET", "/api/v1/admin/targets/board-01", nil)
+	rev, _ := device["access_revision"].(string)
+	if code != 200 || rev == "" {
+		t.Fatalf("get board-01: %d %v", code, device)
+	}
+	// Meanwhile claude's grant on board-01 is taken away.
+	if code, raw := b.do("PUT", "/api/v1/admin/users/claude/grants", "", []map[string]any{}); code != 200 {
+		t.Fatalf("revoke claude: %d %s", code, raw)
+	}
+	device["description"] = "edited"
+	code, body := b.local("PUT", "/api/v1/admin/targets/board-01", device)
+	if code != http.StatusConflict || body["code"] != "conflict" ||
+		body["error"] != "the access of this device changed since you opened it; reopen the device" {
+		t.Fatalf("save with the old access: %d %v", code, body)
+	}
+	if code, raw := b.do("GET", "/api/v1/admin/users/claude/grants", "", nil); code != 200 || strings.Contains(raw, "board-01") {
+		t.Fatalf("claude's grants after the refused save: %d %s", code, raw)
+	}
+	if code, body := b.rest("POST", "/api/v1/targets/board-01/control/acquire", agentSecret, nil); code != http.StatusForbidden {
+		t.Fatalf("claude acquires after the refused save: %d %v", code, body)
+	}
+
+	// Reopened, the device saves; without access it keeps the access.
+	_, device = b.local("GET", "/api/v1/admin/targets/board-01", nil)
+	if device["access_revision"] == rev {
+		t.Fatalf("the revision did not change with the access: %v", rev)
+	}
+	device["description"] = "edited"
+	if code, body := b.local("PUT", "/api/v1/admin/targets/board-01", device); code != 200 || body["description"] != "edited" {
+		t.Fatalf("save after reopening: %d %v", code, body)
+	}
+	delete(device, "access")
+	delete(device, "access_revision")
+	device["description"] = "edited again"
+	if code, body := b.local("PUT", "/api/v1/admin/targets/board-01", device); code != 200 {
+		t.Fatalf("save without access: %d %v", code, body)
+	}
+	saved, err := config.Load(b.app.Settings().ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := saved.GrantsOf("claude"); len(g) != 0 {
+		t.Fatalf("claude's saved grants: %+v", g)
+	}
+	raw, err := os.ReadFile(b.app.Settings().ConfigPath)
+	if err != nil || strings.Contains(string(raw), "revision") {
+		t.Fatalf("the revision is saved: %v %s", err, raw)
 	}
 }

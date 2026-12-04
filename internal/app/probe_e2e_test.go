@@ -217,8 +217,8 @@ func TestJLinkBoardFromTheWebUIToTheAgent(t *testing.T) {
 	}
 
 	// Editing the device restarts the probe with the new settings.
-	b.json("PUT", "/api/v1/admin/targets/nrf-01", "", map[string]any{"name": "nrf-01", "access": benchAccess, "consoles": []any{},
-		"probe": map[string]any{"device": "nRF54L10_M33", "tools_dir": tools, "speed": 2000, "rtt": false}}, 200)
+	b.json("PUT", "/api/v1/admin/targets/nrf-01", "", b.withRev("nrf-01", map[string]any{"name": "nrf-01", "access": benchAccess, "consoles": []any{},
+		"probe": map[string]any{"device": "nRF54L10_M33", "tools_dir": tools, "speed": 2000, "rtt": false}}), 200)
 	tg, _ = b.app.Registry.Get("nrf-01")
 	waitProbe(t, tg, "ready")
 	if cs := tg.Status().Consoles; len(cs) != 0 {
@@ -231,8 +231,8 @@ func TestJLinkBoardFromTheWebUIToTheAgent(t *testing.T) {
 
 	// Nordic chips are flashed with nrfutil once it is set (or on PATH).
 	b.json("POST", "/api/v1/targets/nrf-01/control/release", "", nil, 200)
-	b.json("PUT", "/api/v1/admin/targets/nrf-01", "", map[string]any{"name": "nrf-01", "access": benchAccess, "consoles": []any{},
-		"probe": map[string]any{"device": "nRF54L10_M33", "tools_dir": tools, "nrfutil": tools}}, 200)
+	b.json("PUT", "/api/v1/admin/targets/nrf-01", "", b.withRev("nrf-01", map[string]any{"name": "nrf-01", "access": benchAccess, "consoles": []any{},
+		"probe": map[string]any{"device": "nRF54L10_M33", "tools_dir": tools, "nrfutil": tools}}), 200)
 	tg, _ = b.app.Registry.Get("nrf-01")
 	if st := waitProbe(t, tg, "ready"); !strings.HasPrefix(st.Flasher, "nrfutil (") {
 		t.Fatalf("flasher: %+v", st)

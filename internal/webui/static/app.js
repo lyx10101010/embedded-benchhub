@@ -60,6 +60,7 @@
     settings: null,
     users: [], // the users, for administrators
     grants: [], // the grants of the device in the dialog
+    accessRevision: "", // the revision of those grants, as loaded
     boards: [], // every board's default level and consoles, for the Users dialog
     usersOpen: "", // the user whose Boards table is open
     userGrants: [], // that user's grants
@@ -1300,6 +1301,9 @@
       c.key = SAVED + c.name;
     }
     loadAccess(cfg.access);
+    // Sent back with the access, so the server can refuse a save that
+    // would undo a change of the grants made since the dialog opened.
+    state.accessRevision = cfg.access_revision || "";
     state.conIndex = -1;
     $("f-name").value = cfg.name;
     $("f-description").value = cfg.description || "";
@@ -1832,6 +1836,7 @@
     // editor that leaves it out, and this one shows it.
     body.access = accessToSave();
     if (!body.access) return deviceError("access", "Enter a user name in every grant, or remove the grant.");
+    if (state.editing) body.access_revision = state.accessRevision;
     for (const c of body.consoles) {
       if (c.driver === "ssh" && !c.password && !c.key_file && !c.password_set &&
           !confirm(`No password or key file is set for ${c.name}. benchhub will log in as ${c.user} without one, which works only if the board allows it.\n\nSave anyway?`)) return;

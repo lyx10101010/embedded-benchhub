@@ -290,3 +290,26 @@ func TestUserKeysAndSave(t *testing.T) {
 		t.Fatal("Clone shares users or access")
 	}
 }
+
+// The revision changes with any change of the access, and only then.
+func TestAccessRevision(t *testing.T) {
+	a := &Access{Default: "view", Grants: []Grant{{User: "claude", Level: "operate", Consoles: []string{"uart0"}}}}
+	if a.Revision() != a.Clone().Revision() {
+		t.Fatal("a copy has another revision")
+	}
+	seen := map[string]bool{}
+	for _, b := range []*Access{
+		nil,
+		{},
+		a,
+		{Default: "none", Grants: a.Grants},
+		{Default: "view", Grants: []Grant{{User: "claude", Level: "view", Consoles: []string{"uart0"}}}},
+		{Default: "view", Grants: []Grant{{User: "claude", Level: "operate"}}},
+	} {
+		r := b.Revision()
+		if r == "" || seen[r] {
+			t.Fatalf("revision %q of %+v is empty or not unique", r, b)
+		}
+		seen[r] = true
+	}
+}
