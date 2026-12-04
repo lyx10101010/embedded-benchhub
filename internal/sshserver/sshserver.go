@@ -338,6 +338,11 @@ func (s *Server) lookup(device string, actor target.Actor) (*target.Target, *str
 var queries = regexp.MustCompile(`\x1b\[(?:[0-9]*n|[>=]?[0-9]*c|\?[0-9;]*\$p)`)
 
 func (s *Server) attach(ctx context.Context, ch ssh.Channel, device string, p auth.Principal) uint32 {
+	// Taken before the user is looked up, so no change after the lookup
+	// goes unnoticed. The output loop takes the next one as soon as this
+	// one fires, before it looks the user up again: a channel taken
+	// anywhere else could be one that a change already replaced.
+	users := s.Auth.Changed()
 	actor, ok := s.current(p)
 	if !ok {
 		_, _ = fmt.Fprintf(ch, "benchhub: %v\r\n", errUserGone)
@@ -383,7 +388,6 @@ func (s *Server) attach(ctx context.Context, ch ssh.Channel, device string, p au
 		defer cancel()
 		_, lastSeq := latest(t)
 		for {
-			users := s.Auth.Changed()
 			changed := ring.Changed()
 			evs, evCh := t.Events().Since(lastSeq)
 			for _, e := range evs {
@@ -414,6 +418,7 @@ func (s *Server) attach(ctx context.Context, ch ssh.Channel, device string, p au
 				_ = ch.Close()
 				return
 			case <-users:
+				users = s.Auth.Changed()
 				now, ok := s.current(p)
 				err := errUserGone
 				if ok {

@@ -752,3 +752,95 @@ func TestInUseDoesNotNameAHiddenBoard(t *testing.T) {
 		t.Fatalf("alice connects board-01: %d %v", code, body)
 	}
 }
+
+// busy makes board-01's uart0 print without pause until the test ends:
+// for the first flood, far more than a socket holds, then a line every
+// millisecond. A stream whose reader pauses during the flood is stuck
+// sending when something changes, and has new output waiting whenever it
+// looks again.
+func (b *bench) busy(flood time.Duration) {
+	b.t.Helper()
+	tg, _ := b.app.Registry.Get("board-01")
+	c, _ := tg.Console("uart0")
+	ring := c.Ring()
+	chunk := []byte(strings.Repeat(strings.Repeat("y", 62)+"\r\n", 512))
+	line := []byte(strings.Repeat("z", 62) + "\r\n")
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		calm := time.Now().Add(flood)
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(time.Millisecond):
+			}
+			if time.Now().Before(calm) {
+				ring.Write(chunk)
+			} else {
+				ring.Write(line)
+			}
+		}
+	}()
+	b.t.Cleanup(func() { close(stop); <-done })
+}
+
+// wsClosed reads the stream until it closes and returns its close status.
+// It fails the test if the stream is still open after wait.
+func wsClosed(t *testing.T, conn *websocket.Conn, wait time.Duration) websocket.StatusCode {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	for {
+		if _, _, err := conn.Read(ctx); err != nil {
+			if ctx.Err() != nil {
+				t.Fatalf("the stream was still open after %v", wait)
+			}
+			return websocket.CloseStatus(err)
+		}
+	}
+}
+
+// withWatcherGrant hides board-01 from users without a grant and lets
+// watcher watch it through a grant of its own.
+func withWatcherGrant(cfg *config.Config, _ *fakedev.Device) {
+	a := cfg.Targets[0].Access
+	a.Default = "none"
+	a.Grants = append(a.Grants, config.Grant{User: "watcher", Level: "view"})
+}
+
+// A stream that is busy sending output still ends at once when its user
+// is removed or may no longer watch the console: the change must not be
+// lost while the stream is sending.
+func TestBusyWebSocketFollowsUserChanges(t *testing.T) {
+	for name, change := range map[string]func(t *testing.T, b *bench){
+		"removed": func(t *testing.T, b *bench) {
+			if code, body := b.local("DELETE", "/api/v1/admin/users/watcher", nil); code != http.StatusNoContent {
+				t.Fatalf("delete watcher: %d %v", code, body)
+			}
+		},
+		"loses view": func(t *testing.T, b *bench) {
+			if code, raw := b.do("PUT", "/api/v1/admin/users/watcher/grants", "", []map[string]any{}); code != 200 {
+				t.Fatalf("take watcher's grant: %d %s", code, raw)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBench(t, withWatcherGrant)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			conn := b.wsOpen(ctx, viewerSecret)
+			wsNext(ctx, t, conn, "live")
+			// The test reads nothing until the flood is over, so the
+			// stream is stuck sending when the change happens.
+			b.busy(500 * time.Millisecond)
+			time.Sleep(400 * time.Millisecond)
+			change(t, b)
+			time.Sleep(200 * time.Millisecond)
+			if st := wsClosed(t, conn, 3*time.Second); st != websocket.StatusPolicyViolation {
+				t.Fatalf("the stream ended with %v, want a policy violation", st)
+			}
+		})
+	}
+}

@@ -566,3 +566,88 @@ func TestSSHConsoleNeedsView(t *testing.T) {
 	}
 	s.waitFor("[benchhub] duo · shell · Ctrl-] for the menu")
 }
+
+// flood makes the board's uart0 print without pause until the test ends:
+// for the first d, far more than an SSH channel's window, then a line
+// every millisecond.
+func (b *bench) flood(d time.Duration) {
+	b.t.Helper()
+	c, _ := b.tg.Console("uart0")
+	ring := c.Ring()
+	chunk := []byte(strings.Repeat(strings.Repeat("y", 62)+"\r\n", 512))
+	line := []byte(strings.Repeat("z", 62) + "\r\n")
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		calm := time.Now().Add(d)
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(time.Millisecond):
+			}
+			if time.Now().Before(calm) {
+				ring.Write(chunk)
+			} else {
+				ring.Write(line)
+			}
+		}
+	}()
+	b.t.Cleanup(func() { close(stop); <-done })
+}
+
+// A session that is busy sending output still ends at once when its user
+// is removed or may no longer watch the console: the change must not be
+// lost while the session is sending.
+func TestBusySSHSessionFollowsUserChanges(t *testing.T) {
+	watcher := auth.User{Name: "watcher", Kind: target.KindHuman, Token: viewerTok}
+	for name, change := range map[string]func(b *bench){
+		"removed": func(b *bench) { b.auth.SetUsers(nil) },
+		"loses view": func(b *bench) {
+			b.tg.SetAccess(target.Access{Default: target.LevelNone})
+			b.auth.SetUsers([]auth.User{watcher})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBench(t)
+			client, err := ssh.Dial("tcp", b.addr, &ssh.ClientConfig{
+				User: "board", Auth: []ssh.AuthMethod{ssh.Password(viewerTok)},
+				HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = client.Close() })
+			s, err := client.NewSession()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.RequestPty("xterm", 40, 120, ssh.TerminalModes{}); err != nil {
+				t.Fatal(err)
+			}
+			// An open stdin keeps the session going.
+			_, _ = s.StdinPipe()
+			stdout, _ := s.StdoutPipe()
+			if err := s.Shell(); err != nil {
+				t.Fatal(err)
+			}
+			// Nothing is read until the flood is over, so the session is
+			// stuck sending when the change happens.
+			b.flood(500 * time.Millisecond)
+			time.Sleep(400 * time.Millisecond)
+			change(b)
+			time.Sleep(200 * time.Millisecond)
+			ended := make(chan struct{})
+			go func() {
+				defer close(ended)
+				_, _ = io.Copy(io.Discard, stdout)
+			}()
+			select {
+			case <-ended:
+			case <-time.After(3 * time.Second):
+				t.Fatal("the session was still open after 3s")
+			}
+		})
+	}
+}

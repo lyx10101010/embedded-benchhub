@@ -49,6 +49,11 @@ type wsMessage struct {
 // client sends {"type":"input","data":...}, {"type":"take"},
 // {"type":"release"} and {"type":"break","ms":...}.
 func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
+	// Taken before the user is looked up, so no change after the lookup
+	// goes unnoticed. The loop below takes the next one as soon as this
+	// one fires, before it looks the user up again: a channel taken
+	// anywhere else could be one that a change already replaced.
+	usersCh := s.Auth.Changed()
 	p, ok := s.Auth.RedeemTicket(r.URL.Query().Get("ticket"))
 	if ok {
 		// The user may have changed since the ticket was issued.
@@ -121,7 +126,6 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	// viewer is who the timeline is filtered for, as the user is now.
 	viewer := actor
 	for {
-		usersCh := s.Auth.Changed()
 		ringCh := ring.Changed()
 		evs, evCh := t.Events().Since(lastSeq)
 		for i := range evs {
@@ -174,6 +178,7 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 			_ = conn.Close(websocket.StatusNormalClosure, "device changed")
 			return
 		case <-usersCh:
+			usersCh = s.Auth.Changed()
 			now, ok := s.Auth.Current(p)
 			if !ok {
 				gone()
