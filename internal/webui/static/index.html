@@ -48,6 +48,10 @@
           <span id="whoami" class="whoami"></span>
           <span id="update-dot" class="update-dot" title="A newer release is available" hidden></span>
         </button>
+        <button id="sign-out" type="button" class="side-link" hidden>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 2.5h-3v11h3M10 5l3 3-3 3M13 8H6"/></svg>
+          Sign out
+        </button>
         <div id="theme-switch" class="theme-switch" role="radiogroup" aria-label="Theme">
           <button type="button" role="radio" data-theme-mode="auto" title="Follow the system" aria-label="Follow the system">
             <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11a5.5 5.5 0 000-11z" fill="currentColor" stroke="none"/></svg>
@@ -529,18 +533,38 @@
 
         <section class="block">
           <h3>AI agent (MCP)</h3>
-          <p class="hint">Run this on the computer where Claude Code runs:</p>
-          <div class="copy-box"><code id="mcp-command"></code><button type="button" class="btn small" data-copy="mcp-command">Copy</button></div>
-          <p class="hint">Other MCP clients (streamable HTTP):</p>
-          <div class="copy-box"><code id="mcp-json"></code><button type="button" class="btn small" data-copy="mcp-json">Copy</button></div>
+          <p class="hint">Each agent is a user of its own, with its own token and the boards it may use.</p>
+          <label class="field">
+            <span>Agent</span>
+            <select id="connect-agent"></select>
+          </label>
+          <div id="new-agent" hidden>
+            <label class="field">
+              <span>Name</span>
+              <input id="new-agent-name" type="text" autocomplete="off" spellcheck="false" placeholder="claude-laptop">
+              <small>Lower-case letters, digits, '.', '_' or '-'.</small>
+            </label>
+            <div class="field">
+              <span>Boards it may operate</span>
+              <div id="new-agent-boards" class="board-checks"></div>
+            </div>
+            <p id="new-agent-error" class="form-error" hidden></p>
+            <div class="row"><button id="new-agent-create" type="button" class="btn primary small">Create agent</button></div>
+          </div>
+          <div id="agent-setup" hidden>
+            <p class="hint">Run this on the computer where Claude Code runs:</p>
+            <div class="copy-box"><code id="mcp-command"></code><button type="button" class="btn small" data-copy="mcp-command">Copy</button></div>
+            <p class="hint">Other MCP clients (streamable HTTP):</p>
+            <div class="copy-box"><code id="mcp-json"></code><button type="button" class="btn small" data-copy="mcp-json">Copy</button></div>
+            <p class="hint">If this token leaked, make a new one. The old one stops working at once.</p>
+            <div class="row"><button id="agent-rotate" type="button" class="btn small">New token</button></div>
+          </div>
         </section>
 
         <section class="block">
           <h3>People on your network</h3>
-          <p class="hint">Anyone with this link can use the consoles and take control:</p>
-          <div class="copy-box"><code id="share-url"></code><button type="button" class="btn small" data-copy="share-url">Copy</button></div>
-          <p class="hint">Watch-only link:</p>
-          <div class="copy-box"><code id="viewer-url"></code><button type="button" class="btn small" data-copy="viewer-url">Copy</button></div>
+          <p class="hint">To let a person in, create a user for them under Settings, Users. They open this address and sign in with their name and password:</p>
+          <div class="copy-box"><code id="page-url"></code><button type="button" class="btn small" data-copy="page-url">Copy</button></div>
         </section>
 
         <section class="block" id="ssh-off" hidden>
@@ -550,21 +574,10 @@
 
         <section class="block" id="ssh-block" hidden>
           <h3>Your own terminal (SSH)</h3>
-          <p class="hint">Log in to a device's console from PuTTY or <code>ssh</code>:</p>
+          <p class="hint">Log in to a device's console from PuTTY or <code>ssh</code>, with your user name before the device:</p>
           <div class="copy-box"><code id="ssh-command"></code><button type="button" class="btn small" data-copy="ssh-command">Copy</button></div>
-          <p class="hint">The password is the share link's token (or the watch-only token to only watch). People whose public key is listed in Settings need no password:</p>
-          <div class="copy-box"><code id="ssh-password"></code><button type="button" class="btn small" data-copy="ssh-password">Copy</button></div>
+          <p class="hint">The password is the user's own. A user with a public key needs none.</p>
           <p class="hint">In the session, <kbd>Ctrl</kbd>+<kbd>]</kbd> opens a menu: take control, hand to AI, break, connect, disconnect, quit.</p>
-        </section>
-
-        <section class="block">
-          <h3>Revoke access</h3>
-          <p class="hint">Make a new secret if a link or agent setup leaked. Old ones stop working at once.</p>
-          <div class="row wrap">
-            <button type="button" class="btn small" data-rotate="agent">New agent token</button>
-            <button type="button" class="btn small" data-rotate="human">New share link</button>
-            <button type="button" class="btn small" data-rotate="viewer">New watch-only link</button>
-          </div>
         </section>
       </div>
       <footer><div class="spacer"></div><button type="button" class="btn primary" data-close>Done</button></footer>
@@ -661,6 +674,15 @@
                 <option value="30">30 minutes</option><option value="60">1 hour</option><option value="0">Never</option>
               </select>
             </label>
+            <label class="field">
+              <span>Agent idle release (minutes)</span>
+              <select id="s-agent-idle">
+                <option value="1">1 minute</option><option value="2">2 minutes</option><option value="3">3 minutes</option>
+                <option value="5">5 minutes</option><option value="10">10 minutes</option>
+                <option value="30">30 minutes</option><option value="60">1 hour</option><option value="0">Never</option>
+              </select>
+              <small>When an AI agent holds control and does nothing for this long, it is released for others.</small>
+            </label>
           </div>
           <h3>Updates</h3>
           <div class="field">
@@ -682,7 +704,7 @@
               <small>Where other computers reach benchhub. This computer's browser always reaches it at 127.0.0.1.</small></label>
             <label class="field"><span>Web page port</span>
               <input id="s-port" type="number" min="1" max="65535" required>
-              <small>Also used by AI agents (MCP) and share links.</small></label>
+              <small>Also used by AI agents (MCP).</small></label>
           </div>
           <h3>Your own terminal (SSH)</h3>
           <div class="field">
@@ -693,9 +715,6 @@
               <label class="field"><span>SSH port</span>
                 <input id="s-ssh-port" type="number" min="1" max="65535"></label>
             </div>
-            <label class="field"><span>Public keys (optional)</span>
-              <textarea id="s-ssh-keys" rows="3" spellcheck="false" autocomplete="off" placeholder="ssh-ed25519 AAAA… alice@laptop"></textarea>
-              <small>One per line, as in <code>id_ed25519.pub</code>. People with these keys log in without the password and may type, like the share link.</small></label>
           </div>
           <p id="s-ssh-error" class="form-error" hidden></p>
         </section>
@@ -737,14 +756,24 @@
 
   <!-- Remote sign-in -->
   <dialog id="login" class="dialog">
-    <form id="login-form" method="dialog">
-      <header><h2>Join this bench</h2></header>
+    <form id="login-form" method="dialog" novalidate>
+      <header><h2>Sign in to this bench</h2></header>
       <div class="dialog-body">
-        <p>Open the share link you were given, or paste it (or its token) here.</p>
-        <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="http://…/#token=bh_…" required>
+        <div id="login-password">
+          <label class="field"><span>User name</span>
+            <input id="login-name" type="text" autocomplete="username" autocapitalize="none" spellcheck="false"></label>
+          <label class="field"><span>Password</span>
+            <input id="login-pass" type="password" autocomplete="current-password"></label>
+        </div>
+        <div id="login-token" hidden>
+          <label class="field"><span>Token</span>
+            <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="bh_…">
+            <small>Your personal token, or a link that ends in <code>#token=…</code>.</small></label>
+        </div>
         <p id="login-error" class="form-error" hidden></p>
+        <button id="login-mode" type="button" class="link-btn">Use a token instead</button>
       </div>
-      <footer><div class="spacer"></div><button type="submit" class="btn primary">Join</button></footer>
+      <footer><div class="spacer"></div><button type="submit" class="btn primary">Sign in</button></footer>
     </form>
   </dialog>
 

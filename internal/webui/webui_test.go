@@ -91,7 +91,7 @@ func TestSettingsTabs(t *testing.T) {
 	if len(panels) != len(tabs) {
 		t.Errorf("settings dialog has %d pages for %d tabs", len(panels), len(tabs))
 	}
-	for _, id := range []string{"s-idle", "s-update-check", "s-port", "s-ssh", "s-ssh-port", "s-ssh-keys", "s-ssh-error", "s-tools", "s-tools-count", "s-version"} {
+	for _, id := range []string{"s-idle", "s-update-check", "s-port", "s-agent-idle", "s-ssh", "s-ssh-port", "s-ssh-error", "s-tools", "s-tools-count", "s-version"} {
 		n := 0
 		for _, body := range panels {
 			if strings.Contains(body, `id="`+id+`"`) {
@@ -138,6 +138,47 @@ func TestBluetoothIsABenchPage(t *testing.T) {
 	for _, id := range []string{"open-ble", "ble-page", "ble-scan", "ble-found", "ble-conns", "ble-detail", "ble-events", "ble-off"} {
 		if !strings.Contains(page, `id="`+id+`"`) {
 			t.Errorf("index.html lacks #%s", id)
+		}
+	}
+}
+
+// TestSignInWithUsers checks that the page signs people in with a user
+// name and password, keeps a token as the alternative, and has none of the
+// shared role tokens left: share links, watch-only links, the one agent
+// token and the bench-wide SSH keys.
+func TestSignInWithUsers(t *testing.T) {
+	data, err := files.ReadFile("static/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(data)
+	js, err := files.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := strings.Index(page, `<dialog id="login"`)
+	if start < 0 {
+		t.Fatal("index.html has no sign-in dialog")
+	}
+	login, _, _ := strings.Cut(page[start:], "</dialog>")
+	for _, id := range []string{"login-name", "login-pass", "token", "login-mode"} {
+		if !strings.Contains(login, `id="`+id+`"`) {
+			t.Errorf("the sign-in dialog lacks #%s", id)
+		}
+	}
+	for _, id := range []string{"sign-out", "connect-agent", "s-agent-idle"} {
+		if !strings.Contains(page, `id="`+id+`"`) {
+			t.Errorf("index.html lacks #%s", id)
+		}
+	}
+	for _, gone := range []string{"share-url", "viewer-url", "ssh-password", "s-ssh-keys", "data-rotate"} {
+		if strings.Contains(page, gone) {
+			t.Errorf("index.html still has %s", gone)
+		}
+	}
+	for _, gone := range []string{"share_token", "viewer_token", "agent_token", "ssh_authorized_keys", `role === "viewer"`, "/admin/tokens/"} {
+		if strings.Contains(string(js), gone) {
+			t.Errorf("app.js still uses %s", gone)
 		}
 	}
 }

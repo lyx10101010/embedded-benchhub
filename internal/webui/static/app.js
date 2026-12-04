@@ -1,8 +1,9 @@
 // benchhub web UI.
 //
 // The browser on the bench machine is the administrator and needs no token
-// (requests carry X-Benchhub-Local). Others join with a share link that puts
-// a token in the URL fragment. Console output streams over a WebSocket as
+// (requests carry X-Benchhub-Local). Others sign in with their user name and
+// password, or with their personal token, which a link may carry in the URL
+// fragment. Console output streams over a WebSocket as
 // binary frames; control changes and timeline events arrive as JSON.
 (function () {
   "use strict";
@@ -34,7 +35,7 @@
   };
 
   const state = {
-    mode: "local", // "local" (bench machine) or "token"
+    mode: "local", // "local" (bench machine) or "token" (a session or personal token)
     token: "",
     you: null,
     admin: false,
@@ -57,11 +58,12 @@
     replaying: true,
     editing: null,
     settings: null,
+    agents: [], // agent users, for Connect AI & people
     hostKey: "",
     gen: 0,
     connecting: false,
     view: null, // "ble" while the Bluetooth page is shown
-    ble: { supported: false, conns: [], open: "", gen: 0, since: 0, agentsOn: null },
+    ble: { supported: false, allowed: false, conns: [], open: "", gen: 0, since: 0, agentsOn: null },
   };
 
   // ---- terminal -------------------------------------------------------------
@@ -86,8 +88,8 @@
       if (!state.replaying && holdsControl()) send({ type: "input", data });
       return;
     }
-    if (state.you && state.you.role === "viewer") {
-      showBanner("You are watching. This link cannot type.");
+    if (readOnly(currentTarget())) {
+      showBanner("You may only watch this device.");
       return;
     }
     if (heldByOther()) {
@@ -299,8 +301,12 @@
   $("ab-install").onclick = installUpdate;
   document.querySelectorAll("[data-close]").forEach((b) => (b.onclick = () => b.closest("dialog").close()));
   document.querySelectorAll("[data-copy]").forEach((b) => (b.onclick = () => copy($(b.dataset.copy).textContent, b)));
-  document.querySelectorAll("[data-rotate]").forEach((b) => (b.onclick = () => rotate(b.dataset.rotate)));
   $("login-form").addEventListener("submit", onLogin);
+  $("login-mode").onclick = () => setLoginMode($("login-token").hidden ? "token" : "password");
+  $("sign-out").onclick = signOut;
+  $("connect-agent").onchange = renderConnect;
+  $("new-agent-create").onclick = createAgent;
+  $("agent-rotate").onclick = rotateAgentToken;
   $("device-form").addEventListener("submit", onSaveDevice);
   $("device-delete").onclick = onDeleteDevice;
   $("settings-form").addEventListener("submit", onSaveSettings);
@@ -411,9 +417,9 @@
 
   // ---- startup & auth -------------------------------------------------------
 
-  // boot picks who we are. A share link (token in the URL) wins; otherwise
-  // the bench machine's own browser is the administrator, even if it once
-  // stored a token; otherwise a stored token; otherwise ask.
+  // boot picks who we are. A token in the URL wins; otherwise the bench
+  // machine's own browser is the administrator, even if it once stored a
+  // token; otherwise a stored session or token; otherwise ask.
   async function boot() {
     const fromHash = new URLSearchParams(location.hash.slice(1)).get("token");
     if (fromHash) {
@@ -438,46 +444,95 @@
         saveToken("");
       }
     }
-    askToken(stored ? "That link is no longer valid. Ask for a new one." : "");
+    askLogin(stored ? "Your sign-in has ended. Sign in again." : "");
   }
 
   function fatal(err) {
     toast("Cannot reach benchhub: " + err.message, "error");
   }
 
-  function askToken(message) {
+  function askLogin(message) {
     $("login-error").hidden = !message;
     $("login-error").textContent = message || "";
     if (!$("login").open) $("login").showModal();
-    $("token").focus();
+    loginFocus();
   }
 
+  // setLoginMode switches the sign-in dialog between a user name and
+  // password and a personal token.
+  function setLoginMode(mode) {
+    const token = mode === "token";
+    $("login-password").hidden = token;
+    $("login-token").hidden = !token;
+    $("login-mode").textContent = token ? "Use a user name and password instead" : "Use a token instead";
+    $("login-error").hidden = true;
+    loginFocus();
+  }
+
+  function loginFocus() {
+    if (!$("login-token").hidden) $("token").focus();
+    else if ($("login-name").value) $("login-pass").focus();
+    else $("login-name").focus();
+  }
+
+  // onLogin signs in with a name and password, which starts a session, or
+  // checks a personal token. Either is kept under TOKEN_KEY.
   async function onLogin(e) {
     e.preventDefault();
-    let v = $("token").value.trim();
-    const m = v.match(/[#&?]token=([^&\s]+)/);
-    if (m) v = decodeURIComponent(m[1]);
-    if (!v) return;
+    let secret;
     state.mode = "token";
-    state.token = v;
+    state.token = "";
+    if (!$("login-token").hidden) {
+      secret = $("token").value.trim();
+      const m = secret.match(/[#&?]token=([^&\s]+)/);
+      if (m) secret = decodeURIComponent(m[1]);
+      if (!secret) return askLogin("Enter your token.");
+    } else {
+      const name = $("login-name").value.trim();
+      const password = $("login-pass").value;
+      if (!name || !password) return askLogin("Enter your user name and password.");
+      try {
+        secret = (await api("POST", "/api/v1/login", { name, password })).token;
+      } catch (err) {
+        $("login-pass").value = "";
+        return askLogin(err.message);
+      }
+    }
+    state.token = secret;
     try {
       const me = await api("GET", "/api/v1/whoami");
-      saveToken(v);
+      saveToken(secret);
+      $("login-pass").value = "";
+      $("token").value = "";
       $("login").close();
       start(me);
     } catch (err) {
-      askToken(err.status === 401 ? "That link or token was not accepted." : err.message);
+      state.token = "";
+      askLogin(err.status === 401 ? "That token was not accepted." : err.message);
     }
+  }
+
+  // signOut ends the session and forgets it, then starts over at the
+  // sign-in dialog. A personal token stays valid on the server; this
+  // browser only forgets it.
+  async function signOut() {
+    try {
+      await api("POST", "/api/v1/logout");
+    } catch (_) {}
+    saveToken("");
+    location.replace(location.pathname);
   }
 
   async function start(me) {
     state.you = me.actor;
     state.admin = !!me.admin;
+    state.ble.allowed = !!me.ble;
     state.version = me.version;
     document.querySelectorAll(".admin-only").forEach((n) => (n.hidden = !state.admin));
-    $("whoami").textContent = state.admin
-      ? `This machine · ${me.version}`
-      : `Signed in as ${me.actor.name} (${me.actor.kind})`;
+    const local = state.mode === "local";
+    $("whoami").textContent = local ? `This machine · ${me.version}` : `Signed in as ${me.actor.name}`;
+    $("whoami").title = local ? "" : `${me.actor.name} (${me.actor.kind}${state.admin ? ", administrator" : ""}) · ${me.version}`;
+    $("sign-out").hidden = local;
     await refreshTargets();
     if (state.admin) {
       loadUpdate();
@@ -504,6 +559,10 @@
       state.targets = await api("GET", "/api/v1/targets");
     } catch (err) {
       if (err.status === undefined) serverGone();
+      // The session ended: signed out elsewhere, the user was removed, or
+      // benchhub restarted (sessions live in memory). Loading the page
+      // again finds the stored session refused and asks to sign in.
+      if (err.status === 401 && state.mode !== "local") location.reload();
       return;
     }
     if (retry) {
@@ -737,8 +796,7 @@
     $("power-error").hidden = !p.last_error;
     $("power-error").textContent = p.last_error || "";
     $("power-error").title = p.last_error || "";
-    const viewer = state.you && state.you.role === "viewer";
-    $("power-actions").hidden = !!viewer;
+    $("power-actions").hidden = readOnly(t);
     const blocked = heldByOther() ? `${who(state.control.holder)} has control` : !t.connected ? "Connect the device first" : "";
     for (const id of ["power-cycle", "power-off", "power-on"]) {
       const b = $(id);
@@ -809,8 +867,8 @@
     $("probe-error").hidden = p.state !== "error" || !p.last_error;
     $("probe-error").textContent = p.last_error || "";
     $("probe-error").title = p.last_error || "";
-    const viewer = state.you && state.you.role === "viewer";
-    $("probe-actions").hidden = !!viewer;
+    const viewer = readOnly(t);
+    $("probe-actions").hidden = viewer;
     const blocked = heldByOther() ? `${who(state.control.holder)} has control` : "";
     const ready = p.state === "ready" && !state.probeBusy && !p.busy && !p.debugger;
     for (const id of ["probe-flash", "probe-reset", "probe-halt", "probe-go", "probe-erase"]) {
@@ -824,7 +882,7 @@
     $("probe-memory").disabled = p.state !== "ready" || !!p.debugger;
     // A person's own GDB attaches to this port; clicking copies the command.
     const gdb = $("probe-gdb");
-    gdb.hidden = !p.gdb_port || !!viewer;
+    gdb.hidden = !p.gdb_port || viewer;
     if (p.gdb_port) {
       gdb.textContent = p.debugger ? "Debugger attached" : `GDB :${p.gdb_port}`;
       gdb.title = p.debugger
@@ -878,8 +936,7 @@
     const serialOnly = (t) => !t.probe && (currentConsole(t) || {}).driver === "serial";
     $("stage").addEventListener("dragover", (e) => {
       const t = currentTarget();
-      const viewer = state.you && state.you.role === "viewer";
-      if (!t || !(t.probe || serialOnly(t)) || viewer || !e.dataTransfer.types.includes("Files")) return;
+      if (!t || !(t.probe || serialOnly(t)) || readOnly(t) || !e.dataTransfer.types.includes("Files")) return;
       e.preventDefault();
       e.dataTransfer.dropEffect = "copy";
       hint.textContent = t.probe
@@ -1092,9 +1149,9 @@
   // renderConnection shows the Connect / Disconnect button and, for a
   // disconnected device, a notice over the terminal.
   function renderConnection(t) {
-    const viewer = state.you && state.you.role === "viewer";
+    const viewer = readOnly(t);
     const btn = $("conn");
-    btn.hidden = !!viewer;
+    btn.hidden = viewer;
     btn.disabled = !!state.connBusy;
     btn.textContent = state.connBusy || (t.connected ? "Disconnect" : "Connect");
     btn.className = "btn" + (t.connected ? "" : " primary");
@@ -1102,7 +1159,7 @@
       ? "Close this device's ports so another device profile or program can use them"
       : "Open this device's ports: " + [...t.consoles.filter((c) => c.driver !== "rtt").map((c) => connectionText(c, false)), t.probe && "the J-Link"].filter(Boolean).join(", ");
     $("offline-hint").hidden = t.connected || !t.consoles.length;
-    $("offline-connect").hidden = !!viewer;
+    $("offline-connect").hidden = viewer;
     $("offline-connect").disabled = !!state.connBusy;
   }
 
@@ -1785,9 +1842,15 @@
 
   // ---- connect & settings ---------------------------------------------------
 
+  // NEW_AGENT is the agent select's entry for creating one. User names
+  // never start with "_", so it is never an agent's.
+  const NEW_AGENT = "_new";
+
   async function openConnect() {
     try {
-      state.settings = await api("GET", "/api/v1/admin/settings");
+      const [st, users] = await Promise.all([api("GET", "/api/v1/admin/settings"), api("GET", "/api/v1/admin/users")]);
+      state.settings = st;
+      state.agents = (users || []).filter((u) => u.kind === "agent");
     } catch (err) {
       return toast(err.message, "error");
     }
@@ -1797,8 +1860,16 @@
     for (const a of st.addresses) sel.appendChild(new Option(a.interface ? `${a.base}  (${a.interface})` : a.base, a.base));
     $("connect-local-only").hidden = !st.local_only;
     $("connect-address-field").hidden = st.addresses.length < 2;
+    fillAgents(state.agents[0]?.name || NEW_AGENT);
     renderConnect();
     $("connect-dialog").showModal();
+  }
+
+  // fillAgents lists the agent users, then "New agent…", and picks one.
+  function fillAgents(pick) {
+    const sel = $("connect-agent");
+    sel.replaceChildren(...state.agents.map((u) => new Option(u.name, u.name)), new Option("New agent…", NEW_AGENT));
+    sel.value = state.agents.some((u) => u.name === pick) ? pick : NEW_AGENT;
   }
 
   function renderConnect() {
@@ -1806,18 +1877,22 @@
     const a = st.addresses.find((x) => x.base === $("connect-address").value) || st.addresses[0] || {
       base: location.origin,
       mcp_url: location.origin + "/mcp",
-      share_url: location.origin + "/",
-      viewer_url: location.origin + "/",
     };
-    $("mcp-command").textContent =
-      `claude mcp add --transport http benchhub ${a.mcp_url} --header "Authorization: Bearer ${st.agent_token}"`;
-    $("mcp-json").textContent = JSON.stringify(
-      { mcpServers: { benchhub: { type: "http", url: a.mcp_url, headers: { Authorization: "Bearer " + st.agent_token } } } },
-      null,
-      2,
-    );
-    $("share-url").textContent = a.share_url;
-    $("viewer-url").textContent = a.viewer_url;
+    const agent = state.agents.find((u) => u.name === $("connect-agent").value);
+    $("agent-setup").hidden = !agent;
+    $("new-agent").hidden = !!agent;
+    if (agent) {
+      $("mcp-command").textContent =
+        `claude mcp add --transport http benchhub ${a.mcp_url} --header "Authorization: Bearer ${agent.token}"`;
+      $("mcp-json").textContent = JSON.stringify(
+        { mcpServers: { benchhub: { type: "http", url: a.mcp_url, headers: { Authorization: "Bearer " + agent.token } } } },
+        null,
+        2,
+      );
+    } else {
+      renderBoardChecks();
+    }
+    $("page-url").textContent = a.base + "/";
     const sshUp = st.ssh && !st.ssh_error;
     $("ssh-block").hidden = !sshUp;
     $("ssh-off").hidden = sshUp;
@@ -1827,18 +1902,71 @@
     if (sshUp) {
       const host = new URL(a.base).hostname;
       const device = state.current || state.targets[0]?.name || "DEVICE";
-      $("ssh-command").textContent = `ssh -p ${st.ssh_port} ${device}@${host}`;
-      $("ssh-password").textContent = st.share_token;
+      const user = state.mode === "local" ? "USER" : state.you.name;
+      $("ssh-command").textContent = `ssh -p ${st.ssh_port} ${user}+${device}@${host}`;
     }
   }
 
-  async function rotate(role) {
-    const what = { agent: "the agent token", human: "the share link", viewer: "the watch-only link" }[role];
-    if (!confirm(`Make a new secret for ${what}? Everyone using the old one is disconnected.`)) return;
+  // renderBoardChecks offers every board to a new agent, the shown one
+  // ticked. A ticked board lets the agent operate it.
+  function renderBoardChecks() {
+    const box = $("new-agent-boards");
+    const ticked = new Set([...box.querySelectorAll("input:checked")].map((cb) => cb.value));
+    if (!box.children.length && state.current) ticked.add(state.current);
+    box.replaceChildren();
+    if (!state.targets.length) box.appendChild(el("span", "none", "No devices yet. Add a device first, or give access later."));
+    for (const t of state.targets) {
+      const row = el("label", "check");
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.value = t.name;
+      cb.checked = ticked.has(t.name);
+      row.append(cb, el("span", "", t.name));
+      box.appendChild(row);
+    }
+    $("new-agent-error").hidden = true;
+  }
+
+  // createAgent makes an agent user and lets it operate the ticked boards.
+  async function createAgent() {
+    const name = $("new-agent-name").value.trim();
+    if (!name) return formError("new-agent-error", "Enter a name for the agent.");
+    const boards = [...$("new-agent-boards").querySelectorAll("input:checked")].map((cb) => cb.value);
+    const btn = $("new-agent-create");
+    btn.disabled = true;
     try {
-      state.settings = await api("POST", `/api/v1/admin/tokens/${role}/rotate`);
+      let agent;
+      try {
+        agent = await api("POST", "/api/v1/admin/users", { name, kind: "agent" });
+      } catch (err) {
+        return formError("new-agent-error", err.message);
+      }
+      state.agents.push(agent);
+      try {
+        if (boards.length) await api("PUT", `/api/v1/admin/users/${encodeURIComponent(name)}/grants`, boards.map((target) => ({ target, level: "operate" })));
+      } catch (err) {
+        toast(`Agent "${name}" was created, but its boards were not saved: ${err.message}`, "error");
+      }
+      $("new-agent-name").value = "";
+      $("new-agent-boards").replaceChildren();
+      fillAgents(agent.name);
       renderConnect();
-      toast(`New ${what.replace("the ", "")} created`);
+      toast(`Agent "${name}" created`);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  // rotateAgentToken gives the shown agent a new token; the old one stops
+  // working at once.
+  async function rotateAgentToken() {
+    const name = $("connect-agent").value;
+    if (!confirm(`Make a new token for agent "${name}"? Wherever the old one is set up, it stops working.`)) return;
+    try {
+      const agent = await api("POST", `/api/v1/admin/users/${encodeURIComponent(name)}/token`);
+      state.agents = state.agents.map((u) => (u.name === name ? agent : u));
+      renderConnect();
+      toast(`New token for "${name}" created`);
     } catch (err) {
       toast(err.message, "error");
     }
@@ -1852,16 +1980,13 @@
       return toast(err.message, "error");
     }
     state.settings = st;
-    const minutes = Math.round(durationSeconds(st.idle_release) / 60);
-    const sel = $("s-idle");
-    if (![...sel.options].some((o) => o.value === String(minutes))) sel.appendChild(new Option(`${minutes} minutes`, String(minutes)));
-    sel.value = String(minutes);
+    fillIdle($("s-idle"), st.idle_release);
+    fillIdle($("s-agent-idle"), st.agent_idle_release);
     fillHosts(st);
     $("s-port").value = st.port || "";
     $("s-ssh").checked = !!st.ssh;
     $("s-ssh-port").value = st.ssh_port || "";
     $("s-update-check").checked = !!st.update_check;
-    $("s-ssh-keys").value = (st.ssh_authorized_keys || []).join("\n");
     syncSSHFields();
     $("s-ssh-error").textContent = st.ssh && st.ssh_error ? `The SSH server is not running: ${st.ssh_error}` : "";
     $("s-ssh-error").hidden = !$("s-ssh-error").textContent;
@@ -1872,6 +1997,14 @@
     $("settings-error").hidden = true;
     showSettingsTab(typeof tab === "string" ? tab : "general");
     $("settings-dialog").showModal();
+  }
+
+  // fillIdle shows an idle time (a Go duration) in a select of minutes,
+  // adding an option for a time the select does not offer.
+  function fillIdle(sel, duration) {
+    const minutes = Math.round(durationSeconds(duration) / 60);
+    if (![...sel.options].some((o) => o.value === String(minutes))) sel.appendChild(new Option(`${minutes} minutes`, String(minutes)));
+    sel.value = String(minutes);
   }
 
   // fillHosts offers the addresses benchhub can listen on: every network,
@@ -1910,10 +2043,9 @@
   }
 
   // settingsTabFor names the page a refused save belongs to. Besides tool
-  // groups and the idle time, which this form always sends valid, the
-  // server refuses only ports it cannot listen on and public keys it cannot
-  // read, both on the Network page; a configuration file it cannot write
-  // belongs to no page.
+  // groups and the idle times, which this form always sends valid, the
+  // server refuses only ports it cannot listen on, on the Network page; a
+  // configuration file it cannot write belongs to no page.
   function settingsTabFor(msg) {
     if (/tool group/i.test(msg)) return "tools";
     if (/idle/i.test(msg)) return "general";
@@ -2001,12 +2133,13 @@
     if (ssh && (!Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535)) return settingsError("network", "Enter an SSH port from 1 to 65535.");
     if (ssh && sshPort === port) return settingsError("network", "The SSH port must differ from the web page port.");
     const moving = before.port && port !== before.port;
-    if (moving && !confirm(`Move the web page to port ${port}?\n\nAI agents and share links set up with port ${before.port} stop working. Set them up again from Connect AI & people.`)) return;
+    if (moving && !confirm(`Move the web page to port ${port}?\n\nAI agents and people set up with port ${before.port} stop working. Set them up again from Connect AI & people.`)) return;
     const host = $("s-host").value;
     const rehost = before.host && host !== before.host;
     if (rehost && host !== "0.0.0.0" && !confirm(`Listen on ${hostLabel(host)}?\n\nAI agents and people who reach benchhub on another address lose their connection.${host === "127.0.0.1" ? " Other computers cannot reach it any more." : ""}`)) return;
     const body = {
       idle_release: $("s-idle").value,
+      agent_idle_release: $("s-agent-idle").value,
       host,
       port,
       ssh,
@@ -2014,10 +2147,7 @@
       mcp_tools_on: toolsOn(),
       update_check: $("s-update-check").checked,
     };
-    if (ssh) {
-      body.ssh_port = sshPort;
-      body.ssh_authorized_keys = $("s-ssh-keys").value.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
-    }
+    if (ssh) body.ssh_port = sshPort;
     let st;
     try {
       st = await api("PATCH", "/api/v1/admin/settings", body);
@@ -2276,6 +2406,13 @@
     return !!state.control.holder && !holdsControl();
   }
 
+  // readOnly says the user may only watch board t. The server decides each
+  // console on its own: a user who may type on only some consoles of a board
+  // gets operate here, and the server refuses the others with its reason.
+  function readOnly(t) {
+    return !!t && t.your_level === "view";
+  }
+
   function who(a) {
     if (!a) return "Nobody";
     if (a.kind === "agent") return `AI agent "${a.name}"`;
@@ -2288,7 +2425,7 @@
 
   function typeKey(data) {
     term.focus();
-    if (state.you && state.you.role === "viewer") return;
+    if (readOnly(currentTarget())) return;
     if (heldByOther()) {
       showBanner(`${who(state.control.holder)} has control. Your keys are not sent — use Take control.`);
       return;
@@ -2315,7 +2452,8 @@
       pill.classList.add(state.control.state);
       pill.title = "";
     }
-    const viewer = state.you && state.you.role === "viewer";
+    const t = currentTarget();
+    const viewer = readOnly(t);
     $("take").hidden = viewer || mine;
     $("release").hidden = viewer || !mine;
     $("release").textContent = state.you && state.you.kind === "agent" ? "Release" : "Hand to AI";
@@ -2325,7 +2463,6 @@
     } else {
       hideBanner();
     }
-    const t = currentTarget();
     if (t && !quiet) {
       t.control = state.control;
       renderDeviceList();
@@ -2410,7 +2547,8 @@
     try {
       conns = await api("GET", "/api/v1/ble/connections");
     } catch (err) {
-      // 404: no Bluetooth on this system; 403: an agent's token.
+      // 404: no Bluetooth on this system; 403: a user without the
+      // Bluetooth permission.
       if (err.status !== undefined) {
         state.ble.supported = false;
         $("bench-tools").hidden = true;
@@ -2447,8 +2585,7 @@
     renderDeviceList();
     renderHeader();
     renderBLECount();
-    const viewer = state.you && state.you.role === "viewer";
-    $("ble-scan").hidden = !!viewer;
+    $("ble-scan").hidden = !state.ble.allowed;
     refreshBLE();
     loadBLEAgents();
     followBLEEvents(gen);
@@ -2526,7 +2663,7 @@
       return;
     }
     if (state.ble.open && !conns.some((c) => c.address === state.ble.open)) closeBLEDetail();
-    const viewer = state.you && state.you.role === "viewer";
+    const viewer = !state.ble.allowed;
     for (const c of conns) {
       const row = el("div", "ble-row" + (c.address === state.ble.open ? " picked" : ""));
       const badge = el("span", "badge " + c.owner.kind, ownerName(c.owner));
@@ -2578,7 +2715,7 @@
     try {
       const found = await api("GET", "/api/v1/ble/scan?" + q);
       box.replaceChildren();
-      const viewer = state.you && state.you.role === "viewer";
+      const viewer = !state.ble.allowed;
       for (const adv of found) {
         const row = el("div", "ble-row");
         const svc = (adv.services || []).length;
@@ -2695,8 +2832,8 @@
 
   async function api(method, path, body, signal) {
     const headers = {};
-    if (state.mode === "token") headers.Authorization = "Bearer " + state.token;
-    else headers["X-Benchhub-Local"] = "1";
+    if (state.mode === "local") headers["X-Benchhub-Local"] = "1";
+    else if (state.token) headers.Authorization = "Bearer " + state.token;
     const raw = body instanceof Blob;
     if (body !== undefined) headers["Content-Type"] = raw ? "application/octet-stream" : "application/json";
     if (method !== "GET") state.inflight++;
