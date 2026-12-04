@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"regexp"
 	"time"
@@ -49,11 +50,15 @@ type wsMessage struct {
 // {"type":"release"} and {"type":"break","ms":...}.
 func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	p, ok := s.Auth.RedeemTicket(r.URL.Query().Get("ticket"))
-	actor := p.Actor
+	if ok {
+		// The user may have changed since the ticket was issued.
+		p, ok = s.Auth.Current(p)
+	}
 	if !ok {
 		http.Error(w, "invalid or expired ticket", http.StatusUnauthorized)
 		return
 	}
+	actor := p.Actor
 	// The ticket stands in for the auth middleware, so the target lookup
 	// sees who is asking.
 	r = r.WithContext(auth.WithPrincipal(r.Context(), p))
@@ -89,7 +94,13 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	go s.wsReader(ctx, cancel, conn, t, console.Name(), actor, send)
+	// gone ends the stream of a user who was removed meanwhile; the page
+	// shows why, and signing in again fails.
+	gone := func() {
+		_ = send(wsMessage{Type: "error", Error: errUserGone.Error(), Code: "unauthorized"})
+		_ = conn.Close(websocket.StatusPolicyViolation, "user removed")
+	}
+	go s.wsReader(ctx, cancel, conn, t, console.Name(), p, send, gone)
 
 	ring := console.Ring()
 	_, end := ring.Bounds()
@@ -104,6 +115,7 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	for {
+		usersCh := s.Auth.Changed()
 		ringCh := ring.Changed()
 		evs, evCh := t.Events().Since(lastSeq)
 		for i := range evs {
@@ -152,6 +164,11 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 			_ = send(wsMessage{Type: "reload"})
 			_ = conn.Close(websocket.StatusNormalClosure, "device changed")
 			return
+		case <-usersCh:
+			if _, ok := s.Auth.Current(p); !ok {
+				gone()
+				return
+			}
 		case <-ringCh:
 		case <-evCh:
 		case <-ticker.C:
@@ -175,7 +192,13 @@ func latestEvent(t *target.Target) (target.Event, int64) {
 	return e, e.Seq
 }
 
-func (s *Server) wsReader(ctx context.Context, cancel context.CancelFunc, conn *websocket.Conn, t *target.Target, console string, actor target.Actor, send func(wsMessage) error) {
+// errUserGone ends the stream of a user who was removed.
+var errUserGone = errors.New("your user was removed from this bench; sign in again")
+
+// wsReader acts on the browser's messages as p's user is configured at
+// that moment, not as when the stream opened: rights lost meanwhile are
+// gone, and a removed user's stream ends.
+func (s *Server) wsReader(ctx context.Context, cancel context.CancelFunc, conn *websocket.Conn, t *target.Target, console string, p auth.Principal, send func(wsMessage) error, gone func()) {
 	defer cancel()
 	for {
 		typ, data, err := conn.Read(ctx)
@@ -189,6 +212,12 @@ func (s *Server) wsReader(ctx context.Context, cancel context.CancelFunc, conn *
 		if json.Unmarshal(data, &m) != nil {
 			continue
 		}
+		now, ok := s.Auth.Current(p)
+		if !ok {
+			gone()
+			return
+		}
+		actor := now.Actor
 		var opErr error
 		switch m.Type {
 		case "input":

@@ -194,11 +194,17 @@ func accessOf(tc config.Target) target.Access {
 }
 
 // applyAccessLocked gives every board the access a.cfg says it has, after
-// users or grants changed. a.mu must be held.
+// users or grants changed, and takes control from holders who lost the
+// right to it. a.mu must be held.
 func (a *App) applyAccessLocked() {
+	current := func(actor target.Actor) (target.Actor, bool) {
+		p, ok := a.Auth.Current(auth.Principal{Actor: actor})
+		return p.Actor, ok
+	}
 	for _, tc := range a.cfg.Targets {
 		if t, err := a.Registry.Get(tc.Name); err == nil {
 			t.SetAccess(accessOf(tc))
+			t.RefreshHolder(current)
 		}
 	}
 }

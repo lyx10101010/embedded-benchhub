@@ -301,3 +301,64 @@ func TestRegistryGetForHidesBoards(t *testing.T) {
 		t.Fatalf("visible %v", vis)
 	}
 }
+
+// An agent never manages, even with the admin flag that only a bug could
+// give it: it cannot take control from a person.
+func TestAgentAdminIsCappedAtOperate(t *testing.T) {
+	tg := twoConsoleTarget(t, Access{Default: LevelView, Grants: []Grant{
+		{User: "manager", Level: LevelManage},
+		{User: "agent-x", Level: LevelOperate},
+	}})
+	bot := Actor{Kind: KindAgent, Name: "agent-x", Admin: true}
+	if got := tg.Level(bot, ""); got > LevelOperate {
+		t.Fatalf("admin agent level %v, want at most operate", got)
+	}
+	if _, err := tg.Acquire(manager); err != nil {
+		t.Fatal(err)
+	}
+	var held *HeldError
+	if _, err := tg.Acquire(bot); !errors.As(err, &held) {
+		t.Fatalf("an admin agent took control from a person: %v", err)
+	}
+}
+
+// Whoever holds control loses it when their access drops below operate
+// everywhere on the board, as removing them would.
+func TestLoweredHolderLosesControl(t *testing.T) {
+	tg := twoConsoleTarget(t, Access{Default: LevelView, Grants: []Grant{{User: "agent-x", Level: LevelOperate}}})
+	if _, err := tg.Acquire(agentX); err != nil {
+		t.Fatal(err)
+	}
+	// Operate on one console is still operate somewhere.
+	tg.SetAccess(Access{Default: LevelView, Grants: []Grant{{User: "agent-x", Level: LevelOperate, Consoles: []string{"shell"}}}})
+	if c := tg.Control(); c.Holder == nil || !c.Holder.Same(agentX) {
+		t.Fatalf("control after narrowing the grant: %+v", c)
+	}
+	tg.SetAccess(Access{Default: LevelView})
+	if c := tg.Control(); c.State != "free" {
+		t.Fatalf("control after taking the grant away: %+v", c)
+	}
+	evs, _ := tg.Events().Since(0)
+	if last := evs[len(evs)-1]; last.Kind != "control" || last.Detail != "control released: access changed" || last.Actor == nil || !last.Actor.Same(agentX) {
+		t.Fatalf("last event %+v", last)
+	}
+
+	// A demoted administrator is no longer one.
+	root := Actor{Kind: KindHuman, Name: "root", Admin: true}
+	if _, err := tg.Acquire(root); err != nil {
+		t.Fatal(err)
+	}
+	tg.RefreshHolder(func(a Actor) (Actor, bool) { a.Admin = false; return a, true })
+	if c := tg.Control(); c.State != "free" {
+		t.Fatalf("control of a demoted administrator: %+v", c)
+	}
+	// Nor does a removed user keep control.
+	tg.SetAccess(Access{Default: LevelOperate})
+	if _, err := tg.Acquire(manager); err != nil {
+		t.Fatal(err)
+	}
+	tg.RefreshHolder(func(a Actor) (Actor, bool) { return a, a.Name != "manager" })
+	if c := tg.Control(); c.State != "free" {
+		t.Fatalf("control of a removed user: %+v", c)
+	}
+}

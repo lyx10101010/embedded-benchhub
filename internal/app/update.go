@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/api"
+	"github.com/lyx10101010/embedded-benchhub/internal/auth"
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 	"github.com/lyx10101010/embedded-benchhub/internal/update"
 )
@@ -182,7 +183,7 @@ func (a *App) connectedNames() []string {
 // benchhub restarted after an update. Devices removed meanwhile, or whose
 // ports another device now uses, are left alone.
 func (a *App) ConnectAgain(names []string) {
-	by := target.Actor{Kind: target.KindHuman, Name: "benchhub", Admin: true}
+	by := target.Actor{Kind: target.KindHuman, Name: auth.SystemName, Admin: true}
 	for _, n := range names {
 		if err := a.connect(n, by, false); err != nil {
 			a.logger.Info("not connecting again after the update", "device", n, "error", err)

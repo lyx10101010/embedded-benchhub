@@ -35,6 +35,10 @@ const LocalHeader = "X-Benchhub-Local"
 // LocalName is the actor name of the local administrator.
 const LocalName = "local"
 
+// SystemName is the actor name benchhub itself acts under, for example
+// when it restarts to install an update.
+const SystemName = "benchhub"
+
 // User is a configured user, as far as authentication needs it.
 type User struct {
 	Name         string
@@ -64,6 +68,8 @@ type Auth struct {
 	users    []User
 	sessions map[string]session
 	tickets  map[string]ticket
+	// changed is closed, and replaced, when the users change.
+	changed chan struct{}
 }
 
 type ticket struct {
@@ -77,7 +83,33 @@ const TicketTTL = 30 * time.Second
 // New creates an authenticator for the given users. It keeps a copy, so
 // later changes to the slice need SetUsers.
 func New(users []User) *Auth {
-	return &Auth{users: slices.Clone(users), sessions: make(map[string]session), tickets: make(map[string]ticket)}
+	return &Auth{users: slices.Clone(users), sessions: make(map[string]session), tickets: make(map[string]ticket), changed: make(chan struct{})}
+}
+
+// Changed returns a channel that is closed the next time the users
+// change. Long-lived connections watch it to notice at once when their
+// user is removed or loses rights.
+func (a *Auth) Changed() <-chan struct{} {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.changed
+}
+
+// Current returns p as its user is configured now: a connection that
+// authenticated a while ago must not keep rights the user has lost since.
+// The local administrator and benchhub itself are not users and stay as
+// they are. ok is false when the user no longer exists.
+func (a *Auth) Current(p Principal) (Principal, bool) {
+	if p.Name == LocalName || p.Name == SystemName {
+		return p, true
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	u, ok := a.userLocked(p.Name)
+	if !ok {
+		return Principal{}, false
+	}
+	return u.Principal(), true
 }
 
 // SetUsers replaces the users, for example after one was added or changed.
@@ -89,6 +121,8 @@ func (a *Auth) SetUsers(users []User) {
 	defer a.mu.Unlock()
 	before := a.users
 	a.users = slices.Clone(users)
+	close(a.changed)
+	a.changed = make(chan struct{})
 	passwordOf := func(list []User, name string) (string, bool) {
 		i := slices.IndexFunc(list, func(u User) bool { return u.Name == name })
 		if i < 0 {

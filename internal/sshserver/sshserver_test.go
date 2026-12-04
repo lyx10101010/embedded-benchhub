@@ -503,3 +503,37 @@ func TestSSHForwardNeedsOperate(t *testing.T) {
 		t.Fatalf("an operator was refused as forbidden: %v", err)
 	}
 }
+
+// An open SSH session does not keep rights its user has lost: a demoted
+// administrator may only watch a board without a grant, and a removed
+// user's session ends.
+func TestSSHSessionFollowsUserChanges(t *testing.T) {
+	b := newBench(t)
+	r, err := b.login("root+board", rootPW)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor("Ctrl-] for the menu")
+	r.waitFor("ready")
+
+	b.auth.SetUsers([]auth.User{{Name: "root", Kind: target.KindHuman, PasswordHash: hashed(t, rootPW)}})
+	r.send("reboot\r")
+	r.waitFor("can only watch")
+	r.send("\x1dt")
+	r.waitFor("you may only watch this device")
+	time.Sleep(50 * time.Millisecond)
+	if got := b.port.Written(); got != "" {
+		t.Fatalf("the device received %q from a demoted administrator", got)
+	}
+	if c := b.tg.Control(); c.Holder != nil {
+		t.Fatalf("a demoted administrator took control: %+v", c)
+	}
+
+	b.auth.SetUsers(nil)
+	r.waitFor("your user was removed")
+	select {
+	case <-r.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the session of a removed user did not end")
+	}
+}

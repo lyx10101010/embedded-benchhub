@@ -176,15 +176,14 @@ func (s *Server) handleConn(ctx context.Context, c net.Conn, cfg *ssh.ServerConf
 		Actor: target.Actor{Kind: target.Kind(ext["kind"]), Name: ext["name"], Admin: ext["admin"] == "true"},
 		BLE:   ext["ble"] == "true",
 	}
-	actor := principal.Actor
 	_, device := splitLogin(conn.User())
 	if s.Logger != nil {
 		// The login name holds no secret; the password never reaches here.
-		s.Logger.Info("ssh session", "login", conn.User(), "actor", actor.String(), "from", c.RemoteAddr().String())
+		s.Logger.Info("ssh session", "login", conn.User(), "actor", principal.Actor.String(), "from", c.RemoteAddr().String())
 	}
 	for nc := range chans {
 		if nc.ChannelType() == "direct-tcpip" {
-			go s.forward(ctx, nc, device, actor)
+			go s.forward(ctx, nc, device, principal)
 			continue
 		}
 		if nc.ChannelType() != "session" {
@@ -195,8 +194,18 @@ func (s *Server) handleConn(ctx context.Context, c net.Conn, cfg *ssh.ServerConf
 		if err != nil {
 			continue
 		}
-		go s.session(ctx, ch, requests, device, actor)
+		go s.session(ctx, ch, requests, device, principal)
 	}
+}
+
+// errUserGone ends the session of a user who was removed.
+var errUserGone = errors.New("your user was removed from this bench")
+
+// current returns who p's user is now. A session lives for hours; rights
+// the user lost meanwhile must not live on in it.
+func (s *Server) current(p auth.Principal) (target.Actor, bool) {
+	now, ok := s.Auth.Current(p)
+	return now.Actor, ok
 }
 
 // GDBHost is the only destination the server forwards to: the debug probe
@@ -207,7 +216,12 @@ const GDBHost = "gdb"
 // bench's network: the one destination is the GDB server of the device
 // named by the device part of the SSH login, so that a person can attach
 // their own debugger from another machine, as who they logged in as.
-func (s *Server) forward(ctx context.Context, nc ssh.NewChannel, device string, actor target.Actor) {
+func (s *Server) forward(ctx context.Context, nc ssh.NewChannel, device string, p auth.Principal) {
+	actor, ok := s.current(p)
+	if !ok {
+		_ = nc.Reject(ssh.Prohibited, errUserGone.Error())
+		return
+	}
 	var dest struct {
 		Host       string
 		Port       uint32
@@ -251,7 +265,7 @@ func (s *Server) forward(ctx context.Context, nc ssh.NewChannel, device string, 
 // session waits for a shell request, then attaches the channel to the
 // console named by the device part of the SSH login ("device" or
 // "device/console").
-func (s *Server) session(ctx context.Context, ch ssh.Channel, requests <-chan *ssh.Request, device string, actor target.Actor) {
+func (s *Server) session(ctx context.Context, ch ssh.Channel, requests <-chan *ssh.Request, device string, p auth.Principal) {
 	defer ch.Close()
 	started := make(chan struct{})
 	var once sync.Once
@@ -281,7 +295,7 @@ func (s *Server) session(ctx context.Context, ch ssh.Channel, requests <-chan *s
 	case <-time.After(30 * time.Second):
 		return
 	}
-	code := s.attach(ctx, ch, device, actor)
+	code := s.attach(ctx, ch, device, p)
 	_ = exitStatus(ch, code)
 }
 
@@ -319,7 +333,12 @@ func (s *Server) lookup(device string, actor target.Actor) (*target.Target, *str
 // would arrive as keystrokes.
 var queries = regexp.MustCompile(`\x1b\[(?:[0-9]*n|[>=]?[0-9]*c|\?[0-9;]*\$p)`)
 
-func (s *Server) attach(ctx context.Context, ch ssh.Channel, device string, actor target.Actor) uint32 {
+func (s *Server) attach(ctx context.Context, ch ssh.Channel, device string, p auth.Principal) uint32 {
+	actor, ok := s.current(p)
+	if !ok {
+		_, _ = fmt.Fprintf(ch, "benchhub: %v\r\n", errUserGone)
+		return 1
+	}
 	t, console, err := s.lookup(device, actor)
 	if err != nil {
 		_, _ = fmt.Fprintf(ch, "benchhub: %v\r\nConnect with: ssh -p <port> <user>+<device>@<bench-pc>\r\n", err)
@@ -353,16 +372,19 @@ func (s *Server) attach(ctx context.Context, ch ssh.Channel, device string, acto
 		return 0
 	}
 
-	// Output to the user, and notices when control changes hands.
+	// Output to the user, and notices when control changes hands. The
+	// loop below refreshes actor; who the user is stays the same.
+	me := actor
 	go func() {
 		defer cancel()
 		_, lastSeq := latest(t)
 		for {
+			users := s.Auth.Changed()
 			changed := ring.Changed()
 			evs, evCh := t.Events().Since(lastSeq)
 			for _, e := range evs {
 				lastSeq = e.Seq
-				if e.Kind == "control" && e.Actor != nil && !e.Actor.Same(actor) && strings.HasPrefix(e.Detail, "took control from "+actor.String()) {
+				if e.Kind == "control" && e.Actor != nil && !e.Actor.Same(me) && strings.HasPrefix(e.Detail, "took control from "+me.String()) {
 					wmu.Lock()
 					s.notice(ch, "%s took control", e.Actor.Name)
 					wmu.Unlock()
@@ -387,6 +409,14 @@ func (s *Server) attach(ctx context.Context, ch ssh.Channel, device string, acto
 				wmu.Unlock()
 				_ = ch.Close()
 				return
+			case <-users:
+				if _, ok := s.current(p); !ok {
+					wmu.Lock()
+					s.notice(ch, "%v", errUserGone)
+					wmu.Unlock()
+					_ = ch.Close()
+					return
+				}
 			case <-changed:
 			case <-evCh:
 			}
@@ -401,6 +431,13 @@ func (s *Server) attach(ctx context.Context, ch ssh.Channel, device string, acto
 		n, err := ch.Read(buf)
 		if err != nil || ctx.Err() != nil {
 			return 0
+		}
+		// Every key and menu choice acts as the user is configured now.
+		if actor, ok = s.current(p); !ok {
+			wmu.Lock()
+			s.notice(ch, "%v", errUserGone)
+			wmu.Unlock()
+			return 1
 		}
 		data := buf[:n]
 		if menu {

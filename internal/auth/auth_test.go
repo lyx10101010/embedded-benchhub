@@ -417,3 +417,39 @@ func TestTicketsAreSingleUseAndExpire(t *testing.T) {
 		t.Fatal("expired ticket accepted")
 	}
 }
+
+// Current answers who a principal is now: a demoted administrator is no
+// longer one, a removed user is nobody, and the local administrator and
+// benchhub itself are not users at all.
+func TestCurrentFollowsUserChanges(t *testing.T) {
+	a := New([]User{{Name: "root", Kind: target.KindHuman, Admin: true, Token: "root-secret-0123456"}})
+	root, _ := a.Lookup("root-secret-0123456")
+	changed := a.Changed()
+	select {
+	case <-changed:
+		t.Fatal("Changed fired before any change")
+	default:
+	}
+
+	a.SetUsers([]User{{Name: "root", Kind: target.KindHuman, Token: "root-secret-0123456"}})
+	select {
+	case <-changed:
+	default:
+		t.Fatal("Changed did not fire when the users changed")
+	}
+	if now, ok := a.Current(root); !ok || now.Admin || now.BLE || now.Name != "root" {
+		t.Fatalf("root after demotion = %+v %v", now, ok)
+	}
+
+	a.SetUsers(nil)
+	if now, ok := a.Current(root); ok {
+		t.Fatalf("root after removal = %+v, still there", now)
+	}
+	if now, ok := a.Current(LocalAdmin()); !ok || now != LocalAdmin() {
+		t.Fatalf("local administrator = %+v %v", now, ok)
+	}
+	self := Principal{Actor: target.Actor{Kind: target.KindHuman, Name: SystemName, Admin: true}}
+	if now, ok := a.Current(self); !ok || now != self {
+		t.Fatalf("benchhub itself = %+v %v", now, ok)
+	}
+}

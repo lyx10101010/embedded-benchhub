@@ -78,19 +78,68 @@ type Access struct {
 // operation. Errors wrap it with detail.
 var ErrForbidden = errors.New("you may not do this on this device")
 
-// SetAccess replaces who may do what on the target.
+// SetAccess replaces who may do what on the target. Whoever holds control
+// loses it when they may no longer operate anything on the board, as
+// removing them would.
 func (t *Target) SetAccess(acc Access) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	t.access = acc
+	h := t.holder
+	t.mu.Unlock()
+	if h != nil && t.maxLevel(h.actor) < LevelOperate {
+		t.releaseHolder(h, "control released: access changed")
+	}
+}
+
+// RefreshHolder brings the holder's rights up to date: current returns
+// who an actor is now, or false for a user who was removed. An actor
+// carries its admin flag from when it acquired control, so a demoted
+// administrator would otherwise keep managing the board. A holder who is
+// gone, or who may no longer operate the board, loses control.
+func (t *Target) RefreshHolder(current func(Actor) (Actor, bool)) {
+	t.mu.Lock()
+	h := t.holder
+	t.mu.Unlock()
+	if h == nil {
+		return
+	}
+	now, ok := current(h.actor)
+	if !ok {
+		t.releaseHolder(h, "control released: user removed")
+		return
+	}
+	t.mu.Lock()
+	if t.holder == h {
+		h.actor = now
+	}
+	t.mu.Unlock()
+	if t.maxLevel(now) < LevelOperate {
+		t.releaseHolder(h, "control released: access changed")
+	}
+}
+
+// releaseHolder takes control from h, if h still holds it, and records
+// why.
+func (t *Target) releaseHolder(h *holder, why string) {
+	t.mu.Lock()
+	if t.holder != h {
+		t.mu.Unlock()
+		return
+	}
+	t.holder = nil
+	a := h.actor
+	t.mu.Unlock()
+	h.cancel(errors.New(why))
+	t.events.Add(Event{Kind: "control", Actor: &a, Detail: why})
 }
 
 // Level returns a's level on console, or on the whole board when console
 // is empty. A grant overrides the default, so a none grant hides a board
 // from one user. Agents never manage: taking control from a person is a
-// person's decision.
+// person's decision. That holds for an agent with the admin flag too,
+// which configurations refuse but a bug elsewhere could still set.
 func (t *Target) Level(a Actor, console string) Level {
-	if a.Admin {
+	if a.Admin && a.Kind != KindAgent {
 		return LevelManage
 	}
 	t.mu.Lock()

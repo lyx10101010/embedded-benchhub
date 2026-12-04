@@ -3,6 +3,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
@@ -452,5 +454,104 @@ func TestRenameKeepsGrants(t *testing.T) {
 	}
 	if i := slices.IndexFunc(saved.Targets, func(t config.Target) bool { return t.Name == "board-03" }); i < 0 || saved.Targets[i].Access.Default != "view" {
 		t.Fatalf("saved targets: %+v", saved.Targets)
+	}
+}
+
+// wsOpen opens the browser's console stream of board-01 with secret.
+func (b *bench) wsOpen(ctx context.Context, secret string) *websocket.Conn {
+	b.t.Helper()
+	code, body := b.rest("POST", "/api/v1/ws-ticket", secret, nil)
+	ticket, _ := body["ticket"].(string)
+	if code != 200 || ticket == "" {
+		b.t.Fatalf("ticket: %d %v", code, body)
+	}
+	url := "ws" + strings.TrimPrefix(b.srv.URL, "http") + "/ws/targets/board-01/consoles/uart0?ticket=" + ticket
+	conn, _, err := websocket.Dial(ctx, url, nil)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	b.t.Cleanup(func() { _ = conn.CloseNow() })
+	return conn
+}
+
+// wsNext returns the next JSON message of type typ, skipping console
+// output and other messages. It fails the test if the socket closes first.
+func wsNext(ctx context.Context, t *testing.T, conn *websocket.Conn, typ string) map[string]any {
+	t.Helper()
+	for {
+		mt, data, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("waiting for %q: %v", typ, err)
+		}
+		if mt != websocket.MessageText {
+			continue
+		}
+		var m map[string]any
+		_ = json.Unmarshal(data, &m)
+		if m["type"] == typ {
+			return m
+		}
+	}
+}
+
+// wsSend sends a JSON message on the browser's stream.
+func wsSend(ctx context.Context, t *testing.T, conn *websocket.Conn, m map[string]any) {
+	t.Helper()
+	data, _ := json.Marshal(m)
+	if err := conn.Write(ctx, websocket.MessageText, data); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An open browser tab does not keep rights its user has lost: a demoted
+// administrator may only do what the board allows everyone, and a removed
+// user's stream ends.
+func TestOpenWebSocketFollowsUserChanges(t *testing.T) {
+	b := newDisconnectedBench(t)
+	if code, body := b.local("POST", "/api/v1/admin/users", map[string]any{"name": "root", "admin": true, "password": "correct horse"}); code != http.StatusCreated {
+		t.Fatalf("create root: %d %v", code, body)
+	}
+	_, in := b.login("root", "correct horse")
+	session, _ := in["token"].(string)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn := b.wsOpen(ctx, session)
+	wsNext(ctx, t, conn, "live")
+	wsSend(ctx, t, conn, map[string]any{"type": "take"})
+	wsNext(ctx, t, conn, "event")
+	tg, _ := b.app.Registry.Get("board-01")
+	if c := tg.Control(); c.Holder == nil || c.Holder.Name != "root" {
+		t.Fatalf("root takes control: %+v", c)
+	}
+
+	// Demoted, root has no grant on board-01, whose default is view: the
+	// control root held is released, and taking it again is refused.
+	if code, body := b.local("PATCH", "/api/v1/admin/users/root", map[string]any{"admin": false}); code != 200 {
+		t.Fatalf("demote root: %d %v", code, body)
+	}
+	if c := tg.Control(); c.State != "free" {
+		t.Fatalf("a demoted administrator kept control: %+v", c)
+	}
+	wsSend(ctx, t, conn, map[string]any{"type": "take"})
+	if m := wsNext(ctx, t, conn, "error"); m["code"] != "forbidden" {
+		t.Fatalf("take after demotion: %v", m)
+	}
+	if c := tg.Control(); c.State != "free" {
+		t.Fatalf("a demoted administrator took control: %+v", c)
+	}
+
+	if code, body := b.local("DELETE", "/api/v1/admin/users/root", nil); code != http.StatusNoContent {
+		t.Fatalf("delete root: %d %v", code, body)
+	}
+	if m := wsNext(ctx, t, conn, "error"); !strings.Contains(m["error"].(string), "removed") {
+		t.Fatalf("notice to a removed user: %v", m)
+	}
+	for {
+		if _, _, err := conn.Read(ctx); err != nil {
+			if websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+				t.Fatalf("the stream ended with %v, want a policy violation", err)
+			}
+			break
+		}
 	}
 }
