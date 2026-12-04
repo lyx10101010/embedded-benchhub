@@ -42,7 +42,7 @@
     targets: [],
     current: null,
     console: null, // console shown in the terminal; null = the first one
-    consoles: [], // the consoles of the device in the dialog
+    consoles: [], // the consoles of the device in the editor
     conIndex: -1, // which of them the form shows
     probeBusy: "",
     powerBusy: "",
@@ -60,7 +60,7 @@
     editing: null,
     settings: null,
     users: [], // the users, for administrators
-    grants: [], // the grants of the device in the dialog
+    grants: [], // the grants of the device in the editor
     accessRevision: "", // the revision of those grants, as loaded
     boards: [], // every board's default level and consoles, for the Users dialog
     usersOpen: "", // the user whose Boards table is open
@@ -72,6 +72,11 @@
     gen: 0,
     connecting: false,
     page: "", // the page shown, as in PAGES
+    address: "", // the address shown, such as "/devices/router-01/general"
+    editor: null, // the open editor's address prefix, such as "/devices/router-01/"
+    dirty: false, // the open editor has changes not saved yet
+    deviceTab: "general", // the device editor's tab
+    newPort: "", // the serial port a new device's first console starts on
     view: null, // "ble" while the Bluetooth page is shown
     ble: { supported: false, allowed: false, conns: [], open: "", gen: 0, since: 0, agentsOn: null },
   };
@@ -293,12 +298,11 @@
     remember("benchhub.side.width", null);
   });
   $("scrim").onclick = () => $("app").classList.remove("nav-open");
-  $("add-device").onclick = () => openDeviceDialog(null);
-  $("empty-manual").onclick = () => openDeviceDialog(null);
+  $("add-device").onclick = () => newDevice();
+  $("empty-manual").onclick = () => newDevice();
   $("empty-refresh").onclick = () => renderEmpty();
-  $("edit-device").onclick = () => openDeviceDialog(state.current);
-  $("devices-edit").onclick = () => openDeviceDialog(state.current);
-  $("add-open").onclick = () => openDeviceDialog(null);
+  $("edit-device").onclick = () => go(`/devices/${encodeURIComponent(state.current)}/general`);
+  $("add-open").onclick = () => newDevice();
   $("users-open").onclick = openUsers;
   $("connect-open").onclick = openConnect;
   $("settings-open").onclick = () => openSettings();
@@ -319,8 +323,14 @@
   $("new-agent-create").onclick = createAgent;
   $("agent-rotate").onclick = rotateAgentToken;
   $("device-form").addEventListener("submit", onSaveDevice);
+  // Any change of a field leaves the editor with something to lose.
+  $("device-form").addEventListener("input", markDirty);
+  $("device-form").addEventListener("change", markDirty);
   $("device-delete").onclick = onDeleteDevice;
-  $("f-grant-add").onclick = addGrant;
+  $("f-grant-add").onclick = () => {
+    markDirty();
+    addGrant();
+  };
   $("open-users").onclick = openUsers;
   $("users-add").onclick = () => openUser(null);
   $("user-form").addEventListener("submit", onSaveUser);
@@ -338,8 +348,14 @@
   };
   for (const t of $("d-tabs").children) t.onclick = () => showDeviceTab(t.dataset.tab);
   for (const t of $("s-tabs").children) t.onclick = () => showSettingsTab(t.dataset.tab);
-  $("f-cremove").onclick = removeConsole;
-  $("f-cfirst").onclick = makeFirstConsole;
+  $("f-cremove").onclick = () => {
+    markDirty();
+    removeConsole();
+  };
+  $("f-cfirst").onclick = () => {
+    markDirty();
+    makeFirstConsole();
+  };
   $("f-cname").oninput = () => {
     // The tab follows the name as it is typed.
     const tab = $("f-consoles").querySelectorAll(".sub-tab")[state.conIndex];
@@ -426,6 +442,7 @@
   };
   $("power-on").onclick = () => powerAction("on", "Power on", "Turning on…");
   $("f-hostkey-forget").onclick = () => {
+    markDirty();
     state.hostKey = "";
     $("f-hostkey-row").hidden = true;
   };
@@ -585,33 +602,76 @@
     return PAGES.includes(page) && state.admin;
   }
 
-  // go opens an address such as "/devices"; route() then shows it.
-  function go(path) {
-    location.hash = path;
+  // go opens an address such as "/devices" and shows it. It is a step in
+  // the history that Back undoes, or with replace it takes the place of the
+  // address shown.
+  function go(path, replace) {
+    if (replace || location.hash === "#" + path) {
+      // Setting the same hash again would not run route().
+      setAddress(path);
+      route();
+    } else {
+      location.hash = path;
+    }
+  }
+
+  // setAddress shows path as the address without a step in the history and
+  // without routing: for a change the page has made already. go() and
+  // route() write addresses only through it.
+  function setAddress(path) {
+    state.address = path;
+    history.replaceState(null, "", "#" + path);
   }
 
   // route shows the page the address names. An address from before the
   // tabs (#<device> or #_bluetooth) is rewritten, and one the user may not
-  // open, or that names no page, opens the console.
+  // open, or that names no page, opens the console. Leaving an editor with
+  // unsaved changes asks first; Cancel puts the editor's address back.
   function route() {
+    const prev = state.address;
     let hash = location.hash;
     if (!hash.startsWith("#/")) {
       const old = hash.slice(1);
-      hash = safeDecode(old) === BLE_HASH ? "#/bluetooth" : old ? "#/console/" + old : "#/console";
-      history.replaceState(null, "", hash);
+      hash = "#" + (safeDecode(old) === BLE_HASH ? "/bluetooth" : old ? "/console/" + old : "/console");
+      setAddress(hash.slice(1));
     }
-    const parts = hash.slice(2).split("/").map(safeDecode);
-    let page = parts[0];
+    // The parts stay encoded until used, so that an editor's address
+    // prefix compares as written.
+    let parts = hash.slice(2).split("/");
+    let page = safeDecode(parts[0]);
     if (!mayOpen(page)) {
       page = "console";
-      parts.length = 1;
-      history.replaceState(null, "", "#/console");
+      parts = [page];
+      setAddress("/console");
     }
+    const path = "/" + parts.join("/");
+    if (state.editor && !(path + "/").startsWith(state.editor)) {
+      if (!leaveOk()) return setAddress(prev);
+      state.editor = null;
+    }
+    state.address = path;
     showPage(page);
     if (page === "console") {
-      const named = state.targets.some((t) => t.name === parts[1]) && parts[1];
+      const name = safeDecode(parts[1] || "");
+      const named = state.targets.some((t) => t.name === name) && name;
       select(named || (currentTarget() ? state.current : state.targets[0]?.name));
+    } else if (page === "devices") {
+      showDevices(parts);
     }
+  }
+
+  // leaveOk says whether the open editor may be left: when nothing is
+  // unsaved, or the user agrees to drop it.
+  function leaveOk() {
+    if (!state.dirty) return true;
+    if (!confirm("Discard your changes?")) return false;
+    state.dirty = false;
+    return true;
+  }
+
+  // markDirty notes that the open editor has unsaved changes.
+  function markDirty() {
+    state.dirty = true;
   }
 
   function safeDecode(s) {
@@ -631,10 +691,6 @@
     if (name === "bluetooth") openBLEPage();
     else if (state.view === "ble") closeBLEPage();
     if (name === "console") fitSoon();
-    if (name === "devices") {
-      $("devices-current").textContent = state.current ? `Shown in the console: ${state.current}` : "No device is shown in the console.";
-      $("devices-edit").disabled = !state.current;
-    }
   }
 
   // renderTabs shows the tabs the user may open and marks the current one.
@@ -660,6 +716,7 @@
     }
     if (reloadIfUpdated()) return;
     renderDeviceList();
+    if (state.page === "devices" && !state.editor) renderDeviceRows();
     if (state.ble.supported && state.view !== "ble") loadBLE();
     const cur = currentTarget();
     if (cur && !cur.consoles.length) loadEvents(cur.name);
@@ -697,11 +754,12 @@
 
   // After an update benchhub answers with another version (api() notes
   // it), and this page's own files are out of date. reloadIfUpdated loads
-  // the page again, unless that would lose something: an open dialog (a
-  // half-edited form) or a request still running. Then a later call does
-  // it; refreshTargets calls it every few seconds.
+  // the page again, unless that would lose something: an open dialog or an
+  // editor with unsaved changes (a half-edited form), or a request still
+  // running. Then a later call does it; refreshTargets calls it every few
+  // seconds.
   function reloadIfUpdated() {
-    if (!state.newVersion || state.inflight || document.querySelector("dialog[open]")) return false;
+    if (!state.newVersion || state.inflight || state.dirty || document.querySelector("dialog[open]")) return false;
     location.reload();
     return true;
   }
@@ -728,10 +786,26 @@
     b.className = "device";
     if (role) b.setAttribute("role", role);
     b.setAttribute("aria-current", String(t.name === state.current));
-    // A device's dot is green when one of its consoles is open, or its
-    // probe is ready when it has no console.
     const p = t.probe;
     const real = t.consoles.filter((x) => x.driver !== "rtt" && mayWatch(x));
+    const more = real.length > 1 ? ` +${real.length - 1}` : "";
+    const sub = [real[0] && connectionText(real[0], false) + more, p && probeName(p) + " " + p.device].filter(Boolean).join(" · ");
+    b.append(deviceDot(t), el("span", "name", t.name), controlBadge(t.control), el("span", "sub", sub));
+    b.onclick = () => {
+      select(t.name);
+      $("app").classList.remove("nav-open");
+      term.focus();
+    };
+    return b;
+  }
+
+  // deviceDot is a device's status dot, with the status as its title and,
+  // in its word property, as a short word for the Devices page. It is green
+  // when one of the device's consoles is open, or its probe is ready when
+  // it has no console.
+  function deviceDot(t) {
+    const c = t.consoles[0];
+    const p = t.probe;
     const open = t.consoles.filter((x) => x.connected);
     const ok = c ? open.length > 0 : p && p.state === "ready";
     // While a port is still being opened, the device is on its way, not
@@ -741,15 +815,53 @@
     dot.title = !t.connected ? "Disconnected"
       : c ? (open.length ? (open.length === t.consoles.length ? "Port open" : `Open: ${open.map((x) => x.name).join(", ")}`) : portLabel(c).title || portLabel(c).text)
         : ok ? "Probe connected" : (p && p.last_error) || "Probe not connected";
-    const more = real.length > 1 ? ` +${real.length - 1}` : "";
-    const sub = [real[0] && connectionText(real[0], false) + more, p && probeName(p) + " " + p.device].filter(Boolean).join(" · ");
-    b.append(dot, el("span", "name", t.name), controlBadge(t.control), el("span", "sub", sub));
-    b.onclick = () => {
-      select(t.name);
-      $("app").classList.remove("nav-open");
-      term.focus();
-    };
-    return b;
+    dot.word = !t.connected ? "Disconnected" : ok ? "Connected" : waiting ? "Opening…" : c ? "Port not open" : "Probe not connected";
+    return dot;
+  }
+
+  // renderDeviceRows fills the Devices page: a row per device that leads
+  // to its settings.
+  function renderDeviceRows() {
+    const box = $("devices-rows");
+    if (!state.targets.length) {
+      box.replaceChildren(el("div", "dev-none", "No devices yet. Add one from the Add device tab."));
+      return;
+    }
+    box.replaceChildren(...state.targets.map((t) => {
+      const row = el("a", "dev-row");
+      row.href = `#/devices/${encodeURIComponent(t.name)}/general`;
+      const dot = deviceDot(t);
+      const sub = el("span", "dev-sub");
+      sub.append(dot, el("span", "", [dot.word, t.description].filter(Boolean).join(" · ")));
+      const text = el("span", "dev-text");
+      text.append(el("span", "dev-name", t.name), sub);
+      const cons = el("span", "dev-cons");
+      for (const c of t.consoles) {
+        const chip = el("span", "chip");
+        chip.append(el("b", "", c.name), " " + c.driver);
+        chip.title = connectionText(c, true);
+        cons.appendChild(chip);
+      }
+      if (!t.consoles.length) cons.appendChild(el("span", "chip", "no console"));
+      const ctl = controlBadge(t.control);
+      ctl.title = "Who has control";
+      const chev = svgIcon("M6 3.5l4.5 4.5L6 12.5");
+      chev.classList.add("chev");
+      row.append(text, cons, ctl, chev);
+      return row;
+    }));
+  }
+
+  // svgIcon draws a 16×16 line icon from an SVG path.
+  function svgIcon(d) {
+    const NS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS(NS, "path");
+    path.setAttribute("d", d);
+    svg.appendChild(path);
+    return svg;
   }
 
   // connectionText describes how a console is reached.
@@ -778,15 +890,12 @@
   // that switching devices does not fill the history; from another page it
   // is a step that Back undoes, and route() calls select again.
   function select(name) {
-    const path = "#/console" + (name ? "/" + encodeURIComponent(name) : "");
+    const path = consolePath(name);
     // The Console tab leads back to this device, and clicking it while the
     // console is shown changes nothing.
-    $("tabs").querySelector('[data-page="console"]').href = path;
-    if (state.page !== "console") {
-      location.hash = path;
-      return;
-    }
-    history.replaceState(null, "", path);
+    $("tabs").querySelector('[data-page="console"]').href = "#" + path;
+    if (state.page !== "console") return go(path);
+    setAddress(path);
     if (!name) {
       state.current = null;
       disconnect();
@@ -807,6 +916,11 @@
       connect();
     }
     if (!document.querySelector("dialog[open]")) term.focus();
+  }
+
+  // consolePath is the address of device name's console.
+  function consolePath(name) {
+    return "/console" + (name ? "/" + encodeURIComponent(name) : "");
   }
 
   function renderHeader() {
@@ -1355,7 +1469,7 @@
       card.type = "button";
       card.className = "port-card";
       card.append(el("span", "pname", p.name), el("span", "pdesc", portDescription(p)), el("span", "padd", "Add"));
-      card.onclick = () => openDeviceDialog(null, p.name);
+      card.onclick = () => newDevice(p.name);
       box.appendChild(card);
     }
   }
@@ -1369,7 +1483,45 @@
     return bits.join(" · ");
   }
 
-  // ---- device dialog --------------------------------------------------------
+  // ---- device editor --------------------------------------------------------
+  //
+  // A device's settings are a page under Devices, #/devices/<name>/<tab>,
+  // and a new device's #/devices/new/<tab>. Its tabs are DEVICE_TABS.
+
+  const DEVICE_TABS = ["general", "consoles", "probe", "power", "access"];
+
+  // newDevice opens the editor for a new device, its first console on port
+  // when one is given.
+  function newDevice(port) {
+    state.newPort = port || "";
+    go(port ? "/devices/new/consoles" : "/devices/new/general");
+  }
+
+  // showDevices shows the device list, or with a device in parts (the
+  // address's parts, still encoded) that device's editor on one of its
+  // tabs. The editor loads a device once and then only switches tabs, so
+  // nothing typed is lost.
+  function showDevices(parts) {
+    const key = parts[1];
+    $("devices-view").hidden = !!key;
+    if (!key) {
+      $("device-form").hidden = true;
+      return renderDeviceRows();
+    }
+    state.deviceTab = DEVICE_TABS.includes(parts[2]) ? parts[2] : "general";
+    const prefix = `/devices/${key}/`;
+    if (state.editor === prefix) {
+      // While the device still loads, the form is hidden and shows the
+      // tab when it is ready.
+      if (!$("device-form").hidden) showDeviceTab(state.deviceTab);
+      return;
+    }
+    state.editor = prefix;
+    state.dirty = false;
+    const port = state.newPort;
+    state.newPort = "";
+    openDevicePage(key === "new" ? null : safeDecode(key), port);
+  }
 
   // A fresh console of the given type, with a name no other console of the
   // device has.
@@ -1385,10 +1537,19 @@
           newline: "\\r", prompt: PROMPTS.auto, isNew: true, key: newKey() };
   }
 
-  async function openDeviceDialog(name, port) {
+  // openDevicePage loads device name's settings into the editor, or a new
+  // device's (name null) with its first console on port, and shows it.
+  let editorGen = 0;
+  async function openDevicePage(name, port) {
+    const gen = ++editorGen;
+    // A later address, or leaving the editor, makes this load moot.
+    const moot = () => gen !== editorGen || !state.editor;
+    $("device-form").hidden = true;
     state.editing = name;
     $("device-error").hidden = true;
-    $("device-dialog-title").textContent = name ? `Device settings · ${name}` : "Add device";
+    $("device-page-title").textContent = name || "New device";
+    $("device-open-console").hidden = !name;
+    $("device-open-console").href = "#" + consolePath(name);
     $("device-save").textContent = name ? "Save" : "Add device";
     $("device-delete").hidden = !name;
     for (const d of $("device-form").querySelectorAll("details")) d.open = false;
@@ -1399,10 +1560,13 @@
         name ? api("GET", `/api/v1/admin/targets/${encodeURIComponent(name)}`) : cfg,
         api("GET", "/api/v1/admin/users"),
       ]);
+      if (moot()) return;
       cfg = saved;
       state.users = users || [];
     } catch (err) {
-      return toast(err.message, "error");
+      if (moot()) return;
+      toast(err.message, "error");
+      return go("/devices", true);
     }
     state.consoles = cfg.consoles || [];
     // Remember each saved console's name: when it is renamed, the server
@@ -1414,7 +1578,7 @@
     }
     loadAccess(cfg.access);
     // Sent back with the access, so the server can refuse a save that
-    // would undo a change of the grants made since the dialog opened.
+    // would undo a change of the grants made since the editor opened.
     state.accessRevision = cfg.access_revision || "";
     state.conIndex = -1;
     $("f-name").value = cfg.name;
@@ -1459,12 +1623,13 @@
       $("f-pcycle").appendChild(new Option(`${Number(cycle) / 1000} s`, cycle));
     }
     $("f-pcycle").value = cycle;
-    $("device-dialog").showModal();
     await loadPorts();
+    if (moot()) return;
     syncPowerFields();
-    showDeviceTab("consoles");
     showConsole(state.consoles.length ? 0 : -1);
-    if (!name) $("f-name").select();
+    $("device-form").hidden = false;
+    showDeviceTab(state.deviceTab);
+    if (!name && state.deviceTab === "general") $("f-name").select();
   }
 
   // ---- the consoles of the device being edited --------------------------------
@@ -1482,10 +1647,13 @@
     }
   }
 
-  // showDeviceTab shows one page of the device dialog: consoles, probe or
-  // power.
+  // showDeviceTab shows one tab of the device editor, and puts it in the
+  // address in place of the one before: Back leaves the editor rather than
+  // going through its tabs.
   function showDeviceTab(name) {
+    state.deviceTab = name;
     showTab("d-tabs", "d-", name);
+    if (state.editor) setAddress(state.editor + name);
     // The consoles may have changed since the grants were drawn.
     if (name === "access") {
       storeConsole();
@@ -1501,7 +1669,7 @@
     $("d-power-on").hidden = !$("f-power").checked;
   }
 
-  // deviceError shows a problem on the page of the dialog it belongs to.
+  // deviceError shows a problem on the editor's tab it belongs to.
   function deviceError(tab, msg) {
     showDeviceTab(tab);
     formError("device-error", msg);
@@ -1533,6 +1701,7 @@
       add.dataset.add = driver;
       add.title = driver === "ssh" ? "Add a shell over the network" : "Add a serial console";
       add.onclick = () => {
+        markDirty();
         storeConsole();
         state.consoles.push(newConsole(driver));
         showConsole(state.consoles.length - 1);
@@ -1954,14 +2123,23 @@
           !confirm(`No password or key file is set for ${c.name}. benchhub will log in as ${c.user} without one, which works only if the board allows it.\n\nSave anyway?`)) return;
     }
     try {
-      const saved = state.editing
-        ? await api("PUT", `/api/v1/admin/targets/${encodeURIComponent(state.editing)}`, body)
+      const was = state.editing;
+      const saved = was
+        ? await api("PUT", `/api/v1/admin/targets/${encodeURIComponent(was)}`, body)
         : await api("POST", "/api/v1/admin/targets", body);
-      $("device-dialog").close();
-      toast(state.editing ? `Saved ${saved.name}` : `Added ${saved.name}. Click Connect to open it.`);
-      state.current = null;
+      toast(was ? `Saved ${saved.name}` : `Added ${saved.name}. Open its console and click Connect.`);
+      // Load the device again as saved: a second save needs the new
+      // access revision and the consoles' saved names.
+      state.dirty = false;
+      state.editor = null;
+      if (was && was === state.current) {
+        // The console opens it afresh, under its new name if it has one.
+        state.current = null;
+        disconnect();
+        $("tabs").querySelector('[data-page="console"]').href = "#" + consolePath(saved.name);
+      }
       await refreshTargets();
-      select(saved.name);
+      go(`/devices/${encodeURIComponent(saved.name)}/${state.deviceTab}`, true);
     } catch (err) {
       if (/^access:/.test(err.message)) showDeviceTab("access");
       formError("device-error", err.message);
@@ -1973,11 +2151,12 @@
     if (!name || !confirm(`Delete ${name}? Its session logs stay on disk.`)) return;
     try {
       await api("DELETE", `/api/v1/admin/targets/${encodeURIComponent(name)}`);
-      $("device-dialog").close();
       toast(`Deleted ${name}`);
-      state.current = null;
+      state.dirty = false;
+      state.editor = null;
+      // Drops the device from the console too, if it was shown there.
       await refreshTargets();
-      select(state.targets[0]?.name);
+      go("/devices", true);
     } catch (err) {
       formError("device-error", err.message);
     }
@@ -1990,7 +2169,7 @@
 
   // grantRow draws one grant as a table row: whom or what it is for, a
   // level and the consoles it is limited to. The Users dialog shows one per
-  // board for a user, the device dialog one per user for a board. o holds:
+  // board for a user, the device editor one per user for a board. o holds:
   //   first:        the node of the first cell (the board, or a user field)
   //   level:        the grant's level; "" for no grant
   //   defaultLevel: when set, "default (level)" is offered, meaning no grant
@@ -2074,7 +2253,7 @@
     return out;
   }
 
-  // ---- the device dialog's Access tab -------------------------------------------
+  // ---- the device editor's Access tab -------------------------------------------
   //
   // Grants name consoles by their key, which a console keeps when it is
   // renamed in the form; saving turns keys back into names. A saved name
@@ -2127,7 +2306,10 @@
     input.value = g.user;
     const note = el("small", "grant-note", "not a user on this bench");
     who.append(input, note);
-    const row = grantRow({ first: who, level: g.level, consoles: cons, picked: g.consoles, prefix: SAVED, remove: syncAccess });
+    const row = grantRow({ first: who, level: g.level, consoles: cons, picked: g.consoles, prefix: SAVED, remove: () => {
+      markDirty();
+      syncAccess();
+    } });
     const sync = () => {
       const name = input.value.trim();
       const u = state.users.find((x) => x.name === name);
@@ -3188,7 +3370,8 @@
       if (err.status !== undefined) {
         state.ble.supported = false;
         renderTabs();
-        if (state.page === "bluetooth") go("/console");
+        // No history step: Back would lead to the page that is gone.
+        if (state.page === "bluetooth") go("/console", true);
       }
       return;
     }

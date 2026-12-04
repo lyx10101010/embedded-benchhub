@@ -131,15 +131,14 @@ func TestBluetoothIsABenchPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := string(data)
-	start := strings.Index(page, `<dialog id="device-dialog"`)
-	dialog, _, _ := strings.Cut(page[start:], "</dialog>")
-	if strings.Contains(dialog, `data-tab="ble"`) || strings.Contains(dialog, "Bluetooth") {
-		t.Error("the device dialog still sets up Bluetooth")
+	editor := pageSection(t, page, "devices")
+	if strings.Contains(editor, `data-tab="ble"`) || strings.Contains(editor, "Bluetooth") {
+		t.Error("the device editor still sets up Bluetooth")
 	}
 	if !regexp.MustCompile(`<a [^>]*data-page="bluetooth" id="open-ble"`).MatchString(page) {
 		t.Error("#open-ble is not the Bluetooth tab")
 	}
-	start = strings.Index(page, `<section class="page" id="page-bluetooth"`)
+	start := strings.Index(page, `<section class="page" id="page-bluetooth"`)
 	if start < 0 {
 		t.Fatal("index.html has no Bluetooth page")
 	}
@@ -264,7 +263,7 @@ func TestSignInWithUsers(t *testing.T) {
 
 // TestUsersAndGrants checks that administrators manage users from
 // Settings, and grants from both sides with one row renderer: per board in
-// the Users dialog and per user on the device dialog's Access tab. User
+// the Users dialog and per user on the device editor's Access tab. User
 // names are not trusted, so the script never builds HTML from strings.
 func TestUsersAndGrants(t *testing.T) {
 	data, err := files.ReadFile("static/index.html")
@@ -298,9 +297,9 @@ func TestUsersAndGrants(t *testing.T) {
 			t.Errorf("the user form lacks #%s", id)
 		}
 	}
-	device := dialog("device-dialog")
+	device := pageSection(t, page, "devices")
 	if !strings.Contains(device, `data-tab="access"`) || !strings.Contains(device, `id="d-access"`) {
-		t.Error("the device dialog has no Access tab")
+		t.Error("the device editor has no Access tab")
 	}
 	for _, id := range []string{"f-default", "f-grants", "f-grant-add"} {
 		if !strings.Contains(device, `id="`+id+`"`) {
@@ -308,7 +307,7 @@ func TestUsersAndGrants(t *testing.T) {
 		}
 	}
 	if n := strings.Count(js, "grantRow({"); n < 2 {
-		t.Errorf("grantRow is called %d times, want it shared by the Users dialog and the device dialog", n)
+		t.Errorf("grantRow is called %d times, want it shared by the Users dialog and the device editor", n)
 	}
 	for _, want := range []string{"/grants`, { grants, revision: state.userGrantsRevision })", "body.access = "} {
 		if !strings.Contains(js, want) {
@@ -338,6 +337,91 @@ func TestStreamRefusalIsFinal(t *testing.T) {
 		t.Error(`the "hello" message does not forget the last stream error`)
 	}
 	for _, want := range []string{`ev.code === 1008 && ev.reason === "forbidden"`, "function mayWatch(c)"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js lacks %q", want)
+		}
+	}
+}
+
+// pageSection returns the page section page-<name> of index.html, up to
+// the next page or dialog.
+func pageSection(t *testing.T, page, name string) string {
+	t.Helper()
+	start := strings.Index(page, `<section class="page" id="page-`+name+`"`)
+	if start < 0 {
+		t.Fatalf("index.html has no page-%s", name)
+	}
+	rest := page[start+1:]
+	end := len(rest)
+	for _, next := range []string{`<section class="page"`, "<dialog"} {
+		if i := strings.Index(rest, next); i >= 0 && i < end {
+			end = i
+		}
+	}
+	return page[start : start+1+end]
+}
+
+// TestDeviceEditorIsAPage checks that a device's settings are a page under
+// Devices rather than a dialog: a tab per part with its panel, name and
+// description on General, a footer with Save and Delete, and that leaving
+// it with unsaved changes asks first.
+func TestDeviceEditorIsAPage(t *testing.T) {
+	data, err := files.ReadFile("static/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(data)
+	data, err = files.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(data)
+	if strings.Contains(page, `id="device-dialog"`) {
+		t.Error("index.html still has the device dialog")
+	}
+	devices := pageSection(t, page, "devices")
+	for _, id := range []string{"devices-rows", "device-form", "device-page-title", "device-open-console", "d-tabs", "device-error", "device-delete", "device-save"} {
+		if !strings.Contains(devices, `id="`+id+`"`) {
+			t.Errorf("the Devices page lacks #%s", id)
+		}
+	}
+	if !strings.Contains(devices, `href="#/add"`) {
+		t.Error("the Devices page has no link to Add device")
+	}
+	panels := map[string]string{}
+	for _, m := range regexp.MustCompile(`(?s)<section class="d-panel" id="d-([a-z]+)".*?</section>`).FindAllStringSubmatch(devices, -1) {
+		panels[m[1]] = m[0]
+	}
+	tabs := regexp.MustCompile(`role="tab" data-tab="([a-z]+)"`).FindAllStringSubmatch(devices, -1)
+	var names []string
+	for _, m := range tabs {
+		names = append(names, m[1])
+		if _, ok := panels[m[1]]; !ok {
+			t.Errorf("tab %q has no panel d-%s", m[1], m[1])
+		}
+	}
+	if got, want := strings.Join(names, " "), "general consoles probe power access"; got != want {
+		t.Errorf("device editor tabs are %q, want %q", got, want)
+	}
+	list := regexp.MustCompile(`const DEVICE_TABS = \[([^\]]*)\]`).FindStringSubmatch(js)
+	if list == nil || strings.Join(regexp.MustCompile(`[a-z]+`).FindAllString(list[1], -1), " ") != strings.Join(names, " ") {
+		t.Error("app.js's DEVICE_TABS do not match the editor's tabs")
+	}
+	for _, id := range []string{"f-name", "f-description"} {
+		if !strings.Contains(panels["general"], `id="`+id+`"`) {
+			t.Errorf("#%s is not on the General tab", id)
+		}
+	}
+	_, foot, ok := strings.Cut(devices, `<footer class="page-foot">`)
+	if !ok {
+		t.Error("the device editor has no footer")
+	}
+	for _, id := range []string{"device-error", "device-delete", "device-save"} {
+		if !strings.Contains(foot, `id="`+id+`"`) {
+			t.Errorf("#%s is not in the editor's footer", id)
+		}
+	}
+	for _, want := range []string{`confirm("Discard your changes?")`, "state.dirty ||", "if (!leaveOk()) return setAddress(prev);"} {
 		if !strings.Contains(js, want) {
 			t.Errorf("app.js lacks %q", want)
 		}

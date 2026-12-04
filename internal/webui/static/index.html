@@ -185,115 +185,45 @@
   </section>
 
   <section class="page" id="page-devices" hidden>
-    <div class="page-body">
-      <p class="page-intro">Each device's consoles, debug probe, power relay and who may use it.</p>
-      <div class="card card-row">
-        <span id="devices-current" class="card-text"></span>
-        <button id="devices-edit" type="button" class="btn primary">Device settings…</button>
+    <div class="page-body" id="devices-view">
+      <div class="page-head">
+        <p class="page-intro">Devices on this bench.</p>
+        <a href="#/add" class="btn admin-only"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>Add device</a>
       </div>
+      <div id="devices-rows" class="card dev-rows"></div>
     </div>
-  </section>
 
-  <section class="page" id="page-add" hidden>
-    <div class="page-body">
-      <p class="page-intro">Add a board: its consoles, and a debug probe or power relay if it has one.</p>
-      <div class="card card-row">
-        <span class="card-text">A serial port or an SSH login</span>
-        <button id="add-open" type="button" class="btn primary">Add device…</button>
-      </div>
-    </div>
-  </section>
-
-  <section class="page" id="page-users" hidden>
-    <div class="page-body">
-      <p class="page-intro">People and AI agents who may use this bench, and what they may do on each device.</p>
-      <div class="card card-row">
-        <span class="card-text">Users, passwords, tokens and grants</span>
-        <button id="users-open" type="button" class="btn primary">Users…</button>
-      </div>
-    </div>
-  </section>
-
-  <section class="page" id="page-connect" hidden>
-    <div class="page-body">
-      <p class="page-intro">Let an AI agent work at the bench over MCP, and people reach it from their own computers.</p>
-      <div class="card card-row">
-        <span class="card-text">Agents' tokens, the page's address and SSH</span>
-        <button id="connect-open" type="button" class="btn primary">Connect AI &amp; people…</button>
-      </div>
-    </div>
-  </section>
-
-  <section class="page" id="page-settings" hidden>
-    <div class="page-body">
-      <p class="page-intro">How this bench runs: control hand-over, updates, network and the tools AI agents get.</p>
-      <div class="card card-row">
-        <span class="card-text">General, network and AI tools</span>
-        <button id="settings-open" type="button" class="btn primary">Settings…</button>
-      </div>
-    </div>
-  </section>
-
-  <!-- The bench's Bluetooth LE adapter: any device in range -->
-  <section class="page" id="page-bluetooth" hidden>
-    <p class="page-intro ble-intro">The bench PC's adapter, for any device in range.</p>
-    <section id="ble-page" class="ble-page">
-      <div class="ble-main">
-        <p id="ble-off" class="ble-note" hidden>
-          Agents can't use Bluetooth LE.
-          <button id="ble-turn-on" type="button" class="link-btn admin-only">Turn it on in Settings → AI tools</button>
-          People can still use it here.
-        </p>
-        <section class="ble-card" aria-labelledby="ble-scan-title">
-          <header>
-            <h2 id="ble-scan-title">Nearby</h2>
-            <input id="ble-filter" type="search" placeholder="Filter by name" autocomplete="off" spellcheck="false" aria-label="Filter by name">
-            <button id="ble-scan" type="button" class="btn small primary">Scan</button>
-          </header>
-          <p id="ble-scan-note" class="ble-hint">Scan to list what advertises near the bench, strongest first. A connected device usually stops advertising.</p>
-          <div id="ble-found" class="ble-list"></div>
-        </section>
-        <section class="ble-card" aria-labelledby="ble-conn-title">
-          <header><h2 id="ble-conn-title">Connections</h2><span id="ble-conn-count" class="ble-hint"></span></header>
-          <div id="ble-conns" class="ble-list"></div>
-          <div id="ble-detail" class="ble-detail" hidden>
-            <h3 id="ble-detail-title"></h3>
-            <div id="ble-services" class="ble-services"></div>
-            <h3>Recent notifications</h3>
-            <ol id="ble-notes" class="ble-notes"></ol>
-          </div>
-        </section>
-      </div>
-      <aside class="activity" aria-label="Bluetooth activity">
-        <div class="activity-head">Activity</div>
-        <ol id="ble-events" class="timeline"></ol>
-      </aside>
-    </section>
-  </section>
-
-  <!-- Add or edit a device -->
-  <dialog id="device-dialog" class="dialog device-dlg">
-    <form id="device-form" method="dialog" novalidate>
-      <header><h2 id="device-dialog-title">Add device</h2></header>
-      <div class="dialog-body">
-        <div class="grid2">
-        <label class="field">
-          <span>Name</span>
-          <input id="f-name" name="name" required maxlength="64" autocomplete="off" spellcheck="false" placeholder="router-01">
-          <small>Letters, digits, '.', '_' and '-'. Agents use this name.</small>
-        </label>
-          <label class="field"><span>Description</span>
-            <input id="f-description" maxlength="200" autocomplete="off" placeholder="Optional">
-            <small>What the board is, for you and for agents.</small></label>
-        </div>
+    <!-- A device's settings: #/devices/<name>/<tab>, or #/devices/new/<tab> -->
+    <form id="device-form" class="device-page" novalidate hidden>
+      <div class="page-body">
+        <header class="editor-head">
+          <h1 id="device-page-title">New device</h1>
+          <a id="device-open-console" class="btn" href="#/console" hidden>
+            <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M5 6.5L7 8l-2 1.5M8.5 10H11"/></svg>
+            <span>Open console</span>
+          </a>
+        </header>
         <div class="d-tabs" id="d-tabs" role="tablist" aria-label="Device settings">
-          <button type="button" role="tab" data-tab="consoles" aria-selected="true">Consoles <span class="count" id="d-count"></span></button>
+          <button type="button" role="tab" data-tab="general" aria-selected="true">General</button>
+          <button type="button" role="tab" data-tab="consoles" aria-selected="false">Consoles <span class="count" id="d-count"></span></button>
           <button type="button" role="tab" data-tab="probe" aria-selected="false">Debug probe <i class="on-dot" id="d-probe-on" title="This board has a debug probe" hidden></i></button>
           <button type="button" role="tab" data-tab="power" aria-selected="false">Power <i class="on-dot" id="d-power-on" title="This board has a power relay" hidden></i></button>
           <button type="button" role="tab" data-tab="access" aria-selected="false">Access <span class="count" id="d-access-count"></span></button>
         </div>
-        <div class="d-panels">
-        <section class="d-panel" id="d-consoles" role="tabpanel">
+        <div class="d-panels card">
+        <section class="d-panel" id="d-general" role="tabpanel">
+          <div class="grid2">
+            <label class="field">
+              <span>Name</span>
+              <input id="f-name" name="name" required maxlength="64" autocomplete="off" spellcheck="false" placeholder="router-01">
+              <small>Letters, digits, '.', '_' and '-'. Agents use this name.</small>
+            </label>
+            <label class="field"><span>Description</span>
+              <input id="f-description" maxlength="200" autocomplete="off" placeholder="Optional">
+              <small>What the board is, for you and for agents.</small></label>
+          </div>
+        </section>
+        <section class="d-panel" id="d-consoles" role="tabpanel" hidden>
           <div class="sub-tabs" id="f-consoles" role="tablist" aria-label="Consoles"></div>
           <p id="no-console" class="hint" hidden>This device has no console. Add one, or turn on the debug probe in its tab for a board that is reached only through its debug probe.</p>
           <div id="console-editor" class="console-editor">
@@ -585,16 +515,92 @@
           <datalist id="f-users"></datalist>
         </section>
         </div>
-        <p id="device-error" class="form-error" hidden></p>
       </div>
-      <footer>
+      <footer class="page-foot">
         <button id="device-delete" type="button" class="btn danger" hidden>Delete device</button>
         <div class="spacer"></div>
-        <button type="button" class="btn" data-close>Cancel</button>
+        <p id="device-error" class="form-error" hidden></p>
         <button id="device-save" type="submit" class="btn primary">Add device</button>
       </footer>
     </form>
-  </dialog>
+  </section>
+
+  <section class="page" id="page-add" hidden>
+    <div class="page-body">
+      <p class="page-intro">Add a board: its consoles, and a debug probe or power relay if it has one.</p>
+      <div class="card card-row">
+        <span class="card-text">A serial port or an SSH login</span>
+        <button id="add-open" type="button" class="btn primary">Add device…</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="page" id="page-users" hidden>
+    <div class="page-body">
+      <p class="page-intro">People and AI agents who may use this bench, and what they may do on each device.</p>
+      <div class="card card-row">
+        <span class="card-text">Users, passwords, tokens and grants</span>
+        <button id="users-open" type="button" class="btn primary">Users…</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="page" id="page-connect" hidden>
+    <div class="page-body">
+      <p class="page-intro">Let an AI agent work at the bench over MCP, and people reach it from their own computers.</p>
+      <div class="card card-row">
+        <span class="card-text">Agents' tokens, the page's address and SSH</span>
+        <button id="connect-open" type="button" class="btn primary">Connect AI &amp; people…</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="page" id="page-settings" hidden>
+    <div class="page-body">
+      <p class="page-intro">How this bench runs: control hand-over, updates, network and the tools AI agents get.</p>
+      <div class="card card-row">
+        <span class="card-text">General, network and AI tools</span>
+        <button id="settings-open" type="button" class="btn primary">Settings…</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- The bench's Bluetooth LE adapter: any device in range -->
+  <section class="page" id="page-bluetooth" hidden>
+    <p class="page-intro ble-intro">The bench PC's adapter, for any device in range.</p>
+    <section id="ble-page" class="ble-page">
+      <div class="ble-main">
+        <p id="ble-off" class="ble-note" hidden>
+          Agents can't use Bluetooth LE.
+          <button id="ble-turn-on" type="button" class="link-btn admin-only">Turn it on in Settings → AI tools</button>
+          People can still use it here.
+        </p>
+        <section class="ble-card" aria-labelledby="ble-scan-title">
+          <header>
+            <h2 id="ble-scan-title">Nearby</h2>
+            <input id="ble-filter" type="search" placeholder="Filter by name" autocomplete="off" spellcheck="false" aria-label="Filter by name">
+            <button id="ble-scan" type="button" class="btn small primary">Scan</button>
+          </header>
+          <p id="ble-scan-note" class="ble-hint">Scan to list what advertises near the bench, strongest first. A connected device usually stops advertising.</p>
+          <div id="ble-found" class="ble-list"></div>
+        </section>
+        <section class="ble-card" aria-labelledby="ble-conn-title">
+          <header><h2 id="ble-conn-title">Connections</h2><span id="ble-conn-count" class="ble-hint"></span></header>
+          <div id="ble-conns" class="ble-list"></div>
+          <div id="ble-detail" class="ble-detail" hidden>
+            <h3 id="ble-detail-title"></h3>
+            <div id="ble-services" class="ble-services"></div>
+            <h3>Recent notifications</h3>
+            <ol id="ble-notes" class="ble-notes"></ol>
+          </div>
+        </section>
+      </div>
+      <aside class="activity" aria-label="Bluetooth activity">
+        <div class="activity-head">Activity</div>
+        <ol id="ble-events" class="timeline"></ol>
+      </aside>
+    </section>
+  </section>
 
   <!-- Connect AI agents and people -->
   <dialog id="connect-dialog" class="dialog wide">
