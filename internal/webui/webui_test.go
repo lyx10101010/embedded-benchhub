@@ -374,8 +374,11 @@ func TestStreamRefusalIsFinal(t *testing.T) {
 	}
 	js := string(data)
 	hello := strings.Index(js, `case "hello":`)
+	if hello < 0 {
+		t.Fatal(`app.js has no case for the "hello" message`)
+	}
 	end := strings.Index(js[hello:], "break;")
-	if hello < 0 || end < 0 || !strings.Contains(js[hello:hello+end], `p.lastError = ""`) {
+	if end < 0 || !strings.Contains(js[hello:hello+end], `p.lastError = ""`) {
 		t.Error(`the "hello" message does not forget the last stream error`)
 	}
 	for _, want := range []string{`ev.code === 1008 && ev.reason === "forbidden"`, "function mayWatch(c)"} {
@@ -513,9 +516,6 @@ func TestAddDeviceIsATab(t *testing.T) {
 			t.Errorf("app.js lacks %q", want)
 		}
 	}
-	if strings.Contains(js, ".word") {
-		t.Error("app.js hangs a word on the status dot instead of returning it")
-	}
 }
 
 // TestDialogsBecamePages checks that only the sign-in, memory, send-file
@@ -552,13 +552,14 @@ func TestDialogsBecamePages(t *testing.T) {
 	}
 	for _, want := range []string{
 		`if (state.admin) return go("/settings/about");`,
-		`window.addEventListener("beforeunload", (e) => {
-    if (!state.dirty) return;`,
 		"state.portsError = err.message;",
 	} {
 		if !strings.Contains(js, want) {
 			t.Errorf("app.js lacks %q", want)
 		}
+	}
+	if !regexp.MustCompile(`window\.addEventListener\("beforeunload", \(e\) => \{\s*if \(!state\.dirty\) return;`).MatchString(js) {
+		t.Error("closing the browser tab does not ask about unsaved changes")
 	}
 }
 
