@@ -129,6 +129,10 @@
 
       <div id="sub-bar" class="sub-bar" hidden>
         <div id="console-tabs" class="console-tabs" role="tablist" aria-label="Consoles"></div>
+        <div class="menu-wrap" id="layout-wrap" hidden>
+          <button id="layout-btn" type="button" class="btn small layout-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="layout-menu" aria-label="Console layout" title="Show several consoles at once"></button>
+          <div id="layout-menu" class="menu left layout-menu" role="menu" aria-label="Console layout" hidden></div>
+        </div>
         <div class="spacer"></div>
         <div id="probe-box" class="probe-box" hidden>
           <span class="probe-label" id="probe-label">Probe</span>
@@ -158,8 +162,7 @@
       </div>
 
       <div class="stage" id="stage" hidden>
-        <section class="term-wrap" aria-label="Console">
-          <div id="term"></div>
+        <section id="panes" class="panes" data-layout="1" aria-label="Consoles">
           <button id="focus-hint" type="button" class="focus-hint" hidden>
             Keys are not going to the terminal. Click here to type again.
           </button>

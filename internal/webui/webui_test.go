@@ -375,7 +375,7 @@ func TestStreamRefusalIsFinal(t *testing.T) {
 	js := string(data)
 	hello := strings.Index(js, `case "hello":`)
 	end := strings.Index(js[hello:], "break;")
-	if hello < 0 || end < 0 || !strings.Contains(js[hello:hello+end], `state.lastError = ""`) {
+	if hello < 0 || end < 0 || !strings.Contains(js[hello:hello+end], `p.lastError = ""`) {
 		t.Error(`the "hello" message does not forget the last stream error`)
 	}
 	for _, want := range []string{`ev.code === 1008 && ev.reason === "forbidden"`, "function mayWatch(c)"} {
@@ -559,5 +559,76 @@ func TestDialogsBecamePages(t *testing.T) {
 		if !strings.Contains(js, want) {
 			t.Errorf("app.js lacks %q", want)
 		}
+	}
+}
+
+// funcBody returns the source of the function name in js, up to its closing
+// brace at the indentation it starts at.
+func funcBody(t *testing.T, js, name string) string {
+	t.Helper()
+	start := strings.Index(js, "\n  function "+name+"(")
+	if start < 0 {
+		t.Fatalf("app.js has no function %s", name)
+	}
+	end := strings.Index(js[start:], "\n  }\n")
+	if end < 0 {
+		t.Fatalf("function %s has no end", name)
+	}
+	return js[start : start+end]
+}
+
+// TestSplitConsoles checks that the console page can show several consoles
+// at once: the layouts in the menu's order, every one drawn by the
+// stylesheet, the terminal made in one place only (each pane has its own),
+// the layout menu in the sub-bar, layouts remembered per device, and that
+// a bench without devices says so once, in the middle, not also in the
+// device list.
+func TestSplitConsoles(t *testing.T) {
+	read := func(name string) string {
+		t.Helper()
+		data, err := files.ReadFile("static/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	page, js, css := read("index.html"), read("app.js"), read("app.css")
+
+	var layouts []string
+	for _, m := range regexp.MustCompile(`\{ id: "([^"]+)", panes: (\d), label: "[^"]+" \}`).FindAllStringSubmatch(js, -1) {
+		layouts = append(layouts, m[1]+":"+m[2])
+		if m[1] != "1" && !strings.Contains(css, `.panes[data-layout="`+m[1]+`"]`) {
+			t.Errorf("app.css does not lay out the panes for layout %q", m[1])
+		}
+	}
+	if got, want := strings.Join(layouts, " "), "1:1 2-side:2 2-stack:2 3:3 4:4"; got != want {
+		t.Errorf("layouts are %q, want %q", got, want)
+	}
+
+	if n := strings.Count(js, "new Terminal("); n != 1 {
+		t.Errorf("app.js makes terminals in %d places, want 1 (in makePane)", n)
+	}
+	if !strings.Contains(funcBody(t, js, "makePane"), "new Terminal(") {
+		t.Error("the terminal is not made by makePane")
+	}
+	for _, want := range []string{"new ResizeObserver(", `"benchhub.panes." + name`, "layoutsFor(currentTarget())"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js lacks %q", want)
+		}
+	}
+
+	console := pageSection(t, page, "console")
+	sub := console[strings.Index(console, `id="sub-bar"`):strings.Index(console, `id="stage"`)]
+	for _, id := range []string{"console-tabs", "layout-btn", "layout-menu"} {
+		if !strings.Contains(sub, `id="`+id+`"`) {
+			t.Errorf("the console sub-bar lacks #%s", id)
+		}
+	}
+	if !strings.Contains(console, `id="panes"`) || strings.Contains(console, `id="term"`) {
+		t.Error("the console page must hold #panes instead of a single #term")
+	}
+
+	if strings.Contains(funcBody(t, js, "renderDeviceList"), "No devices") {
+		t.Error("the device list repeats that there are no devices")
 	}
 }

@@ -385,12 +385,44 @@ a.btn { text-decoration: none; }
 .banner::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--agent); flex-shrink: 0; }
 
 .stage { flex: 1; min-height: 0; display: flex; gap: 10px; padding: 0 13px 13px; }
-.term-wrap {
-  position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden;
-  padding: 10px 5px 5px 11px; border-radius: var(--radius);
+/* Console panes: one to four terminals in a grid, as data-layout says.
+   With several, each has a header with its console and port state, and
+   the focused one is outlined. */
+.panes {
+  position: relative; flex: 1; min-width: 0; min-height: 0;
+  display: grid; gap: 8px; grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+.panes[data-layout="2-side"] { grid-template: minmax(0, 1fr) / repeat(2, minmax(0, 1fr)); }
+.panes[data-layout="2-stack"] { grid-template: repeat(2, minmax(0, 1fr)) / minmax(0, 1fr); }
+.panes[data-layout="3"], .panes[data-layout="4"] { grid-template: repeat(2, minmax(0, 1fr)) / repeat(2, minmax(0, 1fr)); }
+.panes[data-layout="3"] > .pane:first-child { grid-row: span 2; }
+.pane {
+  display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden;
+  border-radius: var(--radius);
   background: var(--term-bg); box-shadow: inset 0 0 0 1px var(--term-line), var(--card-edge);
 }
-#term { height: 100%; }
+.pane.focused { box-shadow: 0 0 0 2px var(--accent), var(--card-edge); }
+.pane-head {
+  display: flex; align-items: center; gap: 8px; flex: none;
+  padding: 4px 8px 4px 5px; background: var(--card); border-bottom: 1px solid var(--line);
+}
+.pane-head select.pane-pick { width: auto; min-width: 0; max-width: 60%; height: var(--ctl-h-sm); padding: 0 6px; font-size: var(--fs-sm); font-weight: 500; }
+.pane-body { flex: 1; min-height: 0; padding: 10px 5px 5px 11px; }
+.pane-term { height: 100%; }
+/* Layout pictures, in the layout menu and on its button. */
+.lay-icon {
+  display: inline-grid; flex: none; width: 18px; height: 13px; gap: 2px;
+  grid-template: 1fr / 1fr;
+}
+.lay-icon i { border: 1.5px solid currentColor; border-radius: 2px; }
+.lay-icon[data-layout="2-side"] { grid-template: 1fr / 1fr 1fr; }
+.lay-icon[data-layout="2-stack"] { grid-template: 1fr 1fr / 1fr; }
+.lay-icon[data-layout="3"], .lay-icon[data-layout="4"] { grid-template: 1fr 1fr / 1fr 1fr; }
+.lay-icon[data-layout="3"] i:first-child { grid-row: span 2; }
+.layout-btn { color: var(--fg-2); }
+.layout-menu button { align-items: center; }
+.layout-menu button .lay-icon { color: var(--muted); }
+.layout-menu button[aria-checked="true"]::after { content: "✓"; margin-left: auto; padding-left: 12px; color: var(--accent); font-weight: 600; }
 .xterm .xterm-viewport { background-color: var(--term-bg) !important; }
 .focus-hint {
   position: absolute; left: 50%; top: 14px; transform: translateX(-50%); z-index: 2;
@@ -580,7 +612,7 @@ kbd { font-family: var(--mono); font-size: var(--fs-xs); padding: 1px 5px; borde
   .banner { margin: 0 6px 6px; }
   .sub-bar { padding: 0 6px 6px; }
   .stage { padding: 0 6px 6px; }
-  .term-wrap { padding: 6px 4px 4px 6px; }
+  .pane-body { padding: 6px 4px 4px 6px; }
 }
 
 /* ---- consoles and debug probe ------------------------------------------- */

@@ -41,7 +41,10 @@
     admin: false,
     targets: [],
     current: null,
-    console: null, // console shown in the terminal; null = the first one
+    panes: [], // the console panes shown, made by makePane; the first feeds the timeline
+    focus: 0, // which pane has the focus: typing and the Keys menu act on its console
+    layout: "1", // the panes' layout, an id from LAYOUTS
+    paneConsoles: [], // the console wanted in each pane of the layout, as remembered
     consoles: [], // the consoles of the device in the editor
     conIndex: -1, // which of them the form shows
     probeBusy: "",
@@ -52,11 +55,6 @@
     version: "", // the version this page was loaded from
     newVersion: "", // set when benchhub answers as another version
     control: { state: "free" },
-    ws: null,
-    retry: 0,
-    lastError: "", // the stream's last refusal, shown if it then closes
-    closing: false,
-    replaying: true,
     editing: null,
     settings: null,
     users: [], // the users, for administrators
@@ -71,8 +69,6 @@
     settingsTab: "general", // the settings page's tab
     agents: [], // agent users, for Connect AI & people
     hostKey: "",
-    gen: 0,
-    connecting: false,
     page: "", // the page shown, as in PAGES
     address: "", // the address shown, such as "/devices/router-01/general"
     editor: null, // the open editor's address prefix, such as "/devices/router-01/"
@@ -84,54 +80,16 @@
   };
 
   // ---- terminal -------------------------------------------------------------
-
-  const term = new Terminal({
-    cursorBlink: true,
-    scrollback: 10000,
-    fontFamily: 'ui-monospace, "Cascadia Mono", "SF Mono", Consolas, "DejaVu Sans Mono", monospace',
-    fontSize: 13,
-    // The terminal stays dark in both page themes: serial output's colours
-    // are made for a dark background. Keep in step with --term-bg in app.css.
-    theme: { background: "#18181c", foreground: "#e7e7ec", cursor: "#a5b4fc", cursorAccent: "#18181c", selectionBackground: "#3a3b5e" },
-  });
-  const fit = new FitAddon.FitAddon();
-  term.loadAddon(fit);
-  term.open($("term"));
-  window.addEventListener("resize", fitSoon);
-
-  term.onData((data) => {
-    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
-    if (REPORT.test(data)) {
-      if (!state.replaying && holdsControl()) send({ type: "input", data });
-      return;
-    }
-    if (readOnly(currentTarget())) {
-      showBanner("You may only watch this device.");
-      return;
-    }
-    if (heldByOther()) {
-      showBanner(`${who(state.control.holder)} has control. Your keys are not sent — use Take control.`);
-      return;
-    }
-    send({ type: "input", data });
-  });
+  //
+  // The terminals are the panes' (see makePane). What follows is shared by
+  // all of them.
 
   // The browser keeps Ctrl+W (delete a word, in a shell) for closing the tab
   // and never shows it to the page. Ctrl+Backspace sends it instead, and
-  // closing the tab with Ctrl held while typing in the terminal asks first.
+  // closing the tab with Ctrl held while typing in a terminal asks first.
   let ctrlAtTerm = false;
-  term.attachCustomKeyEventHandler((e) => {
-    if (e.key === "Control") ctrlAtTerm = e.type === "keydown";
-    if (e.key === "Backspace" && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
-      if (e.type === "keydown") typeKey("\x17");
-      e.preventDefault();
-      return false;
-    }
-    return true;
-  });
-  term.textarea.addEventListener("blur", () => (ctrlAtTerm = false));
   window.addEventListener("beforeunload", (e) => {
-    const typing = ctrlAtTerm && state.ws && state.ws.readyState === WebSocket.OPEN;
+    const typing = ctrlAtTerm && state.panes.some((p) => p.ws && p.ws.readyState === WebSocket.OPEN);
     ctrlAtTerm = false; // the key's release may never arrive
     if (typing) {
       e.preventDefault();
@@ -142,42 +100,45 @@
   // Tell the user when their keys do not reach the terminal, for example
   // because a Vim-style browser extension took Esc and moved the focus
   // away. Only when they are evidently typing at the terminal: a key is
-  // pressed, the terminal does not have the focus, and the mouse is over
-  // the terminal or the terminal was the last thing they used. Clicking
-  // elsewhere on the page never shows it.
-  const termWrap = document.querySelector(".term-wrap");
+  // pressed, no terminal has the focus, and the mouse is over the consoles
+  // or a terminal was the last thing they used. Clicking elsewhere on the
+  // page never shows it.
+  const panesBox = $("panes");
   let pointerOverTerm = false;
   let typingAtTerm = false;
-  termWrap.addEventListener("pointerenter", () => (pointerOverTerm = true));
-  termWrap.addEventListener("pointerleave", () => (pointerOverTerm = false));
-  term.textarea.addEventListener("focus", () => {
-    typingAtTerm = true;
-    $("focus-hint").hidden = true;
-  });
+  panesBox.addEventListener("pointerenter", () => (pointerOverTerm = true));
+  panesBox.addEventListener("pointerleave", () => (pointerOverTerm = false));
   document.addEventListener("pointerdown", (e) => {
     if (e.target.closest("#focus-hint")) return;
     $("focus-hint").hidden = true;
-    if (!termWrap.contains(e.target)) typingAtTerm = false;
+    if (!panesBox.contains(e.target)) typingAtTerm = false;
   }, true);
   const IGNORED_KEYS = new Set(["Shift", "Control", "Alt", "Meta", "CapsLock", "Tab", "NumLock", "ScrollLock"]);
   window.addEventListener("keydown", (e) => {
-    if (document.activeElement === term.textarea || IGNORED_KEYS.has(e.key)) return;
+    if (state.panes.some((p) => document.activeElement === p.term.textarea) || IGNORED_KEYS.has(e.key)) return;
     if (state.page !== "console" || $("stage").hidden || document.querySelector("dialog[open]")) return;
     if (e.target instanceof Element && e.target.closest("input, select, textarea, button, a, summary, dialog")) return;
     if (pointerOverTerm || typingAtTerm) $("focus-hint").hidden = false;
   }, true);
-  $("focus-hint").onclick = () => term.focus();
+  $("focus-hint").onclick = () => focusTerm();
 
   // ---- wiring -------------------------------------------------------------
 
+  // action sends msg over the focused pane's stream: the keys act on the
+  // console the user is typing at.
   const action = (msg) => () => {
-    send(msg);
-    term.focus();
+    focusedPane()?.send(msg);
+    focusTerm();
   };
-  // Control changes go over the console stream; a device without a console
-  // (a probe without RTT) uses the REST API instead.
+  // Control changes go over a console stream, preferably the focused
+  // pane's; a device without a console (a probe without RTT) uses the REST
+  // API instead.
   const controlAction = (type) => async () => {
-    if (state.ws) return action({ type })();
+    const p = focusedPane()?.ws ? focusedPane() : state.panes.find((x) => x.ws);
+    if (p) {
+      p.send({ type });
+      return focusTerm();
+    }
     const t = currentTarget();
     if (!t) return;
     try {
@@ -203,6 +164,19 @@
   popupMenu($("device-switch"), $("device-menu"), (box) => {
     box.replaceChildren(...state.targets.map((t) => deviceButton(t, "menuitem")));
     return box.querySelector('[aria-current="true"]');
+  });
+  // The layout menu offers no more panes than consoles the user may watch.
+  popupMenu($("layout-btn"), $("layout-menu"), (box) => {
+    box.replaceChildren(...layoutsFor(currentTarget()).map((l) => {
+      const b = el("button", "");
+      b.type = "button";
+      b.setAttribute("role", "menuitemradio");
+      b.setAttribute("aria-checked", String(l.id === state.layout));
+      b.append(layoutIcon(l.id), l.label);
+      b.onclick = () => setLayout(l.id);
+      return b;
+    }));
+    return box.querySelector('[aria-checked="true"]');
   });
   // theme.js marks and applies the choice; this only opens the menu.
   popupMenu($("theme-btn"), $("theme-switch"), (box) => box.querySelector('[aria-checked="true"]'));
@@ -247,6 +221,10 @@
   // The device list can be hidden and made wider or narrower; both are
   // remembered in this browser. On a narrow screen it is a drawer instead.
   const narrow = window.matchMedia("(max-width: 760px)");
+  // A narrow screen shows one console pane; a wider one the layout again.
+  narrow.addEventListener("change", () => {
+    if (state.panes.length) applyLayout();
+  });
   const SIDE_MIN = 160, SIDE_MAX = 520;
   const remember = (key, v) => {
     try {
@@ -762,7 +740,7 @@
       if (onConsole) select(state.targets[0]?.name);
       else {
         state.current = null;
-        disconnect();
+        closePanes();
       }
     } else if (onConsole && !state.current && state.targets.length && $("no-devices").hidden === false) {
       select(state.targets[0].name);
@@ -806,10 +784,7 @@
   function renderDeviceList() {
     const list = $("device-list");
     list.replaceChildren();
-    if (!state.targets.length) {
-      list.appendChild(el("div", "none", state.admin ? "No devices yet." : "No devices have been added."));
-      return;
-    }
+    // Without devices the list stays empty: the console page says so.
     for (const t of state.targets) list.appendChild(deviceButton(t));
   }
 
@@ -828,7 +803,7 @@
     b.onclick = () => {
       select(t.name);
       $("app").classList.remove("nav-open");
-      term.focus();
+      focusTerm();
     };
     return b;
   }
@@ -932,24 +907,32 @@
     setAddress(path);
     if (!name) {
       state.current = null;
-      disconnect();
+      closePanes();
       renderDeviceList();
       renderNoDevices();
       return;
     }
+    // Another device's panes close: their streams are of no use now.
     const changed = name !== state.current;
+    if (changed) closePanes();
     state.current = name;
-    if (changed) state.console = null;
     renderDeviceList();
-    renderHeader();
     $("no-devices").hidden = true;
     $("stage").hidden = false;
-    fitSoon();
-    if (changed || (!state.ws && !state.connecting)) {
-      $("timeline").replaceChildren();
-      connect();
+    if (changed || !state.panes.length) {
+      openPanes();
+    } else {
+      // A pane whose stream ended while another page was shown opens it
+      // again now.
+      state.panes.forEach((p, i) => {
+        if (p.ws || p.connecting) return;
+        if (i === 0) $("timeline").replaceChildren();
+        p.connect();
+      });
+      renderHeader();
     }
-    if (!document.querySelector("dialog[open]")) term.focus();
+    fitSoon();
+    if (!document.querySelector("dialog[open]")) focusTerm();
   }
 
   // consolePath is the address of device name's console.
@@ -976,7 +959,8 @@
     $("device-name").textContent = t.name;
     $("device-meta").textContent = connectionText(c, true);
     $("key-cluster").hidden = !t.consoles.length;
-    $("port-state").hidden = !t.consoles.length || !t.connected;
+    // Several panes show their ports' states themselves.
+    $("port-state").hidden = !t.consoles.length || !t.connected || state.panes.length > 1;
     $("break").hidden = c.driver === "rtt";
     $("send-file").hidden = c.driver !== "serial";
     $("flash-chip").hidden = !c.flasher;
@@ -984,13 +968,14 @@
     renderConnection(t);
     setControl(t.control, true);
     renderSubBar(t);
+    renderPanes(t);
   }
 
-  // currentConsole is the console shown in the terminal: the one chosen,
-  // or else the first the user may watch.
+  // currentConsole is the console in the focused pane: the one chosen, or
+  // else the first the user may watch.
   function currentConsole(t) {
     if (!t) return null;
-    return t.consoles.find((c) => c.name === state.console) || t.consoles.find(mayWatch) || null;
+    return t.consoles.find((c) => c.name === focusedPane()?.console) || t.consoles.find(mayWatch) || null;
   }
 
   // mayWatch says the user may watch console c. The server refuses the
@@ -1001,12 +986,14 @@
 
   const NOT_WATCHABLE = "You may not watch this console";
 
-  // renderSubBar shows console tabs (when a device has several) and the
-  // debug probe's state and actions.
+  // renderSubBar shows console tabs (when a device has several and one
+  // pane shows them: several panes have a picker each), the layout menu, and
+  // the debug probe's state and actions.
   function renderSubBar(t) {
     const tabs = $("console-tabs");
     tabs.replaceChildren();
-    if (t.consoles.length > 1) {
+    tabs.hidden = state.panes.length > 1;
+    if (t.consoles.length > 1 && !tabs.hidden) {
       const cur = currentConsole(t);
       for (const c of t.consoles) {
         const b = el("button", "", c.name);
@@ -1020,17 +1007,17 @@
           b.title = NOT_WATCHABLE;
         }
         b.onclick = () => {
-          if (!mayWatch(c)) return;
-          if (c === currentConsole(currentTarget()) && (state.ws || state.connecting)) return;
-          state.console = c.name;
-          renderHeader();
-          $("timeline").replaceChildren();
-          connect();
-          term.focus();
+          const pane = state.panes[0];
+          if (!mayWatch(c) || !pane) return;
+          if (c === currentConsole(currentTarget()) && (pane.ws || pane.connecting)) return;
+          showInPane(pane, c.name);
         };
         tabs.appendChild(b);
       }
     }
+    const offered = layoutsFor(t);
+    $("layout-wrap").hidden = offered.length < 2 || narrow.matches;
+    $("layout-btn").replaceChildren(layoutIcon(state.layout), el("span", "caret", "▾"));
     const p = t.probe;
     $("probe-box").hidden = !p;
     $("power-box").hidden = !t.power;
@@ -1300,7 +1287,7 @@
       clearInterval(poll);
       state.sendAbort = null;
       setSending(false);
-      term.focus();
+      focusTerm();
     }
   }
 
@@ -1359,7 +1346,7 @@
     } finally {
       state.flashAbort = null;
       setFlashing(false);
-      term.focus();
+      focusTerm();
     }
   }
 
@@ -1455,7 +1442,7 @@
       await refreshTargets();
     }
     if (retry) return connectDevice(true);
-    term.focus();
+    focusTerm();
   }
 
   async function disconnectDevice() {
@@ -2223,7 +2210,7 @@
       if (was && was === state.current) {
         // The console opens it afresh, under its new name if it has one.
         state.current = null;
-        disconnect();
+        closePanes();
         $("tabs").querySelector('[data-page="console"]').href = "#" + consolePath(saved.name);
       }
       await refreshTargets();
@@ -3245,75 +3232,454 @@
     return total;
   }
 
-  // ---- WebSocket ------------------------------------------------------------
+  // ---- console panes --------------------------------------------------------
+  //
+  // The console page shows one to four panes, each the terminal of one
+  // console of the current device with a WebSocket stream of its own. The
+  // focused pane is the one typing, the Keys menu, Send file and dropped
+  // files act on. Every stream also carries the board's timeline and
+  // control changes; only the first pane's feed the page, so that nothing
+  // is shown twice.
 
-  // connect opens the console stream of the current device. Every call
-  // supersedes earlier ones: a generation number makes sure only the latest
-  // socket ever reaches the terminal, even when calls overlap.
-  async function connect() {
-    disconnect();
-    const gen = state.gen;
+  // LAYOUTS are the ways to arrange the panes, in the layout menu's order.
+  const LAYOUTS = [
+    { id: "1", panes: 1, label: "One console" },
+    { id: "2-side", panes: 2, label: "Two side by side" },
+    { id: "2-stack", panes: 2, label: "Two stacked" },
+    { id: "3", panes: 3, label: "Three: one left, two right" },
+    { id: "4", panes: 4, label: "Four in a grid" },
+  ];
+
+  function layoutOf(id) {
+    return LAYOUTS.find((l) => l.id === id) || LAYOUTS[0];
+  }
+
+  // layoutsFor lists the layouts offered for device t: none with more panes
+  // than consoles the user may watch.
+  function layoutsFor(t) {
+    const n = t ? t.consoles.filter(mayWatch).length : 0;
+    return LAYOUTS.filter((l) => l.panes <= Math.max(1, n));
+  }
+
+  // layoutIcon draws a small picture of layout id: a box per pane.
+  function layoutIcon(id) {
+    const icon = el("span", "lay-icon");
+    icon.dataset.layout = id;
+    for (let i = 0; i < layoutOf(id).panes; i++) icon.appendChild(el("i", ""));
+    return icon;
+  }
+
+  // panesKey is where this browser remembers the layout and the panes'
+  // consoles of device name.
+  function panesKey(name) {
+    return "benchhub.panes." + name;
+  }
+
+  function savePanes() {
+    if (!state.current) return;
+    const consoles = state.paneConsoles.slice(0, layoutOf(state.layout).panes);
+    state.panes.forEach((p, i) => (consoles[i] = p.console));
+    remember(panesKey(state.current), JSON.stringify({ layout: state.layout, consoles }));
+  }
+
+  // openPanes shows the current device in the layout remembered for it.
+  // A remembered console that is gone, or that the user may no longer
+  // watch, is left out, and so is a layout with more panes than consoles
+  // the user may watch.
+  function openPanes() {
+    closePanes();
     const t = currentTarget();
     if (!t) return;
-    if (!t.consoles.length) {
-      term.reset();
-      term.write("\x1b[2mThis device has no console. Use the probe controls above.\x1b[0m\r\n");
-      loadEvents(t.name);
-      return;
-    }
-    const con = currentConsole(t);
-    if (!mayWatch(con)) {
-      // Opening it would be refused; asking again and again would not help.
-      term.reset();
-      term.write(`\x1b[2m${con ? NOT_WATCHABLE : "You may not watch any console of this device"}.\x1b[0m\r\n`);
-      return;
-    }
-    state.closing = false;
-    state.connecting = true;
-    const target = t.name;
-    // The stream stays on this console: should the user lose it, the page
-    // says so instead of quietly showing another one.
-    const consoleName = (state.console = con.name);
-    let ticket;
+    let saved = null;
     try {
-      ticket = (await api("POST", "/api/v1/ws-ticket")).ticket;
-    } catch (_) {
-      state.connecting = false;
-      if (gen === state.gen) scheduleReconnect();
-      return;
+      saved = JSON.parse(recall(panesKey(t.name)));
+    } catch (_) {}
+    if (!saved || typeof saved !== "object") saved = {};
+    const offered = layoutsFor(t);
+    let layout = offered.find((l) => l.id === saved.layout);
+    if (!layout) {
+      const n = Math.min(layoutOf(saved.layout).panes, offered[offered.length - 1].panes);
+      layout = offered.find((l) => l.panes === n);
     }
-    state.connecting = false;
-    if (gen !== state.gen || target !== state.current) return;
-    const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    const ws = new WebSocket(`${proto}//${location.host}/ws/targets/${encodeURIComponent(target)}/consoles/${encodeURIComponent(consoleName)}?ticket=${ticket}`);
-    ws.binaryType = "arraybuffer";
-    state.ws = ws;
-    state.replaying = true;
-    term.reset();
-    ws.onopen = () => (state.retry = 0);
-    ws.onmessage = (ev) => {
-      if (state.ws !== ws) return;
-      if (ev.data instanceof ArrayBuffer) term.write(new Uint8Array(ev.data));
-      else handle(JSON.parse(ev.data));
+    state.layout = layout.id;
+    state.paneConsoles = Array.isArray(saved.consoles) ? saved.consoles.filter((c) => typeof c === "string") : [];
+    state.focus = 0;
+    $("timeline").replaceChildren();
+    applyLayout();
+  }
+
+  // applyLayout makes the panes the layout has, keeping those there are:
+  // their streams stay open. A new pane shows the console wanted in it, or
+  // else the first one the user may watch that no other pane shows. Below
+  // 760 px only the first pane is shown.
+  function applyLayout() {
+    const t = currentTarget();
+    if (!t) return;
+    const n = narrow.matches ? 1 : layoutOf(state.layout).panes;
+    panesBox.dataset.layout = n === 1 ? "1" : state.layout;
+    while (state.panes.length > n) state.panes.pop().close();
+    const added = [];
+    while (state.panes.length < n) {
+      const p = makePane();
+      const c = freeConsole(t, p, state.paneConsoles[state.panes.length - 1]);
+      p.console = c ? c.name : null;
+      added.push(p);
+    }
+    if (state.focus >= n) state.focus = 0;
+    renderHeader();
+    // The terminals take their size before the history arrives.
+    for (const p of state.panes) p.fitNow();
+    for (const p of added) p.connect();
+  }
+
+  // setLayout switches the current device to layout id.
+  function setLayout(id) {
+    state.paneConsoles = state.panes.map((p) => p.console);
+    state.layout = id;
+    applyLayout();
+    savePanes();
+    focusTerm();
+  }
+
+  // freeConsole is the console of t that pane p should show: the one called
+  // name, if the user may watch it and no other pane shows it, or else the
+  // first such console.
+  function freeConsole(t, p, name) {
+    const shown = new Set(state.panes.filter((x) => x !== p).map((x) => x.console));
+    const free = (c) => mayWatch(c) && !shown.has(c.name);
+    return t.consoles.find((c) => c.name === name && free(c)) || t.consoles.find(free) || null;
+  }
+
+  // showInPane switches pane p to the console called name.
+  function showInPane(p, name) {
+    p.console = name;
+    state.paneConsoles[state.panes.indexOf(p)] = name;
+    savePanes();
+    // The first pane's new stream brings the recent timeline again.
+    if (p === state.panes[0]) $("timeline").replaceChildren();
+    renderHeader();
+    p.connect();
+    p.term.focus();
+  }
+
+  // closePanes ends every pane's stream and removes the panes.
+  function closePanes() {
+    for (const p of state.panes.splice(0)) p.close();
+    state.focus = 0;
+  }
+
+  function focusedPane() {
+    return state.panes[state.focus] || state.panes[0] || null;
+  }
+
+  function focusTerm() {
+    focusedPane()?.term.focus();
+  }
+
+  // focusPane makes p the pane that typing and the Keys menu act on.
+  function focusPane(p) {
+    const i = state.panes.indexOf(p);
+    if (i < 0 || i === state.focus) return;
+    state.focus = i;
+    // The banner showed the other pane's refusal; the header its console.
+    renderHeader();
+  }
+
+  // renderPanes updates each pane's header: with several panes, a console
+  // picker (a console another pane shows cannot be picked) and the port's
+  // state, and an outline on the focused one.
+  function renderPanes(t) {
+    const several = state.panes.length > 1;
+    state.panes.forEach((p, i) => {
+      p.head.hidden = !several;
+      p.el.classList.toggle("focused", several && i === state.focus);
+      p.el.setAttribute("aria-label", p.console ? `Console ${p.console}` : "Console");
+      if (!several) return;
+      const shown = new Set(state.panes.filter((x) => x !== p).map((x) => x.console));
+      // Rebuilt only when it changes: a rebuild would close an open list.
+      const key = JSON.stringify([p.console, t.consoles.map((c) => [c.name, mayWatch(c), shown.has(c.name)])]);
+      if (p.pickKey !== key) {
+        p.pickKey = key;
+        p.pick.replaceChildren(...t.consoles.map((c) => {
+          const o = el("option", "", c.name);
+          o.value = c.name;
+          o.disabled = !mayWatch(c) || shown.has(c.name);
+          o.title = !mayWatch(c) ? NOT_WATCHABLE : shown.has(c.name) ? "Shown in another pane" : connectionText(c, true);
+          o.selected = c.name === p.console;
+          return o;
+        }));
+      }
+      const c = t.consoles.find((x) => x.name === p.console);
+      p.pick.title = c ? connectionText(c, true) : "";
+      p.port.hidden = !c || !t.connected;
+      if (c) p.setPort(c);
+    });
+  }
+
+  // makePane adds a pane to the console page: a terminal with its own
+  // stream, which connect() opens for the console p.console.
+  function makePane() {
+    const p = {
+      el: el("section", "pane"),
+      head: el("div", "pane-head"),
+      pick: el("select", "pane-pick"),
+      port: el("span", "pill"),
+      body: el("div", "pane-body"),
+      box: el("div", "pane-term"),
+      term: null,
+      fit: null,
+      console: null, // the console shown; null = the first one free
+      ws: null,
+      connecting: false,
+      closing: false,
+      closed: false,
+      retry: 0,
+      gen: 0,
+      replaying: true,
+      lastError: "", // the stream's last refusal, shown if it then closes
+      pickKey: "",
     };
-    ws.onclose = (ev) => {
-      if (state.ws !== ws) return;
-      state.ws = null;
-      if (state.closing) return;
-      if (ev.code === 1008 && ev.reason === "forbidden") {
-        // The user may no longer watch this console. That is final:
-        // trying again would be refused the same way.
-        hideBanner();
-        term.write(`\r\n\x1b[33m${state.lastError || NOT_WATCHABLE}\x1b[0m\r\n`);
-        state.lastError = "";
-        refreshTargets();
+    p.pick.setAttribute("aria-label", "Console in this pane");
+    p.head.append(p.pick, p.port);
+    p.body.appendChild(p.box);
+    p.el.append(p.head, p.body);
+    // Before the overlays, so that the panes are the grid's first cells.
+    panesBox.insertBefore(p.el, $("focus-hint"));
+    state.panes.push(p);
+
+    const term = (p.term = new Terminal({
+      cursorBlink: true,
+      scrollback: 10000,
+      fontFamily: 'ui-monospace, "Cascadia Mono", "SF Mono", Consolas, "DejaVu Sans Mono", monospace',
+      fontSize: 13,
+      // The terminal stays dark in both page themes: serial output's colours
+      // are made for a dark background. Keep in step with --term-bg in app.css.
+      theme: { background: "#18181c", foreground: "#e7e7ec", cursor: "#a5b4fc", cursorAccent: "#18181c", selectionBackground: "#3a3b5e" },
+    }));
+    p.fit = new FitAddon.FitAddon();
+    term.loadAddon(p.fit);
+    term.open(p.box);
+
+    term.onData((data) => {
+      if (!p.ws || p.ws.readyState !== WebSocket.OPEN) return;
+      if (REPORT.test(data)) {
+        if (!p.replaying && holdsControl()) p.send({ type: "input", data });
         return;
       }
-      // A stream refused before it opened says nothing about why. The
-      // device list, asked again first, tells the next attempt whether the
-      // console may still be watched.
-      refreshTargets().then(scheduleReconnect); // also notices at once when benchhub itself is gone
+      if (readOnly(currentTarget())) {
+        showBanner("You may only watch this device.");
+        return;
+      }
+      if (heldByOther()) {
+        showBanner(`${who(state.control.holder)} has control. Your keys are not sent — use Take control.`);
+        return;
+      }
+      p.send({ type: "input", data });
+    });
+    term.attachCustomKeyEventHandler((e) => {
+      if (e.key === "Control") ctrlAtTerm = e.type === "keydown";
+      if (e.key === "Backspace" && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+        if (e.type === "keydown") typeKey("\x17");
+        e.preventDefault();
+        return false;
+      }
+      return true;
+    });
+    term.textarea.addEventListener("blur", () => (ctrlAtTerm = false));
+    term.textarea.addEventListener("focus", () => {
+      typingAtTerm = true;
+      $("focus-hint").hidden = true;
+      focusPane(p);
+    });
+    p.el.addEventListener("pointerdown", () => focusPane(p));
+    p.pick.onchange = () => {
+      // Only a console no other pane shows: two streams of one console in
+      // one page would only confuse.
+      const t = currentTarget();
+      const c = t && freeConsole(t, p, p.pick.value);
+      if (!c || c.name !== p.pick.value) {
+        p.pick.value = p.console;
+        return;
+      }
+      showInPane(p, c.name);
     };
+
+    // Each pane fits its terminal to its own size, which changes with the
+    // window, the layout, the banner and the side panels.
+    p.fitNow = () => {
+      // A hidden pane has no size; fitting it would squeeze the terminal.
+      if (!p.body.clientWidth || !p.body.clientHeight) return;
+      try {
+        p.fit.fit();
+      } catch (_) {}
+    };
+    const resized = new ResizeObserver(() => requestAnimationFrame(p.fitNow));
+    resized.observe(p.body);
+
+    // connect opens the stream of the pane's console. Every call supersedes
+    // earlier ones: a generation number makes sure only the latest socket
+    // ever reaches the terminal, even when calls overlap.
+    p.connect = async () => {
+      p.disconnect();
+      const gen = p.gen;
+      const t = currentTarget();
+      if (!t || p.closed) return;
+      if (!t.consoles.length) {
+        term.reset();
+        term.write("\x1b[2mThis device has no console. Use the probe controls above.\x1b[0m\r\n");
+        loadEvents(t.name);
+        return;
+      }
+      // The stream stays on its console: should the user lose it, the pane
+      // says so instead of quietly showing another one.
+      const con = t.consoles.find((c) => c.name === p.console) || freeConsole(t, p);
+      if (!mayWatch(con)) {
+        // Opening it would be refused; asking again and again would not help.
+        term.reset();
+        term.write(`\x1b[2m${con ? NOT_WATCHABLE : "You may not watch any console of this device"}.\x1b[0m\r\n`);
+        return;
+      }
+      p.closing = false;
+      p.connecting = true;
+      const target = t.name;
+      const consoleName = (p.console = con.name);
+      let ticket;
+      try {
+        ticket = (await api("POST", "/api/v1/ws-ticket")).ticket;
+      } catch (_) {
+        p.connecting = false;
+        if (gen === p.gen) p.scheduleReconnect();
+        return;
+      }
+      p.connecting = false;
+      if (gen !== p.gen || target !== state.current) return;
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      const ws = new WebSocket(`${proto}//${location.host}/ws/targets/${encodeURIComponent(target)}/consoles/${encodeURIComponent(consoleName)}?ticket=${ticket}`);
+      ws.binaryType = "arraybuffer";
+      p.ws = ws;
+      p.replaying = true;
+      term.reset();
+      ws.onopen = () => (p.retry = 0);
+      ws.onmessage = (ev) => {
+        if (p.ws !== ws) return;
+        if (ev.data instanceof ArrayBuffer) term.write(new Uint8Array(ev.data));
+        else p.handle(JSON.parse(ev.data));
+      };
+      ws.onclose = (ev) => {
+        if (p.ws !== ws) return;
+        p.ws = null;
+        if (p.closing) return;
+        if (ev.code === 1008 && ev.reason === "forbidden") {
+          // The user may no longer watch this console. That is final:
+          // trying again would be refused the same way.
+          if (p === focusedPane()) hideBanner();
+          term.write(`\r\n\x1b[33m${p.lastError || NOT_WATCHABLE}\x1b[0m\r\n`);
+          p.lastError = "";
+          refreshTargets();
+          return;
+        }
+        // A stream refused before it opened says nothing about why. The
+        // device list, asked again first, tells the next attempt whether the
+        // console may still be watched.
+        refreshTargets().then(p.scheduleReconnect); // also notices at once when benchhub itself is gone
+      };
+    };
+
+    p.disconnect = () => {
+      p.gen++;
+      p.closing = true;
+      const ws = p.ws;
+      p.ws = null;
+      if (ws) ws.close();
+    };
+
+    // scheduleReconnect tries again later, waiting longer each time. While
+    // another page is shown the pane waits instead: showing the console
+    // page opens its stream again.
+    p.scheduleReconnect = () => {
+      const gen = p.gen;
+      const delay = Math.min(10000, 500 * 2 ** p.retry++);
+      setTimeout(() => {
+        if (gen === p.gen && !p.ws && !p.closed && state.current && state.page === "console") p.connect();
+      }, delay);
+    };
+
+    p.send = (msg) => {
+      if (p.ws && p.ws.readyState === WebSocket.OPEN) p.ws.send(JSON.stringify(msg));
+    };
+
+    p.handle = (m) => {
+      // Every stream carries the board's timeline and control; the first
+      // pane's alone feed the page.
+      const first = p === state.panes[0];
+      switch (m.type) {
+        case "hello":
+          // A refusal remembered from an earlier stream is not this one's.
+          p.lastError = "";
+          state.you = m.you;
+          if (first) setControl(m.control);
+          p.setPort(m.status);
+          break;
+        case "live":
+          term.write("", () => (p.replaying = false));
+          break;
+        case "status":
+          p.setPort(m.status);
+          break;
+        case "event":
+          if (!first) break;
+          addEvent(m.event);
+          if (m.control) setControl(m.control);
+          if (m.event.kind === "connection") refreshTargets();
+          break;
+        case "error":
+          if (first && m.control) setControl(m.control);
+          if (p === focusedPane()) showBanner(m.error);
+          // When the stream closes right after it, onclose says why in the
+          // terminal.
+          p.lastError = m.code === "forbidden" ? m.error : "";
+          break;
+        case "lost": {
+          const where = state.panes.length > 1 ? `${p.console}: ` : "";
+          addEvent({ time: new Date().toISOString(), kind: "lost", detail: `${where}${m.lost} bytes were overwritten before they could be shown` });
+          break;
+        }
+        case "reload":
+          reloadPanes();
+          break;
+      }
+    };
+
+    // setPort shows the state of the pane's port in its header, and in the
+    // device bar while the pane has the focus.
+    p.setPort = (st) => {
+      if (!st || currentTarget()?.connected === false) return;
+      const l = portLabel(st);
+      p.port.className = "pill " + l.cls;
+      p.port.textContent = l.text;
+      p.port.title = l.title;
+      if (p === focusedPane()) setPort(st);
+    };
+
+    p.close = () => {
+      p.closed = true;
+      p.disconnect();
+      resized.disconnect();
+      term.dispose();
+      p.el.remove();
+    };
+    return p;
+  }
+
+  // reloadPanes opens the panes afresh after the device was changed or
+  // removed: its consoles may have changed.
+  function reloadPanes() {
+    const name = state.current;
+    for (const p of state.panes) p.disconnect();
+    refreshTargets().then(() => {
+      // A device that is gone was replaced by another one already.
+      if (state.current && state.current === name) openPanes();
+    });
   }
 
   // loadEvents shows a device's timeline from the REST API; devices without
@@ -3328,65 +3694,6 @@
     if (name !== state.current) return;
     $("timeline").replaceChildren();
     for (const e of events || []) addEvent(e);
-  }
-
-  function disconnect() {
-    state.gen++;
-    state.closing = true;
-    const ws = state.ws;
-    state.ws = null;
-    if (ws) ws.close();
-  }
-
-  function scheduleReconnect() {
-    const gen = state.gen;
-    const delay = Math.min(10000, 500 * 2 ** state.retry++);
-    setTimeout(() => {
-      if (gen === state.gen && !state.ws && state.current) connect();
-    }, delay);
-  }
-
-  function send(msg) {
-    if (state.ws && state.ws.readyState === WebSocket.OPEN) state.ws.send(JSON.stringify(msg));
-  }
-
-  function handle(m) {
-    switch (m.type) {
-      case "hello":
-        // A refusal remembered from an earlier stream is not this one's.
-        state.lastError = "";
-        state.you = m.you;
-        setControl(m.control);
-        setPort(m.status);
-        break;
-      case "live":
-        term.write("", () => (state.replaying = false));
-        break;
-      case "status":
-        setPort(m.status);
-        break;
-      case "event":
-        addEvent(m.event);
-        if (m.control) setControl(m.control);
-        if (m.event.kind === "connection") refreshTargets();
-        break;
-      case "error":
-        if (m.control) setControl(m.control);
-        showBanner(m.error);
-        // When the stream closes right after it, onclose says why in the
-        // terminal.
-        state.lastError = m.code === "forbidden" ? m.error : "";
-        break;
-      case "lost":
-        addEvent({ time: new Date().toISOString(), kind: "lost", detail: `${m.lost} bytes were overwritten before they could be shown` });
-        break;
-      case "reload":
-        disconnect();
-        refreshTargets().then(() => {
-          if (state.current) connect();
-        });
-        break;
-    }
   }
 
   // ---- control & status -----------------------------------------------------
@@ -3421,13 +3728,13 @@
   }
 
   function typeKey(data) {
-    term.focus();
+    focusTerm();
     if (readOnly(currentTarget())) return;
     if (heldByOther()) {
       showBanner(`${who(state.control.holder)} has control. Your keys are not sent — use Take control.`);
       return;
     }
-    send({ type: "input", data });
+    focusedPane()?.send({ type: "input", data });
   }
 
   // setControl updates the control pill, buttons and banner. quiet skips
@@ -3902,11 +4209,11 @@
     setTimeout(() => (button.textContent = old), 1500);
   }
 
+  // fitSoon fits every pane's terminal to its pane once the page is laid
+  // out again.
   function fitSoon() {
     requestAnimationFrame(() => {
-      try {
-        fit.fit();
-      } catch (_) {}
+      for (const p of state.panes) p.fitNow();
     });
   }
 
