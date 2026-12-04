@@ -123,7 +123,8 @@ func TestScriptFindsItsElements(t *testing.T) {
 }
 
 // TestBluetoothIsABenchPage checks that Bluetooth is no longer set up per
-// device but has a page of its own: scan, connections and activity.
+// device but has a page of its own, opened by its tab: scan, connections
+// and activity.
 func TestBluetoothIsABenchPage(t *testing.T) {
 	data, err := files.ReadFile("static/index.html")
 	if err != nil {
@@ -135,9 +136,87 @@ func TestBluetoothIsABenchPage(t *testing.T) {
 	if strings.Contains(dialog, `data-tab="ble"`) || strings.Contains(dialog, "Bluetooth") {
 		t.Error("the device dialog still sets up Bluetooth")
 	}
-	for _, id := range []string{"open-ble", "ble-page", "ble-scan", "ble-found", "ble-conns", "ble-detail", "ble-events", "ble-off"} {
-		if !strings.Contains(page, `id="`+id+`"`) {
-			t.Errorf("index.html lacks #%s", id)
+	if !regexp.MustCompile(`<a [^>]*data-page="bluetooth" id="open-ble"`).MatchString(page) {
+		t.Error("#open-ble is not the Bluetooth tab")
+	}
+	start = strings.Index(page, `<section class="page" id="page-bluetooth"`)
+	if start < 0 {
+		t.Fatal("index.html has no Bluetooth page")
+	}
+	ble := page[start:]
+	if end := strings.Index(ble, "<dialog"); end >= 0 {
+		ble = ble[:end]
+	}
+	for _, id := range []string{"ble-page", "ble-scan", "ble-found", "ble-conns", "ble-detail", "ble-events", "ble-off"} {
+		if !strings.Contains(ble, `id="`+id+`"`) {
+			t.Errorf("the Bluetooth page lacks #%s", id)
+		}
+	}
+}
+
+// TestTopTabsHavePages checks that every tab of the top bar has its page
+// and every page its tab, and that app.js knows the same pages: a tab
+// without a page would show nothing, and a page without a tab could only be
+// reached by typing its address.
+func TestTopTabsHavePages(t *testing.T) {
+	data, err := files.ReadFile("static/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(data)
+	js, err := files.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := strings.Index(page, `<nav id="tabs"`)
+	if start < 0 {
+		t.Fatal("index.html has no #tabs")
+	}
+	nav, _, _ := strings.Cut(page[start:], "</nav>")
+	if !strings.Contains(nav, `role="tablist"`) {
+		t.Error("#tabs is not a tablist")
+	}
+	tabs := map[string]bool{}
+	for _, m := range regexp.MustCompile(`<a [^>]*>`).FindAllString(nav, -1) {
+		name := regexp.MustCompile(`data-page="([a-z]+)"`).FindStringSubmatch(m)
+		if name == nil {
+			t.Errorf("tab %s has no data-page", m)
+			continue
+		}
+		if !strings.Contains(m, `role="tab"`) || !strings.Contains(m, `href="#/`+name[1]+`"`) {
+			t.Errorf("tab %s is not a tab linking to #/%s", m, name[1])
+		}
+		tabs[name[1]] = true
+	}
+	pages := map[string]bool{}
+	for _, m := range regexp.MustCompile(`<section class="page" id="page-([a-z]+)"`).FindAllStringSubmatch(page, -1) {
+		pages[m[1]] = true
+		if !tabs[m[1]] {
+			t.Errorf("page-%s has no tab", m[1])
+		}
+	}
+	for name := range tabs {
+		if !pages[name] {
+			t.Errorf("tab %q has no page-%s", name, name)
+		}
+	}
+	if len(tabs) < 7 {
+		t.Errorf("the top bar has %d tabs, want 7", len(tabs))
+	}
+	list := regexp.MustCompile(`const PAGES = \[([^\]]*)\]`).FindStringSubmatch(string(js))
+	if list == nil {
+		t.Fatal("app.js has no PAGES")
+	}
+	known := map[string]bool{}
+	for _, m := range regexp.MustCompile(`"([a-z]+)"`).FindAllStringSubmatch(list[1], -1) {
+		known[m[1]] = true
+	}
+	if len(known) != len(tabs) {
+		t.Errorf("app.js knows %d pages, the top bar has %d tabs", len(known), len(tabs))
+	}
+	for name := range tabs {
+		if !known[name] {
+			t.Errorf("app.js does not know page %q", name)
 		}
 	}
 }

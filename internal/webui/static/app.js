@@ -71,6 +71,7 @@
     hostKey: "",
     gen: 0,
     connecting: false,
+    page: "", // the page shown, as in PAGES
     view: null, // "ble" while the Bluetooth page is shown
     ble: { supported: false, allowed: false, conns: [], open: "", gen: 0, since: 0, agentsOn: null },
   };
@@ -154,7 +155,7 @@
   const IGNORED_KEYS = new Set(["Shift", "Control", "Alt", "Meta", "CapsLock", "Tab", "NumLock", "ScrollLock"]);
   window.addEventListener("keydown", (e) => {
     if (document.activeElement === term.textarea || IGNORED_KEYS.has(e.key)) return;
-    if ($("stage").hidden || document.querySelector("dialog[open]")) return;
+    if (state.page !== "console" || $("stage").hidden || document.querySelector("dialog[open]")) return;
     if (e.target instanceof Element && e.target.closest("input, select, textarea, button, a, summary, dialog")) return;
     if (pointerOverTerm || typingAtTerm) $("focus-hint").hidden = false;
   }, true);
@@ -196,6 +197,8 @@
     box.replaceChildren(...state.targets.map((t) => deviceButton(t, "menuitem")));
     return box.querySelector('[aria-current="true"]');
   });
+  // theme.js marks and applies the choice; this only opens the menu.
+  popupMenu($("theme-btn"), $("theme-switch"), (box) => box.querySelector('[aria-checked="true"]'));
 
   // popupMenu opens box under button. fill, when given, builds the items
   // each time and may return the one to focus.
@@ -294,13 +297,12 @@
   $("empty-manual").onclick = () => openDeviceDialog(null);
   $("empty-refresh").onclick = () => renderEmpty();
   $("edit-device").onclick = () => openDeviceDialog(state.current);
-  $("open-connect").onclick = openConnect;
-  $("open-settings").onclick = openSettings;
+  $("devices-edit").onclick = () => openDeviceDialog(state.current);
+  $("add-open").onclick = () => openDeviceDialog(null);
+  $("users-open").onclick = openUsers;
+  $("connect-open").onclick = openConnect;
+  $("settings-open").onclick = () => openSettings();
   $("open-about").onclick = openAbout;
-  $("open-ble").onclick = () => {
-    openBLEPage();
-    $("app").classList.remove("nav-open");
-  };
   $("ble-scan").onclick = scanBLE;
   $("ble-filter").onkeydown = (e) => {
     if (e.key === "Enter") scanBLE();
@@ -554,10 +556,9 @@
       // benchhub checks GitHub once a day; look at what it found now and then.
       setInterval(loadUpdate, 30 * 60 * 1000);
     }
-    const wanted = decodeURIComponent(location.hash.slice(1));
     await loadBLE();
-    if (wanted === BLE_HASH && state.ble.supported) openBLEPage();
-    else select(state.targets.some((t) => t.name === wanted) ? wanted : state.targets[0]?.name);
+    window.addEventListener("hashchange", route);
+    route();
     setInterval(refreshTargets, 3000);
     // A tab in the background asks less often; catch up when it is shown.
     document.addEventListener("visibilitychange", () => {
@@ -565,6 +566,83 @@
     });
     // A reload put off for an open dialog happens when it closes.
     document.addEventListener("close", () => setTimeout(reloadIfUpdated), true);
+  }
+
+  // ---- pages and addresses ----------------------------------------------------
+  //
+  // Each tab is a page with an address in the URL fragment, #/page/more, so
+  // that Back and Forward move between pages and a link opens one.
+
+  // PAGES are the tabs, in their order on the bar.
+  const PAGES = ["console", "devices", "add", "users", "connect", "settings", "bluetooth"];
+
+  // mayOpen says whether the user may see a page: the console always,
+  // Bluetooth when the bench has it and the user may use it, the rest only
+  // administrators.
+  function mayOpen(page) {
+    if (page === "console") return true;
+    if (page === "bluetooth") return state.ble.supported;
+    return PAGES.includes(page) && state.admin;
+  }
+
+  // go opens an address such as "/devices"; route() then shows it.
+  function go(path) {
+    location.hash = path;
+  }
+
+  // route shows the page the address names. An address from before the
+  // tabs (#<device> or #_bluetooth) is rewritten, and one the user may not
+  // open, or that names no page, opens the console.
+  function route() {
+    let hash = location.hash;
+    if (!hash.startsWith("#/")) {
+      const old = hash.slice(1);
+      hash = safeDecode(old) === BLE_HASH ? "#/bluetooth" : old ? "#/console/" + old : "#/console";
+      history.replaceState(null, "", hash);
+    }
+    const parts = hash.slice(2).split("/").map(safeDecode);
+    let page = parts[0];
+    if (!mayOpen(page)) {
+      page = "console";
+      parts.length = 1;
+      history.replaceState(null, "", "#/console");
+    }
+    showPage(page);
+    if (page === "console") {
+      const named = state.targets.some((t) => t.name === parts[1]) && parts[1];
+      select(named || (currentTarget() ? state.current : state.targets[0]?.name));
+    }
+  }
+
+  function safeDecode(s) {
+    try {
+      return decodeURIComponent(s);
+    } catch (_) {
+      return s;
+    }
+  }
+
+  // showPage shows one page and marks its tab.
+  function showPage(name) {
+    state.page = name;
+    renderTabs();
+    for (const p of document.querySelectorAll(".page")) p.hidden = p.id !== "page-" + name;
+    $("app").classList.remove("nav-open");
+    if (name === "bluetooth") openBLEPage();
+    else if (state.view === "ble") closeBLEPage();
+    if (name === "console") fitSoon();
+    if (name === "devices") {
+      $("devices-current").textContent = state.current ? `Shown in the console: ${state.current}` : "No device is shown in the console.";
+      $("devices-edit").disabled = !state.current;
+    }
+  }
+
+  // renderTabs shows the tabs the user may open and marks the current one.
+  function renderTabs() {
+    for (const tab of $("tabs").querySelectorAll("[data-page]")) {
+      tab.hidden = !mayOpen(tab.dataset.page);
+      tab.setAttribute("aria-selected", String(tab.dataset.page === state.page));
+    }
   }
 
   // ---- devices --------------------------------------------------------------
@@ -585,9 +663,16 @@
     if (state.ble.supported && state.view !== "ble") loadBLE();
     const cur = currentTarget();
     if (cur && !cur.consoles.length) loadEvents(cur.name);
-    if (state.current && !state.targets.some((t) => t.name === state.current)) {
-      select(state.targets[0]?.name);
-    } else if (!state.current && state.targets.length && $("empty").hidden === false) {
+    // Another page stays where it is; the console page picks a device when
+    // it is shown again.
+    const onConsole = state.page === "console";
+    if (state.current && !cur) {
+      if (onConsole) select(state.targets[0]?.name);
+      else {
+        state.current = null;
+        disconnect();
+      }
+    } else if (onConsole && !state.current && state.targets.length && $("empty").hidden === false) {
       select(state.targets[0].name);
     } else {
       renderHeader();
@@ -688,12 +773,23 @@
     return b;
   }
 
+  // select shows the device called name on the console page. Its address
+  // replaces the current one when the console page is shown already, so
+  // that switching devices does not fill the history; from another page it
+  // is a step that Back undoes, and route() calls select again.
   function select(name) {
-    if (state.view === "ble") closeBLEPage();
+    const path = "#/console" + (name ? "/" + encodeURIComponent(name) : "");
+    // The Console tab leads back to this device, and clicking it while the
+    // console is shown changes nothing.
+    $("tabs").querySelector('[data-page="console"]').href = path;
+    if (state.page !== "console") {
+      location.hash = path;
+      return;
+    }
+    history.replaceState(null, "", path);
     if (!name) {
       state.current = null;
       disconnect();
-      history.replaceState(null, "", location.pathname);
       renderDeviceList();
       renderEmpty();
       return;
@@ -701,7 +797,6 @@
     const changed = name !== state.current;
     state.current = name;
     if (changed) state.console = null;
-    history.replaceState(null, "", "#" + encodeURIComponent(name));
     renderDeviceList();
     renderHeader();
     $("empty").hidden = true;
@@ -724,10 +819,9 @@
     $("crumb").hidden = !has;
     $("device-switch").disabled = state.targets.length < 2;
     if (!has) {
-      const ble = state.view === "ble";
       $("conn").hidden = true;
-      $("device-name").textContent = ble ? "Bluetooth" : "benchhub";
-      $("device-meta").textContent = ble ? "The bench PC's adapter, for any device in range" : "";
+      $("device-name").textContent = "benchhub";
+      $("device-meta").textContent = "";
       return;
     }
     const c = currentConsole(t) || {};
@@ -3078,12 +3172,12 @@
   // connection belongs to whoever opened it; this page shows them all, and
   // what was done with them.
 
-  // BLE_HASH is the page's address. Device names start with a letter or a
-  // digit, so it is never one of theirs.
+  // BLE_HASH was the page's address before the pages had tabs. Device names
+  // start with a letter or a digit, so it is never one of theirs.
   const BLE_HASH = "_bluetooth";
 
   // loadBLE learns whether the bench has Bluetooth and counts the open
-  // connections for the sidebar.
+  // connections for its tab.
   async function loadBLE() {
     let conns;
     try {
@@ -3093,12 +3187,13 @@
       // Bluetooth permission.
       if (err.status !== undefined) {
         state.ble.supported = false;
-        $("bench-tools").hidden = true;
+        renderTabs();
+        if (state.page === "bluetooth") go("/console");
       }
       return;
     }
     state.ble.supported = true;
-    $("bench-tools").hidden = false;
+    renderTabs();
     state.ble.conns = conns || [];
     renderBLECount();
   }
@@ -3107,25 +3202,17 @@
     const n = state.ble.conns.length;
     $("ble-count").hidden = !n;
     $("ble-count").textContent = n;
-    $("ble-sub").textContent = n ? `${n} connected` : "Devices in range";
-    $("open-ble").setAttribute("aria-current", String(state.view === "ble"));
+    $("ble-count").title = `${n} connected`;
   }
 
+  // openBLEPage starts following the Bluetooth page's connections and
+  // activity while it is shown. The console keeps its stream meanwhile.
   function openBLEPage() {
     if (state.view === "ble") return;
-    if (state.current) {
-      state.current = null;
-      disconnect();
-    }
     state.view = "ble";
     const gen = ++state.ble.gen;
-    history.replaceState(null, "", "#" + BLE_HASH);
-    for (const id of ["stage", "empty", "sub-bar", "banner", "focus-hint"]) $(id).hidden = true;
-    $("ble-page").hidden = false;
     $("ble-events").replaceChildren();
     state.ble.since = 0;
-    renderDeviceList();
-    renderHeader();
     renderBLECount();
     $("ble-scan").hidden = !state.ble.allowed;
     refreshBLE();
@@ -3142,8 +3229,6 @@
     state.view = null;
     state.ble.gen++;
     state.ble.open = "";
-    $("ble-page").hidden = true;
-    renderBLECount();
   }
 
   // loadBLEAgents tells the owner when agents may not use Bluetooth.
