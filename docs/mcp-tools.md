@@ -1,19 +1,21 @@
 # MCP tools
 
-benchhub serves MCP over streamable HTTP at `/mcp`. Authenticate with `Authorization: Bearer <secret>` using a token whose role is `agent` (or `viewer` for read-only use).
+benchhub serves MCP over streamable HTTP at `/mcp`. Authenticate with `Authorization: Bearer <token>`, where the token is the personal token of a user of kind `agent` (**Settings → Users**, or **Connect AI & people**, which creates one and shows the command). Each agent has its own user, so the bench, the timeline and the session log tell agents apart.
 
 ```sh
 claude mcp add --transport http benchhub http://<bench-pc>:7300/mcp \
-  --header "Authorization: Bearer <agent secret>"
+  --header "Authorization: Bearer <agent token>"
 ```
 
 The server keeps no session between requests. It speaks MCP `2026-07-28`, where a client asks without a handshake (`server/discover`, then `tools/list` and `tools/call` that carry the version themselves), and the versions before it back to `2024-11-05`, where a client starts with `initialize`.
+
+What an agent may do is decided per board by its owner (levels `none`, `view`, `operate`, `manage`; an agent never has more than `operate`). `list_targets` and `status` list only the boards the agent may see, each with `your_level`, the agent's level on it. A board the agent may not see is reported as not found, as if it did not exist. Acquiring control and writing need `operate`; a grant limited to some consoles allows writing there only, not whole-board operations such as `connect`, power, flashing and reset. A call the agent's level does not allow fails with `[forbidden]`.
 
 All tools accept `target` and `console`. Both can be omitted when there is only one target, and the console defaults to the target's first one. Errors start with a stable code in brackets, for example `[held]`.
 
 ## Which tools an agent is offered
 
-Every tool an agent is offered takes room in its context, whether it uses the tool or not: all 40 tools are about 6400 tokens, plus about 1800 for the instructions. So benchhub offers only what is of use:
+Every tool an agent is offered takes room in its context, whether it uses the tool or not: all 40 tools are about 6400 tokens, plus about 1950 for the instructions. So benchhub offers only what is of use:
 
 | Group | Tools | Offered when |
 |---|---|---|
@@ -39,9 +41,9 @@ In `benchhub.yaml` the settings are `mcp_tools_off: [probe, log]` and `mcp_tools
 
 | Tool | Needs control | What it does |
 |---|---|---|
-| `list_targets` | no | Boards, consoles (connected, offsets, byte counts) and control state. A console's `state` is `connecting` while its port is being opened, `open`, `reconnecting` after the port was lost, `failed` when it has not opened within 10 seconds (benchhub keeps trying; `last_error` says why), `paused` while a flashing tool has it, or `closed` when the board is disconnected. |
+| `list_targets` | no | The boards the agent may see, with `your_level` on each, consoles (connected, offsets, byte counts) and control state. A console's `state` is `connecting` while its port is being opened, `open`, `reconnecting` after the port was lost, `failed` when it has not opened within 10 seconds (benchhub keeps trying; `last_error` says why), `paused` while a flashing tool has it, or `closed` when the board is disconnected. |
 | `status` | no | The same for one board. |
-| `acquire_control` | — | Take control. Fails with `[held]` if a human or another agent holds it. |
+| `acquire_control` | — | Take control. Fails with `[held]` if a person or another agent holds it, and with `[forbidden]` when the agent may only view the board. Control an agent holds is released after `agent_idle_release` (10 minutes by default) without a write. |
 | `release_control` | — | Give control back. |
 | `connect` | yes | Open the board's ports: serial or SSH consoles and the J-Link. Boards start disconnected (`"connected": false`). Fails with `[in_use]` naming the board that uses the same serial port or J-Link; `take_over: true` disconnects that board first, unless someone else holds its control. |
 | `disconnect` | yes | Close the board's ports, so another board profile or program can use them. Old output stays readable. |
@@ -113,14 +115,14 @@ For boards whose supply runs through a USB relay (`list_targets` shows `power`);
 
 ### Bluetooth LE tools
 
-The bench PC's Bluetooth adapter connects to any device in range, as a phone would; see [ble.md](ble.md). These tools belong to the bench, not to a target: they take the device's `address` from a scan instead (`C0:11:22:33:44:55`; lower case and `-` are accepted). A characteristic is named by `characteristic`, its UUID (short like `2a19` for the standard ones, in full otherwise), and by `service` too when two services have it.
+The bench PC's Bluetooth adapter connects to any device in range, as a phone would; see [ble.md](ble.md). The adapter belongs to the PC, not to a board, so every Bluetooth tool needs the agent's user to have the Bluetooth permission (**Settings → Users**; off by default). Without it a call fails with `[forbidden]`. These tools belong to the bench, not to a target: they take the device's `address` from a scan instead (`C0:11:22:33:44:55`; lower case and `-` are accepted). A characteristic is named by `characteristic`, its UUID (short like `2a19` for the standard ones, in full otherwise), and by `service` too when two services have it.
 
 A connection belongs to whoever opened it. "Owner only" below means another agent gets `ble_in_use`; a person may still disconnect it.
 
 | Tool | Who | What it does |
 |---|---|---|
 | `ble_scan` | anyone | Listens for `seconds` (default 5, at most 30) and lists what advertises nearby, strongest first: address, name, RSSI, service UUIDs, manufacturer and service data. `name` (part of the name) and `service` (an advertised service UUID) narrow the list. |
-| `ble_connect` | not viewers | Connects to `address` and returns the connection with the device's services and characteristics, and what each allows (`read`, `write`, `write_without_response`, `notify`, `indicate`). Returns the same again when you are connected already. |
+| `ble_connect` | anyone | Connects to `address` and returns the connection with the device's services and characteristics, and what each allows (`read`, `write`, `write_without_response`, `notify`, `indicate`). Returns the same again when you are connected already. |
 | `ble_disconnect` | owner only | Closes the connection. |
 | `ble_connections` | anyone | Lists the open connections: address, name, owner, since when, last use, subscribed characteristics, and `next`. |
 | `ble_read` | anyone | Reads a characteristic: `{"length", "hex", "text"}`; `text` only when the value is printable. |
@@ -137,7 +139,7 @@ At most four devices are connected at once. A connection whose owner makes no Bl
 | `not_holder` | You must call `acquire_control` first. | Acquire, then retry. |
 | `held` | Someone else holds control. | Do not take it; ask the human. |
 | `revoked` | A human took control while your call was waiting. | Stop, read the console, ask before acquiring again. |
-| `forbidden` | Your access to this device, or to this console, does not allow the operation, for example a viewer token writing. | Ask the human for access. |
+| `forbidden` | Your access to this device, or to this console, does not allow the operation: for example you may only view the board, your grant covers only some consoles, or your user has no Bluetooth permission. HTTP 403. | Do not retry. Ask the board's owner for access. |
 | `timeout` | The pattern or prompt did not appear in time. The message includes the output seen so far. | Read it; adjust the pattern or the timeout. After an `exec` timeout the command may still be running: send `\x03` and expect the prompt from the offset `console_write` returned. |
 | `disconnected` | The board is disconnected: its ports are closed. | `acquire_control`, then `connect`. |
 | `in_use` | Another connected board uses the same serial port or J-Link. The message names it. | Ask the human; `connect` with `take_over` switches. |
@@ -146,7 +148,7 @@ At most four devices are connected at once. A connection whose owner makes no Bl
 | `not_connected` | The board is connected but its serial port is closed (unplugged, in use by another program). | Check the console's `state` and `last_error` in `list_targets`; `connecting` or `reconnecting` resolves within seconds. |
 | `not_taking_input` | The device took nothing written to it for a few seconds, and the write was given up. Typically a USB serial port whose firmware only prints to it and never reads, such as ESP-IDF's secondary console on an ESP32's USB-Serial-JTAG port. | Type on the console the firmware reads (often the UART), or change the firmware to read this port. |
 | `unsupported` | The port lacks the feature (for example break). | — |
-| `not_found` | Unknown target or console, or an unknown upload id. | Check `list_targets`; upload the file again. |
+| `not_found` | Unknown target or console, a board hidden from you (access `none`), or an unknown upload id. | Check `list_targets`; upload the file again. |
 | `no_probe` | The board has no debug probe. | — |
 | `tool_off` | REST only: the owner has not turned on flashing or Bluetooth LE for agents. Over MCP the tools are not offered at all. | Ask the owner to turn it on under **Settings → AI tools**. |
 | `no_flasher` | `serial_flash`: the console has no flashing tool. | Use a console that `list_targets` shows with `flasher`, or ask the human to set one. |
@@ -196,7 +198,7 @@ Every tool has a REST endpoint under `/api/v1/targets/{target}`:
 
 | Method and path | Body |
 |---|---|
-| `GET /api/v1/targets` | |
+| `GET /api/v1/targets` | → the boards you may see, each with `your_level` |
 | `POST …/control/acquire`, `POST …/control/release` | |
 | `POST …/connect`, `POST …/disconnect` | `{"take_over": true}` (connect, optional) → the board's status |
 | `GET …/consoles/{console}/read?since=&max_bytes=&wait_ms=&raw=` | |

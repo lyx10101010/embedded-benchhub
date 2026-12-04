@@ -1,6 +1,6 @@
 # Design
 
-benchhub runs next to the hardware and is the only process that opens it. Humans reach it from a browser; AI agents reach it over MCP. Both see the same byte stream. A control token decides who may write.
+benchhub runs next to the hardware and is the only process that opens it. Humans reach it from a browser; AI agents reach it over MCP. Both see the same byte stream. Who may write is decided by who holds control, and by the access a user has on the board.
 
 ```
 board UART ── USB adapter ── bench PC: benchhub (owns the port)
@@ -29,7 +29,7 @@ A power switch is one relay of a USB relay board, wired into the board's supply 
 - **Two boards.** An LCUS serial relay takes four-byte commands at 9600 baud and cannot be read back, so benchhub remembers what it set and reports `unknown` until the first command. A USB HID relay (`16c0:05df`) is driven with feature reports and read back; it is reached through `hid.dll` on Windows and `hidraw` on Linux, without cgo.
 - **No port is held.** The relay is opened for each command and closed again. A relay that was unplugged needs no reconnect logic, and two device profiles of one board can share it; such profiles share one switch object, so they agree on the state.
 - **Contact.** `contact: nc` (the default) means the supply runs through the normally-closed contact: power on is the idle relay, so the board stays on when benchhub is not running.
-- **Rules.** Switching follows the console rules (agents need control, people take it on the fly, viewers only see the state) and needs a connected device. A power cycle that loses control halfway still turns the power back on.
+- **Rules.** Switching follows the console rules (whoever may operate the board needs control, people take it on the fly when it is free, users who may only view see the state) and needs a connected device. A power cycle that loses control halfway still turns the power back on.
 - **Bootloaders.** The MCP tool `power_cycle` can wait for a pattern and reply inside the server (`expect`, `send`), because the autoboot window is shorter than the time until an agent's next call.
 
 Tests use `fakedev.Relay`, a simulated LCUS board on a pseudo terminal that cuts the simulated board's supply.
@@ -39,7 +39,8 @@ Tests use `fakedev.Relay`, a simulated LCUS board on a pseudo terminal that cuts
 The bench PC's Bluetooth adapter is a tool of the whole bench. benchhub uses it as a central, so an agent can do what a person does with a phone, with any device in range (`internal/bluetooth`, driver in `internal/drivers/ble`; use in [ble.md](ble.md)).
 
 - **A tool, not a device's resource.** Agents use Bluetooth to check devices being developed: a board on the bench, or a kit that was never added. v0.1.0 tied the adapter to one device, which had to be set up first, and allowed connecting only to that device. That kept agents away from strangers' devices but made every new device a configuration change. Now a connection is opened by address, taken from a scan.
-- **Off for agents by default.** Reaching every phone, watch and lock in range is the owner's decision. The `ble` tool group is in `mcpserver.DefaultOff`. The REST API refuses agent tokens with `tool_off` (`api.agentMayUse`) while the group is off, so hiding the MCP tools is not undone by calling the REST endpoints instead. The agent instructions say to connect only to devices the user asked about.
+- **Off for agents by default.** Reaching every phone, watch and lock in range is the owner's decision. The `ble` tool group is in `mcpserver.DefaultOff`. The REST API refuses agents with `tool_off` (`api.agentMayUse`) while the group is off, so hiding the MCP tools is not undone by calling the REST endpoints instead. The agent instructions say to connect only to devices the user asked about.
+- **A permission per user.** The adapter belongs to the PC, so Bluetooth is not a level on a board. Each user has a `ble` switch (off by default); administrators and the bench PC's browser always may. Every Bluetooth endpoint and tool checks it first and answers `forbidden` without it (`api.ErrNoBluetooth`). For agents the tool group must also be on.
 - **A connection has an owner.** Whoever connects owns the connection. Only the owner writes, subscribes and disconnects. Others read, as anyone may read a console. A person may disconnect any connection, as people may take back control of a console. A device's control is not involved: Bluetooth uses none of a device's ports, so no device needs to be connected.
 - **Named by address.** The adapter refuses a second connection to one address, so the address names the connection and an agent needs no connection ID to remember. `ble_connections` lists what is open, for an agent that lost track.
 - **Bounded.** At most four connections. A connection whose owner makes no call for 10 minutes is closed, so a forgotten one does not hold a device that someone else needs. The reason is kept and returned on the owner's next call.
@@ -55,7 +56,7 @@ A target's consoles are a list: a board's serial console and an SSH shell, or tw
 
 ## A person's own debugger
 
-A probe's GDB server takes one debugger, and that is benchhub. `Probe.Attach` hands it over: benchhub closes its own connection, returns one for the person's GDB, and refuses every other probe operation with `ErrDebugger` until the release function reconnects it. `Target.ServeDebugger` wraps that in the control rules (attaching acquires control for a person, a viewer or agent is refused, losing control ends the session) and relays the bytes.
+A probe's GDB server takes one debugger, and that is benchhub. `Probe.Attach` hands it over: benchhub closes its own connection, returns one for the person's GDB, and refuses every other probe operation with `ErrDebugger` until the release function reconnects it. `Target.ServeDebugger` wraps that in the control rules (attaching acquires control for a person, an agent, or a person without operate access to the board, is refused, losing control ends the session) and relays the bytes.
 
 Two ways lead there, and neither is an open port on the network, because the GDB protocol has no login and controls the chip:
 
@@ -108,7 +109,7 @@ The J-Link driver (`internal/drivers/jlink`) runs the SEGGER programs the user i
 - **Flashing and erasing** stop the GDB server, run the flasher, and start the server again. The flasher is J-Link Commander (a script: `r`, `h`, `loadfile`, `r`, `g`; or `erase`), or for Nordic chips Nordic's nrfutil when it is installed (`device program` with `chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE,reset=RESET_SYSTEM`, or `device erase --all`). Through a pipe nrfutil prints nothing unless it runs with `--json`; benchhub passes it and turns each finished task into a line such as `<probe serial number>: Programmed` (nrfutil names a task after its probe), or the task's error when it fails. nrfutil takes Intel HEX only, so `internal/firmware` converts `.bin`, ELF and S-record files. nrfutil programs the nRF54L with old J-Links (a V9 with 2021 firmware) where J-Link Commander's flash loader times out. A flash is not cancelled when a human takes control back: stopping halfway would leave the chip half-written.
 - **Firmware files** arrive over `POST …/probe/files` or inline in `probe_flash`. They are stored by content hash under `uploads/` next to the configuration; the 30 most recent are kept.
 
-Probe operations follow the console rules: agents need control; people take it on the fly when the board is free; viewers can only read memory, registers and the status. Every change (flash, erase, halt, register and memory writes) goes into the timeline.
+Probe operations follow the console rules: agents need control; people take it on the fly when the board is free; a user with only `view` access can only read memory, registers and the status. Every change (flash, erase, halt, register and memory writes) goes into the timeline.
 
 ### OpenOCD
 
@@ -139,19 +140,28 @@ Agents get text with ANSI escape sequences, carriage returns and other control c
 
 ## Writing: human-first control
 
-A target is `free`, held by a `human`, or held by an `agent`. Tokens carry a role: `human`, `agent` or `viewer`.
+A target is `free`, held by a `human`, or held by an `agent`; the holder is a named user (`target.Actor`: kind and name). What a user may do on a target is a level, decided by the board's owner in `access` (`internal/target/access.go`):
 
-- Anyone may read. Viewers may only read.
+| Level | Allows |
+|---|---|
+| `none` | nothing: the board is hidden, and reported as not found |
+| `view` | reading consoles, status and logs |
+| `operate` | also acquiring control when it is free and writing to the consoles granted |
+| `manage` | also taking control from whoever holds it |
+
+- **Where the levels come from.** A board's `access` has a `default` for every signed-in user and `grants` per user, each optionally limited to some consoles. Without an `access` block the default is `view`. Administrators and the bench PC's browser have `manage` everywhere. Agents are capped at `operate` and are never administrators, because taking control from a person is a person's decision. A grant limited to some consoles lets the user write there only: operations on the whole board (power, flashing, reset, connect, disconnect, a debugger) need `operate` on the whole board.
+- **Policy lives in `target`.** `Acquire`, `Session` and the write operations check the level and fail with `ErrForbidden`; `api` and `mcpserver` only translate it, to `403 forbidden`. `Status` carries the caller's highest level as `your_level`. A board whose level is `none` is left out of listings and answered as not found, so its existence is not revealed.
+- Anyone who may see a board may read it.
 - An agent must call `acquire_control`. It only succeeds when the target is free.
-- A human can take control at any time, including from an agent. Every agent call that is waiting on the device fails at once with `revoked`. The browser makes this an explicit click: keystrokes never take control by accident.
-- A human typing on a *free* target takes control automatically, so the console behaves like a normal terminal.
+- Someone with `manage` can take control at any time, including from an agent. Someone with `operate` waits until it is released. Every agent call that is waiting on the device fails at once with `revoked`. The browser makes this an explicit click: keystrokes never take control by accident.
+- A person with `operate` typing on a *free* target takes control automatically, so the console behaves like a normal terminal.
 - Each holder gets a context that is cancelled when control is lost. Device operations that write (`exec`, `expect_send`) run under that context.
 
 ## Connecting
 
 A device starts disconnected, also after a restart: its consoles and its J-Link are built but not run, so benchhub opens no port by itself. `Connect` runs them (a serial or SSH console opens and keeps retrying; the J-Link GDB Server starts), `Disconnect` stops them and the GDB Server exits. Old output stays in the ring and stays readable; writes, `expect`, `exec`, break and probe operations fail with `disconnected`.
 
-- Agents must hold control to connect or disconnect. People may do it while the device is free, without taking control, so they can connect a board for an agent. Nobody may while someone else holds control. Viewers never may.
+- Agents must hold control to connect or disconnect. People may do it while the device is free, without taking control, so they can connect a board for an agent. Nobody may while someone else holds control. A user needs `operate` on the whole board; `view`, and a grant limited to some consoles, never are enough.
 - Several devices may name the same serial port or J-Link (profiles for different boards). Connecting one whose port another connected device uses fails with `in_use` and that device's name. With `take_over`, those devices are disconnected first, unless someone else holds their control. A J-Link without a serial number counts as any J-Link.
 - A serial console with `usb_serial` is found by the serial number of its USB adapter each time its port is opened, because port names follow the order adapters are plugged in. `port` is then the name the adapter had last: it is saved again when the adapter turns up elsewhere, and it picks the port when several have the same serial number (cheap adapters share one; an adapter with several ports has one for all). An adapter that is not plugged in is an error; benchhub does not open `port` instead, which could be another board. Two consoles with different serial numbers never count as the same port.
 - Editing a connected device reconnects it with the new settings (unless its new port is in use); an edited disconnected device stays disconnected.
@@ -172,9 +182,9 @@ The same events, plus every received line and every write, are appended to a JSO
 
 ## Configuration and device management
 
-The first start writes a configuration with fresh tokens and no devices: `benchhub.yaml` next to the executable, or `./benchhub.yaml` if one exists. After that the web UI manages devices:
+The first start writes a configuration with no devices and no users: `benchhub.yaml` next to the executable, or `./benchhub.yaml` if one exists. After that the web UI manages devices:
 
-- the admin API (`/api/v1/admin/*`) adds, changes and removes devices, changes settings and rotates tokens;
+- the admin API (`/api/v1/admin/*`) adds, changes and removes devices, changes settings, and manages users, their tokens and their access to boards;
 - every change is validated (`config.NormalizeTarget`) and then written atomically to the file with mode 0600.
 
 Devices change at runtime. The target registry is mutable, and `internal/app` handles the consoles:
@@ -187,23 +197,25 @@ Browsers watching a device that changes get a `reload` message and reconnect.
 
 ## Idle release
 
-A human who holds control and stops typing would otherwise block agents indefinitely. Every write, break and line change refreshes the holder's activity time. A loop releases a human holder after `idle_release` without activity (default 10 minutes; `0` disables it) and records a timeline event. Agents are never released this way, because a human can always take control from them.
+A holder who stops working would otherwise block everyone else indefinitely. Every write, break and line change refreshes the holder's activity time. A loop releases a holder after `idle_release` without activity for people, or `agent_idle_release` for agents (both default to 10 minutes; `0` disables it) and records a timeline event. Agents are released too, because a person with only `operate` cannot take control from them, and an agent that forgot `release_control` would block the board.
 
 ## Updates
 
 Releases are GitHub releases (`docs/releasing.md`), so the updater needs no server of its own. `internal/update` asks GitHub's REST API for the latest release (60 requests an hour are allowed without a token; benchhub asks once a day, and when the administrator clicks), downloads the archive named for this platform, and checks it against the release's `SHA256SUMS` before unpacking. The program is replaced by renaming: the running file becomes `benchhub.old` (Windows lets a running program be renamed, not deleted) and is deleted on the next start; if the new file cannot be moved in, the old one is put back.
 
-`internal/app` only looks by itself. Installing is the local administrator's decision, through `/api/v1/admin/update/install`; agents and share links are refused like the rest of the admin API. A build made from a release, as `git describe` names it (`v0.2.8-2-ga925d8a`, `v0.2.8-dirty`), counts as that release: a later release replaces it, the same one does not. Any other development build (`dev`, a bare commit) shows the latest release but does not install it. After the program is replaced, `cmd/benchhub` shuts down as for Quit and runs the new file: `exec` in place on Linux and macOS, keeping the process ID for service managers; a new process on Windows. It passes on the devices that were connected, which the new process connects again, because benchhub otherwise starts with every device disconnected.
+`internal/app` only looks by itself. Installing is an administrator's decision, through `/api/v1/admin/update/install`; other users and agents are refused like the rest of the admin API. A build made from a release, as `git describe` names it (`v0.2.8-2-ga925d8a`, `v0.2.8-dirty`), counts as that release: a later release replaces it, the same one does not. Any other development build (`dev`, a bare commit) shows the latest release but does not install it. After the program is replaced, `cmd/benchhub` shuts down as for Quit and runs the new file: `exec` in place on Linux and macOS, keeping the process ID for service managers; a new process on Windows. It passes on the devices that were connected, which the new process connects again, because benchhub otherwise starts with every device disconnected.
 
 ## Security
 
 | Caller | How it is recognised | Can |
 |---|---|---|
 | Local administrator (browser on the bench PC) | request from a loopback address, `Host` is a loopback name, `X-Benchhub-Local` header present | everything, including the admin API |
-| Person with the share link | bearer token, role `human` | use consoles, take control |
-| AI agent | bearer token, role `agent` | use consoles after acquiring control |
-| Watcher | bearer token, role `viewer` | read only |
-| SSH login (`ssh -p 7322 <device>@<bench-pc>`), off until turned on in Settings | the password is one of the tokens above, or a public key listed in Settings (`ssh_authorized_keys`) | the token's role, `human` for a key; the local machine has no special rights over SSH |
+| Administrator user | a session from signing in with name and password, or the user's personal token, from any machine | everything, including the admin API; `manage` on every board |
+| Person | the same, for a user of kind `human` | what the board's `access` gives them: `none`, `view`, `operate` or `manage` |
+| AI agent | the personal token of a user of kind `agent` | the same levels, never above `operate`; never an administrator |
+| SSH login (`ssh -p 7322 <user>+<device>@<bench-pc>`), off until turned on in Settings | the user's password or personal token, or a public key listed under the user (`ssh_keys`); a bare `<device>` login works with a personal token alone | what the user may do over HTTP; the local machine has no special rights over SSH |
+
+A user is `{name, kind, admin, password_hash, token, ssh_keys, ble}` in `users` (`internal/config/users.go`). The name `local` is reserved for the bench PC's browser. Passwords are stored as bcrypt hashes and are for people only: an agent has only its token. A browser session (`POST /api/v1/login`) is an in-memory token that lasts 7 days from its last use and is lost on restart; it names the user, so a change to the user applies at once, and it is never accepted as an SSH password, because one seen in a log would otherwise give a shell on the hardware. A configuration with the old `tokens:` or `ssh_authorized_keys:` sections is refused at load, with a message pointing to [linux-service.md](linux-service.md).
 
 The three local-administrator checks each block one attack:
 - the loopback address keeps other machines out;
@@ -214,6 +226,7 @@ WebSockets authenticate with a single-use, 30-second ticket obtained over the au
 
 Other measures:
 - Secrets are generated by `crypto/rand` and compared in constant time. Rotating a token takes effect immediately.
+- benchhub serves plain HTTP, so a password crosses a LAN in clear text. It adds no TLS: [linux-service.md](linux-service.md) names an SSH tunnel and a TLS reverse proxy as the remedies.
 - benchhub listens on the LAN (`0.0.0.0:7300`) by default so remote agents can connect. It must never be exposed to the internet: a console is usually a root shell.
 - Settings can narrow that to `127.0.0.1` or to one of the machine's addresses (a wired LAN, not a VPN). On one non-loopback address benchhub also opens the same port on `127.0.0.1`: the administrator is the browser on the machine over loopback (`auth.IsLocal`), and without it the only way back to Settings would be editing the configuration file. The SSH server moves to the same address.
 - The SSH server is off by default, so a bench opens one port unless someone needs SSH. Settings moves either port while benchhub runs: the new port is opened first, so a port in use changes nothing; then the old port and its connections close.
@@ -236,7 +249,7 @@ Other measures:
 | `internal/uploads` | uploaded files: firmware for flashing, images for a bootloader |
 | `internal/sshserver` | SSH access to consoles for people's own terminals |
 | `internal/client` | REST and WebSocket client for the `benchhub` command's client subcommands (`list`, `exec`, `attach`, ...); no rules of its own |
-| `internal/auth` | bearer tokens and WebSocket tickets |
+| `internal/auth` | users' tokens and passwords, browser sessions, and WebSocket tickets |
 | `internal/audit` | session logs |
 | `internal/update` | the latest GitHub release: download, checksum, replacing the program |
 | `internal/api` | REST and WebSocket |

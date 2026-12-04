@@ -23,12 +23,12 @@ The port is chosen when the device connects: the first free one from 3331 up. To
 The GDB protocol has no login, and the port controls the chip, so benchhub does not open it to the network. Come through benchhub's SSH server, which knows who you are. Turn SSH on in **Settings → Network** first; then, on your computer:
 
 ```sh
-ssh -p 7322 -N -L 3331:gdb:1 <device>@<bench-pc>
+ssh -p 7322 -N -L 3331:gdb:1 <user>+<device>@<bench-pc>
 ```
 
-Log in with the share link's token as the password, or with a public key listed in **Settings → Network**. Leave that command running and attach as on the bench PC: `target remote localhost:3331`.
+Log in with your user's password or personal token, or with a public key listed under your user in **Settings → Users**. Leave that command running and attach as on the bench PC: `target remote localhost:3331`.
 
-`<device>` is the device's name, as in the SSH command for consoles. `gdb:1` is fixed: the SSH server forwards to a device's debugger and to nothing else, so this is not a way into the bench's network. A watch-only token cannot debug.
+`<user>+<device>` is your user name and the device's name, as in the SSH command for consoles. A bare `<device>` works when the password is a personal token. `gdb:1` is fixed: the SSH server forwards to a device's debugger and to nothing else, so this is not a way into the bench's network. Only people may attach a debugger, and they need `operate` on the whole board; a user who may only view, an agent, or a user whose grant covers only some consoles cannot.
 
 ## VS Code (Cortex-Debug)
 
@@ -62,5 +62,5 @@ With the port reachable on `localhost` (directly on the bench PC, or through the
 | No **GDB** button | The device has no debug probe, is disconnected, or the GDB port is set to `-1`. |
 | `Connection refused` on the bench PC | The device is disconnected, or another program took the port; the activity panel says "no GDB port for people". |
 | GDB connects and is closed at once | Another debugger is attached, or the device was just disconnected. |
-| `ssh: … administratively prohibited` | The forward is not to `gdb:1`, the token is watch-only, or the user name is not a device with a probe. |
+| `ssh: … administratively prohibited` | The forward is not to `gdb:1`, your user may not operate the whole board (or is an agent), or the device has no probe. |
 | "Remote 'g' packet reply is too long" or wrong registers | The GDB is for another architecture. Use `arm-none-eabi-gdb` or `gdb-multiarch` and load the firmware's ELF file first. |

@@ -50,9 +50,9 @@ It is probably not for you if the agent already runs on the machine with the ser
 3. In the browser, pick your serial port under **Add your first device**, set the baud rate and click **Add device**, then **Connect**. The console appears. A device can have several consoles: click **+ SSH** in its settings to add a shell over the network next to the serial console (address, user and password or key file, or neither for a board without a password), or **+ Serial** for a second serial port. They are one device under one control, with a tab per console. For a board with a SEGGER J-Link, open the **Debug probe** tab, tick **This board has a debug probe** and enter the chip, for example `nRF54L10_M33` (install the [J-Link software](https://www.segger.com/downloads/jlink/) first).
 
    benchhub never opens a port on its own: devices start disconnected, and **Connect** / **Disconnect** open and close all of a device's ports (serial or SSH console, J-Link). So you can keep several device profiles that share one COM port or J-Link and connect the one you need; benchhub offers to switch when the port is taken.
-4. Click **Connect AI & people**, copy the `claude mcp add …` command and run it where your agent runs. The same dialog has a share link for colleagues and a watch-only link.
+4. Click **Connect AI & people**, pick an agent (or create one and tick the boards it may operate), copy the `claude mcp add …` command and run it where your agent runs. For a colleague, add a user under **Settings → Users**: they open `http://<bench-pc>:7300/` and sign in with their name and password.
 
-The browser on the bench PC needs no login. There is no YAML to edit and no token to paste.
+The browser on the bench PC needs no login. There is no YAML to edit and no token to paste. To run benchhub on a Linux machine without a browser, see [Run as a service on Linux](#run-as-a-service-on-linux).
 
 No hardware at hand? On Linux or macOS, `go run ./cmd/fakedev` simulates a board (a bootloader countdown, then a shell) on a pseudo terminal and prints its path. Add a device with that path as the port and connect it.
 
@@ -68,7 +68,7 @@ bench PC: benchhub (the only program that opens them)
 ```
 
 - **One ring buffer, many readers.** Every byte from the board gets an offset. The browser, the agent and scripts each read from their own cursor, so nobody steals output from anyone else.
-- **Human-first control.** A board is free, held by a human, or held by an agent. Agents must acquire it, and get it only when it is free. Humans can take it at any time.
+- **Human-first control.** A board is free, held by a human, or held by an agent. Agents must acquire it, and get it only when it is free. Whoever has `manage` on the board, such as an administrator, can take it at any time.
 - **Target → resources → drivers.** A board owns resources: consoles (a serial port, a shell over SSH, or the firmware's J-Link RTT channel), a debug probe (SEGGER J-Link), and a power switch (a USB relay). Control covers all of them at once. The bench PC's Bluetooth adapter is the bench's, not a board's: whoever opens a connection owns it.
 
 More in [docs/design.md](docs/design.md).
@@ -82,7 +82,7 @@ More in [docs/design.md](docs/design.md).
 | Type on a free board | You get control, like a normal terminal. |
 | Click **Hand to AI** | You release control, so the agent can acquire it. |
 | Type while the agent holds the board | Nothing is sent. A banner offers **Take back**. |
-| Click **Take back** | You get control. The agent's pending `exec` or `expect_send` fails with `revoked`. |
+| Click **Take back** | You get control, if you have `manage` on the board (administrators and the bench PC's browser do). The agent's pending `exec` or `expect_send` fails with `revoked`. With `operate` you wait until it is released. |
 
 ### Tools for agents
 
@@ -139,7 +139,7 @@ Most ESP32 boards are programmed through their USB serial port. Give the board's
 
 A device with a Bluetooth LE radio is usually checked with a phone. benchhub uses the bench PC's own Bluetooth adapter instead, as a tool of the whole bench: the agent scans, connects to any device in range by its address, reads and writes characteristics and receives notifications (the `ble_*` tools), and compares with what the firmware prints on the console. Nothing has to be set up per device.
 
-Because that reaches every phone and lock in the room too, agents get the tools only after you tick **Bluetooth LE** under **Settings → AI tools**. A connection belongs to whoever opened it. The **Bluetooth** page in the sidebar shows the open connections, who owns each, and every scan, write and disconnect. You can connect from there yourself, or end an agent's connection.
+Because that reaches every phone and lock in the room too, agents get the tools only after you tick **Bluetooth LE** under **Settings → AI tools**. Each user needs the Bluetooth permission (**Settings → Users**; off by default, and administrators always have it). A connection belongs to whoever opened it. The **Bluetooth** page in the sidebar shows the open connections, who owns each, and every scan, write and disconnect. You can connect from there yourself, or end an agent's connection.
 
 Supported on Windows 10 or later and Linux. Pairing is not supported. Scanning works on a real Windows bench; connecting, reading and writing have so far run against a simulated device only. Details: [docs/ble.md](docs/ble.md).
 
@@ -149,7 +149,7 @@ The web UI is embedded in the binary, so there is nothing to install. Devices ar
 
 ### Your own terminal over SSH
 
-Prefer PuTTY or `ssh`? Turn on SSH in **Settings → Network** first (it is off until you do). Then `ssh -p 7322 <device>@<bench-pc>` attaches to a device's console. The password is the share link's token, or the watch-only token to only watch; public keys listed there log in without one. The control rules are the browser's, and <kbd>Ctrl</kbd>+<kbd>]</kbd> opens a menu: take control, hand to AI, break, connect, disconnect, quit. The exact command is under **Connect AI & people**.
+Prefer PuTTY or `ssh`? Turn on SSH in **Settings → Network** first (it is off until you do). Then `ssh -p 7322 <user>+<device>@<bench-pc>` attaches to a device's console, for example `alice+router-01`. The password is the user's own password or personal token; public keys listed under the user in **Settings → Users** log in without one. A bare `<device>@<bench-pc>` works when the password is a personal token, which names its owner. A browser's session is not an SSH password. A user sees and may type only where the device's access allows; the control rules are the browser's, and <kbd>Ctrl</kbd>+<kbd>]</kbd> opens a menu: take control, hand to AI, break, connect, disconnect, quit. The exact command is under **Connect AI & people**.
 
 ### From the command line
 
@@ -157,7 +157,7 @@ The same program is also a client for a running benchhub, for scripts and for pe
 
 ```sh
 export BENCHHUB_URL=http://<bench-pc>:7300
-export BENCHHUB_TOKEN=<the share link's token>   # not needed on the bench PC itself
+export BENCHHUB_TOKEN=<your personal token>   # not needed on the bench PC itself
 
 benchhub list                         # devices, who holds control
 benchhub connect router-01            # open its ports
@@ -171,11 +171,11 @@ benchhub ble scan                     # Bluetooth LE devices advertising near th
 benchhub release router-01
 ```
 
-The rules are the server's: a watch-only token cannot type, and `exec` needs control. Exit codes tell scripts why a command failed: `3` when it was refused (someone else holds control, a watch-only token, a busy console) and `124` when a command did not return in time, with what it printed so far on standard output. `-json` prints the server's reply, `-console NAME` picks another console than the first.
+The rules are the server's: you may type only where your access allows it, and `exec` needs control. Exit codes tell scripts why a command failed: `3` when it was refused (someone else holds control, you may only watch, a busy console) and `124` when a command did not return in time, with what it printed so far on standard output. `-json` prints the server's reply, `-console NAME` picks another console than the first.
 
 ### Updating
 
-Click the version at the bottom left (**This machine · v0.1.0**) and **Check for updates**. When GitHub has a newer release, **Update to …** downloads the package for this PC, checks it against the release's checksums, replaces the program and restarts benchhub. The devices that were connected are connected again, and the open page reloads by itself. benchhub also looks once a day and shows a dot next to the version when there is a new release; it never installs one on its own. Only the bench PC's own browser can update, and **Settings → General** turns the daily check off for a bench without internet access. No server of your own is needed: releases come from GitHub.
+Click the version at the bottom left (**This machine · v0.1.0**) and **Check for updates**. When GitHub has a newer release, **Update to …** downloads the package for this PC, checks it against the release's checksums, replaces the program and restarts benchhub. The devices that were connected are connected again, and the open page reloads by itself. benchhub also looks once a day and shows a dot next to the version when there is a new release; it never installs one on its own. Only an administrator can update, and **Settings → General** turns the daily check off for a bench without internet access. No server of your own is needed: releases come from GitHub.
 
 ### Session log
 
@@ -185,18 +185,32 @@ Everything received, everything sent (with who sent it) and every control change
 
 A serial console is usually a root shell. benchhub protects it like one:
 
-- **The bench PC itself** needs no token. Only requests from that machine count, addressed to `localhost`, sent by benchhub's own page. A website you happen to visit cannot use it.
-- **Everyone else needs a token**, generated on first start:
-  - people use the share link (role `human`) or the watch-only link (`viewer`);
-  - agents use the agent token (`agent`).
-  Only the bench PC can add devices, change settings or see the tokens. A token that leaks can be replaced with one click under **Connect AI & people**.
+- **The bench PC itself** needs no login. Only requests from that machine count, addressed to `localhost`, sent by benchhub's own page. A website you happen to visit cannot use it. That browser is the administrator.
+- **Everyone else is a user** (**Settings → Users**, or `benchhub user add`): a person or an AI agent, each with a name and a personal token.
+  - People sign in at `http://<bench-pc>:7300/` with their name and password, or with their token. They can also use SSH, with their password, token or public key. A user marked **Admin** has Settings from any machine and may do everything on every board; an agent is never an administrator.
+  - Agents use their own token for MCP, REST and the command line, so the bench can tell one agent from another, and so can the timeline and the session log. A token that leaks can be replaced with one click in **Settings → Users**; the old one stops working at once.
+- **Each board says who may do what on it** (the device's **Access** tab, or a user's boards under **Settings → Users**). A user has one level per board:
+
+  | Level | The user may |
+  |---|---|
+  | `none` | not see the board at all |
+  | `view` | read its consoles, status and logs |
+  | `operate` | also take control when it is free, type, and use its probe and power switch |
+  | `manage` | also take control from whoever holds it |
+
+  A board with no access settings can be viewed by every signed-in user, and operated by administrators. A grant can name some consoles only: that user may type there but not power, flash, reset, connect or disconnect the board. Agents never get more than `operate`. A user who may not see a board is told it does not exist; one who may see it but not do something gets `forbidden`. Bluetooth belongs to the PC, not to a board: each user has a Bluetooth permission (off by default; administrators always have it).
+- benchhub serves plain HTTP, so a password typed on the LAN can be read by someone watching it. For a bench you share, keep benchhub on `127.0.0.1` and use an SSH tunnel, or put a TLS reverse proxy in front: see [docs/linux-service.md](docs/linux-service.md).
 - benchhub listens on your LAN (`0.0.0.0:7300`) so agents on other machines can reach it. Use `-listen 127.0.0.1:7300` to keep it on one machine for a run. **Settings → Network** changes where it listens (every network, this computer only, or one of its addresses; this computer's browser always keeps `127.0.0.1`), the web port, and turns the SSH server (port 7322) on or off; changes apply at once. SSH is off until you turn it on.
 - **Never expose it to the internet.**
-- A person who stops typing for 10 minutes gives control back automatically, so an agent is not locked out forever. Change this in **Settings → General**, from 1 minute to 1 hour, or never.
+- A person who stops typing for 10 minutes gives control back automatically, so an agent is not locked out forever, and an agent that goes quiet for 10 minutes gives it back too. Change both in **Settings → General**, from 1 minute to 1 hour, or never.
+
+## Run as a service on Linux
+
+benchhub can run on a Linux machine without a screen, start with it, and be administered from another PC's browser: create the first administrator with `benchhub user add NAME -admin`, install a systemd user unit, and sign in at `http://<server>:7300/`. The unit file, serial port permissions, lingering and how to protect passwords on the LAN are in [docs/linux-service.md](docs/linux-service.md).
 
 ## Roadmap
 
-- **Done**: serial and SSH consoles, serial ports found by USB serial number, automatic login on serial consoles, a command-line client, a tray icon on Windows, an SSH server for your own terminal, power control with USB relays, Kermit and YMODEM file transfer to bootloaders, GDB access for people, other probes through OpenOCD (experimental), flashing ESP32 boards over the serial port with esptool (experimental), Bluetooth LE through the PC's adapter, for any device in range (experimental), SEGGER J-Link (flash, erase, reset, halt, memory, registers, RTT console), control handover, web terminal, MCP and REST, token auth.
+- **Done**: serial and SSH consoles, serial ports found by USB serial number, automatic login on serial consoles, a command-line client, a tray icon on Windows, an SSH server for your own terminal, power control with USB relays, Kermit and YMODEM file transfer to bootloaders, GDB access for people, other probes through OpenOCD (experimental), flashing ESP32 boards over the serial port with esptool (experimental), Bluetooth LE through the PC's adapter, for any device in range (experimental), SEGGER J-Link (flash, erase, reset, halt, memory, registers, RTT console), control handover, web terminal, MCP and REST, named users with per-board access levels, a systemd service setup.
 - **P3**: OpenOCD on real hardware: ST-Link, CMSIS-DAP, ESP32. esptool flashing on real hardware. Bluetooth LE connections on real hardware.
 
 ## License

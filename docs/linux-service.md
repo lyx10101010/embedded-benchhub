@@ -1,0 +1,104 @@
+# Running benchhub as a service on Linux
+
+A bench does not have to be a desktop PC with a browser. benchhub can run on a Linux machine with the serial adapters and probes plugged in, start at boot, and be administered from another machine's browser. This page sets that up with a systemd user unit, so nothing runs as root.
+
+## 1. Install the program
+
+Unpack the Linux package from [Releases](https://github.com/lyx10101010/embedded-benchhub/releases/latest) (or build it with `make linux`) and put the program where the unit below expects it:
+
+```sh
+mkdir -p ~/.local/bin ~/.config/benchhub
+install -m 0755 benchhub ~/.local/bin/benchhub
+```
+
+The configuration lives in `~/.config/benchhub/benchhub.yaml`. benchhub creates it on first start; session logs (`logs/`) and uploads go next to it.
+
+## 2. Let your user open the serial ports
+
+Serial ports belong to the `dialout` group on most distributions (`uucp` on some). Add yourself, then log in again:
+
+```sh
+sudo usermod -aG dialout "$USER"
+```
+
+A debug probe or a relay on USB may need a udev rule as well; see [openocd.md](openocd.md) and [power.md](power.md).
+
+## 3. Create the first administrator
+
+A browser on another machine has no way in until a user exists, so create one before the first start. Run this while benchhub is not running:
+
+```sh
+benchhub user add alice -admin -config ~/.config/benchhub/benchhub.yaml
+```
+
+It asks for a password twice (or reads one line from standard input when it is not a terminal) and prints the user's personal token once. The file is created if it is missing. Other users, and AI agents, can be added later in the browser under **Settings → Users**.
+
+`benchhub user add|list|passwd|token|rm` edit the file, so they refuse to run while benchhub is serving that configuration: stop the service first, or use **Settings → Users** in the browser. `benchhub user list` works at any time.
+
+## 4. The unit
+
+Save this as `~/.config/systemd/user/benchhub.service`:
+
+```ini
+[Unit]
+Description=benchhub: share bench hardware between people and AI agents
+After=network-online.target
+
+[Service]
+ExecStart=%h/.local/bin/benchhub serve -config %h/.config/benchhub/benchhub.yaml -no-browser
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+```
+
+Then load and start it:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now benchhub
+```
+
+A user unit stops when its owner's last session ends, and starts only when they log in. To run it from boot to shutdown whether or not anyone is logged in, turn on lingering once:
+
+```sh
+loginctl enable-linger "$USER"
+```
+
+## 5. Sign in from another machine
+
+Open `http://<server>:7300/` in a browser on your own PC and sign in with the administrator's name and password. Administrators have **Settings** from any machine, so adding devices, users and agents needs no SSH tunnel and no browser on the server. A person who is not an administrator signs in the same way and sees the boards they have access to; see [Security in the README](../README.md#security).
+
+Devices start disconnected after every start, as on any bench: click **Connect** on a device when you need it.
+
+## Passwords cross the network in clear text
+
+benchhub serves plain HTTP. On a LAN, the password you type and the token your browser then sends can be read by anyone who can watch the traffic. Either:
+
+- keep benchhub on the server (**Settings → Network → Listen on → this computer only**, or `-listen 127.0.0.1:7300`) and reach it through an SSH tunnel: `ssh -N -L 7300:127.0.0.1:7300 <server>`, then open `http://localhost:7300/`. Through the tunnel the page counts as the browser on the server, which is the bench's administrator and needs no sign-in, so this suits only people who may log in to the server anyway; or
+- put a reverse proxy that terminates TLS in front of it (nginx, Caddy) and let people and agents use its `https://` address. The proxy must forward WebSockets and pass the original `Host` header on. Never make it send a loopback name such as `localhost` as `Host`: benchhub would take every request for the browser on the server.
+
+Never expose benchhub to the internet either way: a console is usually a root shell.
+
+## Day to day
+
+```sh
+systemctl --user status benchhub
+systemctl --user restart benchhub
+journalctl --user -u benchhub            # what benchhub says; add -f to follow
+```
+
+benchhub also keeps its own log in `logs/benchhub.log` next to the configuration.
+
+**Updates.** **Check for updates** (the version at the bottom left of the page) works as on any bench. When an administrator installs a release, benchhub replaces the program file and restarts in place with the same process ID, so systemd does not see a stop. Devices that were connected are connected again. The unit's user must be able to write to `~/.local/bin/` for this to work.
+
+## Configurations from before users existed
+
+Older versions of benchhub kept role tokens (`tokens:`) and one list of SSH keys (`ssh_authorized_keys:`) in the configuration. benchhub now has [users](../README.md#security), and refuses to start with a file that still has either section, saying so and pointing here. To move over:
+
+1. Stop benchhub.
+2. Delete the `tokens:` and `ssh_authorized_keys:` sections from `benchhub.yaml`.
+3. Create the users with `benchhub user add`: one administrator for yourself, one `-kind agent` user for each agent, and one user for each colleague. SSH keys go under their owner's `ssh_keys:`, or into **Settings → Users** later.
+4. Start benchhub. Boards without an `access:` block can be watched by every signed-in user and operated by none; give people and agents `operate` on a board in **Settings → Users**, or in the device's **Access** tab.
+5. Run the new `claude mcp add …` command from **Connect AI & people** wherever an agent runs: the old shared agent token no longer works.

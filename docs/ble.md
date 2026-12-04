@@ -40,9 +40,13 @@ Agents can reach every device in range, not only your boards: phones, watches an
 While they are off:
 
 - an agent is not offered the `ble_` tools;
-- an agent token gets `403 tool_off` from the REST API.
+- an agent gets `403 tool_off` from the REST API.
 
-People can always use Bluetooth from the web page.
+People can use Bluetooth from the web page when their user has the Bluetooth permission.
+
+## Who may use it
+
+The adapter belongs to the PC, not to a board, so access levels on boards do not apply. Each user has a Bluetooth permission instead: tick **May use this bench's Bluetooth adapter** under **Settings → Users** (or `benchhub user add NAME -ble`). It is off by default. Administrators and the browser on the bench PC always may. Without it every Bluetooth call, from the web page, REST, MCP or the command line, fails with `forbidden`. An agent needs the permission of its user and the **Bluetooth LE** group above.
 
 The instructions benchhub gives agents tell them to connect only to the devices you asked them to test.
 
@@ -54,7 +58,7 @@ The instructions benchhub gives agents tell them to connect only to the devices 
 - **Connections** lists what is open, who opened each connection, how long ago, and how long since its owner last used it. **Details** shows the device's services, a **Read** button for each readable characteristic, and its latest notifications. **Disconnect** ends a connection; you can end an agent's, too.
 - **Activity** lists every scan, connection, write and subscription, and how each connection ended. The same entries go to the session logs, under `logs/_bluetooth/`.
 
-Viewers see the page but have no buttons.
+Users without the Bluetooth permission do not get the page.
 
 ## Using it from an agent
 
@@ -76,7 +80,7 @@ ble_disconnect(address: …)
 
 Things to know:
 
-- **A connection belongs to whoever opened it.** Only its owner writes, subscribes and disconnects. Others may read characteristics and notifications, as anyone may read a console. A person may disconnect any connection, as people can take back control of a console. A viewer cannot connect.
+- **A connection belongs to whoever opened it.** Only its owner writes, subscribes and disconnects. Others may read characteristics and notifications, as anyone may read a console. A person may disconnect any connection, as people can take back control of a console.
 - **No bench device has to be connected.** Bluetooth does not use the device's ports.
 - **Four connections at most.** A fifth gets `ble_too_many`.
 - **Unused connections are closed.** When the owner makes no Bluetooth call for 10 minutes, benchhub closes the connection and notes this in the activity. The owner's next call says why the connection is gone.

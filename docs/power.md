@@ -103,7 +103,7 @@ Then run `sudo udevadm control --reload` and plug the relay in again. A serial r
 
 ## Who may switch the power
 
-The rules are those of the console. Agents must hold control. A person takes control on the fly when the board is free. Nobody may switch while someone else holds control, and a watch-only token never may; everyone can see the state. The device must be connected. Every switch is in the timeline and the session log, with who did it.
+The rules are those of the console. Agents must hold control. A person takes control on the fly when the board is free. Nobody may switch while someone else holds control. Switching needs `operate` on the whole board: a user who may only view, or whose grant covers only some consoles, never may; everyone who can see the board can see the state. The device must be connected. Every switch is in the timeline and the session log, with who did it.
 
 In the browser, **Off** and **Power cycle** ask before they act.
 
