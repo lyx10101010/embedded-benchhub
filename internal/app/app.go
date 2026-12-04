@@ -136,6 +136,7 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 		}
 	}
 	a.Auth = auth.New(usersOf(cfg))
+	a.Auth.SetLogger(logger)
 
 	srv := &api.Server{
 		Registry:     a.Registry,

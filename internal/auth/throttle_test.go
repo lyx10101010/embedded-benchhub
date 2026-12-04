@@ -1,13 +1,30 @@
 package auth
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
+
+// login is Login with the outcome as a bool, for tests that only care
+// whether a login worked.
+func login(a *Auth, from, name, pw string) (string, Principal, bool) {
+	id, p, err := a.Login(from, name, pw)
+	return id, p, err == nil
+}
+
+// password is Password with the outcome as a bool.
+func password(a *Auth, from, name, pw string) (Principal, bool) {
+	p, err := a.Password(from, name, pw)
+	return p, err == nil
+}
 
 // quick turns off the delay after failed logins, for tests that fail
 // logins on purpose but are not about the delay.
@@ -29,9 +46,9 @@ func fakeClock(a *Auth) (clock *time.Time, attempt func(from, name, pw string, v
 		slept = 0
 		var ok bool
 		if viaSSH {
-			_, ok = a.Password(from, name, pw)
+			_, ok = password(a, from, name, pw)
 		} else {
-			_, _, ok = a.Login(from, name, pw)
+			_, _, ok = login(a, from, name, pw)
 		}
 		return slept, ok
 	}
@@ -141,7 +158,7 @@ func TestParallelLoginsTakeTurns(t *testing.T) {
 		}
 	}
 	const from = "192.0.2.30"
-	if _, _, ok := a.Login(from, "nobody", "x"); ok {
+	if _, _, ok := login(a, from, "nobody", "x"); ok {
 		t.Fatal("an unknown user logged in")
 	}
 	var wg sync.WaitGroup
@@ -149,7 +166,7 @@ func TestParallelLoginsTakeTurns(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			a.Password(from, fmt.Sprintf("guess%d", i), "wrong-password")
+			password(a, from, fmt.Sprintf("guess%d", i), "wrong-password")
 		}()
 	}
 	wg.Wait()
@@ -157,10 +174,73 @@ func TestParallelLoginsTakeTurns(t *testing.T) {
 	if len(waits) != n {
 		t.Fatalf("waits %v, want %d", waits, n)
 	}
-	for i, d := range waits {
-		if want := time.Duration(i+1) * firstDelay; d != want {
-			t.Fatalf("parallel attempts waited %v, want 250ms, 500ms, 750ms and 1s", waits)
+	// Each attempt in flight counts as a failure for the next turn: after
+	// one failure, the turns are 250 ms away, then 500 ms, 1 s and 2 s
+	// after each other.
+	want := []time.Duration{250 * time.Millisecond, 750 * time.Millisecond, 1750 * time.Millisecond, 3750 * time.Millisecond}
+	if !slices.Equal(waits, want) {
+		t.Fatalf("parallel attempts waited %v, want %v", waits, want)
+	}
+}
+
+// A user name is remembered by a digest of fixed size: a name as long as
+// a request body takes no more memory than a short one.
+func TestLongNamesAreRememberedSmall(t *testing.T) {
+	a := New(testUsers(t))
+	_, attempt := fakeClock(a)
+	long := strings.Repeat("x", 1<<20)
+	if _, ok := attempt("192.0.2.50", long, "wrong-password", false); ok {
+		t.Fatal("a long unknown name logged in")
+	}
+	a.throttle.mu.Lock()
+	defer a.throttle.mu.Unlock()
+	if len(a.throttle.names) != 1 {
+		t.Fatalf("%d names remembered", len(a.throttle.names))
+	}
+	for k := range a.throttle.names {
+		if len(k) > 32 {
+			t.Fatalf("a name is remembered in %d bytes", len(k))
 		}
+	}
+}
+
+// A login refused because its turn is too far away fails with
+// ErrTooManyAttempts and says when to try again, for an unknown name as
+// for a user, and the refusal is logged with the name and address.
+func TestTooManyAttemptsIsReportedAndLogged(t *testing.T) {
+	a := New(testUsers(t))
+	var log bytes.Buffer
+	a.SetLogger(slog.New(slog.NewTextHandler(&log, nil)))
+	a.SetLoginBackoff(time.Minute, time.Minute)
+	clock := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	a.throttle.now = func() time.Time { return clock }
+	a.throttle.sleep = func(time.Duration) { t.Fatal("an attempt waited") }
+	long := strings.Repeat("y", 500)
+	for i, name := range []string{"bob", "nobody", long} {
+		from := fmt.Sprintf("192.0.2.%d", 60+i)
+		if _, _, err := a.Login(from, name, "wrong-password"); !errors.Is(err, ErrBadLogin) {
+			t.Fatalf("%.10s: first failure: %v", name, err)
+		}
+		// From another address, so only the name's turn is too far away.
+		other := fmt.Sprintf("198.51.100.%d", 60+i)
+		_, err := a.Password(other, name, "bob-password")
+		var many *TooManyAttemptsError
+		if !errors.As(err, &many) || !errors.Is(err, ErrTooManyAttempts) || errors.Is(err, ErrBadLogin) ||
+			many.RetryAfter != 30*time.Second || many.RetrySeconds() != 30 {
+			t.Fatalf("%.10s: refused attempt: %v", name, err)
+		}
+		line := log.String()
+		if !strings.Contains(line, "level=WARN") || !strings.Contains(line, "from="+other) ||
+			!strings.Contains(line, "user="+logName(name)) {
+			t.Fatalf("%.10s: log %q", name, line)
+		}
+		log.Reset()
+	}
+	if got := logName(long); len(got) > 70 || !strings.HasSuffix(got, "…") {
+		t.Fatalf("a long name is logged as %q", got)
+	}
+	if got := logName(strings.Repeat("é", 40)); !utf8.ValidString(got) {
+		t.Fatalf("a long name is cut inside a character: %q", got)
 	}
 }
 
@@ -178,7 +258,7 @@ func TestLoginTurnsDoNotQueueWithoutEnd(t *testing.T) {
 	compared := 0
 	compareHash = func(hash, pw []byte) error { compared++; return compare(hash, pw) }
 	for range 20 {
-		a.Password("192.0.2.40", "bob", "wrong-password")
+		password(a, "192.0.2.40", "bob", "wrong-password")
 	}
 	if slept > maxWait {
 		t.Fatalf("an attempt waited %v, more than %v", slept, maxWait)
@@ -188,7 +268,7 @@ func TestLoginTurnsDoNotQueueWithoutEnd(t *testing.T) {
 		t.Fatalf("%d of 20 attempts compared a password", compared)
 	}
 	before := compared
-	if _, ok := a.Password("192.0.2.41", "bob", "bob-password"); ok || compared != before {
+	if _, ok := password(a, "192.0.2.41", "bob", "bob-password"); ok || compared != before {
 		t.Fatalf("an attempt past maxWait: ok %v, compared %d", ok, compared-before)
 	}
 }
@@ -203,7 +283,7 @@ func TestFailedLoginsMemoryIsBounded(t *testing.T) {
 	// The delay is off in quick; the bound must hold with it on too.
 	a.SetLoginBackoff(time.Nanosecond, time.Nanosecond)
 	for i := range maxTracked + 100 {
-		a.Password(fmt.Sprintf("198.51.%d.%d", i/256, i%256), fmt.Sprintf("nobody%d", i), "x")
+		password(a, fmt.Sprintf("198.51.%d.%d", i/256, i%256), fmt.Sprintf("nobody%d", i), "x")
 	}
 	a.throttle.mu.Lock()
 	addrs, names := len(a.throttle.addrs), len(a.throttle.names)
@@ -239,9 +319,9 @@ func TestPasswordComparisonsAreBounded(t *testing.T) {
 			defer wg.Done()
 			from := fmt.Sprintf("203.0.113.%d", i)
 			if i%2 == 0 {
-				a.Login(from, "alice", "wrong-password")
+				login(a, from, "alice", "wrong-password")
 			} else {
-				a.Password(from, "nobody", "wrong-password")
+				password(a, from, "nobody", "wrong-password")
 			}
 		}()
 	}

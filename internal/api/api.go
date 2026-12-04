@@ -143,6 +143,9 @@ func Classify(err error) (int, ErrorBody) {
 	var inUse *target.InUseError
 	var bleInUse *bluetooth.InUseError
 	switch {
+	case errors.Is(err, auth.ErrTooManyAttempts):
+		body.Code = "too_many_attempts"
+		return http.StatusTooManyRequests, body
 	case errors.Is(err, ErrBadLogin):
 		body.Code = "bad_login"
 		return http.StatusUnauthorized, body
@@ -256,7 +259,7 @@ func Classify(err error) (int, ErrorBody) {
 var errNotFound = errors.New("not found")
 
 // ErrBadLogin refuses a login. It does not say whether the user exists.
-var ErrBadLogin = errors.New("wrong user name or password")
+var ErrBadLogin = auth.ErrBadLogin
 
 // ErrAccessChanged refuses a device save whose access was loaded before
 // someone else changed it, so the save does not bring back a revoked
@@ -370,9 +373,13 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	session, p, ok := s.Auth.Login(remoteIP(r.RemoteAddr), req.Name, req.Password)
-	if !ok {
-		writeErr(w, ErrBadLogin)
+	session, p, err := s.Auth.Login(remoteIP(r.RemoteAddr), req.Name, req.Password)
+	if err != nil {
+		var many *auth.TooManyAttemptsError
+		if errors.As(err, &many) {
+			w.Header().Set("Retry-After", strconv.Itoa(many.RetrySeconds()))
+		}
+		writeErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"token": session, "actor": p.Actor, "admin": p.Admin})

@@ -379,9 +379,9 @@ func TestSplitLogin(t *testing.T) {
 
 func TestSSHPasswordNeedsUser(t *testing.T) {
 	b := newBench(t)
-	session, _, ok := b.auth.Login("", "alice", alicePW)
-	if !ok {
-		t.Fatal("login")
+	session, _, err := b.auth.Login("", "alice", alicePW)
+	if err != nil {
+		t.Fatalf("login: %v", err)
 	}
 	for _, c := range []struct {
 		name, login, secret string

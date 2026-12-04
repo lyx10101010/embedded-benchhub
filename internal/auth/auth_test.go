@@ -136,14 +136,14 @@ func TestLookupTokenAndSession(t *testing.T) {
 		t.Fatalf("bot's token: %+v %v", p, ok)
 	}
 
-	session, p, ok := a.Login("", "bob", "bob-password")
+	session, p, ok := login(a, "", "bob", "bob-password")
 	if !ok || p.Name != "bob" || p.Admin {
 		t.Fatalf("login: %+v %v", p, ok)
 	}
 	if !strings.HasPrefix(session, "bhs_") || len(session) != len("bhs_")+64 {
 		t.Fatalf("session %q", session)
 	}
-	if again, _, _ := a.Login("", "bob", "bob-password"); again == session {
+	if again, _, _ := login(a, "", "bob", "bob-password"); again == session {
 		t.Fatal("two logins share a session")
 	}
 	if p, ok := a.Lookup(session); !ok || p.Name != "bob" {
@@ -174,7 +174,7 @@ func TestLookupTokenAndSession(t *testing.T) {
 		t.Fatal("expired session accepted")
 	}
 
-	session, _, _ = a.Login("", "bob", "bob-password")
+	session, _, _ = login(a, "", "bob", "bob-password")
 	a.Logout(session)
 	if _, ok := a.Lookup(session); ok {
 		t.Fatal("session accepted after logout")
@@ -187,11 +187,11 @@ func TestLookupTokenAndSession(t *testing.T) {
 func TestSessionFollowsUserChanges(t *testing.T) {
 	users := testUsers(t)
 	a := quick(New(users))
-	session, p, ok := a.Login("", "alice", "alice-password")
+	session, p, ok := login(a, "", "alice", "alice-password")
 	if !ok || !p.Admin {
 		t.Fatalf("login: %+v %v", p, ok)
 	}
-	bobSession, _, _ := a.Login("", "bob", "bob-password")
+	bobSession, _, _ := login(a, "", "bob", "bob-password")
 
 	// Auth keeps its own copy: changing the caller's slice changes nothing
 	// until SetUsers, and nothing after it.
@@ -228,8 +228,8 @@ func TestSessionFollowsUserChanges(t *testing.T) {
 func TestPasswordChangeEndsSessions(t *testing.T) {
 	users := testUsers(t)
 	a := quick(New(users))
-	alice, _, _ := a.Login("", "alice", "alice-password")
-	bob, _, _ := a.Login("", "bob", "bob-password")
+	alice, _, _ := login(a, "", "alice", "alice-password")
+	bob, _, _ := login(a, "", "bob", "bob-password")
 
 	changed := slices.Clone(users)
 	changed[1].Token = "bob-new-token-0123456789"
@@ -245,10 +245,10 @@ func TestPasswordChangeEndsSessions(t *testing.T) {
 	if _, ok := a.Lookup(alice); !ok {
 		t.Fatal("alice lost her session when bob's password changed")
 	}
-	if _, _, ok := a.Login("", "bob", "bob-password"); ok {
+	if _, _, ok := login(a, "", "bob", "bob-password"); ok {
 		t.Fatal("the old password still logs in")
 	}
-	if _, _, ok := a.Login("", "bob", "bob-new-password"); !ok {
+	if _, _, ok := login(a, "", "bob", "bob-new-password"); !ok {
 		t.Fatal("the new password does not log in")
 	}
 	// Removing the password ends the sessions too.
@@ -276,21 +276,21 @@ func TestLoginDoesNotRevealUsers(t *testing.T) {
 		{"", ""},
 	} {
 		calls = 0
-		if s, p, ok := a.Login("", c.name, c.pw); ok || s != "" || p.Name != "" {
+		if s, p, ok := login(a, "", c.name, c.pw); ok || s != "" || p.Name != "" {
 			t.Errorf("login %q/%q: %q %+v %v", c.name, c.pw, s, p, ok)
 		}
 		if calls != 1 {
 			t.Errorf("login %q: %d hash comparisons, want 1", c.name, calls)
 		}
 		calls = 0
-		if _, ok := a.Password("", c.name, c.pw); ok {
+		if _, ok := password(a, "", c.name, c.pw); ok {
 			t.Errorf("password %q/%q accepted", c.name, c.pw)
 		}
 		if calls != 1 {
 			t.Errorf("password %q: %d hash comparisons, want 1", c.name, calls)
 		}
 	}
-	if p, ok := a.Password("", "alice", "alice-password"); !ok || p.Name != "alice" || !p.Admin {
+	if p, ok := password(a, "", "alice", "alice-password"); !ok || p.Name != "alice" || !p.Admin {
 		t.Fatalf("SSH password: %+v %v", p, ok)
 	}
 }
@@ -309,7 +309,7 @@ func TestLoginRacesPasswordChange(t *testing.T) {
 		a.SetUsers(changed) // bob's password changes mid-comparison
 		return err
 	}
-	if id, p, ok := a.Login("", "bob", "bob-password"); ok || id != "" || p.Name != "" {
+	if id, p, ok := login(a, "", "bob", "bob-password"); ok || id != "" || p.Name != "" {
 		t.Fatalf("login with a password that changed meanwhile: %q %+v %v", id, p, ok)
 	}
 	a.mu.RLock()
@@ -320,18 +320,18 @@ func TestLoginRacesPasswordChange(t *testing.T) {
 	}
 	// The same for the SSH password check.
 	a.SetUsers(users)
-	if p, ok := a.Password("", "bob", "bob-password"); ok {
+	if p, ok := password(a, "", "bob", "bob-password"); ok {
 		t.Fatalf("SSH password accepted after it changed: %+v", p)
 	}
 	compareHash = compare
-	if _, _, ok := a.Login("", "bob", "bob-new-password"); !ok {
+	if _, _, ok := login(a, "", "bob", "bob-new-password"); !ok {
 		t.Fatal("the new password does not log in")
 	}
 }
 
 func TestTokenIgnoresSessions(t *testing.T) {
 	a := quick(New(testUsers(t)))
-	id, _, ok := a.Login("", "bob", "bob-password")
+	id, _, ok := login(a, "", "bob", "bob-password")
 	if !ok {
 		t.Fatal("login failed")
 	}
@@ -352,15 +352,15 @@ func TestTokenIgnoresSessions(t *testing.T) {
 func TestAgentHasNoPasswordLogin(t *testing.T) {
 	// Configuration refuses an agent with a password; auth refuses it too.
 	a := quick(New([]User{{Name: "bot", Kind: target.KindAgent, PasswordHash: hashOf(t, "bot-password"), Token: "bot-token-0123456789"}}))
-	if _, _, ok := a.Login("", "bot", "bot-password"); ok {
+	if _, _, ok := login(a, "", "bot", "bot-password"); ok {
 		t.Fatal("an agent logged in with a password")
 	}
-	if _, ok := a.Password("", "bot", "bot-password"); ok {
+	if _, ok := password(a, "", "bot", "bot-password"); ok {
 		t.Fatal("an agent logged in over SSH with a password")
 	}
 	// A human without a password cannot log in with an empty one.
 	a = quick(New([]User{{Name: "carol", Kind: target.KindHuman, Token: "carol-token-0123456789"}}))
-	if _, _, ok := a.Login("", "carol", ""); ok {
+	if _, _, ok := login(a, "", "carol", ""); ok {
 		t.Fatal("a human without a password logged in")
 	}
 }

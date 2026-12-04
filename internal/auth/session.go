@@ -3,8 +3,10 @@ package auth
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -80,29 +82,32 @@ func (a *Auth) stillCurrentLocked(u User) (User, bool) {
 
 // Login checks a person's name and password and starts a browser session.
 // from is the address the login comes from: failures slow down the next
-// attempts from it, and the next attempts for the same name.
-func (a *Auth) Login(from, name, password string) (id string, p Principal, ok bool) {
-	if !a.throttle.wait(from, name) {
-		return "", Principal{}, false
+// attempts from it, and the next attempts for the same name. It fails
+// with ErrBadLogin, or with a *TooManyAttemptsError when the attempt's
+// turn is too far away.
+func (a *Auth) Login(from, name, password string) (string, Principal, error) {
+	if err := a.turn(from, name, "web"); err != nil {
+		return "", Principal{}, err
 	}
+	ok := false
 	defer func() { a.throttle.record(from, name, ok) }()
-	checked, ok := a.checkPassword(name, password)
-	if !ok {
-		return "", Principal{}, false
+	checked, found := a.checkPassword(name, password)
+	if !found {
+		return "", Principal{}, ErrBadLogin
 	}
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
 		panic(err)
 	}
-	id = sessionPrefix + hex.EncodeToString(b)
+	id := sessionPrefix + hex.EncodeToString(b)
 	now := time.Now()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	// The password may have changed while it was compared: then it is no
 	// longer the user's, and no session starts.
-	u, ok := a.stillCurrentLocked(checked)
-	if !ok {
-		return "", Principal{}, false
+	u, found := a.stillCurrentLocked(checked)
+	if !found {
+		return "", Principal{}, ErrBadLogin
 	}
 	for k, s := range a.sessions {
 		if now.After(s.expires) {
@@ -110,7 +115,8 @@ func (a *Auth) Login(from, name, password string) (id string, p Principal, ok bo
 		}
 	}
 	a.sessions[id] = session{user: u.Name, expires: now.Add(SessionTTL)}
-	return id, u.Principal(), true
+	ok = true
+	return id, u.Principal(), nil
 }
 
 // Logout ends a session.
@@ -121,23 +127,83 @@ func (a *Auth) Logout(id string) {
 }
 
 // Password checks a person's name and password without starting a
-// session, for the SSH server. from is as for Login.
-func (a *Auth) Password(from, name, password string) (p Principal, ok bool) {
-	if !a.throttle.wait(from, name) {
-		return Principal{}, false
+// session, for the SSH server. from and the errors are as for Login.
+func (a *Auth) Password(from, name, password string) (Principal, error) {
+	if err := a.turn(from, name, "ssh"); err != nil {
+		return Principal{}, err
 	}
+	ok := false
 	defer func() { a.throttle.record(from, name, ok) }()
-	checked, ok := a.checkPassword(name, password)
-	if !ok {
-		return Principal{}, false
+	checked, found := a.checkPassword(name, password)
+	if !found {
+		return Principal{}, ErrBadLogin
 	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	u, ok := a.stillCurrentLocked(checked)
-	if !ok {
-		return Principal{}, false
+	u, found := a.stillCurrentLocked(checked)
+	if !found {
+		return Principal{}, ErrBadLogin
 	}
-	return u.Principal(), true
+	ok = true
+	return u.Principal(), nil
+}
+
+// ErrBadLogin refuses a password login. It does not say whether the user
+// exists.
+var ErrBadLogin = errors.New("wrong user name or password")
+
+// ErrTooManyAttempts is what a *TooManyAttemptsError is.
+var ErrTooManyAttempts = errors.New("too many failed logins")
+
+// TooManyAttemptsError refuses a password login at once, without
+// checking the password, because failed logins for the same name or from
+// the same address have pushed its turn too far away. Unknown names are
+// counted like users, so it tells nothing about which users exist.
+type TooManyAttemptsError struct {
+	// RetryAfter is when an attempt has a turn again.
+	RetryAfter time.Duration
+}
+
+func (e *TooManyAttemptsError) Error() string {
+	return fmt.Sprintf("too many failed logins for this user name or from this address; try again in %d seconds", retrySeconds(e.RetryAfter))
+}
+
+// Is makes errors.Is(err, ErrTooManyAttempts) true.
+func (e *TooManyAttemptsError) Is(target error) bool { return target == ErrTooManyAttempts }
+
+// RetrySeconds is RetryAfter in whole seconds, rounded up, at least 1:
+// the value of an HTTP Retry-After header.
+func (e *TooManyAttemptsError) RetrySeconds() int { return retrySeconds(e.RetryAfter) }
+
+func retrySeconds(d time.Duration) int {
+	return max(1, int((d+time.Second-1)/time.Second))
+}
+
+// turn waits for the attempt's turn. When the turn is too far away it
+// logs a warning, so the owner of an account under attack can see it in
+// the log, and refuses the attempt.
+func (a *Auth) turn(from, name, via string) error {
+	retry, ok := a.throttle.wait(from, name)
+	if ok {
+		return nil
+	}
+	a.logger().Warn("login refused: too many failed logins for this user name or from this address",
+		"user", logName(name), "from", from, "via", via, "retry_after", retry.Round(time.Second))
+	return &TooManyAttemptsError{RetryAfter: retry}
+}
+
+// logName is name as the log shows it: a name can be up to a request
+// body long, so a long one is cut short.
+func logName(name string) string {
+	const most = 64
+	if len(name) <= most {
+		return name
+	}
+	cut := most
+	for cut > 0 && !utf8.RuneStart(name[cut]) {
+		cut--
+	}
+	return name[:cut] + "…"
 }
 
 // sessionLocked resolves and extends a session. a.mu must be held for

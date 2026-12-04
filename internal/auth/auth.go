@@ -15,12 +15,14 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
@@ -72,6 +74,19 @@ type Auth struct {
 	changed chan struct{}
 	// throttle slows down password logins (throttle.go).
 	throttle *throttle
+	// log receives warnings about refused logins; nil is slog.Default.
+	log atomic.Pointer[slog.Logger]
+}
+
+// SetLogger sends the warnings about logins refused for too many failures
+// to l, so the owner of an account under attack can see them.
+func (a *Auth) SetLogger(l *slog.Logger) { a.log.Store(l) }
+
+func (a *Auth) logger() *slog.Logger {
+	if l := a.log.Load(); l != nil {
+		return l
+	}
+	return slog.Default()
 }
 
 type ticket struct {

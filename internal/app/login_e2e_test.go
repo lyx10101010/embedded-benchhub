@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/auth"
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
@@ -173,5 +174,35 @@ func TestLoginConfigValidation(t *testing.T) {
 	tc = config.Target{Name: "b", Consoles: []config.Console{{Driver: "ssh", Address: "10.0.0.1", User: "root", Login: &getty}}}
 	if err := config.NormalizeTarget(&tc); err == nil {
 		t.Error("an SSH console with a console login was accepted")
+	}
+}
+
+// When failed logins have pushed a name's next turn too far away, a
+// login is refused at once with 429 and says when to try again, rather
+// than "wrong user name or password". An unknown name is treated the
+// same, so the answer tells nothing about which users exist.
+func TestTooManyLoginsAre429(t *testing.T) {
+	for _, name := range []string{"alice", "nobody"} {
+		b := newDisconnectedBench(t, withPassword(t, "alice", "alice-password"))
+		// One failure puts the next turn a minute away.
+		b.app.Auth.SetLoginBackoff(time.Minute, time.Minute)
+		if code, body := b.login(name, "wrong-password"); code != http.StatusUnauthorized {
+			t.Fatalf("%s's first failure: %d %v", name, code, body)
+		}
+		// Even the right password now waits too long: refused at once.
+		req, _ := http.NewRequest("POST", b.srv.URL+"/api/v1/login", strings.NewReader(`{"name":"`+name+`","password":"alice-password"}`))
+		start := time.Now()
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&body)
+		resp.Body.Close()
+		msg, _ := body["error"].(string)
+		if resp.StatusCode != http.StatusTooManyRequests || body["code"] != "too_many_attempts" ||
+			resp.Header.Get("Retry-After") != "30" || !strings.Contains(msg, "too many failed logins") || time.Since(start) > 5*time.Second {
+			t.Fatalf("%s's next login: %d %v Retry-After %q after %v", name, resp.StatusCode, body, resp.Header.Get("Retry-After"), time.Since(start))
+		}
 	}
 }

@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"crypto/sha256"
 	"sync"
 	"time"
 )
@@ -56,6 +57,10 @@ type backoff map[string]failures
 // failures is the failed logins of one address or name.
 type failures struct {
 	n int
+	// pending is the attempts that have taken a turn and not finished. A
+	// turn counts them as failures, which they may well be: attempts sent
+	// together are spaced as if each failed, not all by the same delay.
+	pending int
 	// next is when the next attempt may start. Each attempt takes its
 	// turn from it before it starts, so attempts that arrive together
 	// run one after another instead of all at once.
@@ -74,6 +79,14 @@ func newThrottle() *throttle {
 		now:   time.Now,
 		sleep: time.Sleep,
 	}
+}
+
+// nameKey is the key of a user name's failures: a fixed-size digest, so a
+// name as long as a request body takes no more memory than a short one.
+// Names of users and unknown names are kept alike.
+func nameKey(name string) string {
+	sum := sha256.Sum256([]byte(name))
+	return string(sum[:])
 }
 
 // delayLocked is the delay that n failures earn.
@@ -99,7 +112,12 @@ func (b backoff) currentLocked(key string, now time.Time) failures {
 }
 
 // putLocked stores the failures of key, making room first if key is new.
+// An entry with nothing to remember is dropped.
 func (b backoff) putLocked(key string, f failures, now time.Time) {
+	if f.n == 0 && f.pending == 0 && !f.next.After(now) {
+		delete(b, key)
+		return
+	}
 	if _, known := b[key]; !known && len(b) >= maxTracked {
 		b.makeRoomLocked(now)
 	}
@@ -128,17 +146,19 @@ func (b backoff) makeRoomLocked(now time.Time) {
 // wait holds an attempt for name from the address from until its turn.
 // The turn is taken under the lock and the wait happens outside it: the
 // next attempt from the same address, or for the same name, comes a delay
-// later, however many arrive together. It returns false, at once, when
-// the turn is more than maxWait away; the attempt then fails.
-func (th *throttle) wait(from, name string) bool {
+// later, however many arrive together. When the turn is more than maxWait
+// away it returns at once with ok false and how long until an attempt
+// would have a turn again; the attempt then fails without taking one.
+func (th *throttle) wait(from, name string) (retry time.Duration, ok bool) {
 	th.mu.Lock()
 	if th.first <= 0 {
 		th.mu.Unlock()
-		return true
+		return 0, true
 	}
 	now := th.now()
+	key := nameKey(name)
 	fa := th.addrs.currentLocked(from, now)
-	fn := th.names.currentLocked(name, now)
+	fn := th.names.currentLocked(key, now)
 	slot := now
 	if fa.next.After(slot) {
 		slot = fa.next
@@ -146,45 +166,53 @@ func (th *throttle) wait(from, name string) bool {
 	if fn.next.After(slot) {
 		slot = fn.next
 	}
-	if slot.Sub(now) > maxWait {
+	if d := slot.Sub(now); d > maxWait {
 		th.mu.Unlock()
-		return false
+		return d - maxWait, false
 	}
-	// An attempt in flight may fail; the next one keeps at least the
-	// first delay from it.
-	fa.next = slot.Add(th.delayLocked(max(fa.n, 1)))
-	fn.next = slot.Add(th.delayLocked(max(fn.n, 1)))
-	fa.last, fn.last = now, now
+	// The attempts in flight, and this one, may fail: the next turn is as
+	// far away as if they had.
+	for _, f := range []*failures{&fa, &fn} {
+		f.next = slot.Add(th.delayLocked(f.n + f.pending + 1))
+		f.pending++
+		f.last = now
+	}
 	th.addrs.putLocked(from, fa, now)
-	th.names.putLocked(name, fn, now)
+	th.names.putLocked(key, fn, now)
 	th.mu.Unlock()
 	if d := slot.Sub(now); d > 0 {
 		th.sleep(d)
 	}
-	return true
+	return 0, true
 }
 
-// record notes the outcome of an attempt for name from the address from.
-// A success forgets the failures of that address and that name only:
-// signing in to one's own account does not reset another's.
+// record notes the outcome of an attempt for name from the address from,
+// which took a turn with wait. A success forgets the failures of that
+// address and that name only: signing in to one's own account does not
+// reset another's. Turns other attempts in flight took stay as they are.
 func (th *throttle) record(from, name string, ok bool) {
 	th.mu.Lock()
 	defer th.mu.Unlock()
-	if ok {
-		delete(th.addrs, from)
-		delete(th.names, name)
-		return
-	}
 	now := th.now()
 	for _, e := range []struct {
 		b   backoff
 		key string
-	}{{th.addrs, from}, {th.names, name}} {
+	}{{th.addrs, from}, {th.names, nameKey(name)}} {
 		f := e.b.currentLocked(e.key, now)
-		f.n++
-		f.last = now
-		if next := now.Add(th.delayLocked(f.n)); next.After(f.next) {
-			f.next = next
+		f.pending = max(0, f.pending-1)
+		if ok {
+			f.n = 0
+			f.next = time.Time{}
+			if f.pending > 0 {
+				// The next turn still comes after the attempts in flight.
+				f.next = now.Add(th.delayLocked(f.pending))
+			}
+		} else {
+			f.n++
+			f.last = now
+			if next := now.Add(th.delayLocked(f.n)); next.After(f.next) {
+				f.next = next
+			}
 		}
 		e.b.putLocked(e.key, f, now)
 	}
