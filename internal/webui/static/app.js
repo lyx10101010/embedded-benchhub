@@ -41,7 +41,8 @@
     admin: false,
     targets: [],
     current: null,
-    panes: [], // the console panes shown, made by makePane; the first feeds the timeline
+    panes: [], // the console panes shown, made by makePane
+    eventSeq: 0, // the newest board event (seq) the Activity timeline shows
     focus: 0, // which pane has the focus: typing and the Keys menu act on its console
     layout: "1", // the panes' layout, an id from LAYOUTS
     paneConsoles: [], // the console wanted in each pane of the layout, as remembered
@@ -924,11 +925,7 @@
     } else {
       // A pane whose stream ended while another page was shown opens it
       // again now.
-      state.panes.forEach((p, i) => {
-        if (p.ws || p.connecting) return;
-        if (i === 0) $("timeline").replaceChildren();
-        p.connect();
-      });
+      for (const p of state.panes) if (!p.ws && !p.connecting) p.connect();
       renderHeader();
     }
     fitSoon();
@@ -3238,8 +3235,10 @@
   // console of the current device with a WebSocket stream of its own. The
   // focused pane is the one typing, the Keys menu, Send file and dropped
   // files act on. Every stream also carries the board's timeline and
-  // control changes; only the first pane's feed the page, so that nothing
-  // is shown twice.
+  // control changes. Any live pane feeds the Activity timeline, so that it
+  // goes on while another pane's stream is down, and an event already shown
+  // (by its seq) is left out: each stream sends a board's events in order,
+  // and a new stream first replays the recent ones.
 
   // LAYOUTS are the ways to arrange the panes, in the layout menu's order.
   const LAYOUTS = [
@@ -3304,7 +3303,7 @@
     state.layout = layout.id;
     state.paneConsoles = Array.isArray(saved.consoles) ? saved.consoles.filter((c) => typeof c === "string") : [];
     state.focus = 0;
-    $("timeline").replaceChildren();
+    clearTimeline();
     applyLayout();
   }
 
@@ -3355,8 +3354,6 @@
     p.console = name;
     state.paneConsoles[state.panes.indexOf(p)] = name;
     savePanes();
-    // The first pane's new stream brings the recent timeline again.
-    if (p === state.panes[0]) $("timeline").replaceChildren();
     renderHeader();
     p.connect();
     p.term.focus();
@@ -3430,6 +3427,7 @@
       fit: null,
       console: null, // the console shown; null = the first one free
       ws: null,
+      live: false, // the stream said hello and is open
       connecting: false,
       closing: false,
       closed: false,
@@ -3568,6 +3566,7 @@
       ws.onclose = (ev) => {
         if (p.ws !== ws) return;
         p.ws = null;
+        p.live = false;
         if (p.closing) return;
         if (ev.code === 1008 && ev.reason === "forbidden") {
           // The user may no longer watch this console. That is final:
@@ -3588,6 +3587,7 @@
     p.disconnect = () => {
       p.gen++;
       p.closing = true;
+      p.live = false;
       const ws = p.ws;
       p.ws = null;
       if (ws) ws.close();
@@ -3609,15 +3609,17 @@
     };
 
     p.handle = (m) => {
-      // Every stream carries the board's timeline and control; the first
-      // pane's alone feed the page.
-      const first = p === state.panes[0];
       switch (m.type) {
         case "hello":
           // A refusal remembered from an earlier stream is not this one's.
           p.lastError = "";
           state.you = m.you;
-          if (first) setControl(m.control);
+          // With no other stream open the timeline may have missed events
+          // (or benchhub restarted and counts them afresh): this stream's
+          // replay fills it again.
+          if (!state.panes.some((x) => x !== p && x.live)) clearTimeline();
+          p.live = true;
+          setControl(m.control);
           p.setPort(m.status);
           break;
         case "live":
@@ -3627,13 +3629,13 @@
           p.setPort(m.status);
           break;
         case "event":
-          if (!first) break;
-          addEvent(m.event);
+          // Another pane's stream brought it already.
+          if (!timelineEvent(m.event)) break;
           if (m.control) setControl(m.control);
           if (m.event.kind === "connection") refreshTargets();
           break;
         case "error":
-          if (first && m.control) setControl(m.control);
+          if (m.control) setControl(m.control);
           if (p === focusedPane()) showBanner(m.error);
           // When the stream closes right after it, onclose says why in the
           // terminal.
@@ -3692,8 +3694,25 @@
       return;
     }
     if (name !== state.current) return;
+    clearTimeline();
+    for (const e of events || []) timelineEvent(e);
+  }
+
+  // clearTimeline empties the Activity timeline for events to come.
+  function clearTimeline() {
     $("timeline").replaceChildren();
-    for (const e of events || []) addEvent(e);
+    state.eventSeq = 0;
+  }
+
+  // timelineEvent adds board event e to the timeline unless it shows it
+  // already, and says whether it did.
+  function timelineEvent(e) {
+    if (e.seq) {
+      if (e.seq <= state.eventSeq) return false;
+      state.eventSeq = e.seq;
+    }
+    addEvent(e);
+    return true;
   }
 
   // ---- control & status -----------------------------------------------------

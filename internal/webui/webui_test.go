@@ -582,7 +582,8 @@ func funcBody(t *testing.T, js, name string) string {
 // stylesheet, the terminal made in one place only (each pane has its own),
 // the layout menu in the sub-bar, layouts remembered per device, and that
 // a bench without devices says so once, in the middle, not also in the
-// device list.
+// device list, and that the Activity timeline is fed by any live pane
+// without showing an event twice.
 func TestSplitConsoles(t *testing.T) {
 	read := func(name string) string {
 		t.Helper()
@@ -626,6 +627,24 @@ func TestSplitConsoles(t *testing.T) {
 	}
 	if !strings.Contains(console, `id="panes"`) || strings.Contains(console, `id="term"`) {
 		t.Error("the console page must hold #panes instead of a single #term")
+	}
+
+	// Any live pane feeds the timeline, so that it goes on while the
+	// first pane's stream is down; an event two streams bring is shown
+	// once, and a replay after every stream ended starts it afresh.
+	if !strings.Contains(funcBody(t, js, "timelineEvent"), "if (e.seq <= state.eventSeq) return false;") {
+		t.Error("timelineEvent does not leave out events the timeline shows already")
+	}
+	for _, want := range []string{
+		"if (!timelineEvent(m.event)) break;",
+		"if (!state.panes.some((x) => x !== p && x.live)) clearTimeline();",
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js lacks %q", want)
+		}
+	}
+	if strings.Contains(js, "p === state.panes[0]") {
+		t.Error("only the first pane feeds the page: the timeline stops when its stream ends")
 	}
 
 	if strings.Contains(funcBody(t, js, "renderDeviceList"), "No devices") {
