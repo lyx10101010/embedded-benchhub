@@ -1004,6 +1004,10 @@ func TestTimelineDoesNotNameAHiddenBoard(t *testing.T) {
 			t.Fatalf("move board-01: %d %v", code, body)
 		}
 		noBoard(t, b, "board-01", "board-02")
+		// The server's log, which only the bench's owner reads, names it.
+		if l := b.log.String(); !strings.Contains(l, "not reconnected") || !strings.Contains(l, "in_use_by=board-02") {
+			t.Errorf("the log does not say which device has the port:\n%s", l)
+		}
 	})
 
 	t.Run("taken over", func(t *testing.T) {
@@ -1018,6 +1022,9 @@ func TestTimelineDoesNotNameAHiddenBoard(t *testing.T) {
 			t.Fatalf("take board-02's port over: %d %v", code, body)
 		}
 		noBoard(t, b, "board-02", "board-01")
+		if l := b.log.String(); !strings.Contains(l, "device=board-02") || !strings.Contains(l, "for=board-01") {
+			t.Errorf("the log does not say which device took the port:\n%s", l)
+		}
 	})
 }
 

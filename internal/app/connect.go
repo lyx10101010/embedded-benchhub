@@ -76,6 +76,9 @@ func (a *App) connect(name string, actor target.Actor, takeOver bool) error {
 			if err := other.Yield(actor, c.resource); err != nil {
 				return fmt.Errorf("%s is in use by %s: %w", c.resource, target.DeviceName(a.nameFor(actor, c.device)), err)
 			}
+			// The timeline says "another device"; the bench's own log
+			// names it.
+			a.logger.Info("device disconnected for another", "device", c.device, "for", name, "port", c.resource, "by", actor.String())
 		}
 		// Check again: another device may have connected meanwhile.
 		takeOver = false
@@ -105,6 +108,7 @@ func (a *App) reconnect(t *target.Target, tc config.Target) {
 		// not see the other device: it is not named.
 		t.Events().Add(target.Event{Kind: "connection", Detail: fmt.Sprintf(
 			"not reconnected: %s is in use by %s", conflicts[0].resource, target.DeviceName(""))})
+		a.logger.Info("device not reconnected: a port is in use", "device", tc.Name, "port", conflicts[0].resource, "in_use_by", conflicts[0].device)
 	}
 }
 

@@ -8,11 +8,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +32,26 @@ type bench struct {
 	dev *fakedev.Device
 	srv *httptest.Server
 	app *App
+	// log is what the app logged.
+	log *syncBuffer
+}
+
+// syncBuffer is a buffer that the app's goroutines may log to at once.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 // newBench starts benchhub with one fake board, connected.
@@ -70,7 +93,8 @@ func newDisconnectedBench(t *testing.T, setup ...func(*config.Config, *fakedev.D
 	for _, f := range setup {
 		f(cfg, dev)
 	}
-	a, err := New(cfg, "test", nil)
+	logs := &syncBuffer{}
+	a, err := New(cfg, "test", slog.New(slog.NewTextHandler(io.MultiWriter(os.Stderr, logs), nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +104,7 @@ func newDisconnectedBench(t *testing.T, setup ...func(*config.Config, *fakedev.D
 	a.Start(ctx)
 	srv := httptest.NewServer(a.Handler())
 	t.Cleanup(srv.Close)
-	return &bench{t: t, dev: dev, srv: srv, app: a}
+	return &bench{t: t, dev: dev, srv: srv, app: a, log: logs}
 }
 
 func (b *bench) waitConnected() {
