@@ -103,9 +103,8 @@ func TestUpdateToTheLatestRelease(t *testing.T) {
 // fails its checksum are not installed, and nothing restarts then.
 func TestUpdateIsRefused(t *testing.T) {
 	b := newUpdateBench(t, "v0.1.0")
-	st := b.json("GET", "/api/v1/admin/settings", "", nil, 200)
-	for _, role := range []string{"agent_token", "share_token", "viewer_token"} {
-		secret, _ := st[role].(string)
+	// None of the harness users is an administrator.
+	for role, secret := range map[string]string{"agent": agentSecret, "human": humanSecret, "viewer": viewerSecret} {
 		for _, ep := range []struct{ method, path string }{
 			{"GET", "/api/v1/admin/update"}, {"POST", "/api/v1/admin/update/check"}, {"POST", "/api/v1/admin/update/install"},
 		} {

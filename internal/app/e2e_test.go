@@ -24,12 +24,6 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
 
-const (
-	humanSecret  = "human-secret-0123456789"
-	agentSecret  = "agent-secret-0123456789"
-	viewerSecret = "viewer-secret-0123456789"
-)
-
 type bench struct {
 	t   *testing.T
 	dev *fakedev.Device
@@ -63,13 +57,10 @@ func newDisconnectedBench(t *testing.T, setup ...func(*config.Config, *fakedev.D
 		Path:   filepath.Join(t.TempDir(), "benchhub.yaml"),
 		Listen: "127.0.0.1:0",
 		LogDir: filepath.Join(t.TempDir(), "logs"),
-		Tokens: []config.Token{
-			{Name: "alice", Role: "human", Secret: humanSecret},
-			{Name: "claude", Role: "agent", Secret: agentSecret},
-			{Name: "watcher", Role: "viewer", Secret: viewerSecret},
-		},
+		Users:  harnessUsers(),
 		Targets: []config.Target{{
-			Name: "board-01",
+			Name:   "board-01",
+			Access: harnessAccess(),
 			Consoles: []config.Console{{
 				Name: "uart0", Driver: "serial", Port: dev.Path, Baud: 57600, Newline: `\r`,
 				Prompt: `(?m)^(root@\S+:\S*# |MT7628 # )$`,

@@ -1,8 +1,8 @@
 # Example: an OpenWrt router board built on a MediaTek MT7628 SoC, whose
 # bootloader is the vendor U-Boot 1.1.3 with a boot menu.
 #
-# Start from `benchhub init` (it generates the secrets) and copy the target
-# section below into your benchhub.yaml.
+# Start from `benchhub init` and copy the target section below into your
+# benchhub.yaml.
 #
 # What the console looks like on these boards:
 #
@@ -39,17 +39,26 @@
 listen: 0.0.0.0:7300
 log_dir: logs
 
-tokens:
+# Users are easier to create in Settings, Users, which also makes their
+# tokens; these show what the file holds.
+users:
   - name: me
-    role: human
-    secret: REPLACE-WITH-benchhub-init-OUTPUT-1
+    kind: human
+    token: REPLACE-WITH-A-RANDOM-TOKEN-1
   - name: claude
-    role: agent
-    secret: REPLACE-WITH-benchhub-init-OUTPUT-2
+    kind: agent
+    token: REPLACE-WITH-A-RANDOM-TOKEN-2
 
 targets:
   - name: router-01
     description: MT7628 router, console on a CP2102 adapter
+    # Who may do what: everyone else may watch, "me" may also take control
+    # from others, the agent may work when nobody else has control.
+    access:
+      default: view
+      grants:
+        - {user: me, level: manage}
+        - {user: claude, level: operate}
     consoles:
       - name: uart0
         driver: serial

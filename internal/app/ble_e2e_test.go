@@ -33,7 +33,12 @@ func withBLE(t *testing.T, on bool) (func(*config.Config, *fakedev.Device), *fak
 	BLEAdapter = func() ble.Adapter { return radio }
 	t.Cleanup(func() { BLEAdapter = old })
 	return func(cfg *config.Config, _ *fakedev.Device) {
-		cfg.Tokens = append(cfg.Tokens, config.Token{Name: "codex", Role: "agent", Secret: agent2Secret})
+		cfg.Users = append(cfg.Users, config.User{Name: "codex", Kind: config.KindAgent, Token: agent2Secret, BLE: true})
+		for i := range cfg.Users {
+			if cfg.Users[i].Name == "claude" {
+				cfg.Users[i].BLE = true
+			}
+		}
 		if on {
 			cfg.MCPToolsOn = append(cfg.MCPToolsOn, "ble")
 		}

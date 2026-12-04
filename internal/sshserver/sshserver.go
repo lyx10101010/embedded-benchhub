@@ -2,10 +2,10 @@
 // benchhub's consoles: "ssh -p 7322 <device>@<bench-pc>" attaches to the
 // device's console with the same control rules as the browser.
 //
-// The SSH password is an access token, so roles are the same as over HTTP:
-// the share-link token can type and take control, the watch-only token can
-// only watch. Listed public keys may log in instead of a password. Ctrl-] opens a small menu (take control, hand to AI, break,
-// quit).
+// The SSH password is a user's token, so a user may do the same as over
+// HTTP: what the device's access grants them. A user's public keys may log
+// in instead of a password. Ctrl-] opens a small menu (take control, hand
+// to AI, break, quit).
 package sshserver
 
 import (
@@ -84,11 +84,11 @@ func (s *Server) config() *ssh.ServerConfig {
 	}
 	cfg := &ssh.ServerConfig{
 		PasswordCallback: func(c ssh.ConnMetadata, pw []byte) (*ssh.Permissions, error) {
-			actor, ok := s.Auth.Lookup(string(pw))
+			p, ok := s.Auth.Lookup(string(pw))
 			if !ok {
 				return nil, errors.New("invalid token")
 			}
-			return perms(actor), nil
+			return perms(p.Actor), nil
 		},
 		ServerVersion: "SSH-2.0-benchhub",
 	}

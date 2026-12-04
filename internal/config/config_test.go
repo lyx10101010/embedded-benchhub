@@ -18,16 +18,14 @@ func TestLoadOrCreateMakesAUsableDefault(t *testing.T) {
 	if c.Listen != DefaultListen || len(c.Targets) != 0 {
 		t.Fatalf("unexpected default %+v", c)
 	}
-	for _, role := range []string{RoleHuman, RoleAgent, RoleViewer} {
-		if !strings.HasPrefix(c.Secret(role), "bh_") {
-			t.Fatalf("no %s token", role)
-		}
+	if len(c.Users) != 0 {
+		t.Fatalf("a first start created users: %+v", c.Users)
 	}
 	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0o600 {
 		t.Fatalf("config file mode: %v %v", st.Mode(), err)
 	}
 	again, created, err := LoadOrCreate(path)
-	if err != nil || created || again.Secret(RoleAgent) != c.Secret(RoleAgent) {
+	if err != nil || created {
 		t.Fatalf("reload changed the file: created=%v err=%v", created, err)
 	}
 	if d, _ := again.IdleReleaseDuration(); d != DefaultIdleRelease {
@@ -38,26 +36,7 @@ func TestLoadOrCreateMakesAUsableDefault(t *testing.T) {
 	}
 }
 
-func TestMissingTokensAreAddedAndSaved(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "c.yaml")
-	body := "listen: 127.0.0.1:7300\ntokens:\n  - {name: mine, role: agent, secret: 0123456789abcdef}\n"
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	c, _, err := LoadOrCreate(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c.Secret(RoleAgent) != "0123456789abcdef" || c.Secret(RoleHuman) == "" || c.Secret(RoleViewer) == "" {
-		t.Fatalf("tokens %+v", c.Tokens)
-	}
-	saved, err := Load(path)
-	if err != nil || saved.Secret(RoleHuman) != c.Secret(RoleHuman) {
-		t.Fatalf("generated tokens were not saved: %v", err)
-	}
-}
-
-func TestSaveRoundTripAndRotate(t *testing.T) {
+func TestSaveRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "c.yaml")
 	c := Default()
 	c.Path = path
@@ -66,10 +45,7 @@ func TestSaveRoundTripAndRotate(t *testing.T) {
 	if err := NormalizeTarget(&c.Targets[0]); err != nil {
 		t.Fatal(err)
 	}
-	old := c.Secret(RoleAgent)
-	if err := c.RotateSecret(RoleAgent); err != nil || c.Secret(RoleAgent) == old {
-		t.Fatalf("rotate: %v", err)
-	}
+	c.Users = []User{{Name: "bot", Kind: KindAgent, Token: NewToken()}}
 	if err := c.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -84,8 +60,8 @@ func TestSaveRoundTripAndRotate(t *testing.T) {
 	if d, _ := got.IdleReleaseDuration(); d != 0 {
 		t.Fatalf("idle release = %v", d)
 	}
-	if got.Secret(RoleAgent) != c.Secret(RoleAgent) {
-		t.Fatal("rotated secret not saved")
+	if len(got.Users) != 1 || got.Users[0].Token != c.Users[0].Token {
+		t.Fatalf("users not saved: %+v", got.Users)
 	}
 	raw, _ := os.ReadFile(path)
 	if !strings.HasPrefix(string(raw), "# benchhub configuration") {
@@ -128,17 +104,17 @@ func TestNormalizeTarget(t *testing.T) {
 
 func TestValidation(t *testing.T) {
 	cases := map[string]string{
-		"bad role":       "tokens: [{name: a, role: root, secret: 0123456789abcdef}]",
-		"short secret":   "tokens: [{name: a, role: agent, secret: short}]",
+		"bad kind":       "users: [{name: a, kind: root, token: 0123456789abcdef}]",
+		"short token":    "users: [{name: a, kind: agent, token: short}]",
 		"bad prompt":     "targets: [{name: a, consoles: [{port: x, prompt: '('}]}]",
 		"unknown driver": "targets: [{name: a, consoles: [{port: x, driver: jlink}]}]",
 		"unknown field":  "targets: [{name: a, consoles: [{port: x, speed: 9}]}]",
-		"dup secret":     "tokens: [{name: a, role: agent, secret: 0123456789abcdef}, {name: b, role: human, secret: 0123456789abcdef}]",
+		"dup token":      "users: [{name: a, kind: agent, token: 0123456789abcdef}, {name: b, kind: human, token: 0123456789abcdef}]",
 		"bad idle":       "idle_release: soon",
 		"bad listen":     "listen: 7300",
 		"bad ssh port":   "ssh_listen: 0.0.0.0:99999",
 		"same ports":     "listen: 0.0.0.0:7300\nssh_listen: 127.0.0.1:7300",
-		"bad ssh key":    "ssh_authorized_keys: [ssh-ed25519 notbase64 me]",
+		"bad ssh key":    "users: [{name: a, kind: human, token: 0123456789abcdef, ssh_keys: [ssh-ed25519 notbase64 me]}]",
 	}
 	for name, body := range cases {
 		path := filepath.Join(t.TempDir(), "c.yaml")
@@ -153,7 +129,7 @@ func TestValidation(t *testing.T) {
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if c, err := Load(path); err != nil || len(c.Tokens) != 3 {
+	if c, err := Load(path); err != nil || len(c.Users) != 0 {
 		t.Fatalf("empty file: %v", err)
 	}
 	c := &Config{IdleRelease: "90s"}

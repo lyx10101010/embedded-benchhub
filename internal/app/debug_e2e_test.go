@@ -62,9 +62,9 @@ func probeBench(t *testing.T) (b *emptyBench, tg *target.Target, agent string) {
 	t.Helper()
 	tools := fakeJLink(t)
 	b = newEmptyBench(t)
-	agent = b.json("GET", "/api/v1/admin/settings", "", nil, 200)["agent_token"].(string)
+	agent = agentSecret
 	b.json("POST", "/api/v1/admin/targets", "", map[string]any{"name": "nrf-01", "consoles": []any{},
-		"probe": map[string]any{"device": "nRF54L10_M33", "tools_dir": tools}}, 201)
+		"probe": map[string]any{"device": "nRF54L10_M33", "tools_dir": tools}, "access": benchAccess}, 201)
 	b.json("POST", "/api/v1/targets/nrf-01/connect", "", nil, 200)
 	b.json("POST", "/api/v1/targets/nrf-01/control/release", "", nil, 200)
 	tg, _ = b.app.Registry.Get("nrf-01")
@@ -177,14 +177,13 @@ func TestGDBThroughTheSSHServer(t *testing.T) {
 		t.Fatalf("ssh on: %d %s", code, body)
 	}
 	if code, _, body := b.admin(web, "POST", "/api/v1/admin/targets", map[string]any{"name": "nrf-01", "consoles": []any{},
-		"probe": map[string]any{"device": "nRF54L10_M33", "tools_dir": tools}}); code != 201 {
+		"probe": map[string]any{"device": "nRF54L10_M33", "tools_dir": tools}, "access": benchAccess}); code != 201 {
 		t.Fatalf("add: %d %s", code, body)
 	}
 	b.admin(web, "POST", "/api/v1/targets/nrf-01/connect", nil)
 	b.admin(web, "POST", "/api/v1/targets/nrf-01/control/release", nil)
 	tg, _ := b.app.Registry.Get("nrf-01")
 	waitProbe(t, tg, "ready")
-	st := b.app.Settings()
 
 	login := func(user, password string) *ssh.Client {
 		c, err := ssh.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", sshPort), &ssh.ClientConfig{
@@ -196,12 +195,12 @@ func TestGDBThroughTheSSHServer(t *testing.T) {
 		t.Cleanup(func() { _ = c.Close() })
 		return c
 	}
-	// A watch-only token may not debug.
-	if c, err := login("nrf-01", st.ViewerToken).Dial("tcp", "gdb:1"); err == nil {
+	// A person who may only watch may not debug.
+	if c, err := login("nrf-01", viewerSecret).Dial("tcp", "gdb:1"); err == nil {
 		_ = c.Close()
 		t.Fatal("a viewer attached a debugger")
 	}
-	person := login("nrf-01", st.ShareToken)
+	person := login("nrf-01", humanSecret)
 	// The tunnel leads to the device's debugger and nowhere else.
 	for _, dest := range []string{fmt.Sprintf("127.0.0.1:%d", web), "localhost:22", "example.com:80"} {
 		if c, err := person.Dial("tcp", dest); err == nil {
@@ -209,7 +208,7 @@ func TestGDBThroughTheSSHServer(t *testing.T) {
 			t.Fatalf("the SSH server forwarded to %s", dest)
 		}
 	}
-	if c, err := login("no-such-device", st.ShareToken).Dial("tcp", "gdb:1"); err == nil {
+	if c, err := login("no-such-device", humanSecret).Dial("tcp", "gdb:1"); err == nil {
 		_ = c.Close()
 		t.Fatal("a tunnel to an unknown device was opened")
 	}

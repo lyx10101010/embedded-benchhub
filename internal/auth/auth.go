@@ -2,9 +2,10 @@
 //
 // Three kinds of callers exist:
 //   - the local administrator: a browser on the machine benchhub runs on. It
-//     needs no token, so the program works out of the box;
-//   - token holders: people on the LAN (share link), AI agents and viewers,
-//     who send "Authorization: Bearer <secret>";
+//     needs no login, so the program works out of the box;
+//   - users, people and AI agents, who send "Authorization: Bearer <secret>"
+//     with their personal token or, from a browser, a session that a login
+//     with name and password started;
 //   - WebSocket clients, which trade either of the above for a short-lived,
 //     single-use ticket because browsers cannot set headers on WebSockets.
 package auth
@@ -33,24 +34,35 @@ const LocalHeader = "X-Benchhub-Local"
 // LocalName is the actor name of the local administrator.
 const LocalName = "local"
 
-// Token is a configured credential.
-type Token struct {
-	Name   string
-	Kind   target.Kind
-	Secret string
+// User is a configured user, as far as authentication needs it.
+type User struct {
+	Name         string
+	Kind         target.Kind
+	Admin, BLE   bool
+	PasswordHash string
+	Token        string
 }
 
-// Principal is an authenticated caller. Its actor's Admin flag marks the
-// administrator, who may add devices, change settings and see secrets.
+// Principal is who the user is once authenticated. Administrators may
+// always use Bluetooth.
+func (u User) Principal() Principal {
+	return Principal{Actor: target.Actor{Kind: u.Kind, Name: u.Name, Admin: u.Admin}, BLE: u.BLE || u.Admin}
+}
+
+// Principal is an authenticated caller. Its actor's Admin flag marks an
+// administrator, who may change devices, users and settings.
 type Principal struct {
 	target.Actor
+	// BLE says the caller may use the bench's Bluetooth adapter.
+	BLE bool `json:"ble,omitempty"`
 }
 
 // Auth checks credentials.
 type Auth struct {
-	mu      sync.RWMutex
-	tokens  []Token
-	tickets map[string]ticket
+	mu       sync.RWMutex
+	users    []User
+	sessions map[string]session
+	tickets  map[string]ticket
 }
 
 type ticket struct {
@@ -61,31 +73,55 @@ type ticket struct {
 // TicketTTL is how long a WebSocket ticket stays valid.
 const TicketTTL = 30 * time.Second
 
-// New creates an authenticator for the given tokens.
-func New(tokens []Token) *Auth {
-	return &Auth{tokens: tokens, tickets: make(map[string]ticket)}
+// New creates an authenticator for the given users.
+func New(users []User) *Auth {
+	return &Auth{users: users, sessions: make(map[string]session), tickets: make(map[string]ticket)}
 }
 
-// SetTokens replaces the accepted tokens, for example after a rotation.
-func (a *Auth) SetTokens(tokens []Token) {
+// SetUsers replaces the users, for example after one was added or changed.
+// Sessions of users who are gone end, also if a user of the same name is
+// added later.
+func (a *Auth) SetUsers(users []User) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.tokens = tokens
+	a.users = users
+	for id, s := range a.sessions {
+		if _, ok := a.userLocked(s.user); !ok {
+			delete(a.sessions, id)
+		}
+	}
 }
 
-// Lookup returns the actor for a secret. It compares against every token in
-// constant time so timing does not reveal which prefix matched.
-func (a *Auth) Lookup(secret string) (target.Actor, bool) {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
+// userLocked finds a user by name. a.mu must be held.
+func (a *Auth) userLocked(name string) (User, bool) {
+	for _, u := range a.users {
+		if u.Name == name {
+			return u, true
+		}
+	}
+	return User{}, false
+}
+
+// Lookup returns the principal for a user's token or a session. It
+// compares against every token in constant time so timing does not reveal
+// which prefix matched.
+func (a *Auth) Lookup(secret string) (Principal, bool) {
+	if secret == "" {
+		return Principal{}, false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	var (
-		found target.Actor
+		found Principal
 		ok    bool
 	)
-	for _, t := range a.tokens {
-		if subtle.ConstantTimeCompare([]byte(secret), []byte(t.Secret)) == 1 {
-			found, ok = target.Actor{Kind: t.Kind, Name: t.Name}, true
+	for _, u := range a.users {
+		if u.Token != "" && subtle.ConstantTimeCompare([]byte(secret), []byte(u.Token)) == 1 {
+			found, ok = u.Principal(), true
 		}
+	}
+	if !ok && strings.HasPrefix(secret, sessionPrefix) {
+		found, ok = a.sessionLocked(secret)
 	}
 	return found, ok
 }
@@ -98,8 +134,7 @@ func (a *Auth) FromRequest(r *http.Request) (Principal, bool) {
 		if !found {
 			return Principal{}, false
 		}
-		actor, ok := a.Lookup(strings.TrimSpace(secret))
-		return Principal{Actor: actor}, ok
+		return a.Lookup(strings.TrimSpace(secret))
 	}
 	if r.Header.Get(LocalHeader) != "" && IsLocal(r) {
 		return LocalAdmin(), true
@@ -109,7 +144,7 @@ func (a *Auth) FromRequest(r *http.Request) (Principal, bool) {
 
 // LocalAdmin is the principal of the browser on the bench machine.
 func LocalAdmin() Principal {
-	return Principal{Actor: target.Actor{Kind: target.KindHuman, Name: LocalName, Admin: true}}
+	return Principal{Actor: target.Actor{Kind: target.KindHuman, Name: LocalName, Admin: true}, BLE: true}
 }
 
 // IsLocal reports whether r comes from this machine and was addressed to
@@ -178,13 +213,14 @@ func (a *Auth) Middleware(next http.Handler) http.Handler {
 	})
 }
 
-// RequireAdmin rejects callers that are not the local administrator.
+// RequireAdmin rejects callers that are not administrators: the local
+// administrator or a user with the admin flag.
 func RequireAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if p, _ := From(r.Context()); !p.Admin {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write([]byte(`{"error":"only the browser on the bench machine can change devices and settings","code":"admin_only"}` + "\n"))
+			_, _ = w.Write([]byte(`{"error":"only benchhub's administrators can change devices, users and settings","code":"admin_only"}` + "\n"))
 			return
 		}
 		next.ServeHTTP(w, r)

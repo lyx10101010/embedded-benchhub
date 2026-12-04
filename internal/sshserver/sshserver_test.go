@@ -105,10 +105,10 @@ func newBench(t *testing.T) *bench {
 		{User: "alice@laptop", Level: target.LevelManage},
 		{User: "claude", Level: target.LevelOperate},
 	}})
-	a := auth.New([]auth.Token{
-		{Name: "share", Kind: target.KindHuman, Secret: humanTok},
-		{Name: "claude", Kind: target.KindAgent, Secret: agentTok},
-		{Name: "watcher", Kind: target.KindHuman, Secret: viewerTok},
+	a := auth.New([]auth.User{
+		{Name: "share", Kind: target.KindHuman, Token: humanTok},
+		{Name: "claude", Kind: target.KindAgent, Token: agentTok},
+		{Name: "watcher", Kind: target.KindHuman, Token: viewerTok},
 	})
 	key, err := LoadOrCreateHostKey(filepath.Join(t.TempDir(), "hostkey"))
 	if err != nil {

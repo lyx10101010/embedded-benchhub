@@ -1,0 +1,280 @@
+package config
+
+import (
+	"crypto/ed25519"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// load writes body to a file and loads it.
+func load(t *testing.T, body string) (*Config, error) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "c.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return Load(path)
+}
+
+const twoBoards = `users:
+  - {name: alice, kind: human, admin: true, token: alice-token-0123456789}
+  - {name: agent-x, kind: agent, token: agent-x-token-0123456789}
+targets:
+  - name: b1
+    consoles: [{name: shell, port: /dev/ttyUSB0}, {name: debug, port: /dev/ttyUSB1}]
+  - name: b2
+    consoles: [{name: uart0, port: /dev/ttyUSB2}]
+    access:
+      default: none
+      grants:
+        - {user: agent-x, level: view}
+        - {user: alice, level: manage}
+`
+
+func TestOldTokensRefused(t *testing.T) {
+	_, err := load(t, "tokens:\n  - {name: me, role: human, secret: 0123456789abcdef}\n")
+	if err == nil || !strings.Contains(err.Error(), "benchhub now has users") {
+		t.Fatalf("tokens section: %v", err)
+	}
+	_, err = load(t, "ssh_authorized_keys: [ssh-ed25519 AAAA me]\n")
+	if err == nil || !strings.Contains(err.Error(), "ssh_keys") {
+		t.Fatalf("ssh_authorized_keys: %v", err)
+	}
+}
+
+func TestDefaultHasNoUsers(t *testing.T) {
+	c := Default()
+	if len(c.Users) != 0 {
+		t.Fatalf("users %+v", c.Users)
+	}
+	if d, err := c.AgentIdleReleaseDuration(); err != nil || d != 10*time.Minute {
+		t.Fatalf("agent idle release %v %v", d, err)
+	}
+	if d, err := (&Config{AgentIdleRelease: "0"}).AgentIdleReleaseDuration(); err != nil || d != 0 {
+		t.Fatalf("agent idle release off: %v %v", d, err)
+	}
+	if _, err := load(t, "agent_idle_release: soon\n"); err == nil {
+		t.Fatal("a bad agent idle release loaded")
+	}
+	if !strings.HasPrefix(NewToken(), "bh_") || NewToken() == NewToken() {
+		t.Fatal("NewToken")
+	}
+}
+
+func TestUserValidation(t *testing.T) {
+	const good = "alice-token-0123456789"
+	for name, users := range map[string]string{
+		"reserved name":          `[{name: local, kind: human, token: ` + good + `}]`,
+		"bad name":               `[{name: a+b, kind: human, token: ` + good + `}]`,
+		"duplicate name":         `[{name: a, kind: human, token: ` + good + `}, {name: a, kind: human, token: other-token-0123456789}]`,
+		"bad kind":               `[{name: a, kind: viewer, token: ` + good + `}]`,
+		"agent admin":            `[{name: a, kind: agent, admin: true, token: ` + good + `}]`,
+		"agent password":         `[{name: a, kind: agent, password_hash: "$2a$10$abc", token: ` + good + `}]`,
+		"short token":            `[{name: a, kind: human, token: 0123456789abcde}]`,
+		"duplicate token":        `[{name: a, kind: human, token: ` + good + `}, {name: b, kind: agent, token: ` + good + `}]`,
+		"not a bcrypt hash":      `[{name: a, kind: human, password_hash: secret, token: ` + good + `}]`,
+		"bad ssh key":            `[{name: a, kind: human, token: ` + good + `, ssh_keys: [ssh-ed25519 notbase64 me]}]`,
+		"name benchhub":          `[{name: benchhub, kind: human, token: ` + good + `}]`,
+		"upper case name":        `[{name: Alice, kind: human, token: ` + good + `}]`,
+		"name starts with a dot": `[{name: .a, kind: human, token: ` + good + `}]`,
+	} {
+		if _, err := load(t, "users: "+users+"\n"); err == nil {
+			t.Errorf("%s: loaded", name)
+		}
+	}
+	c, err := load(t, "users: [{name: alice.b_c-1, kind: human, token: "+good+", password_hash: \"$2a$10$abc\"}]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u, ok := c.User("alice.b_c-1"); !ok || u.Kind != "human" {
+		t.Fatalf("User: %+v %v", u, ok)
+	}
+	if _, ok := c.User("bob"); ok {
+		t.Fatal("unknown user found")
+	}
+}
+
+func TestAccessValidation(t *testing.T) {
+	for name, access := range map[string]string{
+		"bad default":     `{default: root}`,
+		"bad level":       `{grants: [{user: alice, level: admin}]}`,
+		"duplicate grant": `{grants: [{user: alice, level: view}, {user: alice, level: operate}]}`,
+	} {
+		body := "targets: [{name: b1, consoles: [{name: shell, port: x}], access: " + access + "}]\n"
+		if _, err := load(t, body); err == nil {
+			t.Errorf("%s: loaded", name)
+		}
+	}
+}
+
+func TestGrantNamesMissingConsole(t *testing.T) {
+	_, err := load(t, `targets:
+  - name: b1
+    consoles: [{name: shell, port: x}]
+  - name: b2
+    consoles: [{name: uart0, port: y}]
+    access: {grants: [{user: x, level: operate, consoles: [y]}]}
+`)
+	want := `targets[1]: access: user "x" is granted console "y", which this device does not have`
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("got %v, want %q", err, want)
+	}
+	// The probe's RTT console counts.
+	if _, err := load(t, `targets:
+  - name: b1
+    probe: {driver: jlink, device: nRF52840_xxAA}
+    access: {grants: [{user: x, level: operate, consoles: [rtt]}]}
+`); err != nil {
+		t.Fatalf("grant of the RTT console: %v", err)
+	}
+}
+
+func TestAgentManageGrantRefused(t *testing.T) {
+	_, err := load(t, `users: [{name: bot, kind: agent, token: bot-token-0123456789}]
+targets:
+  - name: b1
+    consoles: [{name: shell, port: x}]
+    access: {grants: [{user: bot, level: manage}]}
+`)
+	if err == nil || !strings.Contains(err.Error(), "bot") {
+		t.Fatalf("manage grant to an agent: %v", err)
+	}
+	c, err := load(t, twoBoards)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetGrantsOf("agent-x", []UserGrant{{Target: "b1", Level: "manage"}}); err == nil {
+		t.Fatal("SetGrantsOf gave an agent manage")
+	}
+	tc := Target{Name: "b3", Consoles: []Console{{Name: "c", Port: "z"}}, Access: &Access{Grants: []Grant{{User: "agent-x", Level: "manage"}}}}
+	if err := NormalizeTarget(&tc); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.CheckAccess(&tc); err == nil {
+		t.Fatal("CheckAccess let an agent manage")
+	}
+}
+
+func TestUnknownGrantUserAllowed(t *testing.T) {
+	c, err := load(t, `targets:
+  - name: b1
+    consoles: [{name: shell, port: x}]
+    access: {default: view, grants: [{user: someone-elsewhere, level: manage}]}
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := c.GrantsOf("someone-elsewhere"); len(g) != 1 || g[0].Level != "manage" {
+		t.Fatalf("grants %+v", g)
+	}
+}
+
+func TestSetGrantsOfRewritesTargets(t *testing.T) {
+	c, err := load(t, twoBoards)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := c.GrantsOf("agent-x"); len(g) != 1 || g[0].Target != "b2" || g[0].Level != "view" {
+		t.Fatalf("before: %+v", g)
+	}
+	want := []UserGrant{{Target: "b1", Level: "operate", Consoles: []string{"shell"}}}
+	if err := c.SetGrantsOf("agent-x", want); err != nil {
+		t.Fatal(err)
+	}
+	got := c.GrantsOf("agent-x")
+	if len(got) != 1 || got[0].Target != "b1" || got[0].Level != "operate" || !slices.Equal(got[0].Consoles, []string{"shell"}) {
+		t.Fatalf("after: %+v", got)
+	}
+	// alice's grant on b2 and its default stay.
+	if a := c.Targets[1].Access; a == nil || a.Default != "none" || len(a.Grants) != 1 || a.Grants[0].User != "alice" {
+		t.Fatalf("b2 access %+v", a)
+	}
+	for name, g := range map[string][]UserGrant{
+		"unknown target":  {{Target: "b9", Level: "view"}},
+		"bad level":       {{Target: "b1", Level: "root"}},
+		"missing console": {{Target: "b1", Level: "view", Consoles: []string{"nope"}}},
+		"same target":     {{Target: "b1", Level: "view"}, {Target: "b1", Level: "operate"}},
+	} {
+		if err := c.SetGrantsOf("agent-x", g); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// A refused change changes nothing.
+	if got := c.GrantsOf("agent-x"); len(got) != 1 || got[0].Target != "b1" {
+		t.Fatalf("after refused changes: %+v", got)
+	}
+	if err := c.SetGrantsOf("agent-x", nil); err != nil || len(c.GrantsOf("agent-x")) != 0 {
+		t.Fatalf("clearing: %v %+v", err, c.GrantsOf("agent-x"))
+	}
+}
+
+func TestRemoveUserDropsGrants(t *testing.T) {
+	c, err := load(t, twoBoards)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RemoveUser("agent-x"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.User("agent-x"); ok {
+		t.Fatal("user still there")
+	}
+	if g := c.GrantsOf("agent-x"); len(g) != 0 {
+		t.Fatalf("grants left: %+v", g)
+	}
+	if g := c.GrantsOf("alice"); len(g) != 1 {
+		t.Fatalf("alice's grants: %+v", g)
+	}
+	if err := c.RemoveUser("agent-x"); err == nil {
+		t.Fatal("removed an unknown user")
+	}
+}
+
+func TestUserKeysAndSave(t *testing.T) {
+	pub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sp))) + " laptop"
+	c, err := load(t, "users: [{name: alice, kind: human, token: alice-token-0123456789, ssh_keys: ['"+key+"']}]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := c.UserKeys()
+	if err != nil || len(keys["alice"]) != 1 || keys["alice"][0].Name != "laptop" {
+		t.Fatalf("keys %+v %v", keys, err)
+	}
+	if _, err := load(t, "users: [{name: a, kind: human, token: a-token-0123456789abc, ssh_keys: ['"+key+"']}, {name: b, kind: human, token: b-token-0123456789abc, ssh_keys: ['"+key+"']}]\n"); err == nil {
+		t.Fatal("one key of two users loaded")
+	}
+
+	// Users and access survive a save, and Clone copies them deeply.
+	c, err = load(t, twoBoards)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Path = filepath.Join(t.TempDir(), "saved.yaml")
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Load(c.Path)
+	if err != nil || len(again.Users) != 2 || again.Targets[1].Access == nil || len(again.Targets[1].Access.Grants) != 2 {
+		t.Fatalf("reloaded %+v %v", again, err)
+	}
+	cl := again.Clone()
+	cl.Users[0].Name = "changed"
+	cl.Targets[1].Access.Grants[0].Level = "operate"
+	if again.Users[0].Name != "alice" || again.Targets[1].Access.Grants[0].Level != "view" {
+		t.Fatal("Clone shares users or access")
+	}
+}

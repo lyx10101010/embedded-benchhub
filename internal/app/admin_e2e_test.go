@@ -48,6 +48,11 @@ func newEmptyBenchVersion(t *testing.T, version string) *emptyBench {
 	if err != nil || !created {
 		t.Fatalf("first start: created=%v err=%v", created, err)
 	}
+	// A first start has no users; add the harness's.
+	cfg.Users = harnessUsers()
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
 	a, err := New(cfg, version, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -119,15 +124,18 @@ func TestFirstStartAddUseEditRemoveDevice(t *testing.T) {
 		t.Fatalf("whoami %v", me)
 	}
 	st := b.json("GET", "/api/v1/admin/settings", "", nil, 200)
-	agentToken, _ := st["agent_token"].(string)
-	if !strings.HasPrefix(agentToken, "bh_") || st["idle_release"] != "10m0s" {
+	if st["idle_release"] != "10m0s" || st["agent_idle_release"] != "10m0s" {
 		t.Fatalf("settings %v", st)
 	}
+	if _, ok := st["agent_token"]; ok {
+		t.Fatalf("settings show a token: %v", st)
+	}
+	agentToken := agentSecret
 
 	// Add a device from the web UI.
 	device := map[string]any{"name": "router-01", "consoles": []map[string]any{{
 		"name": "uart0", "port": dev.Path, "baud": 57600, "prompt": `(?m)^(root@\S+:\S*# |MT7628 # )$`,
-	}}}
+	}}, "access": benchAccess}
 	b.json("POST", "/api/v1/admin/targets", "", device, 201)
 	if status, _ := b.call("POST", "/api/v1/admin/targets", "", device); status != 400 {
 		t.Fatalf("duplicate device accepted: %d", status)
@@ -213,12 +221,8 @@ func TestFirstStartAddUseEditRemoveDevice(t *testing.T) {
 		t.Fatalf("device config %v", cfg)
 	}
 
-	// Only the local administrator may manage the bench.
-	shareToken := ""
-	if c, err := config.Load(b.path); err == nil {
-		shareToken = c.Secret(config.RoleHuman)
-	}
-	for _, secret := range []string{shareToken, agentToken} {
+	// Only administrators may manage the bench; alice is not one.
+	for _, secret := range []string{humanSecret, agentToken} {
 		if status, _ := b.call("GET", "/api/v1/admin/settings", secret, nil); status != 403 {
 			t.Fatalf("admin settings with a token: %d", status)
 		}
@@ -231,17 +235,6 @@ func TestFirstStartAddUseEditRemoveDevice(t *testing.T) {
 		t.Fatalf("local request without the header must be refused: %v", resp.StatusCode)
 	}
 
-	// Rotating the agent token locks out the old one at once.
-	st = b.json("POST", "/api/v1/admin/tokens/agent/rotate", "", nil, 200)
-	newToken := st["agent_token"].(string)
-	if newToken == agentToken {
-		t.Fatal("token not rotated")
-	}
-	if status, _ := b.call("GET", "/api/v1/targets", agentToken, nil); status != 401 {
-		t.Fatalf("old agent token still works: %d", status)
-	}
-	b.json("GET", "/api/v1/targets", newToken, nil, 200)
-
 	// Settings: plain numbers are minutes.
 	st = b.json("PATCH", "/api/v1/admin/settings", "", map[string]any{"idle_release": "3"}, 200)
 	if st["idle_release"] != "3m0s" {
@@ -249,6 +242,16 @@ func TestFirstStartAddUseEditRemoveDevice(t *testing.T) {
 	}
 	if status, _ := b.call("PATCH", "/api/v1/admin/settings", "", map[string]any{"idle_release": "soon"}); status != 400 {
 		t.Fatalf("bad idle release accepted: %d", status)
+	}
+	st = b.json("PATCH", "/api/v1/admin/settings", "", map[string]any{"agent_idle_release": "5"}, 200)
+	if st["agent_idle_release"] != "5m0s" || st["idle_release"] != "3m0s" {
+		t.Fatalf("agent idle release %v", st)
+	}
+	if status, _ := b.call("PATCH", "/api/v1/admin/settings", "", map[string]any{"agent_idle_release": "soon"}); status != 400 {
+		t.Fatalf("bad agent idle release accepted: %d", status)
+	}
+	if c, err := config.Load(b.path); err != nil || c.AgentIdleRelease != "5m" {
+		t.Fatalf("agent idle release not saved: %+v %v", c, err)
 	}
 
 	// Delete.
@@ -270,9 +273,9 @@ func TestIdleHumanControlIsReleasedForTheAgent(t *testing.T) {
 		t.Skipf("no pty: %v", err)
 	}
 	defer dev.Close()
-	b.json("POST", "/api/v1/admin/targets", "", map[string]any{"name": "b1", "consoles": []map[string]any{{"port": dev.Path}}}, 201)
+	b.json("POST", "/api/v1/admin/targets", "", map[string]any{"name": "b1", "consoles": []map[string]any{{"port": dev.Path}}, "access": benchAccess}, 201)
 	b.json("PATCH", "/api/v1/admin/settings", "", map[string]any{"idle_release": "400ms"}, 200)
-	agent := b.json("GET", "/api/v1/admin/settings", "", nil, 200)["agent_token"].(string)
+	agent := agentSecret
 
 	b.json("POST", "/api/v1/targets/b1/control/acquire", "", nil, 200) // the local human
 	if status, _ := b.call("POST", "/api/v1/targets/b1/control/acquire", agent, nil); status != 409 {
@@ -288,6 +291,83 @@ func TestIdleHumanControlIsReleasedForTheAgent(t *testing.T) {
 			t.Fatal("idle human control was never released")
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// An agent that forgets to release control loses it after its own idle
+// time, which is separate from people's.
+func TestIdleAgentControlIsReleased(t *testing.T) {
+	b := newEmptyBench(t)
+	dev, err := fakedev.New(300 * time.Millisecond)
+	if err != nil {
+		t.Skipf("no pty: %v", err)
+	}
+	defer dev.Close()
+	b.json("POST", "/api/v1/admin/targets", "", map[string]any{"name": "b1", "consoles": []map[string]any{{"port": dev.Path}}, "access": benchAccess}, 201)
+	b.json("PATCH", "/api/v1/admin/settings", "", map[string]any{"agent_idle_release": "400ms", "idle_release": "0"}, 200)
+	b.json("POST", "/api/v1/targets/b1/control/acquire", agentSecret, nil, 200)
+	tg, _ := b.app.Registry.Get("b1")
+	deadline := time.Now().Add(3 * time.Second)
+	for tg.Control().State != "free" {
+		if time.Now().After(deadline) {
+			t.Fatal("idle agent control was never released")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	// People's idle time does not apply to agents, nor theirs to people.
+	b.json("PATCH", "/api/v1/admin/settings", "", map[string]any{"agent_idle_release": "0", "idle_release": "300ms"}, 200)
+	b.json("POST", "/api/v1/targets/b1/control/acquire", agentSecret, nil, 200)
+	time.Sleep(800 * time.Millisecond)
+	if c := tg.Control(); c.State == "free" {
+		t.Fatal("the agent lost control after people's idle time")
+	}
+}
+
+// Who may do what on a device comes from its access in the configuration.
+func TestDeviceAccessFromTheConfiguration(t *testing.T) {
+	b := newEmptyBench(t)
+	dev, err := fakedev.New(300 * time.Millisecond)
+	if err != nil {
+		t.Skipf("no pty: %v", err)
+	}
+	defer dev.Close()
+	con := []map[string]any{{"name": "uart0", "port": dev.Path}}
+
+	// Without access everyone watches and nobody else does more.
+	b.json("POST", "/api/v1/admin/targets", "", map[string]any{"name": "open", "consoles": con}, 201)
+	if code, body := b.call("POST", "/api/v1/targets/open/control/acquire", agentSecret, nil); code != 403 {
+		t.Fatalf("agent acquired a device without a grant: %d %s", code, body)
+	}
+	b.json("GET", "/api/v1/targets/open", viewerSecret, nil, 200)
+
+	// A device nobody may see but whom it grants.
+	b.json("PUT", "/api/v1/admin/targets/open", "", map[string]any{"name": "open", "consoles": con,
+		"access": map[string]any{"default": "none", "grants": []map[string]any{{"user": "claude", "level": "operate", "consoles": []string{"uart0"}}}}}, 200)
+	if code, _ := b.call("GET", "/api/v1/targets/open", viewerSecret, nil); code != 404 {
+		t.Fatalf("watcher sees a device with default none: %d", code)
+	}
+	b.json("POST", "/api/v1/targets/open/control/acquire", agentSecret, nil, 200)
+
+	// An agent may not manage, and a grant must name consoles the device has.
+	for name, access := range map[string]map[string]any{
+		"agent manages":   {"grants": []map[string]any{{"user": "claude", "level": "manage"}}},
+		"missing console": {"grants": []map[string]any{{"user": "alice", "level": "operate", "consoles": []string{"uart9"}}}},
+		"bad level":       {"default": "admin"},
+	} {
+		if code, body := b.call("POST", "/api/v1/admin/targets", "", map[string]any{"name": "other", "consoles": con, "access": access}); code != 400 {
+			t.Errorf("%s: add answered %d %s", name, code, body)
+		}
+		if code, body := b.call("PUT", "/api/v1/admin/targets/open", "", map[string]any{"name": "open", "consoles": con, "access": access}); code != 400 {
+			t.Errorf("%s: edit answered %d %s", name, code, body)
+		}
+	}
+	// Renaming the console a grant names is refused, not silently changed.
+	renamed := []map[string]any{{"name": "uart1", "port": dev.Path, "renamed_from": "uart0"}}
+	code, body := b.call("PUT", "/api/v1/admin/targets/open", "", map[string]any{"name": "open", "consoles": renamed,
+		"access": map[string]any{"default": "none", "grants": []map[string]any{{"user": "claude", "level": "operate", "consoles": []string{"uart0"}}}}})
+	if code != 400 || !strings.Contains(string(body), `user \"claude\" is granted console \"uart0\"`) {
+		t.Fatalf("renaming a granted console: %d %s", code, body)
 	}
 }
 
@@ -313,12 +393,12 @@ func TestSSHDeviceFromTheWebUI(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer srv.Close()
-	agent := b.json("GET", "/api/v1/admin/settings", "", nil, 200)["agent_token"].(string)
+	agent := agentSecret
 
 	device := map[string]any{"name": "pi-01", "consoles": []map[string]any{{
 		"name": "shell", "driver": "ssh", "address": srv.Addr, "user": "root", "password": "board-pw",
 		"prompt": `(\S+@[^:\s]+:[^#$]*[#$] |[\w.-]+ # |=> )$`,
-	}}}
+	}}, "access": benchAccess}
 	added := b.json("POST", "/api/v1/admin/targets", "", device, 201)
 	if strings.Contains(fmt.Sprint(added), "board-pw") {
 		t.Fatalf("password echoed back: %v", added)
@@ -358,7 +438,7 @@ func TestSSHDeviceFromTheWebUI(t *testing.T) {
 	}
 
 	// Editing without retyping the password keeps it.
-	b.json("PUT", "/api/v1/admin/targets/pi-01", "", map[string]any{"name": "pi-01", "description": "edited", "consoles": []any{con}}, 200)
+	b.json("PUT", "/api/v1/admin/targets/pi-01", "", map[string]any{"name": "pi-01", "access": benchAccess, "description": "edited", "consoles": []any{con}}, 200)
 	if saved := b.savedTargets()[0].Consoles[0]; saved.Password != "board-pw" || saved.HostKey != srv.Fingerprint {
 		t.Fatalf("edit lost the password or pin: %+v", saved)
 	}
@@ -373,10 +453,10 @@ func TestTwoProfilesShareOneSerialPort(t *testing.T) {
 		t.Skipf("no pty: %v", err)
 	}
 	defer dev.Close()
-	agent := b.json("GET", "/api/v1/admin/settings", "", nil, 200)["agent_token"].(string)
+	agent := agentSecret
 	for _, name := range []string{"board-a", "board-b"} {
 		b.json("POST", "/api/v1/admin/targets", "", map[string]any{"name": name, "consoles": []map[string]any{{
-			"name": "uart0", "port": dev.Path, "baud": 57600}}}, 201)
+			"name": "uart0", "port": dev.Path, "baud": 57600}}, "access": benchAccess}, 201)
 	}
 	a, _ := b.app.Registry.Get("board-a")
 	bb, _ := b.app.Registry.Get("board-b")
@@ -417,10 +497,10 @@ func TestTwoProfilesShareOneSerialPort(t *testing.T) {
 
 	// Editing a disconnected device leaves it disconnected; editing a
 	// connected one reconnects it.
-	b.json("PUT", "/api/v1/admin/targets/board-a", "", map[string]any{"name": "board-a", "description": "spare", "consoles": []map[string]any{{
+	b.json("PUT", "/api/v1/admin/targets/board-a", "", map[string]any{"name": "board-a", "access": benchAccess, "description": "spare", "consoles": []map[string]any{{
 		"name": "uart0", "port": dev.Path, "baud": 115200}}}, 200)
 	a, _ = b.app.Registry.Get("board-a")
-	b.json("PUT", "/api/v1/admin/targets/board-b", "", map[string]any{"name": "board-b", "description": "main", "consoles": []map[string]any{{
+	b.json("PUT", "/api/v1/admin/targets/board-b", "", map[string]any{"name": "board-b", "access": benchAccess, "description": "main", "consoles": []map[string]any{{
 		"name": "uart0", "port": dev.Path, "baud": 57600}}}, 200)
 	bb, _ = b.app.Registry.Get("board-b")
 	waitConnected(t, bb.Status)
@@ -509,12 +589,11 @@ func TestOneDeviceWithSerialAndSSHConsoles(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer srv.Close()
-	st := b.json("GET", "/api/v1/admin/settings", "", nil, 200)
-	agent, human := st["agent_token"].(string), st["share_token"].(string)
+	agent, human := agentSecret, humanSecret
 	prompt := `(\S+@[^:\s]+:[^#$]*[#$] |[\w.-]+ # |=> )$`
 	serial := map[string]any{"name": "uart0", "driver": "serial", "port": dev.Path, "baud": 57600, "prompt": prompt}
 	ssh := map[string]any{"name": "shell", "driver": "ssh", "address": srv.Addr, "user": "root", "password": "board-pw", "prompt": prompt}
-	b.json("POST", "/api/v1/admin/targets", "", map[string]any{"name": "gw-01", "consoles": []any{serial, ssh}}, 201)
+	b.json("POST", "/api/v1/admin/targets", "", map[string]any{"name": "gw-01", "consoles": []any{serial, ssh}, "access": benchAccess}, 201)
 
 	base := "/api/v1/targets/gw-01"
 	b.json("POST", base+"/control/acquire", agent, nil, 200)
@@ -553,7 +632,7 @@ func TestOneDeviceWithSerialAndSSHConsoles(t *testing.T) {
 	cfg := b.json("GET", "/api/v1/admin/targets/gw-01", "", nil, 200)
 	cons := cfg["consoles"].([]any)
 	cons[0].(map[string]any)["baud"] = 115200
-	b.json("PUT", "/api/v1/admin/targets/gw-01", "", map[string]any{"name": "gw-01", "consoles": cons}, 200)
+	b.json("PUT", "/api/v1/admin/targets/gw-01", "", map[string]any{"name": "gw-01", "access": benchAccess, "consoles": cons}, 200)
 	saved := b.savedTargets()[0].Consoles
 	if len(saved) != 2 || saved[0].Baud != 115200 || saved[1].Password != "board-pw" {
 		t.Fatalf("after the edit: %+v", saved)
@@ -563,7 +642,7 @@ func TestOneDeviceWithSerialAndSSHConsoles(t *testing.T) {
 	}
 
 	// Removing the SSH console leaves the serial one, with its history.
-	b.json("PUT", "/api/v1/admin/targets/gw-01", "", map[string]any{"name": "gw-01", "consoles": cons[:1]}, 200)
+	b.json("PUT", "/api/v1/admin/targets/gw-01", "", map[string]any{"name": "gw-01", "access": benchAccess, "consoles": cons[:1]}, 200)
 	tg, _ = b.app.Registry.Get("gw-01")
 	if cs := tg.Status().Consoles; len(cs) != 1 || cs[0].Name != "uart0" {
 		t.Fatalf("consoles after removing one: %+v", cs)
@@ -574,11 +653,11 @@ func TestOneDeviceWithSerialAndSSHConsoles(t *testing.T) {
 
 	// Two consoles cannot share one serial port or one name.
 	twin := map[string]any{"name": "uart1", "driver": "serial", "port": dev.Path}
-	if code, body := b.call("PUT", "/api/v1/admin/targets/gw-01", "", map[string]any{"name": "gw-01", "consoles": []any{cons[0], twin}}); code != http.StatusBadRequest || !strings.Contains(string(body), "both use") {
+	if code, body := b.call("PUT", "/api/v1/admin/targets/gw-01", "", map[string]any{"name": "gw-01", "access": benchAccess, "consoles": []any{cons[0], twin}}); code != http.StatusBadRequest || !strings.Contains(string(body), "both use") {
 		t.Fatalf("two consoles on one port: %d %s", code, body)
 	}
 	twin["name"], twin["port"] = "uart0", "/dev/ttyUSB9"
-	if code, _ := b.call("PUT", "/api/v1/admin/targets/gw-01", "", map[string]any{"name": "gw-01", "consoles": []any{cons[0], twin}}); code != http.StatusBadRequest {
+	if code, _ := b.call("PUT", "/api/v1/admin/targets/gw-01", "", map[string]any{"name": "gw-01", "access": benchAccess, "consoles": []any{cons[0], twin}}); code != http.StatusBadRequest {
 		t.Fatalf("two consoles with one name: %d", code)
 	}
 }
@@ -599,12 +678,12 @@ func TestRenamingAConsoleKeepsItsHistoryAndPassword(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer srv.Close()
-	agent := b.json("GET", "/api/v1/admin/settings", "", nil, 200)["agent_token"].(string)
+	agent := agentSecret
 	prompt := `(\S+@[^:\s]+:[^#$]*[#$] |[\w.-]+ # |=> )$`
 	serial := map[string]any{"name": "uart0", "driver": "serial", "port": dev.Path, "baud": 57600, "prompt": prompt,
 		"login": map[string]any{"wake_prompt": "Please press Enter", "user_prompt": "login: $", "user": "root", "password_prompt": "Password: $", "password": "console-pw"}}
 	ssh := map[string]any{"name": "shell", "driver": "ssh", "address": srv.Addr, "user": "root", "password": "board-pw", "prompt": prompt}
-	b.json("POST", "/api/v1/admin/targets", "", map[string]any{"name": "gw-01", "consoles": []any{serial, ssh}}, 201)
+	b.json("POST", "/api/v1/admin/targets", "", map[string]any{"name": "gw-01", "consoles": []any{serial, ssh}, "access": benchAccess}, 201)
 	base := "/api/v1/targets/gw-01"
 	b.json("POST", base+"/control/acquire", agent, nil, 200)
 	b.json("POST", base+"/connect", agent, nil, 200)
@@ -620,7 +699,7 @@ func TestRenamingAConsoleKeepsItsHistoryAndPassword(t *testing.T) {
 		c := cons[i].(map[string]any)
 		c["renamed_from"], c["name"] = c["name"], to
 	}
-	saved := b.json("PUT", "/api/v1/admin/targets/gw-01", "", map[string]any{"name": "gw-01", "consoles": cons}, 200)
+	saved := b.json("PUT", "/api/v1/admin/targets/gw-01", "", map[string]any{"name": "gw-01", "access": benchAccess, "consoles": cons}, 200)
 	if strings.Contains(fmt.Sprint(saved), "renamed_from") {
 		t.Fatalf("renamed_from was saved: %v", saved)
 	}
@@ -670,13 +749,13 @@ func TestRenamingAConsoleKeepsItsHistoryAndPassword(t *testing.T) {
 	// A rename cannot claim a console that does not exist, and two
 	// consoles cannot come from one.
 	cons[0].(map[string]any)["renamed_from"] = "nowhere"
-	if code, _ := b.call("PUT", "/api/v1/admin/targets/gw-01", "", map[string]any{"name": "gw-01", "consoles": cons}); code != http.StatusBadRequest {
+	if code, _ := b.call("PUT", "/api/v1/admin/targets/gw-01", "", map[string]any{"name": "gw-01", "access": benchAccess, "consoles": cons}); code != http.StatusBadRequest {
 		t.Fatalf("renamed from an unknown console: %d", code)
 	}
 	cons[0].(map[string]any)["renamed_from"] = "ssh"
 	cons[1].(map[string]any)["renamed_from"] = "ssh"
 	cons[1].(map[string]any)["name"] = "ssh2"
-	if code, _ := b.call("PUT", "/api/v1/admin/targets/gw-01", "", map[string]any{"name": "gw-01", "consoles": cons}); code != http.StatusBadRequest {
+	if code, _ := b.call("PUT", "/api/v1/admin/targets/gw-01", "", map[string]any{"name": "gw-01", "access": benchAccess, "consoles": cons}); code != http.StatusBadRequest {
 		t.Fatalf("two consoles renamed from one: %d", code)
 	}
 }

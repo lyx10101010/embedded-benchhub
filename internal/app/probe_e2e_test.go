@@ -77,12 +77,11 @@ func waitProbe(t *testing.T, tg *target.Target, state string) target.ProbeStatus
 func TestJLinkBoardFromTheWebUIToTheAgent(t *testing.T) {
 	tools := fakeJLink(t)
 	b := newEmptyBench(t)
-	settings := b.json("GET", "/api/v1/admin/settings", "", nil, 200)
-	agent, viewer := settings["agent_token"].(string), settings["viewer_token"].(string)
+	agent, viewer := agentSecret, viewerSecret
 	b.json("PATCH", "/api/v1/admin/settings", "", map[string]any{"mcp_tools_on": []string{"flash"}}, 200)
 
 	device := map[string]any{"name": "nrf-01", "consoles": []any{},
-		"probe": map[string]any{"device": "nRF54L10_M33", "tools_dir": tools}}
+		"probe": map[string]any{"device": "nRF54L10_M33", "tools_dir": tools}, "access": benchAccess}
 	if _, body := b.call("POST", "/api/v1/admin/targets", "", device); !strings.Contains(string(body), `"consoles":[]`) {
 		t.Fatalf("a device without consoles must list them as [] for the web UI: %s", body)
 	}
@@ -218,7 +217,7 @@ func TestJLinkBoardFromTheWebUIToTheAgent(t *testing.T) {
 	}
 
 	// Editing the device restarts the probe with the new settings.
-	b.json("PUT", "/api/v1/admin/targets/nrf-01", "", map[string]any{"name": "nrf-01", "consoles": []any{},
+	b.json("PUT", "/api/v1/admin/targets/nrf-01", "", map[string]any{"name": "nrf-01", "access": benchAccess, "consoles": []any{},
 		"probe": map[string]any{"device": "nRF54L10_M33", "tools_dir": tools, "speed": 2000, "rtt": false}}, 200)
 	tg, _ = b.app.Registry.Get("nrf-01")
 	waitProbe(t, tg, "ready")
@@ -232,7 +231,7 @@ func TestJLinkBoardFromTheWebUIToTheAgent(t *testing.T) {
 
 	// Nordic chips are flashed with nrfutil once it is set (or on PATH).
 	b.json("POST", "/api/v1/targets/nrf-01/control/release", "", nil, 200)
-	b.json("PUT", "/api/v1/admin/targets/nrf-01", "", map[string]any{"name": "nrf-01", "consoles": []any{},
+	b.json("PUT", "/api/v1/admin/targets/nrf-01", "", map[string]any{"name": "nrf-01", "access": benchAccess, "consoles": []any{},
 		"probe": map[string]any{"device": "nRF54L10_M33", "tools_dir": tools, "nrfutil": tools}}, 200)
 	tg, _ = b.app.Registry.Get("nrf-01")
 	if st := waitProbe(t, tg, "ready"); !strings.HasPrefix(st.Flasher, "nrfutil (") {
@@ -302,11 +301,10 @@ func TestProbeConfigValidation(t *testing.T) {
 func TestOpenOCDBoardFromTheWebUIToTheAgent(t *testing.T) {
 	tools := fakeJLink(t)
 	b := newEmptyBench(t)
-	settings := b.json("GET", "/api/v1/admin/settings", "", nil, 200)
-	agent, viewer := settings["agent_token"].(string), settings["viewer_token"].(string)
+	agent, viewer := agentSecret, viewerSecret
 	b.json("PATCH", "/api/v1/admin/settings", "", map[string]any{"mcp_tools_on": []string{"flash"}}, 200)
 	probe := map[string]any{"driver": "openocd", "adapter": "interface/stlink.cfg", "target": "target/stm32f4x.cfg", "openocd": tools, "reset_on_connect": true}
-	b.json("POST", "/api/v1/admin/targets", "", map[string]any{"name": "stm-01", "consoles": []any{}, "probe": probe}, 201)
+	b.json("POST", "/api/v1/admin/targets", "", map[string]any{"name": "stm-01", "consoles": []any{}, "probe": probe, "access": benchAccess}, 201)
 	saved := b.savedTargets()[0].Probe
 	if saved.Driver != "openocd" || saved.Target != "target/stm32f4x.cfg" || saved.Device != "" || saved.Interface != "" || !saved.ResetOnConnect {
 		t.Fatalf("saved probe: %+v", saved)
@@ -412,10 +410,9 @@ func TestAgentsFlashOnlyWhenTheOwnerAllows(t *testing.T) {
 	tools := fakeJLink(t)
 	b := newEmptyBench(t)
 	const settingsPath = "/api/v1/admin/settings"
-	settings := b.json("GET", settingsPath, "", nil, 200)
-	agent, share := settings["agent_token"].(string), settings["share_token"].(string)
+	agent, share := agentSecret, humanSecret
 	b.json("POST", "/api/v1/admin/targets", "", map[string]any{"name": "nrf-01", "consoles": []any{},
-		"probe": map[string]any{"device": "nRF54L10_M33", "tools_dir": tools}}, 201)
+		"probe": map[string]any{"device": "nRF54L10_M33", "tools_dir": tools}, "access": benchAccess}, 201)
 	b.json("POST", "/api/v1/targets/nrf-01/connect", "", nil, 200)
 	b.json("POST", "/api/v1/targets/nrf-01/control/release", "", nil, 200)
 	tg, _ := b.app.Registry.Get("nrf-01")

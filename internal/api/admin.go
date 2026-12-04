@@ -21,13 +21,10 @@ type Manager interface {
 	UpdateTarget(name string, t config.Target) (config.Target, error)
 	// RemoveTarget stops and deletes a device.
 	RemoveTarget(name string) error
-	// Settings describes how to reach this bench, including secrets.
+	// Settings describes how to reach this bench.
 	Settings() Settings
 	// UpdateSettings changes settings that apply without a restart.
 	UpdateSettings(u SettingsUpdate) (Settings, error)
-	// RotateToken replaces the secret of a role ("human", "agent" or
-	// "viewer"), invalidating links and agent configurations that use it.
-	RotateToken(role string) (Settings, error)
 }
 
 // Updater checks GitHub for a newer release of benchhub and installs it.
@@ -79,7 +76,7 @@ type UpdateStatus struct {
 	Installing bool `json:"installing,omitempty"`
 }
 
-// Settings is what the local administrator sees in the web UI.
+// Settings is what an administrator sees in the web UI.
 type Settings struct {
 	Version    string `json:"version"`
 	ConfigPath string `json:"config_path"`
@@ -98,13 +95,6 @@ type Settings struct {
 	LocalOnly bool `json:"local_only"`
 	// Addresses are base URLs other machines can use, one per LAN address.
 	Addresses []Address `json:"addresses"`
-	// AgentToken is the bearer token for AI agents.
-	AgentToken string `json:"agent_token"`
-	// ShareToken is the token in the share link; it is also the SSH
-	// password for people who may type.
-	ShareToken string `json:"share_token"`
-	// ViewerToken is the watch-only token (also an SSH password).
-	ViewerToken string `json:"viewer_token"`
 	// SSH tells whether the SSH server for people's own terminals is on.
 	SSH bool `json:"ssh"`
 	// SSHPort is the port the SSH server listens on, or would use when on.
@@ -112,12 +102,11 @@ type Settings struct {
 	// SSHError says why the SSH server is not running although it is on,
 	// for example a port another program uses.
 	SSHError string `json:"ssh_error,omitempty"`
-	// SSHKeys are the public keys that log in over SSH without a token,
-	// one authorized_keys line each.
-	SSHKeys []string `json:"ssh_authorized_keys"`
 	// IdleRelease is how long a human may hold control without activity,
 	// as a Go duration; "0s" means never.
 	IdleRelease string `json:"idle_release"`
+	// AgentIdleRelease is IdleRelease for agents.
+	AgentIdleRelease string `json:"agent_idle_release"`
 	// MCPTools are the groups of tools agents may be offered.
 	MCPTools []ToolGroup `json:"mcp_tools"`
 	// UpdateCheck says benchhub asks GitHub once a day for a newer release.
@@ -153,10 +142,6 @@ type Address struct {
 	Base string `json:"base"`
 	// Interface names the network interface, when known.
 	Interface string `json:"interface,omitempty"`
-	// ShareURL opens the web UI with the human token.
-	ShareURL string `json:"share_url"`
-	// ViewerURL opens the web UI read-only.
-	ViewerURL string `json:"viewer_url"`
 	// MCPURL is the MCP endpoint for agents.
 	MCPURL string `json:"mcp_url"`
 }
@@ -165,6 +150,8 @@ type Address struct {
 type SettingsUpdate struct {
 	// IdleRelease is a Go duration, or a number of minutes; "0" is never.
 	IdleRelease *string `json:"idle_release,omitempty"`
+	// AgentIdleRelease is IdleRelease for agents.
+	AgentIdleRelease *string `json:"agent_idle_release,omitempty"`
 	// Port moves the web page, REST and MCP to another port at once.
 	Port *int `json:"port,omitempty"`
 	// Host moves them to another address of this machine at once:
@@ -174,9 +161,6 @@ type SettingsUpdate struct {
 	SSH *bool `json:"ssh,omitempty"`
 	// SSHPort moves the SSH server to another port.
 	SSHPort *int `json:"ssh_port,omitempty"`
-	// SSHKeys replaces the public keys that may log in over SSH. Blank
-	// lines and lines starting with # are dropped.
-	SSHKeys *[]string `json:"ssh_authorized_keys,omitempty"`
 	// MCPToolsOff replaces the tool groups that agents are not offered.
 	MCPToolsOff *[]string `json:"mcp_tools_off,omitempty"`
 	// MCPToolsOn replaces the groups, among those that are off by
@@ -216,14 +200,6 @@ func (s *Server) adminRoutes(mux *http.ServeMux) {
 			return
 		}
 		st, err := s.Manager.UpdateSettings(u)
-		if err != nil {
-			writeErr(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, st)
-	})
-	admin("POST /api/v1/admin/tokens/{role}/rotate", func(w http.ResponseWriter, r *http.Request) {
-		st, err := s.Manager.RotateToken(r.PathValue("role"))
 		if err != nil {
 			writeErr(w, err)
 			return

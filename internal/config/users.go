@@ -1,0 +1,366 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/target"
+)
+
+// DefaultAgentIdleRelease is how long an agent may hold control without
+// doing anything before it is released for others. Agents forget to
+// release control more often than people do.
+const DefaultAgentIdleRelease = 10 * time.Minute
+
+// User is a person or an agent who may use the bench. The browser on the
+// bench machine is not a user: it needs no login.
+type User struct {
+	Name string `yaml:"name" json:"name"`
+	// Kind is human or agent.
+	Kind string `yaml:"kind" json:"kind"`
+	// Admin may change devices, users and settings, and may do anything
+	// on every board. Agents are never administrators.
+	Admin bool `yaml:"admin,omitempty" json:"admin"`
+	// PasswordHash is the bcrypt hash of a person's password, for the web
+	// page and SSH. Agents have none: they use their token.
+	PasswordHash string `yaml:"password_hash,omitempty" json:"-"`
+	// Token is the user's bearer token for REST, MCP and the command line.
+	Token string `yaml:"token" json:"token"`
+	// SSHKeys are public keys, one authorized_keys line each, that log in
+	// over SSH as this user.
+	SSHKeys []string `yaml:"ssh_keys,omitempty" json:"ssh_keys"`
+	// BLE lets the user use the bench's Bluetooth adapter. Administrators
+	// may always.
+	BLE bool `yaml:"ble,omitempty" json:"ble"`
+}
+
+// Access is who may do what on a board. A board without it lets everyone
+// watch and nobody else do more, as if Default were view.
+type Access struct {
+	// Default is the level of users without a grant: none, view, operate
+	// or manage. Empty means view.
+	Default string  `yaml:"default,omitempty" json:"default,omitempty"`
+	Grants  []Grant `yaml:"grants,omitempty" json:"grants,omitempty"`
+}
+
+// Grant gives one user a level on a board, or on some of its consoles.
+type Grant struct {
+	User  string `yaml:"user" json:"user"`
+	Level string `yaml:"level" json:"level"`
+	// Consoles limits the grant to these consoles; empty means the whole
+	// board.
+	Consoles []string `yaml:"consoles,omitempty" json:"consoles,omitempty"`
+}
+
+// UserGrant is one of a user's grants, seen from the user: the board it is
+// on and what it allows there.
+type UserGrant struct {
+	Target   string   `json:"target"`
+	Level    string   `json:"level"`
+	Consoles []string `json:"consoles,omitempty"`
+}
+
+// User kinds.
+const (
+	KindHuman = string(target.KindHuman)
+	KindAgent = string(target.KindAgent)
+)
+
+// userName keeps names free of "+" and "/", which SSH login names use to
+// separate the user from the device and console.
+var userName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
+
+// reservedNames are taken by the local administrator and by benchhub
+// itself in logs and events.
+var reservedNames = []string{"local", "benchhub"}
+
+// MinTokenLength is the shortest token accepted, so a token cannot be
+// guessed.
+const MinTokenLength = 16
+
+var (
+	errOldTokens  = errors.New(`tokens: benchhub now has users instead of tokens; delete the tokens section and create users in Settings, Users, or with "benchhub user add" (docs/linux-service.md)`)
+	errOldSSHKeys = errors.New(`ssh_authorized_keys: SSH keys now belong to users; delete this section and add each key to its owner's ssh_keys in Settings, Users, or under users in this file (docs/linux-service.md)`)
+)
+
+// checkUsers validates the users.
+func (c *Config) checkUsers() error {
+	names := map[string]bool{}
+	tokens := map[string]bool{}
+	for i := range c.Users {
+		u := &c.Users[i]
+		u.Name = strings.TrimSpace(u.Name)
+		u.Kind = strings.ToLower(strings.TrimSpace(u.Kind))
+		where := fmt.Sprintf("users[%d] (%s)", i, u.Name)
+		if !userName.MatchString(u.Name) {
+			return fmt.Errorf("users[%d]: name %q: use 1-32 lower-case letters, digits, '.', '_' or '-', starting with a letter or digit", i, u.Name)
+		}
+		if slices.Contains(reservedNames, u.Name) {
+			return fmt.Errorf("%s: the name %q is reserved", where, u.Name)
+		}
+		if names[u.Name] {
+			return fmt.Errorf("duplicate user name %q", u.Name)
+		}
+		names[u.Name] = true
+		switch u.Kind {
+		case KindHuman:
+		case KindAgent:
+			if u.Admin {
+				return fmt.Errorf("%s: an agent cannot be an administrator", where)
+			}
+			if u.PasswordHash != "" {
+				return fmt.Errorf("%s: an agent has no password; it uses its token", where)
+			}
+		default:
+			return fmt.Errorf("%s: kind must be human or agent", where)
+		}
+		if len(u.Token) < MinTokenLength {
+			return fmt.Errorf("%s: the token must be at least %d characters", where, MinTokenLength)
+		}
+		if tokens[u.Token] {
+			return fmt.Errorf("%s: the token is another user's token", where)
+		}
+		tokens[u.Token] = true
+		if u.PasswordHash != "" && !strings.HasPrefix(u.PasswordHash, "$2") {
+			return fmt.Errorf("%s: password_hash is not a bcrypt hash; set the password in Settings, Users, or with \"benchhub user passwd\"", where)
+		}
+	}
+	_, err := c.UserKeys()
+	return err
+}
+
+// User returns the user with the given name.
+func (c *Config) User(name string) (*User, bool) {
+	for i := range c.Users {
+		if c.Users[i].Name == name {
+			return &c.Users[i], true
+		}
+	}
+	return nil, false
+}
+
+// UserKeys parses every user's SSH keys, by user name. A key may belong to
+// one user only, so that it says who is logging in.
+func (c *Config) UserKeys() (map[string][]AuthorizedKey, error) {
+	out := map[string][]AuthorizedKey{}
+	owner := map[string]string{}
+	for _, u := range c.Users {
+		for i, line := range u.SSHKeys {
+			key, comment, _, _, err := ssh.ParseAuthorizedKey([]byte(line))
+			if err != nil {
+				return nil, fmt.Errorf("user %q: ssh_keys: key %d is not an OpenSSH public key (paste the content of a .pub file, such as id_ed25519.pub)", u.Name, i+1)
+			}
+			id := string(key.Marshal())
+			if other, ok := owner[id]; ok && other != u.Name {
+				return nil, fmt.Errorf("user %q: ssh_keys: key %d is also user %q's key; a key may belong to one user only", u.Name, i+1, other)
+			}
+			owner[id] = u.Name
+			name := strings.Join(strings.Fields(comment), "_")
+			if name == "" {
+				name = ssh.FingerprintSHA256(key)[:15]
+			}
+			out[u.Name] = append(out[u.Name], AuthorizedKey{Key: key, Name: name})
+		}
+	}
+	return out, nil
+}
+
+// AgentIdleReleaseDuration parses AgentIdleRelease. Zero means "never".
+func (c *Config) AgentIdleReleaseDuration() (time.Duration, error) {
+	switch strings.TrimSpace(c.AgentIdleRelease) {
+	case "":
+		return DefaultAgentIdleRelease, nil
+	case "0", "off", "never":
+		return 0, nil
+	}
+	d, err := time.ParseDuration(c.AgentIdleRelease)
+	if err != nil || d < 0 {
+		return 0, fmt.Errorf("agent_idle_release %q: use a duration such as 10m, or 0 to turn it off", c.AgentIdleRelease)
+	}
+	return d, nil
+}
+
+// consoleNames lists the consoles of t that a grant may name, including
+// the probe's RTT console.
+func consoleNames(t *Target) []string {
+	var out []string
+	for _, con := range t.Consoles {
+		out = append(out, con.Name)
+	}
+	if t.Probe != nil && t.Probe.RTTEnabled() && !slices.Contains(out, RTTConsole) {
+		out = append(out, RTTConsole)
+	}
+	return out
+}
+
+// checkGrant validates one grant on t.
+func checkGrant(t *Target, g Grant) error {
+	if _, err := target.ParseLevel(g.Level); err != nil {
+		return fmt.Errorf("user %q: %w", g.User, err)
+	}
+	have := consoleNames(t)
+	for _, name := range g.Consoles {
+		if !slices.Contains(have, name) {
+			return fmt.Errorf("user %q is granted console %q, which this device does not have", g.User, name)
+		}
+	}
+	return nil
+}
+
+// normalizeAccess validates t's access; it needs nothing but the target.
+func normalizeAccess(t *Target) error {
+	a := t.Access
+	if a == nil {
+		return nil
+	}
+	a.Default = strings.ToLower(strings.TrimSpace(a.Default))
+	if a.Default != "" {
+		if _, err := target.ParseLevel(a.Default); err != nil {
+			return fmt.Errorf("access: default: %w", err)
+		}
+	}
+	seen := map[string]bool{}
+	for i := range a.Grants {
+		g := &a.Grants[i]
+		g.User = strings.TrimSpace(g.User)
+		g.Level = strings.ToLower(strings.TrimSpace(g.Level))
+		if g.User == "" {
+			return fmt.Errorf("access: grant %d has no user", i+1)
+		}
+		if seen[g.User] {
+			return fmt.Errorf("access: user %q has two grants; give each user one", g.User)
+		}
+		seen[g.User] = true
+		if err := checkGrant(t, *g); err != nil {
+			return fmt.Errorf("access: %w", err)
+		}
+	}
+	return nil
+}
+
+// CheckAccess checks t's grants against the users: an agent may not be
+// granted manage, since taking control from a person is a person's
+// decision. Grants to users who do not exist here are allowed, for users
+// of other benches. t must have been normalized.
+func (c *Config) CheckAccess(t *Target) error {
+	if t.Access == nil {
+		return nil
+	}
+	for _, g := range t.Access.Grants {
+		if err := c.checkAgentLevel(g.User, g.Level); err != nil {
+			return fmt.Errorf("access: %w", err)
+		}
+	}
+	return nil
+}
+
+func (c *Config) checkAgentLevel(user, level string) error {
+	if u, ok := c.User(user); ok && u.Kind == KindAgent && level == target.LevelManage.String() {
+		return fmt.Errorf("user %q is an agent; agents may operate a board at most", user)
+	}
+	return nil
+}
+
+// GrantsOf returns the grants of user on every board, in board order.
+func (c *Config) GrantsOf(user string) []UserGrant {
+	out := []UserGrant{}
+	for _, t := range c.Targets {
+		if t.Access == nil {
+			continue
+		}
+		for _, g := range t.Access.Grants {
+			if g.User == user {
+				out = append(out, UserGrant{Target: t.Name, Level: g.Level, Consoles: slices.Clone(g.Consoles)})
+			}
+		}
+	}
+	return out
+}
+
+// SetGrantsOf replaces user's grants on every board with grants. Nothing
+// changes when any of them is invalid.
+func (c *Config) SetGrantsOf(user string, grants []UserGrant) error {
+	byTarget := map[string]Grant{}
+	for _, ug := range grants {
+		i := slices.IndexFunc(c.Targets, func(t Target) bool { return t.Name == ug.Target })
+		if i < 0 {
+			return fmt.Errorf("unknown device %q", ug.Target)
+		}
+		if _, dup := byTarget[ug.Target]; dup {
+			return fmt.Errorf("device %q: two grants; give the user one per device", ug.Target)
+		}
+		g := Grant{User: user, Level: strings.ToLower(strings.TrimSpace(ug.Level)), Consoles: slices.Clone(ug.Consoles)}
+		if err := checkGrant(&c.Targets[i], g); err != nil {
+			return fmt.Errorf("device %q: %w", ug.Target, err)
+		}
+		if err := c.checkAgentLevel(user, g.Level); err != nil {
+			return fmt.Errorf("device %q: %w", ug.Target, err)
+		}
+		byTarget[ug.Target] = g
+	}
+	for i := range c.Targets {
+		t := &c.Targets[i]
+		c.dropGrants(t, user)
+		if g, ok := byTarget[t.Name]; ok {
+			if t.Access == nil {
+				t.Access = &Access{}
+			}
+			t.Access.Grants = append(t.Access.Grants, g)
+		}
+	}
+	return nil
+}
+
+// dropGrants removes user's grants from t, and t's access when nothing is
+// left of it.
+func (c *Config) dropGrants(t *Target, user string) {
+	if t.Access == nil {
+		return
+	}
+	a := *t.Access
+	a.Grants = slices.DeleteFunc(slices.Clone(a.Grants), func(g Grant) bool { return g.User == user })
+	if len(a.Grants) == 0 {
+		a.Grants = nil
+		if a.Default == "" {
+			t.Access = nil
+			return
+		}
+	}
+	t.Access = &a
+}
+
+// RemoveUser deletes a user and the user's grants on every board.
+func (c *Config) RemoveUser(name string) error {
+	i := slices.IndexFunc(c.Users, func(u User) bool { return u.Name == name })
+	if i < 0 {
+		return fmt.Errorf("unknown user %q", name)
+	}
+	c.Users = slices.Delete(slices.Clone(c.Users), i, i+1)
+	for j := range c.Targets {
+		c.dropGrants(&c.Targets[j], name)
+	}
+	return nil
+}
+
+// cloneAccess returns a deep copy of a.
+func cloneAccess(a *Access) *Access {
+	if a == nil {
+		return nil
+	}
+	out := *a
+	out.Grants = make([]Grant, len(a.Grants))
+	for i, g := range a.Grants {
+		g.Consoles = slices.Clone(g.Consoles)
+		out.Grants[i] = g
+	}
+	if a.Grants == nil {
+		out.Grants = nil
+	}
+	return &out
+}

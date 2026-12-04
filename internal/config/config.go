@@ -1,8 +1,8 @@
 // Package config loads, creates and saves benchhub's YAML configuration.
 //
 // A missing configuration is not an error: LoadOrCreate writes a default one
-// with fresh access tokens and no devices, so the program works the first
-// time it is started. Devices and settings changed in the web UI are written
+// with no users and no devices, so the program works the first time it is
+// started on the bench machine, whose browser needs no login. Devices and settings changed in the web UI are written
 // back with Save.
 package config
 
@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,7 +26,7 @@ import (
 )
 
 // DefaultListen accepts connections from the LAN. Every request that does
-// not come from the machine itself must carry an access token.
+// not come from the machine itself must carry a user's token or session.
 const DefaultListen = "0.0.0.0:7300"
 
 // DefaultSSHPort is the SSH server's port when it is turned on without
@@ -35,13 +36,6 @@ const DefaultSSHPort = 7322
 // DefaultIdleRelease is how long a human may hold control without typing
 // before it is released for agents.
 const DefaultIdleRelease = 10 * time.Minute
-
-// Token roles.
-const (
-	RoleHuman  = "human"
-	RoleAgent  = "agent"
-	RoleViewer = "viewer"
-)
 
 // Config is the whole configuration file.
 type Config struct {
@@ -53,14 +47,12 @@ type Config struct {
 	// IdleRelease releases a human's control after this long without
 	// activity, for example "10m". "0" turns it off; empty means the default.
 	IdleRelease string `yaml:"idle_release,omitempty"`
+	// AgentIdleRelease is IdleRelease for agents; empty means 10m.
+	AgentIdleRelease string `yaml:"agent_idle_release,omitempty"`
 	// SSHListen is where people's own terminals connect ("ssh -p 7322
 	// <device>@<bench-pc>"), for example "0.0.0.0:7322". Empty or "off"
 	// keeps the SSH server off, the default.
 	SSHListen string `yaml:"ssh_listen,omitempty"`
-	// SSHAuthorizedKeys are public keys, one authorized_keys line each
-	// ("ssh-ed25519 AAAA... alice@laptop"). Their owners log in over SSH
-	// without a token and have the share link's rights.
-	SSHAuthorizedKeys []string `yaml:"ssh_authorized_keys,omitempty"`
 	// SSHHostKey is the server's private host key file, created on first
 	// start; relative paths are resolved against the configuration file.
 	SSHHostKey string `yaml:"ssh_host_key,omitempty"`
@@ -75,23 +67,21 @@ type Config struct {
 	// whether a newer release exists. Empty means on. benchhub never
 	// installs a release on its own.
 	UpdateCheck string `yaml:"update_check,omitempty"`
-	// Tokens grant access to everyone except the local administrator.
-	Tokens []Token `yaml:"tokens"`
+	// Users are the people and agents who may use the bench, besides the
+	// browser on the bench machine.
+	Users []User `yaml:"users"`
 	// Targets are the boards (devices) on this bench.
 	Targets []Target `yaml:"targets"`
+
+	// OldTokens and OldSSHKeys are read only to refuse a file from before
+	// users, with a message saying what to write instead.
+	OldTokens  any `yaml:"tokens,omitempty" json:"-"`
+	OldSSHKeys any `yaml:"ssh_authorized_keys,omitempty" json:"-"`
 
 	// Path is the file the configuration was loaded from.
 	Path string `yaml:"-"`
 	// Notes tell the owner what reading the file changed, for the log.
 	Notes []string `yaml:"-"`
-}
-
-// Token is one access credential.
-type Token struct {
-	Name string `yaml:"name"`
-	// Role is human, agent or viewer.
-	Role   string `yaml:"role"`
-	Secret string `yaml:"secret"`
 }
 
 // Target is one board.
@@ -103,6 +93,9 @@ type Target struct {
 	Probe *Probe `yaml:"probe,omitempty" json:"probe,omitempty"`
 	// Power is a switch in the board's supply line, if any.
 	Power *Power `yaml:"power,omitempty" json:"power,omitempty"`
+	// Access is who may do what on the board. Without it everyone may
+	// watch and only administrators may do more.
+	Access *Access `yaml:"access,omitempty" json:"access,omitempty"`
 	// OldBLE is the Bluetooth setting of benchhub v0.1.0, when a device
 	// was its board's Bluetooth side. Bluetooth LE is a tool of the whole
 	// bench now: the setting is dropped when the file is read.
@@ -387,8 +380,9 @@ func parse(path string) (c *Config, changed bool, err error) {
 }
 
 // LoadOrCreate loads path, or creates it with defaults when it does not
-// exist. It also saves the file when defaults had to be filled in (for
-// example missing tokens). created reports whether the file was new.
+// exist. It also saves the file when reading it changed something (for
+// example an old setting that was dropped). created reports whether the
+// file was new.
 func LoadOrCreate(path string) (cfg *Config, created bool, err error) {
 	if _, statErr := os.Stat(path); errors.Is(statErr, os.ErrNotExist) {
 		c := Default()
@@ -410,42 +404,9 @@ func LoadOrCreate(path string) (cfg *Config, created bool, err error) {
 	return c, false, nil
 }
 
-// Default returns a configuration with fresh tokens and no devices.
+// Default returns a configuration with no users and no devices.
 func Default() *Config {
-	c := &Config{Listen: DefaultListen, LogDir: "logs"}
-	c.ensureTokens()
-	return c
-}
-
-// ensureTokens adds a token for every role that has none. It reports whether
-// anything was added.
-func (c *Config) ensureTokens() bool {
-	have := map[string]bool{}
-	for _, t := range c.Tokens {
-		have[t.Role] = true
-	}
-	added := false
-	for _, role := range []string{RoleHuman, RoleAgent, RoleViewer} {
-		if have[role] {
-			continue
-		}
-		name := map[string]string{RoleHuman: "share", RoleAgent: "agent", RoleViewer: "viewer"}[role]
-		for c.tokenNamed(name) {
-			name += "-1"
-		}
-		c.Tokens = append(c.Tokens, Token{Name: name, Role: role, Secret: NewSecret()})
-		added = true
-	}
-	return added
-}
-
-func (c *Config) tokenNamed(name string) bool {
-	for _, t := range c.Tokens {
-		if t.Name == name {
-			return true
-		}
-	}
-	return false
+	return &Config{Listen: DefaultListen, LogDir: "logs"}
 }
 
 // normalize fills in defaults and validates. It reports whether defaults
@@ -463,33 +424,19 @@ func (c *Config) normalize() (bool, error) {
 	if err := c.CheckAddresses(); err != nil {
 		return false, err
 	}
-	if _, err := c.AuthorizedKeys(); err != nil {
+	if c.OldTokens != nil {
+		return false, errOldTokens
+	}
+	if c.OldSSHKeys != nil {
+		return false, errOldSSHKeys
+	}
+	if _, err := c.AgentIdleReleaseDuration(); err != nil {
 		return false, err
 	}
-	changed := c.ensureTokens()
-	seen := map[string]bool{}
-	secrets := map[string]bool{}
-	for i, t := range c.Tokens {
-		if t.Name == "" {
-			return false, fmt.Errorf("tokens[%d]: name is required", i)
-		}
-		if seen[t.Name] {
-			return false, fmt.Errorf("duplicate token name %q", t.Name)
-		}
-		seen[t.Name] = true
-		switch t.Role {
-		case RoleHuman, RoleAgent, RoleViewer:
-		default:
-			return false, fmt.Errorf("token %q: role must be human, agent or viewer", t.Name)
-		}
-		if len(t.Secret) < 16 {
-			return false, fmt.Errorf("token %q: secret must be at least 16 characters", t.Name)
-		}
-		if secrets[t.Secret] {
-			return false, fmt.Errorf("token %q reuses another token's secret", t.Name)
-		}
-		secrets[t.Secret] = true
+	if err := c.checkUsers(); err != nil {
+		return false, err
 	}
+	changed := false
 	names := map[string]bool{}
 	for i := range c.Targets {
 		if t := &c.Targets[i]; t.OldBLE != nil {
@@ -498,6 +445,9 @@ func (c *Config) normalize() (bool, error) {
 			changed = true
 		}
 		if err := NormalizeTarget(&c.Targets[i]); err != nil {
+			return false, fmt.Errorf("targets[%d]: %w", i, err)
+		}
+		if err := c.CheckAccess(&c.Targets[i]); err != nil {
 			return false, fmt.Errorf("targets[%d]: %w", i, err)
 		}
 		if names[c.Targets[i].Name] {
@@ -735,7 +685,7 @@ func NormalizeTarget(t *Target) error {
 			}
 		}
 	}
-	return nil
+	return normalizeAccess(t)
 }
 
 // IdleReleaseDuration parses IdleRelease. Zero means "never".
@@ -785,23 +735,6 @@ type AuthorizedKey struct {
 	Key ssh.PublicKey
 	// Name is the key's comment, or its fingerprint when it has none.
 	Name string
-}
-
-// AuthorizedKeys parses SSHAuthorizedKeys.
-func (c *Config) AuthorizedKeys() ([]AuthorizedKey, error) {
-	var out []AuthorizedKey
-	for i, line := range c.SSHAuthorizedKeys {
-		key, comment, _, _, err := ssh.ParseAuthorizedKey([]byte(line))
-		if err != nil {
-			return nil, fmt.Errorf("ssh_authorized_keys: key %d is not an OpenSSH public key (paste the content of a .pub file, such as id_ed25519.pub)", i+1)
-		}
-		name := strings.Join(strings.Fields(comment), "_")
-		if name == "" {
-			name = ssh.FingerprintSHA256(key)[:15]
-		}
-		out = append(out, AuthorizedKey{Key: key, Name: name})
-	}
-	return out, nil
 }
 
 // CheckAddresses validates the web and SSH listen addresses.
@@ -863,37 +796,18 @@ func (c *Config) ResolvedLogDir() string {
 	return filepath.Join(filepath.Dir(c.Path), c.LogDir)
 }
 
-// Secret returns the secret of the first token with the given role.
-func (c *Config) Secret(role string) string {
-	for _, t := range c.Tokens {
-		if t.Role == role {
-			return t.Secret
-		}
-	}
-	return ""
-}
-
-// RotateSecret gives every token of role a new secret.
-func (c *Config) RotateSecret(role string) error {
-	found := false
-	for i := range c.Tokens {
-		if c.Tokens[i].Role == role {
-			c.Tokens[i].Secret = NewSecret()
-			found = true
-		}
-	}
-	if !found {
-		return fmt.Errorf("no %s token", role)
-	}
-	return nil
-}
-
 // Clone returns a deep copy, so callers can change it and save only when
 // everything succeeded.
 func (c *Config) Clone() *Config {
 	out := *c
-	out.Tokens = append([]Token(nil), c.Tokens...)
-	out.SSHAuthorizedKeys = append([]string(nil), c.SSHAuthorizedKeys...)
+	out.Users = make([]User, len(c.Users))
+	for i, u := range c.Users {
+		u.SSHKeys = slices.Clone(u.SSHKeys)
+		out.Users[i] = u
+	}
+	if c.Users == nil {
+		out.Users = nil
+	}
 	out.Targets = make([]Target, len(c.Targets))
 	for i, t := range c.Targets {
 		t.Consoles = append([]Console(nil), t.Consoles...)
@@ -905,6 +819,7 @@ func (c *Config) Clone() *Config {
 			}
 			t.Probe = &p
 		}
+		t.Access = cloneAccess(t.Access)
 		out.Targets[i] = t
 	}
 	return &out
@@ -913,11 +828,12 @@ func (c *Config) Clone() *Config {
 const fileHeader = `# benchhub configuration. benchhub edits this file when you change devices or
 # settings in the web UI; you may also edit it by hand while benchhub is stopped.
 #
-# Keep it private: the secrets below give control of your boards.
-#   human  - share link for people on the LAN; can always take control
-#   agent  - AI agents (MCP); must acquire control, loses it to humans
-#   viewer - watch only
-# The browser on this machine needs no token.
+# Keep it private: the users' tokens below give control of your boards.
+#   users  - people (kind: human) and AI agents (kind: agent), each with a
+#            token; people may also have a password and SSH keys
+#   access - per device: what users without a grant may do (default: none,
+#            view, operate or manage) and each user's grant
+# The browser on this machine needs no login and may do everything.
 
 `
 
@@ -956,8 +872,8 @@ func (c *Config) Save() error {
 	return nil
 }
 
-// NewSecret returns a random token secret.
-func NewSecret() string {
+// NewToken returns a random user token.
+func NewToken() string {
 	b := make([]byte, 24)
 	if _, err := rand.Read(b); err != nil {
 		panic(err)

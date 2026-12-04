@@ -3,16 +3,19 @@ package auth
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
 
 func TestLookupAndMiddleware(t *testing.T) {
-	a := New([]Token{
-		{Name: "me", Kind: target.KindHuman, Secret: "human-secret-123456"},
-		{Name: "bot", Kind: target.KindAgent, Secret: "agent-secret-123456"},
+	a := New([]User{
+		{Name: "me", Kind: target.KindHuman, Token: "human-secret-123456"},
+		{Name: "bot", Kind: target.KindAgent, Token: "agent-secret-123456"},
 	})
 	if got, ok := a.Lookup("agent-secret-123456"); !ok || got.Name != "bot" || got.Kind != target.KindAgent {
 		t.Fatalf("lookup = %+v %v", got, ok)
@@ -73,6 +76,7 @@ func TestRequireAdmin(t *testing.T) {
 		status int
 	}{
 		{LocalAdmin(), 204},
+		{Principal{Actor: target.Actor{Kind: target.KindHuman, Name: "alice", Admin: true}}, 204},
 		{Principal{Actor: target.Actor{Kind: target.KindHuman, Name: "share"}}, 403},
 		{Principal{Actor: target.Actor{Kind: target.KindAgent, Name: "agent"}}, 403},
 	} {
@@ -82,17 +86,216 @@ func TestRequireAdmin(t *testing.T) {
 		if rec.Code != tc.status {
 			t.Errorf("%+v: %d", tc.p, rec.Code)
 		}
+		if tc.status == 403 && !strings.Contains(rec.Body.String(), "only benchhub's administrators can change devices, users and settings") {
+			t.Errorf("%+v: %s", tc.p, rec.Body)
+		}
 	}
 }
 
-func TestSetTokens(t *testing.T) {
-	a := New([]Token{{Name: "bot", Kind: target.KindAgent, Secret: "old-secret-12345678"}})
-	a.SetTokens([]Token{{Name: "bot", Kind: target.KindAgent, Secret: "new-secret-12345678"}})
+func TestSetUsersReplacesTokens(t *testing.T) {
+	a := New([]User{{Name: "bot", Kind: target.KindAgent, Token: "old-secret-12345678"}})
+	a.SetUsers([]User{{Name: "bot", Kind: target.KindAgent, Token: "new-secret-12345678"}})
 	if _, ok := a.Lookup("old-secret-12345678"); ok {
 		t.Fatal("old secret still accepted")
 	}
 	if _, ok := a.Lookup("new-secret-12345678"); !ok {
 		t.Fatal("new secret rejected")
+	}
+	if _, ok := a.Lookup(""); ok {
+		t.Fatal("an empty secret was accepted")
+	}
+}
+
+// hashOf hashes pw at bcrypt's lowest cost: the default cost is slow on
+// purpose, and much slower under the race detector.
+func hashOf(t *testing.T, pw string) string {
+	t.Helper()
+	h, err := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(h)
+}
+
+func testUsers(t *testing.T) []User {
+	return []User{
+		{Name: "alice", Kind: target.KindHuman, Admin: true, PasswordHash: hashOf(t, "alice-password"), Token: "alice-token-0123456789"},
+		{Name: "bob", Kind: target.KindHuman, PasswordHash: hashOf(t, "bob-password"), Token: "bob-token-0123456789"},
+		{Name: "bot", Kind: target.KindAgent, Token: "bot-token-0123456789"},
+	}
+}
+
+func TestLookupTokenAndSession(t *testing.T) {
+	a := New(testUsers(t))
+	p, ok := a.Lookup("alice-token-0123456789")
+	if !ok || p.Name != "alice" || p.Kind != target.KindHuman || !p.Admin {
+		t.Fatalf("alice's token: %+v %v", p, ok)
+	}
+	if p, ok := a.Lookup("bot-token-0123456789"); !ok || p.Kind != target.KindAgent || p.Admin {
+		t.Fatalf("bot's token: %+v %v", p, ok)
+	}
+
+	session, p, ok := a.Login("bob", "bob-password")
+	if !ok || p.Name != "bob" || p.Admin {
+		t.Fatalf("login: %+v %v", p, ok)
+	}
+	if !strings.HasPrefix(session, "bhs_") || len(session) != len("bhs_")+64 {
+		t.Fatalf("session %q", session)
+	}
+	if again, _, _ := a.Login("bob", "bob-password"); again == session {
+		t.Fatal("two logins share a session")
+	}
+	if p, ok := a.Lookup(session); !ok || p.Name != "bob" {
+		t.Fatalf("session lookup: %+v %v", p, ok)
+	}
+
+	// Lookup extends the session; an expired one is refused.
+	a.mu.Lock()
+	s := a.sessions[session]
+	s.expires = time.Now().Add(time.Minute)
+	a.sessions[session] = s
+	a.mu.Unlock()
+	if _, ok := a.Lookup(session); !ok {
+		t.Fatal("session refused before it expired")
+	}
+	a.mu.Lock()
+	extended := a.sessions[session].expires
+	a.mu.Unlock()
+	if time.Until(extended) < SessionTTL-time.Minute {
+		t.Fatalf("session not extended: expires in %v", time.Until(extended))
+	}
+	a.mu.Lock()
+	s = a.sessions[session]
+	s.expires = time.Now().Add(-time.Second)
+	a.sessions[session] = s
+	a.mu.Unlock()
+	if _, ok := a.Lookup(session); ok {
+		t.Fatal("expired session accepted")
+	}
+
+	session, _, _ = a.Login("bob", "bob-password")
+	a.Logout(session)
+	if _, ok := a.Lookup(session); ok {
+		t.Fatal("session accepted after logout")
+	}
+	if _, ok := a.Lookup("bhs_" + strings.Repeat("0", 64)); ok {
+		t.Fatal("made-up session accepted")
+	}
+}
+
+func TestSessionFollowsUserChanges(t *testing.T) {
+	users := testUsers(t)
+	a := New(users)
+	session, p, ok := a.Login("alice", "alice-password")
+	if !ok || !p.Admin {
+		t.Fatalf("login: %+v %v", p, ok)
+	}
+	bobSession, _, _ := a.Login("bob", "bob-password")
+
+	users[0].Admin = false
+	a.SetUsers(users)
+	if p, ok := a.Lookup(session); !ok || p.Admin || p.BLE {
+		t.Fatalf("after losing admin: %+v %v", p, ok)
+	}
+
+	a.SetUsers(users[1:])
+	if _, ok := a.Lookup(session); ok {
+		t.Fatal("a removed user's session still works")
+	}
+	if _, ok := a.Lookup("alice-token-0123456789"); ok {
+		t.Fatal("a removed user's token still works")
+	}
+	// A user who comes back with the same name does not get old sessions.
+	a.SetUsers(users)
+	if _, ok := a.Lookup(session); ok {
+		t.Fatal("a session came back with its user")
+	}
+	if _, ok := a.Lookup(bobSession); !ok {
+		t.Fatal("bob lost his session")
+	}
+}
+
+func TestLoginDoesNotRevealUsers(t *testing.T) {
+	a := New(testUsers(t))
+	calls := 0
+	compare := compareHash
+	compareHash = func(hash, pw []byte) error {
+		calls++
+		return compare(hash, pw)
+	}
+	t.Cleanup(func() { compareHash = compare })
+
+	for _, c := range []struct{ name, pw string }{
+		{"nobody", "alice-password"},
+		{"alice", "wrong-password"},
+		{"bot", "anything-at-all"},
+		{"", ""},
+	} {
+		calls = 0
+		if s, p, ok := a.Login(c.name, c.pw); ok || s != "" || p.Name != "" {
+			t.Errorf("login %q/%q: %q %+v %v", c.name, c.pw, s, p, ok)
+		}
+		if calls != 1 {
+			t.Errorf("login %q: %d hash comparisons, want 1", c.name, calls)
+		}
+		calls = 0
+		if _, ok := a.Password(c.name, c.pw); ok {
+			t.Errorf("password %q/%q accepted", c.name, c.pw)
+		}
+		if calls != 1 {
+			t.Errorf("password %q: %d hash comparisons, want 1", c.name, calls)
+		}
+	}
+	if p, ok := a.Password("alice", "alice-password"); !ok || p.Name != "alice" || !p.Admin {
+		t.Fatalf("SSH password: %+v %v", p, ok)
+	}
+}
+
+func TestAgentHasNoPasswordLogin(t *testing.T) {
+	// Configuration refuses an agent with a password; auth refuses it too.
+	a := New([]User{{Name: "bot", Kind: target.KindAgent, PasswordHash: hashOf(t, "bot-password"), Token: "bot-token-0123456789"}})
+	if _, _, ok := a.Login("bot", "bot-password"); ok {
+		t.Fatal("an agent logged in with a password")
+	}
+	if _, ok := a.Password("bot", "bot-password"); ok {
+		t.Fatal("an agent logged in over SSH with a password")
+	}
+	// A human without a password cannot log in with an empty one.
+	a = New([]User{{Name: "carol", Kind: target.KindHuman, Token: "carol-token-0123456789"}})
+	if _, _, ok := a.Login("carol", ""); ok {
+		t.Fatal("a human without a password logged in")
+	}
+}
+
+func TestHashPasswordMinimum(t *testing.T) {
+	if _, err := HashPassword("short12"); err == nil {
+		t.Fatal("a 7-character password was hashed")
+	}
+	h, err := HashPassword("12345678")
+	if err != nil || !strings.HasPrefix(h, "$2") {
+		t.Fatalf("hash %q %v", h, err)
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(h), []byte("12345678")); err != nil {
+		t.Fatal(err)
+	}
+	if cost, _ := bcrypt.Cost([]byte(h)); cost != bcrypt.DefaultCost {
+		t.Fatalf("cost %d", cost)
+	}
+}
+
+func TestBLEFromAdmin(t *testing.T) {
+	a := New([]User{
+		{Name: "admin", Kind: target.KindHuman, Admin: true, Token: "admin-token-0123456789"},
+		{Name: "plain", Kind: target.KindHuman, Token: "plain-token-0123456789"},
+		{Name: "radio", Kind: target.KindAgent, BLE: true, Token: "radio-token-0123456789"},
+	})
+	for token, want := range map[string]bool{"admin-token-0123456789": true, "plain-token-0123456789": false, "radio-token-0123456789": true} {
+		if p, ok := a.Lookup(token); !ok || p.BLE != want {
+			t.Errorf("%s: %+v %v, want BLE %v", token, p, ok, want)
+		}
+	}
+	if !LocalAdmin().BLE || !LocalAdmin().Admin {
+		t.Fatalf("local admin %+v", LocalAdmin())
 	}
 }
 

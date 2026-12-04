@@ -6,7 +6,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -43,13 +42,14 @@ type App struct {
 	Registry *target.Registry
 	Auth     *auth.Auth
 
-	version string
-	logger  *slog.Logger
-	handler http.Handler
-	page    *pageWatch
-	idle    atomic.Int64                            // idle release in nanoseconds; 0 = never
-	idleSet chan struct{}                           // wakes the idle loop when the setting changes
-	sshKeys atomic.Pointer[map[string]target.Actor] // public key → owner
+	version   string
+	logger    *slog.Logger
+	handler   http.Handler
+	page      *pageWatch
+	idle      atomic.Int64                              // people's idle release in nanoseconds; 0 = never
+	agentIdle atomic.Int64                              // agents' idle release in nanoseconds; 0 = never
+	idleSet   chan struct{}                             // wakes the idle loop when a setting changes
+	sshKeys   atomic.Pointer[map[string]auth.Principal] // public key → owner
 
 	mu       sync.Mutex
 	cfg      *config.Config
@@ -96,6 +96,10 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 	if err != nil {
 		return nil, err
 	}
+	agentIdle, err := cfg.AgentIdleReleaseDuration()
+	if err != nil {
+		return nil, err
+	}
 	a := &App{
 		version:  version,
 		logger:   logger,
@@ -110,6 +114,7 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 		upd:      newSelfUpdate(version),
 	}
 	a.idle.Store(int64(idle))
+	a.agentIdle.Store(int64(agentIdle))
 	if err := a.setSSHKeys(cfg); err != nil {
 		return nil, err
 	}
@@ -130,7 +135,7 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 			return nil, err
 		}
 	}
-	a.Auth = auth.New(tokensOf(cfg))
+	a.Auth = auth.New(usersOf(cfg))
 
 	srv := &api.Server{
 		Registry:     a.Registry,
@@ -155,36 +160,47 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 	return a, nil
 }
 
-func tokensOf(cfg *config.Config) []auth.Token {
-	out := make([]auth.Token, 0, len(cfg.Tokens))
-	for _, t := range cfg.Tokens {
-		kind := target.KindHuman
-		if t.Role == config.RoleAgent {
-			kind = target.KindAgent
-		}
-		out = append(out, auth.Token{Name: t.Name, Kind: kind, Secret: t.Secret})
+// usersOf returns the configured users for authentication.
+func usersOf(cfg *config.Config) []auth.User {
+	out := make([]auth.User, 0, len(cfg.Users))
+	for _, u := range cfg.Users {
+		out = append(out, auth.User{
+			Name: u.Name, Kind: target.Kind(u.Kind), Admin: u.Admin, BLE: u.BLE,
+			PasswordHash: u.PasswordHash, Token: u.Token,
+		})
 	}
 	return out
 }
 
-// interimAccess gives every board the access the role tokens had: human
-// tokens and SSH keys manage, agent tokens operate, viewer tokens and
-// everyone else watch. Named users with their own grants replace it.
-func interimAccess(cfg *config.Config) target.Access {
-	level := map[string]target.Level{
-		config.RoleHuman:  target.LevelManage,
-		config.RoleAgent:  target.LevelOperate,
-		config.RoleViewer: target.LevelView,
-	}
+// accessOf returns who may do what on a configured board. The levels were
+// validated when the configuration was loaded or the device saved; a board
+// without access lets everyone watch.
+func accessOf(tc config.Target) target.Access {
 	acc := target.Access{Default: target.LevelView}
-	for _, t := range cfg.Tokens {
-		acc.Grants = append(acc.Grants, target.Grant{User: t.Name, Level: level[t.Role]})
+	if tc.Access == nil {
+		return acc
 	}
-	keys, _ := cfg.AuthorizedKeys() // validated when the config was loaded or saved
-	for _, k := range keys {
-		acc.Grants = append(acc.Grants, target.Grant{User: k.Name, Level: target.LevelManage})
+	if l, err := target.ParseLevel(tc.Access.Default); err == nil {
+		acc.Default = l
+	}
+	for _, g := range tc.Access.Grants {
+		l, err := target.ParseLevel(g.Level)
+		if err != nil {
+			continue
+		}
+		acc.Grants = append(acc.Grants, target.Grant{User: g.User, Level: l, Consoles: slices.Clone(g.Consoles)})
 	}
 	return acc
+}
+
+// applyAccessLocked gives every board the access a.cfg says it has, after
+// users or grants changed. a.mu must be held.
+func (a *App) applyAccessLocked() {
+	for _, tc := range a.cfg.Targets {
+		if t, err := a.Registry.Get(tc.Name); err == nil {
+			t.SetAccess(accessOf(tc))
+		}
+	}
 }
 
 // build creates a target and its consoles from configuration. events and lg
@@ -237,8 +253,8 @@ func (a *App) build(tc config.Target, events *target.EventLog, lg *audit.Log, ri
 		t.SetPower(relayPower{sw: a.relaySwitch(*tc.Power), driver: tc.Power.Driver}, time.Duration(tc.Power.CycleMS)*time.Millisecond)
 	}
 	lg.Attach(t)
+	t.SetAccess(accessOf(tc))
 	a.mu.Lock()
-	t.SetAccess(interimAccess(a.cfg))
 	a.logs[tc.Name] = lg
 	a.consoles[tc.Name] = consoles
 	if probe != nil {
@@ -436,11 +452,13 @@ func (a *App) stopTarget(name string) {
 
 func (a *App) idleLoop(ctx context.Context) {
 	for {
-		d := time.Duration(a.idle.Load())
+		d, agent := time.Duration(a.idle.Load()), time.Duration(a.agentIdle.Load())
 		// Check often enough to release within about half the idle time.
 		interval := 5 * time.Second
-		if d > 0 && d/2 < interval {
-			interval = max(d/2, 100*time.Millisecond)
+		for _, limit := range []time.Duration{d, agent} {
+			if limit > 0 && limit/2 < interval {
+				interval = max(limit/2, 100*time.Millisecond)
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -449,9 +467,9 @@ func (a *App) idleLoop(ctx context.Context) {
 			continue
 		case <-time.After(interval):
 		}
-		if d > 0 {
+		if d > 0 || agent > 0 {
 			for _, t := range a.Registry.All() {
-				t.ReleaseIdle(d, 0)
+				t.ReleaseIdle(d, agent)
 			}
 		}
 	}
@@ -685,6 +703,9 @@ func (a *App) AddTarget(tc config.Target) (config.Target, error) {
 	if err := config.NormalizeTarget(&tc); err != nil {
 		return config.Target{}, errConfig{err}
 	}
+	if err := a.checkAccess(&tc); err != nil {
+		return config.Target{}, errConfig{err}
+	}
 	if _, err := a.Registry.Get(tc.Name); err == nil {
 		return config.Target{}, errConfig{fmt.Errorf("a device named %q already exists", tc.Name)}
 	}
@@ -714,6 +735,13 @@ func (a *App) AddTarget(tc config.Target) (config.Target, error) {
 	return masked(tc), nil
 }
 
+// checkAccess checks a device's grants against the users.
+func (a *App) checkAccess(tc *config.Target) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.cfg.CheckAccess(tc)
+}
+
 // dropBuilt forgets a target that was built but never started.
 func (a *App) dropBuilt(name string) {
 	a.mu.Lock()
@@ -736,6 +764,9 @@ func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error)
 	}
 	a.keepPasswords(name, &tc, was)
 	if err := config.NormalizeTarget(&tc); err != nil {
+		return config.Target{}, errConfig{err}
+	}
+	if err := a.checkAccess(&tc); err != nil {
 		return config.Target{}, errConfig{err}
 	}
 	old, err := a.Registry.Get(name)
@@ -866,6 +897,7 @@ func (a *App) Settings() api.Settings {
 
 func (a *App) settingsLocked() api.Settings {
 	idle, _ := a.cfg.IdleReleaseDuration()
+	agentIdle, _ := a.cfg.AgentIdleReleaseDuration()
 	listen := a.webAddrLocked()
 	if a.net.web != nil {
 		// As configured ("0.0.0.0", not the "[::]" Go reports for it),
@@ -873,19 +905,16 @@ func (a *App) settingsLocked() api.Settings {
 		listen = net.JoinHostPort(hostOf(listen), strconv.Itoa(listenerPort(a.net.web)))
 	}
 	st := api.Settings{
-		Version:     a.version,
-		ConfigPath:  a.cfg.Path,
-		Listen:      listen,
-		AgentToken:  a.cfg.Secret(config.RoleAgent),
-		ShareToken:  a.cfg.Secret(config.RoleHuman),
-		ViewerToken: a.cfg.Secret(config.RoleViewer),
-		IdleRelease: idle.String(),
-		Addresses:   []api.Address{},
-		Host:        hostOf(a.webAddrLocked()),
-		SSH:         a.cfg.SSHAddress() != "",
-		SSHPort:     a.cfg.SSHPort(),
+		Version:          a.version,
+		ConfigPath:       a.cfg.Path,
+		Listen:           listen,
+		IdleRelease:      idle.String(),
+		AgentIdleRelease: agentIdle.String(),
+		Addresses:        []api.Address{},
+		Host:             hostOf(a.webAddrLocked()),
+		SSH:              a.cfg.SSHAddress() != "",
+		SSHPort:          a.cfg.SSHPort(),
 	}
-	st.SSHKeys = append([]string{}, a.cfg.SSHAuthorizedKeys...)
 	st.MCPTools = toolGroups(a.cfg)
 	st.UpdateCheck = a.cfg.DailyUpdateCheck()
 	st.LANAddresses = []api.LANAddress{}
@@ -912,8 +941,6 @@ func (a *App) settingsLocked() api.Settings {
 		st.Addresses = append(st.Addresses, api.Address{
 			Base:      base,
 			Interface: iface,
-			ShareURL:  base + "/#token=" + a.cfg.Secret(config.RoleHuman),
-			ViewerURL: base + "/#token=" + a.cfg.Secret(config.RoleViewer),
 			MCPURL:    base + "/mcp",
 		})
 	}
@@ -985,29 +1012,18 @@ func (a *App) UpdateSettings(u api.SettingsUpdate) (api.Settings, error) {
 	defer a.mu.Unlock()
 	next := a.cfg.Clone()
 	if u.IdleRelease != nil {
-		v := *u.IdleRelease
-		if m, err := strconv.Atoi(v); err == nil {
-			v = strconv.Itoa(m) + "m" // plain numbers are minutes
-			if m == 0 {
-				v = "0"
-			}
-		}
-		next.IdleRelease = v
+		next.IdleRelease = minutes(*u.IdleRelease)
 	}
 	idle, err := next.IdleReleaseDuration()
 	if err != nil {
 		return api.Settings{}, errConfig{err}
 	}
-	if u.SSHKeys != nil {
-		next.SSHAuthorizedKeys = nil
-		for _, line := range *u.SSHKeys {
-			if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
-				next.SSHAuthorizedKeys = append(next.SSHAuthorizedKeys, line)
-			}
-		}
-		if _, err := next.AuthorizedKeys(); err != nil {
-			return api.Settings{}, errConfig{err}
-		}
+	if u.AgentIdleRelease != nil {
+		next.AgentIdleRelease = minutes(*u.AgentIdleRelease)
+	}
+	agentIdle, err := next.AgentIdleReleaseDuration()
+	if err != nil {
+		return api.Settings{}, errConfig{err}
 	}
 	if u.MCPToolsOff != nil {
 		off := []string{}
@@ -1051,12 +1067,9 @@ func (a *App) UpdateSettings(u api.SettingsUpdate) (api.Settings, error) {
 		return api.Settings{}, fmt.Errorf("saving configuration: %w", err)
 	}
 	a.cfg = next
-	_ = a.setSSHKeys(next) // validated above
-	for _, t := range a.Registry.All() {
-		t.SetAccess(interimAccess(next))
-	}
 	a.commitLocked(move)
 	a.idle.Store(int64(idle))
+	a.agentIdle.Store(int64(agentIdle))
 	select {
 	case a.idleSet <- struct{}{}:
 	default:
@@ -1064,15 +1077,29 @@ func (a *App) UpdateSettings(u api.SettingsUpdate) (api.Settings, error) {
 	return a.settingsLocked(), nil
 }
 
-// setSSHKeys installs the public keys that may log in over SSH.
+// minutes turns a plain number, as the web page sends it, into minutes.
+func minutes(v string) string {
+	if m, err := strconv.Atoi(v); err == nil {
+		if m == 0 {
+			return "0"
+		}
+		return strconv.Itoa(m) + "m"
+	}
+	return v
+}
+
+// setSSHKeys installs the public keys that may log in over SSH: each logs
+// in as the user it belongs to, with that user's grants.
 func (a *App) setSSHKeys(cfg *config.Config) error {
-	keys, err := cfg.AuthorizedKeys()
+	keys, err := cfg.UserKeys()
 	if err != nil {
 		return err
 	}
-	m := make(map[string]target.Actor, len(keys))
-	for _, k := range keys {
-		m[string(k.Key.Marshal())] = target.Actor{Kind: target.KindHuman, Name: k.Name}
+	m := map[string]auth.Principal{}
+	for _, u := range usersOf(cfg) {
+		for _, k := range keys[u.Name] {
+			m[string(k.Key.Marshal())] = u.Principal()
+		}
 	}
 	a.sshKeys.Store(&m)
 	return nil
@@ -1080,27 +1107,6 @@ func (a *App) setSSHKeys(cfg *config.Config) error {
 
 // sshKeyOwner tells who a public key belongs to.
 func (a *App) sshKeyOwner(key ssh.PublicKey) (target.Actor, bool) {
-	actor, ok := (*a.sshKeys.Load())[string(key.Marshal())]
-	return actor, ok
-}
-
-// RotateToken replaces the secret of a role.
-func (a *App) RotateToken(role string) (api.Settings, error) {
-	switch role {
-	case config.RoleHuman, config.RoleAgent, config.RoleViewer:
-	default:
-		return api.Settings{}, errConfig{errors.New("role must be human, agent or viewer")}
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	next := a.cfg.Clone()
-	if err := next.RotateSecret(role); err != nil {
-		return api.Settings{}, errConfig{err}
-	}
-	if err := next.Save(); err != nil {
-		return api.Settings{}, fmt.Errorf("saving configuration: %w", err)
-	}
-	a.cfg = next
-	a.Auth.SetTokens(tokensOf(next))
-	return a.settingsLocked(), nil
+	p, ok := (*a.sshKeys.Load())[string(key.Marshal())]
+	return p.Actor, ok
 }

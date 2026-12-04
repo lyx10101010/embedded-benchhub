@@ -22,6 +22,7 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/ble"
 	"github.com/lyx10101010/embedded-benchhub/internal/fakedev"
+	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
 
 // servedBench runs benchhub on real ports, as main does.
@@ -32,7 +33,7 @@ type servedBench struct {
 	done chan error
 }
 
-func newServedBench(t *testing.T, listen, override string) *servedBench {
+func newServedBench(t *testing.T, listen, override string, setup ...func(*config.Config)) *servedBench {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "benchhub.yaml")
 	cfg, _, err := config.LoadOrCreate(path)
@@ -40,6 +41,10 @@ func newServedBench(t *testing.T, listen, override string) *servedBench {
 		t.Fatal(err)
 	}
 	cfg.Listen = listen
+	cfg.Users = harnessUsers()
+	for _, f := range setup {
+		f(cfg)
+	}
 	if err := cfg.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +207,7 @@ func TestSSHIsTurnedOnMovedAndOffInSettings(t *testing.T) {
 	if st.SSH || st.SSHPort != config.DefaultSSHPort {
 		t.Fatalf("SSH on by default: %+v", st)
 	}
-	token := st.ShareToken
+	token := humanSecret
 
 	p1 := freePort(t)
 	code, st, body := b.admin(web, "PATCH", "/api/v1/admin/settings", map[string]any{"ssh": true, "ssh_port": p1})
@@ -294,50 +299,48 @@ func TestTakenSSHPortIsReportedAndRetried(t *testing.T) {
 	}
 }
 
-func TestPublicKeysFromSettingsLogIn(t *testing.T) {
-	b := newServedBench(t, "127.0.0.1:0", "")
+// A public key logs in over SSH as the user it belongs to, with that
+// user's grants; a key nobody has does not log in.
+func TestUserKeysLogIn(t *testing.T) {
+	keyOf := func() (ssh.Signer, string) {
+		_, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signer, err := ssh.NewSignerFromKey(priv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return signer, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey()))) + " alice@laptop"
+	}
+	aliceKey, line := keyOf()
+	strangerKey, _ := keyOf()
+	b := newServedBench(t, "127.0.0.1:0", "", func(c *config.Config) {
+		c.Users[0].SSHKeys = []string{line}
+	})
 	web := b.app.Settings().Port
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	signer, err := ssh.NewSignerFromKey(priv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey()))) + " alice@laptop"
-
-	if code, _, body := b.admin(web, "PATCH", "/api/v1/admin/settings", map[string]any{"ssh_authorized_keys": []string{"ssh-rsa nonsense"}}); code != 400 || !strings.Contains(body, "key 1") {
-		t.Fatalf("bad key: %d %s", code, body)
-	}
 	sshPort := freePort(t)
-	code, st, body := b.admin(web, "PATCH", "/api/v1/admin/settings", map[string]any{
-		"ssh": true, "ssh_port": sshPort, "ssh_authorized_keys": []string{"", "# laptop", line},
-	})
-	if code != 200 || len(st.SSHKeys) != 1 || st.SSHKeys[0] != line {
-		t.Fatalf("keys: %d %s", code, body)
+	if code, _, body := b.admin(web, "PATCH", "/api/v1/admin/settings", map[string]any{"ssh": true, "ssh_port": sshPort}); code != 200 {
+		t.Fatalf("ssh on: %d %s", code, body)
 	}
-	if got := b.saved().SSHAuthorizedKeys; len(got) != 1 || got[0] != line {
-		t.Fatalf("saved keys %q", got)
+	if who, ok := b.app.sshKeyOwner(aliceKey.PublicKey()); !ok || who.Name != "alice" || who.Kind != target.KindHuman || who.Admin {
+		t.Fatalf("owner of alice's key: %+v %v", who, ok)
 	}
-	client, err := ssh.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", sshPort), &ssh.ClientConfig{
-		User: "nobody", Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second,
-	})
-	if err != nil {
+	login := func(key ssh.Signer) error {
+		client, err := ssh.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", sshPort), &ssh.ClientConfig{
+			User: "nobody", Auth: []ssh.AuthMethod{ssh.PublicKeys(key)},
+			HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second,
+		})
+		if err == nil {
+			_ = client.Close()
+		}
+		return err
+	}
+	if err := login(aliceKey); err != nil {
 		t.Fatalf("key login: %v", err)
 	}
-	_ = client.Close()
-
-	// Removing the key takes effect at once.
-	if code, _, body := b.admin(web, "PATCH", "/api/v1/admin/settings", map[string]any{"ssh_authorized_keys": []string{}}); code != 200 {
-		t.Fatalf("remove: %d %s", code, body)
-	}
-	if _, err := ssh.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", sshPort), &ssh.ClientConfig{
-		User: "nobody", Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second,
-	}); err == nil {
-		t.Fatal("a removed key still logs in")
+	if err := login(strangerKey); err == nil {
+		t.Fatal("a key nobody has logged in")
 	}
 }
 
@@ -426,7 +429,7 @@ func TestListenAddressChangesInSettings(t *testing.T) {
 	if got := b.saved().SSHListen; got != fmt.Sprintf("127.0.0.1:%d", sshPort) {
 		t.Fatalf("saved ssh_listen %q; want it to follow the web page", got)
 	}
-	c, err := sshLogin(t, sshPort, st.ShareToken)
+	c, err := sshLogin(t, sshPort, humanSecret)
 	if err != nil {
 		t.Fatalf("SSH after the move: %v", err)
 	}

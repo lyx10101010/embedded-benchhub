@@ -70,13 +70,17 @@ func newCLIBench(t *testing.T, setup ...func(*config.Config)) *cliBench {
 		Path:   filepath.Join(t.TempDir(), "benchhub.yaml"),
 		Listen: "127.0.0.1:0",
 		LogDir: filepath.Join(t.TempDir(), "logs"),
-		Tokens: []config.Token{
-			{Name: "alice", Role: "human", Secret: humanToken},
-			{Name: "claude", Role: "agent", Secret: agentToken},
-			{Name: "watcher", Role: "viewer", Secret: viewerToken},
+		Users: []config.User{
+			{Name: "alice", Kind: config.KindHuman, Token: humanToken},
+			{Name: "claude", Kind: config.KindAgent, Token: agentToken},
+			{Name: "watcher", Kind: config.KindHuman, Token: viewerToken},
 		},
 		Targets: []config.Target{{
 			Name: "board-01",
+			Access: &config.Access{Default: "view", Grants: []config.Grant{
+				{User: "alice", Level: "manage"},
+				{User: "claude", Level: "operate"},
+			}},
 			Consoles: []config.Console{{
 				Name: "uart0", Driver: "serial", Port: dev.Path, Baud: 57600, Newline: `\r`,
 				Prompt: `(\S+@[^:\s]+:[^#$]*[#$] |[\w.-]+ # )$`,
