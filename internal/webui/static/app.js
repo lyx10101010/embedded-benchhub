@@ -62,11 +62,13 @@
     users: [], // the users, for administrators
     grants: [], // the grants of the device in the editor
     accessRevision: "", // the revision of those grants, as loaded
-    boards: [], // every board's default level and consoles, for the Users dialog
-    usersOpen: "", // the user whose Boards table is open
-    userGrants: [], // that user's grants
+    boards: [], // every board's default level and consoles, for a user's Boards table
+    userGrants: [], // the grants of the user on the user page
     userGrantsRevision: "", // the revision of those grants, as loaded
-    editingUser: "", // the user in the user form; "" for a new one
+    boardsDirty: false, // the user page's Boards table has changes not saved yet
+    editingUser: "", // the user on the user page; "" for a new one
+    freshToken: null, // {name, token, why}: a token just made, shown once on its user's page
+    settingsTab: "general", // the settings page's tab
     agents: [], // agent users, for Connect AI & people
     hostKey: "",
     gen: 0,
@@ -305,15 +307,12 @@
   };
   $("add-ssh").onclick = () => newDevice({ driver: "ssh" });
   $("add-empty").onclick = () => newDevice({});
-  $("users-open").onclick = openUsers;
-  $("connect-open").onclick = openConnect;
-  $("settings-open").onclick = () => openSettings();
-  $("open-about").onclick = openAbout;
+  $("open-about").onclick = onVersion;
   $("ble-scan").onclick = scanBLE;
   $("ble-filter").onkeydown = (e) => {
     if (e.key === "Enter") scanBLE();
   };
-  $("ble-turn-on").onclick = () => openSettings("tools");
+  $("ble-turn-on").onclick = () => go("/settings/tools");
   $("ab-check").onclick = checkUpdate;
   $("ab-install").onclick = installUpdate;
   document.querySelectorAll("[data-close]").forEach((b) => (b.onclick = () => b.closest("dialog").close()));
@@ -333,12 +332,24 @@
     markDirty();
     addGrant();
   };
-  $("open-users").onclick = openUsers;
-  $("users-add").onclick = () => openUser(null);
   $("user-form").addEventListener("submit", onSaveUser);
+  $("user-form").addEventListener("input", markDirty);
+  $("user-form").addEventListener("change", markDirty);
+  // Only a changed Boards table is saved, so that a save of the profile
+  // alone is not refused for grants changed meanwhile from a device.
+  for (const type of ["input", "change"]) $("user-boards").addEventListener(type, () => (state.boardsDirty = true));
+  $("user-token-new").onclick = () => newToken(state.editingUser);
+  $("user-delete").onclick = () => deleteUser(state.editingUser);
   $("u-kind").onchange = syncUserKind;
   $("u-password-clear").onchange = () => ($("u-password").disabled = $("u-password-clear").checked);
   $("settings-form").addEventListener("submit", onSaveSettings);
+  $("settings-form").addEventListener("input", markDirty);
+  $("settings-form").addEventListener("change", markDirty);
+  $("settings-cancel").onclick = () => {
+    // Back to the settings as saved.
+    state.dirty = false;
+    openSettings(state.settingsTab);
+  };
   $("s-ssh").onchange = syncSSHFields;
   $("f-port-select").onchange = syncPortInput;
   $("f-port").oninput = syncUsb;
@@ -663,6 +674,12 @@
       showDevices(parts);
     } else if (page === "add") {
       showAdd(parts);
+    } else if (page === "users") {
+      showUsers(parts);
+    } else if (page === "connect") {
+      openConnect();
+    } else if (page === "settings") {
+      showSettings(parts);
     }
   }
 
@@ -679,6 +696,14 @@
   function markDirty() {
     state.dirty = true;
   }
+
+  // Closing or reloading the browser tab with unsaved changes asks too;
+  // the browser shows its own question.
+  window.addEventListener("beforeunload", (e) => {
+    if (!state.dirty) return;
+    e.preventDefault();
+    e.returnValue = "";
+  });
 
   function safeDecode(s) {
     try {
@@ -1465,7 +1490,10 @@
   // renderAddPage asks the bench for its serial ports and shows them as
   // cards. Ports seen before stay shown while it asks again.
   async function renderAddPage() {
-    if (!state.ports) $("add-ports").replaceChildren(el("div", "add-none", "Looking for serial ports…"));
+    if (!state.ports) {
+      state.portsError = "";
+      $("add-ports").replaceChildren(el("div", "add-none", "Looking for serial ports…"));
+    }
     renderAddPorts();
     await loadPorts();
     renderAddPorts();
@@ -1473,10 +1501,16 @@
 
   // renderAddPorts draws a card per serial port the bench has. A port that a
   // device uses already is dimmed and ticked, and still a card: boards may
-  // share a port as separate profiles.
+  // share a port as separate profiles. When the ports could not be listed,
+  // it says so rather than that there are none.
   function renderAddPorts() {
     const ports = state.ports;
-    if (!ports) return;
+    if (!ports) {
+      if (state.portsError) {
+        $("add-ports").replaceChildren(el("div", "add-none error", `Could not list the serial ports: ${state.portsError}. Click Refresh to try again, or add the port by name from an empty device.`));
+      }
+      return;
+    }
     const used = {};
     for (const t of state.targets) {
       for (const c of t.consoles) if (c.driver === "serial") (used[c.port] ||= []).push(t.name);
@@ -2020,13 +2054,17 @@
     }
   }
 
-  // loadPorts asks which serial ports the bench has.
+  // loadPorts asks which serial ports the bench has. A failure is not
+  // kept as an empty list: state.ports stays unknown (null), so the next
+  // look asks again, and state.portsError says why.
   async function loadPorts() {
-    let ports = [];
     try {
-      ports = await api("GET", "/api/v1/ports");
-    } catch (_) {}
-    state.ports = ports;
+      state.ports = (await api("GET", "/api/v1/ports")) || [];
+      state.portsError = "";
+    } catch (err) {
+      state.ports = null;
+      state.portsError = err.message;
+    }
   }
 
   // fillPorts offers the ports for the console in the form, with selected
@@ -2406,24 +2444,41 @@
   }
 
   // ---- users --------------------------------------------------------------------
+  //
+  // The Users tab lists the users, #/users. Each user has a page,
+  // #/users/<name>, and a new one #/users/new: its profile, its token, what
+  // it may do on each board, and Delete. The page is an editor like a
+  // device's: leaving it with unsaved changes asks first.
 
-  // openUsers shows the users. Each board's default level and consoles,
-  // which a user's Boards table shows, come from the board's settings.
-  async function openUsers() {
-    $("users-error").hidden = true;
-    $("users-token").hidden = true;
-    state.usersOpen = "";
+  // showUsers shows the list, or with a user in parts (the address's parts,
+  // still encoded) that user's page.
+  function showUsers(parts) {
+    const key = parts[1];
+    $("users-view").hidden = !!key;
+    if (!key) {
+      $("user-form").hidden = true;
+      return loadUsers();
+    }
+    if (parts.length > 2) setAddress(`/users/${key}`);
+    const prefix = `/users/${key}/`;
+    if (state.editor === prefix) return;
+    state.editor = prefix;
+    state.dirty = false;
+    openUserPage(key === "new" ? null : safeDecode(key));
+  }
+
+  // loadUsers fetches the users and lists them.
+  async function loadUsers() {
     try {
-      const [users, boards] = await Promise.all([api("GET", "/api/v1/admin/users"), loadBoards()]);
-      state.users = users || [];
-      state.boards = boards;
+      state.users = (await api("GET", "/api/v1/admin/users")) || [];
     } catch (err) {
       return toast(err.message, "error");
     }
-    renderUsers();
-    $("users-dialog").showModal();
+    if (state.page === "users" && !state.editor) renderUsers();
   }
 
+  // loadBoards fetches each board's default level and consoles, which a
+  // user's Boards table shows, from the board's settings.
   function loadBoards() {
     return Promise.all(
       state.targets.map(async (t) => {
@@ -2438,85 +2493,114 @@
     );
   }
 
-  async function reloadUsers() {
-    state.users = (await api("GET", "/api/v1/admin/users")) || [];
-    if (!state.users.some((u) => u.name === state.usersOpen)) state.usersOpen = "";
-    renderUsers();
-  }
-
   function isYou(u) {
     return state.mode !== "local" && !!state.you && state.you.name === u.name;
   }
 
+  // renderUsers draws a row per user that leads to the user's page.
   function renderUsers() {
-    const body = $("users-body");
-    body.replaceChildren();
+    const box = $("users-rows");
     if (!state.users.length) {
-      const tr = el("tr");
-      const td = el("td", "none", "No users yet. Add one for each person and each AI agent.");
-      td.colSpan = 6;
-      tr.appendChild(td);
-      body.appendChild(tr);
+      box.replaceChildren(el("div", "dev-none", "No users yet. Add one for each person and each AI agent."));
+      return;
     }
-    const yes = (on) => el("td", on ? "yes" : "no", on ? "yes" : "no");
-    for (const u of state.users) {
+    box.replaceChildren(...state.users.map((u) => {
       const agent = u.kind === "agent";
-      const tr = el("tr", "user-row");
-      tr.dataset.user = u.name;
-      const name = el("td", "user-name");
-      name.appendChild(el("b", "", u.name));
+      const row = el("a", "dev-row user-row");
+      row.href = `#/users/${encodeURIComponent(u.name)}`;
+      row.dataset.user = u.name;
+      const name = el("span", "dev-name", u.name);
       if (isYou(u)) name.appendChild(el("span", "you", " (you)"));
-      const pw = agent ? el("td", "no", "–") : yes(u.has_password);
-      if (agent) pw.title = "Agents use their token";
-      tr.append(name, el("td", "", agent ? "agent" : "person"), yes(u.admin), yes(u.ble), pw);
-      const actions = el("td", "actions");
-      const open = state.usersOpen === u.name;
-      const button = (text, cls, fn) => {
-        const b = el("button", "btn small" + (cls ? " " + cls : ""), text);
-        b.type = "button";
-        b.onclick = fn;
-        actions.appendChild(b);
-        return b;
-      };
-      button(open ? "Boards ▴" : "Boards ▾", "", () => toggleBoards(u.name)).setAttribute("aria-expanded", String(open));
-      button("Edit", "", () => openUser(u));
-      button("New token", "", () => newToken(u));
-      button("Delete", "danger", () => deleteUser(u));
-      tr.appendChild(actions);
-      body.appendChild(tr);
-      if (open) body.appendChild(boardsRow(u));
-    }
+      const text = el("span", "dev-text");
+      text.append(name, el("span", "dev-sub", agent ? "Signs in with its token" : u.has_password ? "Signs in with a password or token" : "Signs in with a token"));
+      const chips = el("span", "dev-cons");
+      chips.appendChild(el("span", "chip " + (agent ? "agent" : "human"), agent ? "agent" : "person"));
+      if (u.admin) chips.appendChild(el("span", "chip accent", "admin"));
+      if (u.ble) chips.appendChild(el("span", "chip", "Bluetooth"));
+      if (u.has_password) chips.appendChild(el("span", "chip", "password set"));
+      const chev = svgIcon("M6 3.5l4.5 4.5L6 12.5");
+      chev.classList.add("chev");
+      row.append(text, chips, chev);
+      return row;
+    }));
   }
 
-  async function toggleBoards(name) {
-    $("users-error").hidden = true;
-    if (state.usersOpen === name) {
-      state.usersOpen = "";
-      return renderUsers();
-    }
+  // openUserPage loads user name's page, or a new user's (name null), and
+  // shows it.
+  async function openUserPage(name) {
+    const gen = ++editorGen;
+    const prefix = state.editor;
+    // A later address, or leaving the page, makes this load moot.
+    const moot = () => gen !== editorGen || state.editor !== prefix;
+    $("user-form").hidden = true;
+    let u = null;
     try {
-      const loaded = await api("GET", `/api/v1/admin/users/${encodeURIComponent(name)}/grants`);
-      state.userGrants = loaded.grants || [];
-      state.userGrantsRevision = loaded.revision;
+      const path = name && `/api/v1/admin/users/${encodeURIComponent(name)}/grants`;
+      const [users, grants, boards] = await Promise.all([
+        api("GET", "/api/v1/admin/users"),
+        name ? api("GET", path) : { grants: [], revision: "" },
+        name ? loadBoards() : [],
+      ]);
+      if (moot()) return;
+      state.users = users || [];
+      u = name ? state.users.find((x) => x.name === name) : null;
+      if (name && !u) throw new Error(`There is no user called ${name}.`);
+      state.userGrants = grants.grants || [];
+      state.userGrantsRevision = grants.revision;
+      state.boards = boards;
     } catch (err) {
-      return formError("users-error", err.message);
+      if (moot()) return;
+      toast(err.message, "error");
+      return go("/users", true);
     }
-    state.usersOpen = name;
-    renderUsers();
+    state.editingUser = name || "";
+    state.boardsDirty = false;
+    $("user-page-title").textContent = name || "New user";
+    if (u && isYou(u)) $("user-page-title").appendChild(el("span", "you", " (you)"));
+    $("user-page-kind").hidden = !u;
+    if (u) {
+      $("user-page-kind").textContent = u.kind === "agent" ? "agent" : "person";
+      $("user-page-kind").className = "chip " + (u.kind === "agent" ? "agent" : "human");
+    }
+    $("user-save").textContent = u ? "Save" : "Add user";
+    $("u-name-field").hidden = !!u;
+    $("u-name").value = "";
+    $("u-kind").value = u ? u.kind : "human";
+    $("u-kind").disabled = !!u;
+    $("u-admin").checked = !!(u && u.admin);
+    $("u-ble").checked = !!(u && u.ble);
+    $("u-password").value = "";
+    $("u-password").disabled = false;
+    $("u-password-clear").checked = false;
+    $("u-password-clear-row").hidden = !(u && u.has_password);
+    $("u-password-hint").textContent = u && u.has_password
+      ? "Leave it empty to keep the password."
+      : "To sign in with a name and password. Without one, the person signs in with the token.";
+    $("u-ssh-keys").value = ((u && u.ssh_keys) || []).join("\n");
+    $("user-error").hidden = true;
+    $("user-delete-error").hidden = true;
+    syncUserKind();
+    // A token is shown once: on the page that follows its making.
+    const fresh = state.freshToken;
+    state.freshToken = null;
+    if (u && fresh && fresh.name === u.name) showToken(u, fresh.token, fresh.why);
+    else $("users-token").hidden = true;
+    $("user-token-section").hidden = !u;
+    $("user-boards-section").hidden = !u;
+    $("user-delete-section").hidden = !u;
+    if (u) $("user-boards").replaceChildren(boardsTable(u));
+    $("user-form").hidden = false;
+    if (!u) $("u-name").focus();
   }
 
-  // boardsRow is a user's Boards table: a level and consoles per board.
-  function boardsRow(u) {
-    const tr = el("tr", "user-boards");
-    const td = el("td");
-    td.colSpan = 6;
+  // boardsTable is a user's Boards table: a level and consoles per board.
+  function boardsTable(u) {
     const box = el("div", "boards-box");
+    box.appendChild(el("p", "hint", "What this user may do on each device. \"default\" is the device's level for users without a grant."));
     if (u.admin) box.appendChild(el("p", "hint", "An administrator may do everything on every board. These grants apply once that changes."));
     if (!state.boards.length) {
       box.appendChild(el("p", "hint", "No devices yet."));
-      td.appendChild(box);
-      tr.appendChild(td);
-      return tr;
+      return box;
     }
     const table = el("table", "grid-table");
     const head = el("tr");
@@ -2537,19 +2621,13 @@
       rows.appendChild(row);
     }
     table.appendChild(rows);
-    const save = el("button", "btn small primary", "Save boards");
-    save.type = "button";
-    save.onclick = () => saveBoards(u.name, rows, save);
-    const foot = el("div", "row");
-    foot.appendChild(save);
-    box.append(table, foot);
-    td.appendChild(box);
-    tr.appendChild(td);
-    return tr;
+    box.appendChild(table);
+    return box;
   }
 
-  async function saveBoards(name, rows, btn) {
-    $("users-error").hidden = true;
+  // saveBoards saves the grants of user name as the Boards table rows show
+  // them, and throws when the server refuses.
+  async function saveBoards(name, rows) {
     const grants = [];
     for (const r of rows.children) {
       const g = r.read();
@@ -2558,76 +2636,50 @@
       if (g.consoles.length) out.consoles = g.consoles;
       grants.push(out);
     }
+    // The revision loaded makes the server refuse the save if a device
+    // changed these grants meanwhile; the error says to reopen.
+    const saved = await api("PUT", `/api/v1/admin/users/${encodeURIComponent(name)}/grants`, { grants, revision: state.userGrantsRevision });
+    state.userGrants = saved.grants || [];
+    state.userGrantsRevision = saved.revision;
+  }
+
+  // showToken shows a user's token on their page, to copy and hand to its
+  // owner.
+  function showToken(u, token, why) {
+    $("users-token-text").textContent = `${why} Copy it now and give it to ${u.kind === "agent" ? "whoever sets up the agent" : u.name}:`;
+    $("users-token-value").textContent = token;
+    $("users-token").hidden = false;
+  }
+
+  async function newToken(name) {
+    $("user-error").hidden = true;
+    if (!name || !confirm(`Make a new token for ${name}? Wherever the old one is used, it stops working.`)) return;
+    const btn = $("user-token-new");
     btn.disabled = true;
     try {
-      // The revision loaded makes the server refuse the save if a device
-      // changed these grants meanwhile; the error says to reopen.
-      const saved = await api("PUT", `/api/v1/admin/users/${encodeURIComponent(name)}/grants`, { grants, revision: state.userGrantsRevision });
-      state.userGrants = saved.grants || [];
-      state.userGrantsRevision = saved.revision;
-      toast(`Saved the boards of ${name}`);
+      const out = await api("POST", `/api/v1/admin/users/${encodeURIComponent(name)}/token`);
+      state.users = state.users.map((u) => (u.name === name ? out : u));
+      showToken(out, out.token, `New token for ${name}.`);
+      toast(`New token for ${name} made`);
     } catch (err) {
-      formError("users-error", err.message);
+      formError("user-error", err.message);
     } finally {
       btn.disabled = false;
     }
   }
 
-  // showToken shows a user's token in the Users dialog, to copy and hand
-  // to its owner.
-  function showToken(u, why) {
-    $("users-token-text").textContent = `${why} Copy it now and give it to ${u.kind === "agent" ? "whoever sets up the agent" : u.name}:`;
-    $("users-token-value").textContent = u.token;
-    $("users-token").hidden = false;
-  }
-
-  async function newToken(u) {
-    $("users-error").hidden = true;
-    if (!confirm(`Make a new token for ${u.name}? Wherever the old one is used, it stops working.`)) return;
+  async function deleteUser(name) {
+    $("user-delete-error").hidden = true;
+    if (!name || !confirm(`Delete ${name}? Their grants go too, and any control they hold is released.`)) return;
     try {
-      const out = await api("POST", `/api/v1/admin/users/${encodeURIComponent(u.name)}/token`);
-      showToken(out, `New token for ${u.name}.`);
-      await reloadUsers();
+      await api("DELETE", `/api/v1/admin/users/${encodeURIComponent(name)}`);
     } catch (err) {
-      formError("users-error", err.message);
+      return formError("user-delete-error", err.message);
     }
-  }
-
-  async function deleteUser(u) {
-    $("users-error").hidden = true;
-    if (!confirm(`Delete ${u.name}? Their grants go too, and any control they hold is released.`)) return;
-    try {
-      await api("DELETE", `/api/v1/admin/users/${encodeURIComponent(u.name)}`);
-      toast(`Deleted ${u.name}`);
-      await reloadUsers();
-    } catch (err) {
-      formError("users-error", err.message);
-    }
-  }
-
-  // openUser opens the user form, for a new user when u is null.
-  function openUser(u) {
-    state.editingUser = u ? u.name : "";
-    $("user-dialog-title").textContent = u ? `Edit ${u.name}` : "Add user";
-    $("user-save").textContent = u ? "Save" : "Add user";
-    $("u-name").value = u ? u.name : "";
-    $("u-name").disabled = !!u;
-    $("u-kind").value = u ? u.kind : "human";
-    $("u-kind").disabled = !!u;
-    $("u-admin").checked = !!(u && u.admin);
-    $("u-ble").checked = !!(u && u.ble);
-    $("u-password").value = "";
-    $("u-password").disabled = false;
-    $("u-password-clear").checked = false;
-    $("u-password-clear-row").hidden = !(u && u.has_password);
-    $("u-password-hint").textContent = u && u.has_password
-      ? "Leave it empty to keep the password."
-      : "To sign in with a name and password. Without one, the person signs in with the token.";
-    $("u-ssh-keys").value = ((u && u.ssh_keys) || []).join("\n");
-    $("user-error").hidden = true;
-    syncUserKind();
-    $("user-dialog").showModal();
-    if (!u) $("u-name").focus();
+    toast(`Deleted ${name}`);
+    state.dirty = false;
+    state.editor = null;
+    go("/users", true);
   }
 
   // syncUserKind leaves out what agents cannot have: administration and
@@ -2639,6 +2691,9 @@
     $("u-human").hidden = agent;
   }
 
+  // onSaveUser saves the profile and, when it was changed, the Boards
+  // table, then loads the user's page again as saved. A new user's page
+  // then shows the new token.
   async function onSaveUser(e) {
     e.preventDefault();
     const editing = state.editingUser;
@@ -2659,16 +2714,18 @@
     }
     const btn = $("user-save");
     btn.disabled = true;
+    $("user-error").hidden = true;
     try {
       const u = editing
         ? await api("PATCH", `/api/v1/admin/users/${encodeURIComponent(editing)}`, body)
         : await api("POST", "/api/v1/admin/users", body);
       $("u-password").value = "";
-      $("user-dialog").close();
-      $("users-error").hidden = true;
+      if (editing && state.boardsDirty) await saveBoards(editing, $("user-boards").querySelector("tbody"));
       if (editing) toast(`Saved ${u.name}`);
-      else showToken(u, `Added ${u.name}. This is ${agent ? "its" : "their"} token.`);
-      await reloadUsers();
+      else state.freshToken = { name: u.name, token: u.token, why: `Added ${u.name}. This is ${agent ? "its" : "their"} token.` };
+      state.dirty = false;
+      state.editor = null;
+      go(`/users/${encodeURIComponent(u.name)}`, true);
     } catch (err) {
       formError("user-error", err.message);
     } finally {
@@ -2682,23 +2739,26 @@
   // never start with "_", so it is never an agent's.
   const NEW_AGENT = "_new";
 
+  // openConnect fills the Connect page: the addresses, the agents and how
+  // to set each up.
   async function openConnect() {
+    let st, users;
     try {
-      const [st, users] = await Promise.all([api("GET", "/api/v1/admin/settings"), api("GET", "/api/v1/admin/users")]);
-      state.settings = st;
-      state.agents = (users || []).filter((u) => u.kind === "agent");
+      [st, users] = await Promise.all([api("GET", "/api/v1/admin/settings"), api("GET", "/api/v1/admin/users")]);
     } catch (err) {
       return toast(err.message, "error");
     }
-    const st = state.settings;
+    if (state.page !== "connect") return;
+    state.settings = st;
+    state.agents = (users || []).filter((u) => u.kind === "agent");
     const sel = $("connect-address");
     sel.replaceChildren();
     for (const a of st.addresses) sel.appendChild(new Option(a.interface ? `${a.base}  (${a.interface})` : a.base, a.base));
     $("connect-local-only").hidden = !st.local_only;
     $("connect-address-field").hidden = st.addresses.length < 2;
-    fillAgents(state.agents[0]?.name || NEW_AGENT);
+    // The agent picked stays picked when the page is shown again.
+    fillAgents($("connect-agent").value || state.agents[0]?.name || NEW_AGENT);
     renderConnect();
-    $("connect-dialog").showModal();
   }
 
   // fillAgents lists the agent users, then "New agent…", and picks one.
@@ -2814,13 +2874,45 @@
     }
   }
 
+  // ---- settings ----------------------------------------------------------------
+  //
+  // The settings are a page with tabs, #/settings/<tab>, and an editor:
+  // leaving it with unsaved changes asks first. About & updates shows the
+  // version and installs a new release; it has nothing to save.
+
+  const SETTINGS_TABS = ["general", "network", "tools", "about"];
+
+  // showSettings shows the settings on the tab parts names (the address's
+  // parts), loading them when the page is opened.
+  function showSettings(parts) {
+    const tab = SETTINGS_TABS.includes(parts[1]) ? parts[1] : "general";
+    if (parts[1] !== tab || parts.length > 2) setAddress("/settings/" + tab);
+    if (state.editor === "/settings/") {
+      // While the settings still load, the form shows the tab when ready.
+      if (!$("settings-form").hidden) showSettingsTab(tab);
+      else state.settingsTab = tab;
+      return;
+    }
+    state.editor = "/settings/";
+    state.dirty = false;
+    openSettings(tab);
+  }
+
+  // openSettings loads the settings into the form and shows it on tab.
   async function openSettings(tab) {
+    const gen = ++editorGen;
+    const moot = () => gen !== editorGen || state.editor !== "/settings/";
+    state.settingsTab = tab;
+    $("settings-form").hidden = true;
     let st;
     try {
       st = await api("GET", "/api/v1/admin/settings");
     } catch (err) {
-      return toast(err.message, "error");
+      if (moot()) return;
+      toast(err.message, "error");
+      return go("/console", true);
     }
+    if (moot()) return;
     state.settings = st;
     fillIdle($("s-idle"), st.idle_release);
     fillIdle($("s-agent-idle"), st.agent_idle_release);
@@ -2835,10 +2927,9 @@
     renderToolGroups(st.mcp_tools || []);
     $("s-listen").textContent = listenText(st);
     $("s-config").textContent = st.config_path;
-    $("s-version").textContent = st.version;
     $("settings-error").hidden = true;
-    showSettingsTab(typeof tab === "string" ? tab : "general");
-    $("settings-dialog").showModal();
+    $("settings-form").hidden = false;
+    showSettingsTab(state.settingsTab);
   }
 
   // fillIdle shows an idle time (a Go duration) in a select of minutes,
@@ -2871,14 +2962,17 @@
     return local ? st.listen : `${st.listen} and 127.0.0.1:${st.port}`;
   }
 
-  // showSettingsTab shows one page of the settings dialog: general, network
-  // or tools.
+  // showSettingsTab shows one tab of the settings, as SETTINGS_TABS name
+  // them, and puts it in the address in place of the one before.
   function showSettingsTab(name) {
+    state.settingsTab = name;
     showTab("s-tabs", "s-panel-", name);
+    if (state.editor === "/settings/") setAddress("/settings/" + name);
+    if (name === "about") showAbout();
   }
 
-  // settingsError shows a problem on the page of the dialog it belongs to,
-  // or on the page that is open when tab is empty.
+  // settingsError shows a problem on the tab it belongs to, or on the tab
+  // that is open when tab is empty.
   function settingsError(tab, msg) {
     if (tab) showSettingsTab(tab);
     formError("settings-error", msg);
@@ -2975,7 +3069,7 @@
     if (ssh && (!Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535)) return settingsError("network", "Enter an SSH port from 1 to 65535.");
     if (ssh && sshPort === port) return settingsError("network", "The SSH port must differ from the web page port.");
     const moving = before.port && port !== before.port;
-    if (moving && !confirm(`Move the web page to port ${port}?\n\nAI agents and people set up with port ${before.port} stop working. Set them up again from Connect AI & people.`)) return;
+    if (moving && !confirm(`Move the web page to port ${port}?\n\nAI agents and people set up with port ${before.port} stop working. Set them up again from the Connect tab.`)) return;
     const host = $("s-host").value;
     const rehost = before.host && host !== before.host;
     if (rehost && host !== "0.0.0.0" && !confirm(`Listen on ${hostLabel(host)}?\n\nAI agents and people who reach benchhub on another address lose their connection.${host === "127.0.0.1" ? " Other computers cannot reach it any more." : ""}`)) return;
@@ -2997,6 +3091,7 @@
       return settingsError(settingsTabFor(err.message), err.message);
     }
     state.settings = st;
+    state.dirty = false;
     syncSSHFields();
     if (moving) {
       // The old port closes; continue on the new one.
@@ -3004,7 +3099,8 @@
       return;
     }
     if (st.ssh && st.ssh_error) return settingsError("network", `Saved, but the SSH server is not running: ${st.ssh_error}`);
-    $("settings-dialog").close();
+    $("settings-error").hidden = true;
+    $("s-ssh-error").hidden = true;
     toast("Settings saved");
     if (state.view === "ble") loadBLEAgents();
   }
@@ -3021,11 +3117,29 @@
     }
   }
 
-  async function openAbout() {
+  // onVersion answers a click on the version in the top bar: administrators
+  // go to About & updates, others see the version in a small box.
+  function onVersion() {
+    if (state.admin) return go("/settings/about");
+    const pop = $("version-pop");
+    const open = pop.hidden;
+    $("vp-version").textContent = state.version || "";
+    pop.hidden = !open;
+    $("open-about").setAttribute("aria-expanded", String(open));
+  }
+  document.addEventListener("pointerdown", (e) => {
+    if (!$("version-pop").hidden && !$("open-about").parentElement.contains(e.target)) onVersion();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !$("version-pop").hidden) onVersion();
+  });
+
+  // showAbout fills About & updates with this version and what benchhub's
+  // last look for a new release found.
+  function showAbout() {
     $("ab-version").textContent = state.version || "";
     $("ab-error").hidden = true;
-    if (state.admin) await loadUpdate();
-    $("about-dialog").showModal();
+    loadUpdate();
   }
 
   async function checkUpdate() {
@@ -3064,16 +3178,17 @@
       renderUpdate(state.update);
       return;
     }
-    // The page reloads once the new version answers, which waits for open
-    // dialogs to close.
-    $("about-dialog").close();
+    // The page reloads once the new version answers, which waits for an
+    // editor with unsaved changes.
     toast(`Updating to ${u.latest}. The page reloads when benchhub is back.`);
   }
 
-  // renderUpdate shows an update status in the About dialog and the dot.
+  // renderUpdate shows an update status on About & updates, and the dots on
+  // the version and on the tab.
   function renderUpdate(u) {
     state.update = u;
     $("update-dot").hidden = !u.can_install;
+    $("s-update-on").hidden = !u.can_install;
     $("ab-latest").textContent = u.latest || "–";
     $("ab-checked").textContent = u.checked ? new Date(u.checked).toLocaleString() : "Not yet";
     const msg = $("ab-message");

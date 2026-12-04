@@ -57,41 +57,49 @@ func TestThemeScriptServed(t *testing.T) {
 	}
 }
 
-// TestSettingsTabs checks that the settings dialog is split into tabs like
-// the device dialog: every tab has its page, and every setting sits on
-// exactly one page, so none is lost when the pages are hidden.
+// TestSettingsTabs checks that the settings are a page split into tabs
+// like the device editor: every tab has its panel, every setting sits on
+// exactly one panel, so none is lost when the panels are hidden, About &
+// updates holds what the About dialog showed, and Save and Cancel are in
+// the page's footer.
 func TestSettingsTabs(t *testing.T) {
 	data, err := files.ReadFile("static/index.html")
 	if err != nil {
 		t.Fatal(err)
 	}
 	page := string(data)
-	start := strings.Index(page, `<dialog id="settings-dialog"`)
-	if start < 0 {
-		t.Fatal("index.html has no settings dialog")
+	data, err = files.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
 	}
-	dialog, _, _ := strings.Cut(page[start:], "</dialog>")
+	js := string(data)
+	settings := pageSection(t, page, "settings")
 
 	var tabs []string
-	for _, m := range regexp.MustCompile(`role="tab" data-tab="([a-z]+)"`).FindAllStringSubmatch(dialog, -1) {
+	for _, m := range regexp.MustCompile(`role="tab" data-tab="([a-z]+)"`).FindAllStringSubmatch(settings, -1) {
 		tabs = append(tabs, m[1])
 	}
 	panels := map[string]string{}
-	for _, m := range regexp.MustCompile(`(?s)<section class="d-panel" id="s-panel-([a-z]+)".*?</section>`).FindAllStringSubmatch(dialog, -1) {
+	for _, m := range regexp.MustCompile(`(?s)<section class="d-panel" id="s-panel-([a-z]+)".*?</section>`).FindAllStringSubmatch(settings, -1) {
 		panels[m[1]] = m[0]
 	}
-	if len(tabs) < 2 {
-		t.Fatalf("settings dialog has %d tabs, want several", len(tabs))
+	if got, want := strings.Join(tabs, " "), "general network tools about"; got != want {
+		t.Errorf("settings tabs are %q, want %q", got, want)
+	}
+	list := regexp.MustCompile(`const SETTINGS_TABS = \[([^\]]*)\]`).FindStringSubmatch(js)
+	if list == nil || strings.Join(regexp.MustCompile(`[a-z]+`).FindAllString(list[1], -1), " ") != strings.Join(tabs, " ") {
+		t.Error("app.js's SETTINGS_TABS do not match the settings tabs")
 	}
 	for _, tab := range tabs {
 		if _, ok := panels[tab]; !ok {
-			t.Errorf("tab %q has no page s-panel-%s", tab, tab)
+			t.Errorf("tab %q has no panel s-panel-%s", tab, tab)
 		}
 	}
 	if len(panels) != len(tabs) {
-		t.Errorf("settings dialog has %d pages for %d tabs", len(panels), len(tabs))
+		t.Errorf("settings page has %d panels for %d tabs", len(panels), len(tabs))
 	}
-	for _, id := range []string{"s-idle", "s-update-check", "s-port", "s-agent-idle", "s-ssh", "s-ssh-port", "s-ssh-error", "s-tools", "s-tools-count", "s-version"} {
+	for _, id := range []string{"s-idle", "s-update-check", "s-port", "s-agent-idle", "s-ssh", "s-ssh-port", "s-ssh-error", "s-tools", "s-tools-count", "s-listen",
+		"ab-version", "ab-latest", "ab-checked", "ab-message", "ab-check", "ab-install"} {
 		n := 0
 		for _, body := range panels {
 			if strings.Contains(body, `id="`+id+`"`) {
@@ -99,8 +107,25 @@ func TestSettingsTabs(t *testing.T) {
 			}
 		}
 		if n != 1 {
-			t.Errorf("setting %s is on %d pages, want 1", id, n)
+			t.Errorf("setting %s is on %d panels, want 1", id, n)
 		}
+	}
+	for _, id := range []string{"ab-version", "ab-check", "ab-install"} {
+		if !strings.Contains(panels["about"], `id="`+id+`"`) {
+			t.Errorf("#%s is not on About & updates", id)
+		}
+	}
+	_, foot, ok := strings.Cut(settings, `<footer class="page-foot">`)
+	if !ok {
+		t.Fatal("the settings page has no footer")
+	}
+	for _, id := range []string{"settings-error", "settings-cancel", "settings-save"} {
+		if !strings.Contains(foot, `id="`+id+`"`) {
+			t.Errorf("#%s is not in the settings page's footer", id)
+		}
+	}
+	if strings.Contains(page, `id="open-users"`) {
+		t.Error("the settings still have a Users button")
 	}
 }
 
@@ -244,10 +269,14 @@ func TestSignInWithUsers(t *testing.T) {
 			t.Errorf("the sign-in dialog lacks #%s", id)
 		}
 	}
-	for _, id := range []string{"sign-out", "connect-agent", "s-agent-idle"} {
-		if !strings.Contains(page, `id="`+id+`"`) {
-			t.Errorf("index.html lacks #%s", id)
-		}
+	if !strings.Contains(page, `id="sign-out"`) {
+		t.Error("index.html lacks #sign-out")
+	}
+	if !strings.Contains(pageSection(t, page, "connect"), `id="connect-agent"`) {
+		t.Error("the Connect page lacks #connect-agent")
+	}
+	if !strings.Contains(pageSection(t, page, "settings"), `id="s-agent-idle"`) {
+		t.Error("the Settings page lacks #s-agent-idle")
 	}
 	for _, gone := range []string{"share-url", "viewer-url", "ssh-password", "s-ssh-keys", "data-rotate"} {
 		if strings.Contains(page, gone) {
@@ -261,10 +290,11 @@ func TestSignInWithUsers(t *testing.T) {
 	}
 }
 
-// TestUsersAndGrants checks that administrators manage users from
-// Settings, and grants from both sides with one row renderer: per board in
-// the Users dialog and per user on the device editor's Access tab. User
-// names are not trusted, so the script never builds HTML from strings.
+// TestUsersAndGrants checks that administrators manage users on the Users
+// tab, each on a page of its own, and grants from both sides with one row
+// renderer: per board on the user's page and per user on the device
+// editor's Access tab. User names are not trusted, so the script never
+// builds HTML from strings.
 func TestUsersAndGrants(t *testing.T) {
 	data, err := files.ReadFile("static/index.html")
 	if err != nil {
@@ -276,25 +306,27 @@ func TestUsersAndGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 	js := string(data)
-	dialog := func(id string) string {
-		start := strings.Index(page, `<dialog id="`+id+`"`)
-		if start < 0 {
-			t.Fatalf("index.html has no #%s", id)
-		}
-		d, _, _ := strings.Cut(page[start:], "</dialog>")
-		return d
+	users := pageSection(t, page, "users")
+	if !regexp.MustCompile(`<a id="users-add"[^>]*href="#/users/new"`).MatchString(users) {
+		t.Error("the Users page has no Add user link to #/users/new")
 	}
-	if !strings.Contains(dialog("settings-dialog"), `id="open-users"`) {
-		t.Error("Settings has no Users button")
-	}
-	for _, id := range []string{"users-body", "users-add", "users-token-value", "users-error"} {
-		if !strings.Contains(dialog("users-dialog"), `id="`+id+`"`) {
-			t.Errorf("the Users dialog lacks #%s", id)
+	for _, id := range []string{"users-rows", "user-form", "user-page-title", "users-token-value", "user-token-new", "user-boards", "user-delete", "user-delete-error"} {
+		if !strings.Contains(users, `id="`+id+`"`) {
+			t.Errorf("the Users page lacks #%s", id)
 		}
 	}
-	for _, id := range []string{"u-name", "u-kind", "u-admin", "u-ble", "u-password", "u-ssh-keys", "user-error"} {
-		if !strings.Contains(dialog("user-dialog"), `id="`+id+`"`) {
-			t.Errorf("the user form lacks #%s", id)
+	form, foot, ok := strings.Cut(users, `<footer class="page-foot">`)
+	if !ok {
+		t.Fatal("the user page has no footer")
+	}
+	for _, id := range []string{"u-name", "u-kind", "u-admin", "u-ble", "u-password", "u-password-clear", "u-ssh-keys"} {
+		if !strings.Contains(form, `id="`+id+`"`) {
+			t.Errorf("the user page lacks #%s", id)
+		}
+	}
+	for _, id := range []string{"user-error", "user-save"} {
+		if !strings.Contains(foot, `id="`+id+`"`) {
+			t.Errorf("#%s is not in the user page's footer", id)
 		}
 	}
 	device := pageSection(t, page, "devices")
@@ -307,7 +339,7 @@ func TestUsersAndGrants(t *testing.T) {
 		}
 	}
 	if n := strings.Count(js, "grantRow({"); n < 2 {
-		t.Errorf("grantRow is called %d times, want it shared by the Users dialog and the device editor", n)
+		t.Errorf("grantRow is called %d times, want it shared by the user page and the device editor", n)
 	}
 	for _, want := range []string{"/grants`, { grants, revision: state.userGrantsRevision })", "body.access = "} {
 		if !strings.Contains(js, want) {
@@ -473,5 +505,49 @@ func TestAddDeviceIsATab(t *testing.T) {
 	}
 	if strings.Contains(js, ".word") {
 		t.Error("app.js hangs a word on the status dot instead of returning it")
+	}
+}
+
+// TestDialogsBecamePages checks that only the sign-in, memory, send-file
+// and flash dialogs are left, that the version button leads administrators
+// to About & updates, that closing the browser tab with unsaved changes
+// asks first, and that a failure to list the serial ports is not taken for
+// a bench without ports.
+func TestDialogsBecamePages(t *testing.T) {
+	data, err := files.ReadFile("static/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(data)
+	data, err = files.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(data)
+	var dialogs []string
+	for _, m := range regexp.MustCompile(`<dialog id="([a-z-]+)"`).FindAllStringSubmatch(page, -1) {
+		dialogs = append(dialogs, m[1])
+	}
+	if got, want := strings.Join(dialogs, " "), "memory-dialog send-dialog flash-dialog login"; got != want {
+		t.Errorf("dialogs are %q, want %q", got, want)
+	}
+	connect := pageSection(t, page, "connect")
+	for _, id := range []string{"connect-agent", "new-agent", "agent-setup", "mcp-command", "mcp-json", "agent-rotate", "page-url", "ssh-command", "connect-address"} {
+		if !strings.Contains(connect, `id="`+id+`"`) {
+			t.Errorf("the Connect page lacks #%s", id)
+		}
+	}
+	if !strings.Contains(page, `id="version-pop"`) {
+		t.Error("index.html has no version box for users who are not administrators")
+	}
+	for _, want := range []string{
+		`if (state.admin) return go("/settings/about");`,
+		`window.addEventListener("beforeunload", (e) => {
+    if (!state.dirty) return;`,
+		"state.portsError = err.message;",
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js lacks %q", want)
+		}
 	}
 }

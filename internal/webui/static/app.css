@@ -185,8 +185,13 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex-shrink: 0; }
 .whoami { color: var(--muted); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .update-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex-shrink: 0; }
-.about-facts { margin-top: 0; padding-top: 0; border-top: 0; }
-.ab-message { margin: 12px 0 0; }
+.facts.about-facts { margin-top: 6px; padding-top: 0; border-top: 0; }
+.ab-message { margin: 12px 0 8px; color: var(--fg-2); }
+/* The version for users who are not administrators. */
+.menu.version-pop { padding: 10px 14px; min-width: 260px; }
+.version-pop .facts { margin: 0; padding: 0; border: 0; }
+.version-pop .hint { margin: 8px 0 0 !important; color: var(--fg-2); }
+.version-pop a, .page-body .hint a { color: var(--accent); }
 /* The theme button shows the theme chosen. */
 .theme-btn svg { display: none; }
 :root:not([data-theme]) .theme-btn .ti-auto, :root[data-theme="light"] .theme-btn .ti-light, :root[data-theme="dark"] .theme-btn .ti-dark { display: block; }
@@ -677,7 +682,6 @@ kbd { font-family: var(--mono); font-size: var(--fs-xs); padding: 1px 5px; borde
 
 /* ---- tabs of the device editor and the settings dialog ---------------------- */
 
-#settings-dialog { width: min(720px, calc(100vw - 32px)); }
 .d-tabs { display: flex; gap: 2px; margin: 4px 0 0; border-bottom: 1px solid var(--line); }
 .d-tabs button {
   display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px;
@@ -697,11 +701,8 @@ kbd { font-family: var(--mono); font-size: var(--fs-xs); padding: 1px 5px; borde
 .d-panel h3:not(:first-child) { margin-top: 10px; }
 .d-panel .probe-toggle { margin-top: 0; }
 #probe-fields, #power-fields { margin-top: 6px; }
-/* As tall as the AI tools page, so switching tabs does not resize the dialog. */
-#settings-dialog .d-panels { min-height: 0; }
-@media (min-width: 700px) { #settings-dialog .d-panels { min-height: 460px; } }
-#s-panel-general .facts { margin-top: 4px; padding-top: 0; border-top: 0; }
 .d-tabs .on-dot.bad { background: var(--danger); }
+.d-tabs .on-dot.accent { background: var(--accent); }
 
 .sub-tabs { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .sub-tab, .sub-add {
@@ -743,10 +744,8 @@ kbd { font-family: var(--mono); font-size: var(--fs-xs); padding: 1px 5px; borde
 .grid-table select, .grid-table input { height: var(--ctl-h-sm); background: var(--card); }
 .grid-table select.grant-level { width: auto; min-width: 110px; }
 .mono { font-family: var(--mono); }
-.user-name .you { color: var(--muted); font-weight: 400; }
-.user-boards > td { padding: 0 0 8px; }
-.boards-box { margin: 0 0 0 6px; padding: 4px 10px 8px; border-left: 2px solid var(--accent); background: var(--card-2); border-radius: 0 6px 6px 0; }
-.boards-box .row { margin-top: 8px; }
+.you { color: var(--muted); font-weight: 400; }
+.boards-box .grid-table { margin-top: 6px; }
 .con-checks { display: flex; flex-wrap: wrap; gap: 2px 10px; }
 .con-checks .check { font-family: var(--mono); font-size: var(--fs-sm); }
 .con-checks .check.gone span { color: var(--danger); text-decoration: line-through; }
@@ -778,8 +777,31 @@ kbd { font-family: var(--mono); font-size: var(--fs-xs); padding: 1px 5px; borde
   background: var(--hover); color: var(--muted); font-size: var(--fs-sm); white-space: nowrap;
 }
 .chip b { font-family: var(--mono); font-weight: 600; color: var(--fg-2); }
+.chip.human { color: var(--human); background: var(--human-soft); }
+.chip.agent { color: var(--agent); background: var(--agent-soft); }
+.chip.accent { color: var(--accent); background: var(--accent-soft); font-weight: 600; }
 .chev { color: var(--faint); }
 .dev-none { padding: 18px 16px; color: var(--muted); }
+/* The Users list: name and how the user signs in, the chips, the chevron. */
+.user-row { grid-template-columns: minmax(0, 1fr) auto auto; }
+.page-note { margin: 10px 4px 0; color: var(--muted); font-size: var(--fs-md); }
+.add-none.error { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 35%, var(--line)); }
+
+/* Pages made of sections: an uppercase label over a card of fields. */
+.form-card { padding: 6px 18px 14px; }
+.form-card + .section-label, .form-card + div > .section-label { margin-top: 22px; }
+.page-body .hint { color: var(--fg-2); }
+.page-body .notice { margin: 0 0 12px; }
+#page-connect .copy-box + .hint, #page-connect .hint + .copy-box { margin-top: 6px; }
+/* A line of text with its button on the right. */
+.card-line { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
+.card-line .hint { flex: 1; min-width: 0; margin: 0 !important; }
+/* A token just made: shown once, to copy. */
+.token-box { margin: 10px 0 4px; padding: 4px 12px 10px; border-left: 2px solid var(--accent); background: var(--accent-soft); border-radius: 0 8px 8px 0; }
+.token-box .copy-box { background: var(--card); }
+/* The user's kind, next to the name. */
+#user-form .editor-head h1 { flex: 0 1 auto; }
+.editor-head .chip { flex: none; }
 
 /* The editor: a page with a segmented row of tabs, the tab's settings on a
    card and Save in a footer that stays in view. */
@@ -810,4 +832,8 @@ kbd { font-family: var(--mono); font-size: var(--fs-xs); padding: 1px 5px; borde
   .dev-row .badge { grid-column: 2; grid-row: 1; }
   .dev-row .chev { grid-column: 3; grid-row: 1 / span 2; }
   .page-foot { padding: 8px 10px; }
+  .user-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .user-row .dev-cons { grid-column: 1; grid-row: 2; }
+  .user-row .chev { grid-column: 2; grid-row: 1 / span 2; }
+  .card-line { flex-wrap: wrap; }
 }

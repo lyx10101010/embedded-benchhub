@@ -26,11 +26,20 @@
       <a role="tab" href="#/bluetooth" data-page="bluetooth" id="open-ble" aria-selected="false" hidden>Bluetooth <span id="ble-count" class="badge" hidden></span></a>
     </nav>
     <div class="top-tools">
-      <button id="open-about" type="button" class="version-btn" title="Version and updates">
-        <span class="status-dot" aria-hidden="true"></span>
-        <span id="whoami" class="whoami"></span>
-        <span id="update-dot" class="update-dot" title="A newer release is available" hidden></span>
-      </button>
+      <!-- Administrators go to Settings → About & updates; others see the version here. -->
+      <div class="menu-wrap">
+        <button id="open-about" type="button" class="version-btn" title="Version and updates" aria-controls="version-pop">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="whoami" class="whoami"></span>
+          <span id="update-dot" class="update-dot" title="A newer release is available" hidden></span>
+        </button>
+        <div id="version-pop" class="menu version-pop" role="dialog" aria-label="Version" hidden>
+          <dl class="facts">
+            <dt>benchhub</dt><dd id="vp-version"></dd>
+          </dl>
+          <p class="hint">Releases and source code: <a href="https://github.com/lyx10101010/embedded-benchhub/releases" target="_blank" rel="noopener">github.com/lyx10101010/embedded-benchhub</a></p>
+        </div>
+      </div>
       <div class="menu-wrap">
         <button id="theme-btn" type="button" class="icon-btn theme-btn" title="Theme" aria-label="Theme" aria-haspopup="menu" aria-expanded="false" aria-controls="theme-switch">
           <svg class="ti-auto" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11a5.5 5.5 0 000-11z" fill="currentColor" stroke="none"/></svg>
@@ -541,33 +550,243 @@
   </section>
 
   <section class="page" id="page-users" hidden>
-    <div class="page-body">
-      <p class="page-intro">People and AI agents who may use this bench, and what they may do on each device.</p>
-      <div class="card card-row">
-        <span class="card-text">Users, passwords, tokens and grants</span>
-        <button id="users-open" type="button" class="btn primary">Users…</button>
+    <div class="page-body" id="users-view">
+      <div class="page-head">
+        <p class="page-intro">People and AI agents who may use this bench, and what they may do on each device.</p>
+        <a id="users-add" href="#/users/new" class="btn"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>Add user</a>
       </div>
+      <div id="users-rows" class="card dev-rows"></div>
+      <p class="page-note">People sign in with their name and password, or their token; agents use their token. Open a user to change what they may do on each device.</p>
     </div>
+
+    <!-- A user: #/users/<name>, or a new one's #/users/new -->
+    <form id="user-form" class="device-page" novalidate hidden>
+      <div class="page-body">
+        <header class="editor-head">
+          <h1 id="user-page-title">New user</h1>
+          <span id="user-page-kind" class="chip"></span>
+        </header>
+
+        <h2 class="section-label">Profile</h2>
+        <div class="card form-card">
+          <div class="grid2">
+            <label class="field" id="u-name-field"><span>Name</span>
+              <input id="u-name" type="text" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="alice">
+              <small>Lower-case letters, digits, '.', '_' or '-'.</small></label>
+            <label class="field"><span>Kind</span>
+              <select id="u-kind"><option value="human">Person</option><option value="agent">AI agent</option></select></label>
+          </div>
+          <div class="field">
+            <label class="check"><input type="checkbox" id="u-admin"> <span>Administrator: may change devices, users and settings</span></label>
+            <label class="check"><input type="checkbox" id="u-ble"> <span>May use this bench's Bluetooth adapter</span></label>
+          </div>
+          <div id="u-human">
+            <label class="field"><span>Password</span>
+              <input id="u-password" type="password" autocomplete="new-password">
+              <small id="u-password-hint"></small></label>
+            <label class="check" id="u-password-clear-row"><input type="checkbox" id="u-password-clear"> <span>Remove the password</span></label>
+          </div>
+          <label class="field"><span>SSH public keys</span>
+            <textarea id="u-ssh-keys" rows="3" spellcheck="false" placeholder="ssh-ed25519 AAAA… alice@laptop"></textarea>
+            <small>One per line, as in authorized_keys. With a key, the user logs in over SSH without a password.</small></label>
+        </div>
+
+        <div id="user-token-section">
+          <h2 class="section-label">Token</h2>
+          <div class="card form-card">
+            <div id="users-token" class="token-box" hidden>
+              <p id="users-token-text" class="hint"></p>
+              <div class="copy-box"><code id="users-token-value"></code><button type="button" class="btn small" data-copy="users-token-value">Copy</button></div>
+            </div>
+            <div class="card-line">
+              <p class="hint" id="user-token-hint">The token is shown once, when it is made. If it is lost or may have leaked, make a new one: the old one stops working at once.</p>
+              <button id="user-token-new" type="button" class="btn">New token</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="user-boards-section">
+          <h2 class="section-label">Boards</h2>
+          <div class="card form-card" id="user-boards"></div>
+        </div>
+
+        <div id="user-delete-section">
+          <h2 class="section-label">Delete</h2>
+          <div class="card form-card">
+            <div class="card-line">
+              <p class="hint">Their grants go too, and any control they hold is released.</p>
+              <button id="user-delete" type="button" class="btn danger">Delete user</button>
+            </div>
+            <p id="user-delete-error" class="form-error" hidden></p>
+          </div>
+        </div>
+      </div>
+      <footer class="page-foot">
+        <div class="spacer"></div>
+        <p id="user-error" class="form-error" hidden></p>
+        <button id="user-save" type="submit" class="btn primary">Add user</button>
+      </footer>
+    </form>
   </section>
 
   <section class="page" id="page-connect" hidden>
     <div class="page-body">
       <p class="page-intro">Let an AI agent work at the bench over MCP, and people reach it from their own computers.</p>
-      <div class="card card-row">
-        <span class="card-text">Agents' tokens, the page's address and SSH</span>
-        <button id="connect-open" type="button" class="btn primary">Connect AI &amp; people…</button>
+      <p id="connect-local-only" class="notice" hidden>
+        benchhub only listens on this machine, so other computers cannot reach it.
+        Choose another address under Settings, on the Network tab, to share it.
+      </p>
+      <div class="card form-card" id="connect-address-field">
+        <label class="field">
+          <span>Address other computers use</span>
+          <select id="connect-address"></select>
+        </label>
       </div>
+
+      <h2 class="section-label">AI agent (MCP)</h2>
+      <section class="card form-card">
+        <p class="hint">Each agent is a user of its own, with its own token and the boards it may use.</p>
+        <label class="field">
+          <span>Agent</span>
+          <select id="connect-agent"></select>
+        </label>
+        <div id="new-agent" hidden>
+          <label class="field">
+            <span>Name</span>
+            <input id="new-agent-name" type="text" autocomplete="off" spellcheck="false" placeholder="claude-laptop">
+            <small>Lower-case letters, digits, '.', '_' or '-'.</small>
+          </label>
+          <div class="field">
+            <span>Boards it may operate</span>
+            <div id="new-agent-boards" class="board-checks"></div>
+          </div>
+          <p id="new-agent-error" class="form-error" hidden></p>
+          <div class="row"><button id="new-agent-create" type="button" class="btn primary">Create agent</button></div>
+        </div>
+        <div id="agent-setup" hidden>
+          <p class="hint">Run this on the computer where Claude Code runs:</p>
+          <div class="copy-box"><code id="mcp-command"></code><button type="button" class="btn small" data-copy="mcp-command">Copy</button></div>
+          <p class="hint">Other MCP clients (streamable HTTP):</p>
+          <div class="copy-box"><code id="mcp-json"></code><button type="button" class="btn small" data-copy="mcp-json">Copy</button></div>
+          <div class="card-line">
+            <p class="hint">If this token leaked, make a new one. The old one stops working at once.</p>
+            <button id="agent-rotate" type="button" class="btn">New token</button>
+          </div>
+        </div>
+      </section>
+
+      <h2 class="section-label">People on your network</h2>
+      <section class="card form-card">
+        <p class="hint">To let a person in, create a user for them on the <a href="#/users">Users</a> tab. They open this address and sign in with their name and password:</p>
+        <div class="copy-box"><code id="page-url"></code><button type="button" class="btn small" data-copy="page-url">Copy</button></div>
+      </section>
+
+      <h2 class="section-label">Your own terminal (SSH)</h2>
+      <section class="card form-card" id="ssh-off" hidden>
+        <p class="hint" id="ssh-off-text">SSH is off. To let people use PuTTY or <code>ssh</code>, turn it on in Settings.</p>
+      </section>
+      <section class="card form-card" id="ssh-block" hidden>
+        <p class="hint">Log in to a device's console from PuTTY or <code>ssh</code>, with your user name before the device:</p>
+        <div class="copy-box"><code id="ssh-command"></code><button type="button" class="btn small" data-copy="ssh-command">Copy</button></div>
+        <p class="hint">The password is the user's own. A user with a public key needs none.</p>
+        <p class="hint">In the session, <kbd>Ctrl</kbd>+<kbd>]</kbd> opens a menu: take control, hand to AI, break, connect, disconnect, quit.</p>
+      </section>
     </div>
   </section>
 
   <section class="page" id="page-settings" hidden>
-    <div class="page-body">
-      <p class="page-intro">How this bench runs: control hand-over, updates, network and the tools AI agents get.</p>
-      <div class="card card-row">
-        <span class="card-text">General, network and AI tools</span>
-        <button id="settings-open" type="button" class="btn primary">Settings…</button>
+    <!-- #/settings/<tab>; Save and Cancel apply to every tab but About & updates. -->
+    <form id="settings-form" class="device-page" novalidate hidden>
+      <div class="page-body">
+        <p class="page-intro">How this bench runs: control hand-over, updates, network and the tools AI agents get.</p>
+        <div class="d-tabs" id="s-tabs" role="tablist" aria-label="Settings">
+          <button type="button" role="tab" data-tab="general" aria-selected="true">General</button>
+          <button type="button" role="tab" data-tab="network" aria-selected="false">Network <i class="on-dot" id="s-ssh-on" hidden></i></button>
+          <button type="button" role="tab" data-tab="tools" aria-selected="false">AI tools <span class="count" id="s-tools-badge"></span></button>
+          <button type="button" role="tab" data-tab="about" aria-selected="false">About &amp; updates <i class="on-dot accent" id="s-update-on" title="A newer release is available" hidden></i></button>
+        </div>
+        <div class="d-panels card">
+        <section class="d-panel" id="s-panel-general" role="tabpanel">
+          <h3>Control</h3>
+          <div class="grid2">
+            <label class="field">
+              <span>Give control back to AI when a person stops typing for</span>
+              <select id="s-idle">
+                <option value="1">1 minute</option><option value="2">2 minutes</option><option value="3">3 minutes</option>
+                <option value="5">5 minutes</option><option value="10">10 minutes</option>
+                <option value="30">30 minutes</option><option value="60">1 hour</option><option value="0">Never</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Agent idle release (minutes)</span>
+              <select id="s-agent-idle">
+                <option value="1">1 minute</option><option value="2">2 minutes</option><option value="3">3 minutes</option>
+                <option value="5">5 minutes</option><option value="10">10 minutes</option>
+                <option value="30">30 minutes</option><option value="60">1 hour</option><option value="0">Never</option>
+              </select>
+              <small>When an AI agent holds control and does nothing for this long, it is released for others.</small>
+            </label>
+          </div>
+          <h3>Updates</h3>
+          <div class="field">
+            <label class="check"><input type="checkbox" id="s-update-check"> <span>Check for a new release once a day</span></label>
+            <small>benchhub asks GitHub and shows a dot next to its version when there is one. It never installs a release on its own; install it from About &amp; updates.</small>
+          </div>
+        </section>
+        <section class="d-panel" id="s-panel-network" role="tabpanel" hidden>
+          <h3>Web page</h3>
+          <div class="grid2">
+            <label class="field"><span>Listen on</span>
+              <select id="s-host"></select>
+              <small>Where other computers reach benchhub. This computer's browser always reaches it at 127.0.0.1.</small></label>
+            <label class="field"><span>Web page port</span>
+              <input id="s-port" type="number" min="1" max="65535" required>
+              <small>Also used by AI agents (MCP).</small></label>
+          </div>
+          <h3>Your own terminal (SSH)</h3>
+          <div class="field">
+            <label class="check"><input type="checkbox" id="s-ssh"> <span>Let people log in to consoles from their own terminal (SSH, PuTTY)</span></label>
+          </div>
+          <div id="s-ssh-fields">
+            <div class="grid2">
+              <label class="field"><span>SSH port</span>
+                <input id="s-ssh-port" type="number" min="1" max="65535"></label>
+            </div>
+          </div>
+          <p id="s-ssh-error" class="form-error" hidden></p>
+        </section>
+        <section class="d-panel" id="s-panel-tools" role="tabpanel" hidden>
+          <h3>Tools AI agents may use</h3>
+          <p class="hint">Every tool an agent is offered takes room in its context, used or not. Reading and typing on consoles is always offered; untick what your agents do not need. Tools for hardware no device has are left out anyway.</p>
+          <div id="s-tools" class="tool-groups"></div>
+          <p class="hint" id="s-tools-count"></p>
+        </section>
+        <section class="d-panel" id="s-panel-about" role="tabpanel" hidden>
+          <h3>benchhub</h3>
+          <dl class="facts about-facts">
+            <dt>Version</dt><dd id="ab-version"></dd>
+            <dt>Latest release</dt><dd id="ab-latest"></dd>
+            <dt>Checked</dt><dd id="ab-checked"></dd>
+            <dt>Listening on</dt><dd id="s-listen"></dd>
+            <dt>Configuration</dt><dd id="s-config"></dd>
+          </dl>
+          <p id="ab-message" class="ab-message"></p>
+          <p id="ab-error" class="form-error" hidden></p>
+          <div class="row">
+            <button id="ab-check" type="button" class="btn">Check for updates</button>
+            <button id="ab-install" type="button" class="btn primary" hidden>Update</button>
+          </div>
+          <p class="hint">Releases and source code: <a href="https://github.com/lyx10101010/embedded-benchhub/releases" target="_blank" rel="noopener">github.com/lyx10101010/embedded-benchhub</a></p>
+        </section>
+        </div>
       </div>
-    </div>
+      <footer class="page-foot">
+        <div class="spacer"></div>
+        <p id="settings-error" class="form-error" hidden></p>
+        <button id="settings-cancel" type="button" class="btn">Cancel</button>
+        <button id="settings-save" type="submit" class="btn primary">Save</button>
+      </footer>
+    </form>
   </section>
 
   <!-- The bench's Bluetooth LE adapter: any device in range -->
@@ -606,73 +825,6 @@
       </aside>
     </section>
   </section>
-
-  <!-- Connect AI agents and people -->
-  <dialog id="connect-dialog" class="dialog wide">
-    <div class="dialog-inner">
-      <header><h2>Connect AI &amp; people</h2></header>
-      <div class="dialog-body">
-        <p id="connect-local-only" class="notice" hidden>
-          benchhub only listens on this machine, so other computers cannot reach it.
-          Set <code>listen: 0.0.0.0:7300</code> in the configuration file and restart to share it.
-        </p>
-        <label class="field" id="connect-address-field">
-          <span>Address other computers use</span>
-          <select id="connect-address"></select>
-        </label>
-
-        <section class="block">
-          <h3>AI agent (MCP)</h3>
-          <p class="hint">Each agent is a user of its own, with its own token and the boards it may use.</p>
-          <label class="field">
-            <span>Agent</span>
-            <select id="connect-agent"></select>
-          </label>
-          <div id="new-agent" hidden>
-            <label class="field">
-              <span>Name</span>
-              <input id="new-agent-name" type="text" autocomplete="off" spellcheck="false" placeholder="claude-laptop">
-              <small>Lower-case letters, digits, '.', '_' or '-'.</small>
-            </label>
-            <div class="field">
-              <span>Boards it may operate</span>
-              <div id="new-agent-boards" class="board-checks"></div>
-            </div>
-            <p id="new-agent-error" class="form-error" hidden></p>
-            <div class="row"><button id="new-agent-create" type="button" class="btn primary small">Create agent</button></div>
-          </div>
-          <div id="agent-setup" hidden>
-            <p class="hint">Run this on the computer where Claude Code runs:</p>
-            <div class="copy-box"><code id="mcp-command"></code><button type="button" class="btn small" data-copy="mcp-command">Copy</button></div>
-            <p class="hint">Other MCP clients (streamable HTTP):</p>
-            <div class="copy-box"><code id="mcp-json"></code><button type="button" class="btn small" data-copy="mcp-json">Copy</button></div>
-            <p class="hint">If this token leaked, make a new one. The old one stops working at once.</p>
-            <div class="row"><button id="agent-rotate" type="button" class="btn small">New token</button></div>
-          </div>
-        </section>
-
-        <section class="block">
-          <h3>People on your network</h3>
-          <p class="hint">To let a person in, create a user for them under Settings, Users. They open this address and sign in with their name and password:</p>
-          <div class="copy-box"><code id="page-url"></code><button type="button" class="btn small" data-copy="page-url">Copy</button></div>
-        </section>
-
-        <section class="block" id="ssh-off" hidden>
-          <h3>Your own terminal (SSH)</h3>
-          <p class="hint" id="ssh-off-text">SSH is off. To let people use PuTTY or <code>ssh</code>, turn it on in Settings.</p>
-        </section>
-
-        <section class="block" id="ssh-block" hidden>
-          <h3>Your own terminal (SSH)</h3>
-          <p class="hint">Log in to a device's console from PuTTY or <code>ssh</code>, with your user name before the device:</p>
-          <div class="copy-box"><code id="ssh-command"></code><button type="button" class="btn small" data-copy="ssh-command">Copy</button></div>
-          <p class="hint">The password is the user's own. A user with a public key needs none.</p>
-          <p class="hint">In the session, <kbd>Ctrl</kbd>+<kbd>]</kbd> opens a menu: take control, hand to AI, break, connect, disconnect, quit.</p>
-        </section>
-      </div>
-      <footer><div class="spacer"></div><button type="button" class="btn primary" data-close>Done</button></footer>
-    </div>
-  </dialog>
 
   <!-- Read the target's memory through the debug probe -->
   <dialog id="memory-dialog" class="dialog wide">
@@ -739,159 +891,6 @@
         <p id="flash-error" class="form-error" hidden></p>
       </div>
       <footer><div class="spacer"></div><button id="fl-cancel" type="button" class="btn">Close</button><button id="fl-go" type="submit" class="btn primary">Flash</button></footer>
-    </form>
-  </dialog>
-
-  <!-- Settings -->
-  <dialog id="settings-dialog" class="dialog">
-    <form id="settings-form" method="dialog" novalidate>
-      <header><h2>Settings</h2></header>
-      <div class="dialog-body">
-        <div class="d-tabs" id="s-tabs" role="tablist" aria-label="Settings">
-          <button type="button" role="tab" data-tab="general" aria-selected="true">General</button>
-          <button type="button" role="tab" data-tab="network" aria-selected="false">Network <i class="on-dot" id="s-ssh-on" hidden></i></button>
-          <button type="button" role="tab" data-tab="tools" aria-selected="false">AI tools <span class="count" id="s-tools-badge"></span></button>
-        </div>
-        <div class="d-panels">
-        <section class="d-panel" id="s-panel-general" role="tabpanel">
-          <h3>Control</h3>
-          <div class="grid2">
-            <label class="field">
-              <span>Give control back to AI when a person stops typing for</span>
-              <select id="s-idle">
-                <option value="1">1 minute</option><option value="2">2 minutes</option><option value="3">3 minutes</option>
-                <option value="5">5 minutes</option><option value="10">10 minutes</option>
-                <option value="30">30 minutes</option><option value="60">1 hour</option><option value="0">Never</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>Agent idle release (minutes)</span>
-              <select id="s-agent-idle">
-                <option value="1">1 minute</option><option value="2">2 minutes</option><option value="3">3 minutes</option>
-                <option value="5">5 minutes</option><option value="10">10 minutes</option>
-                <option value="30">30 minutes</option><option value="60">1 hour</option><option value="0">Never</option>
-              </select>
-              <small>When an AI agent holds control and does nothing for this long, it is released for others.</small>
-            </label>
-          </div>
-          <h3>Updates</h3>
-          <div class="field">
-            <label class="check"><input type="checkbox" id="s-update-check"> <span>Check for a new release once a day</span></label>
-            <small>benchhub asks GitHub and shows a dot next to its version when there is one. It never installs a release on its own; click the version to update.</small>
-          </div>
-          <h3>About</h3>
-          <dl class="facts">
-            <dt>Listening on</dt><dd id="s-listen"></dd>
-            <dt>Configuration</dt><dd id="s-config"></dd>
-            <dt>Version</dt><dd id="s-version"></dd>
-          </dl>
-        </section>
-        <section class="d-panel" id="s-panel-network" role="tabpanel" hidden>
-          <h3>Web page</h3>
-          <div class="grid2">
-            <label class="field"><span>Listen on</span>
-              <select id="s-host"></select>
-              <small>Where other computers reach benchhub. This computer's browser always reaches it at 127.0.0.1.</small></label>
-            <label class="field"><span>Web page port</span>
-              <input id="s-port" type="number" min="1" max="65535" required>
-              <small>Also used by AI agents (MCP).</small></label>
-          </div>
-          <h3>Your own terminal (SSH)</h3>
-          <div class="field">
-            <label class="check"><input type="checkbox" id="s-ssh"> <span>Let people log in to consoles from their own terminal (SSH, PuTTY)</span></label>
-          </div>
-          <div id="s-ssh-fields">
-            <div class="grid2">
-              <label class="field"><span>SSH port</span>
-                <input id="s-ssh-port" type="number" min="1" max="65535"></label>
-            </div>
-          </div>
-          <p id="s-ssh-error" class="form-error" hidden></p>
-        </section>
-        <section class="d-panel" id="s-panel-tools" role="tabpanel" hidden>
-          <h3>Tools AI agents may use</h3>
-          <p class="hint">Every tool an agent is offered takes room in its context, used or not. Reading and typing on consoles is always offered; untick what your agents do not need. Tools for hardware no device has are left out anyway.</p>
-          <div id="s-tools" class="tool-groups"></div>
-          <p class="hint" id="s-tools-count"></p>
-        </section>
-        </div>
-        <p id="settings-error" class="form-error" hidden></p>
-      </div>
-      <footer><button id="open-users" type="button" class="btn">Users…</button><div class="spacer"></div><button type="button" class="btn" data-close>Cancel</button><button type="submit" class="btn primary">Save</button></footer>
-    </form>
-  </dialog>
-
-  <!-- Users and what they may do on each board -->
-  <dialog id="users-dialog" class="dialog wide">
-    <div class="dialog-inner">
-      <header><h2>Users</h2></header>
-      <div class="dialog-body">
-        <p class="hint">People sign in with their name and password, or their token; agents use their token. Boards shows what a user may do on each device.</p>
-        <div id="users-token" class="block" hidden>
-          <p id="users-token-text" class="hint"></p>
-          <div class="copy-box"><code id="users-token-value"></code><button type="button" class="btn small" data-copy="users-token-value">Copy</button></div>
-        </div>
-        <table class="grid-table users-table">
-          <thead><tr><th>Name</th><th>Kind</th><th>Admin</th><th>Bluetooth</th><th>Password</th><th></th></tr></thead>
-          <tbody id="users-body"></tbody>
-        </table>
-        <p id="users-error" class="form-error" hidden></p>
-      </div>
-      <footer><button id="users-add" type="button" class="btn">Add user</button><div class="spacer"></div><button type="button" class="btn primary" data-close>Done</button></footer>
-    </div>
-  </dialog>
-
-  <!-- Add or edit a user -->
-  <dialog id="user-dialog" class="dialog">
-    <form id="user-form" method="dialog" novalidate>
-      <header><h2 id="user-dialog-title">Add user</h2></header>
-      <div class="dialog-body">
-        <div class="grid2">
-          <label class="field"><span>Name</span>
-            <input id="u-name" type="text" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="alice">
-            <small>Lower-case letters, digits, '.', '_' or '-'.</small></label>
-          <label class="field"><span>Kind</span>
-            <select id="u-kind"><option value="human">Person</option><option value="agent">AI agent</option></select></label>
-        </div>
-        <div class="field">
-          <label class="check"><input type="checkbox" id="u-admin"> <span>Administrator: may change devices, users and settings</span></label>
-          <label class="check"><input type="checkbox" id="u-ble"> <span>May use this bench's Bluetooth adapter</span></label>
-        </div>
-        <div id="u-human">
-          <label class="field"><span>Password</span>
-            <input id="u-password" type="password" autocomplete="new-password">
-            <small id="u-password-hint"></small></label>
-          <label class="check" id="u-password-clear-row"><input type="checkbox" id="u-password-clear"> <span>Remove the password</span></label>
-        </div>
-        <label class="field"><span>SSH public keys</span>
-          <textarea id="u-ssh-keys" rows="3" spellcheck="false" placeholder="ssh-ed25519 AAAA… alice@laptop"></textarea>
-          <small>One per line, as in authorized_keys. With a key, the user logs in over SSH without a password.</small></label>
-        <p id="user-error" class="form-error" hidden></p>
-      </div>
-      <footer><div class="spacer"></div><button type="button" class="btn" data-close>Cancel</button><button id="user-save" type="submit" class="btn primary">Add user</button></footer>
-    </form>
-  </dialog>
-
-  <!-- Version and updates -->
-  <dialog id="about-dialog" class="dialog">
-    <form method="dialog">
-      <header><h2>benchhub</h2></header>
-      <div class="dialog-body">
-        <dl class="facts about-facts">
-          <dt>Version</dt><dd id="ab-version"></dd>
-          <dt class="admin-only">Latest release</dt><dd id="ab-latest" class="admin-only"></dd>
-          <dt class="admin-only">Checked</dt><dd id="ab-checked" class="admin-only"></dd>
-        </dl>
-        <p id="ab-message" class="admin-only ab-message"></p>
-        <p id="ab-error" class="form-error" hidden></p>
-        <p class="hint">Releases and source code: <a href="https://github.com/lyx10101010/embedded-benchhub/releases" target="_blank" rel="noopener">github.com/lyx10101010/embedded-benchhub</a></p>
-      </div>
-      <footer>
-        <button id="ab-check" type="button" class="btn admin-only">Check for updates</button>
-        <div class="spacer"></div>
-        <button type="button" class="btn" data-close>Close</button>
-        <button id="ab-install" type="button" class="btn primary" hidden>Update</button>
-      </footer>
     </form>
   </dialog>
 
