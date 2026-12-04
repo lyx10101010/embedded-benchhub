@@ -311,9 +311,12 @@ func TestUserAdministration(t *testing.T) {
 // Grants can be edited from the user's side; the boards change with them.
 func TestUserGrantsEndpointEditsTargets(t *testing.T) {
 	b := newDisconnectedBench(t, withBoard2("none"))
-	code, raw := b.do("PUT", "/api/v1/admin/users/claude/grants", "", []map[string]any{{"target": "board-02", "level": "operate"}})
-	var grants []config.UserGrant
-	if err := json.Unmarshal([]byte(raw), &grants); code != 200 || err != nil || len(grants) != 1 || grants[0].Target != "board-02" || grants[0].Level != "operate" {
+	code, raw := b.putGrants("claude", []map[string]any{{"target": "board-02", "level": "operate"}})
+	var out struct {
+		Grants []config.UserGrant `json:"grants"`
+	}
+	err := json.Unmarshal([]byte(raw), &out)
+	if grants := out.Grants; code != 200 || err != nil || len(grants) != 1 || grants[0].Target != "board-02" || grants[0].Level != "operate" {
 		t.Fatalf("put grants: %d %s", code, raw)
 	}
 	_, board2 := b.do("GET", "/api/v1/admin/targets/board-02", "", nil)
@@ -342,11 +345,11 @@ func TestUserGrantsEndpointEditsTargets(t *testing.T) {
 		"manage":          {{"target": "board-01", "level": "manage"}},
 		"no such console": {{"target": "board-01", "level": "operate", "consoles": []string{"uart9"}}},
 	} {
-		if code, raw := b.do("PUT", "/api/v1/admin/users/claude/grants", "", g); code != http.StatusBadRequest {
+		if code, raw := b.putGrants("claude", g); code != http.StatusBadRequest {
 			t.Errorf("%s: %d %s", name, code, raw)
 		}
 	}
-	if code, raw := b.do("PUT", "/api/v1/admin/users/Bad%20Name/grants", "", []map[string]any{{"target": "board-01", "level": "view"}}); code != http.StatusBadRequest {
+	if code, raw := b.do("PUT", "/api/v1/admin/users/Bad%20Name/grants", "", map[string]any{"grants": []map[string]any{{"target": "board-01", "level": "view"}}}); code != http.StatusBadRequest {
 		t.Errorf("grant to a bad name: %d %s", code, raw)
 	}
 	if code, raw := b.do("GET", "/api/v1/admin/users/claude/grants", "", nil); code != 200 || !strings.Contains(raw, `"target":"board-02"`) {
@@ -673,7 +676,7 @@ func TestDeviceSaveDoesNotResurrectGrants(t *testing.T) {
 		t.Fatalf("get board-01: %d %v", code, device)
 	}
 	// Meanwhile claude's grant on board-01 is taken away.
-	if code, raw := b.do("PUT", "/api/v1/admin/users/claude/grants", "", []map[string]any{}); code != 200 {
+	if code, raw := b.putGrants("claude", []map[string]any{}); code != 200 {
 		t.Fatalf("revoke claude: %d %s", code, raw)
 	}
 	device["description"] = "edited"
@@ -821,7 +824,7 @@ func TestBusyWebSocketFollowsUserChanges(t *testing.T) {
 			}
 		},
 		"loses view": func(t *testing.T, b *bench) {
-			if code, raw := b.do("PUT", "/api/v1/admin/users/watcher/grants", "", []map[string]any{}); code != 200 {
+			if code, raw := b.putGrants("watcher", []map[string]any{}); code != 200 {
 				t.Fatalf("take watcher's grant: %d %s", code, raw)
 			}
 		},
@@ -893,5 +896,71 @@ func TestDeviceSaveWithAccessNeedsItsRevision(t *testing.T) {
 	}
 	if code, body := b.rest("POST", "/api/v1/targets/board-01/control/acquire", viewerSecret, nil); code != http.StatusForbidden {
 		t.Fatalf("watcher acquires after the refused save: %d %v", code, body)
+	}
+}
+
+// putGrants replaces a user's grants as the Users dialog does: it loads
+// them first and sends back the revision it loaded.
+func (b *bench) putGrants(name string, grants []map[string]any) (int, string) {
+	b.t.Helper()
+	code, raw := b.do("GET", "/api/v1/admin/users/"+name+"/grants", "", nil)
+	var loaded struct {
+		Revision string `json:"revision"`
+	}
+	if err := json.Unmarshal([]byte(raw), &loaded); code != 200 || err != nil || loaded.Revision == "" {
+		b.t.Fatalf("grants of %s: %d %s", name, code, raw)
+	}
+	return b.do("PUT", "/api/v1/admin/users/"+name+"/grants", "", map[string]any{"grants": grants, "revision": loaded.Revision})
+}
+
+// A user's Boards table opened before someone changed one of those boards'
+// grants must not save the old grants back: the save is refused, and the
+// board's grant stays.
+func TestUserGrantsSaveDoesNotUndoADeviceSave(t *testing.T) {
+	b := newDisconnectedBench(t)
+	code, raw := b.do("GET", "/api/v1/admin/users/claude/grants", "", nil)
+	var loaded struct {
+		Grants   []config.UserGrant `json:"grants"`
+		Revision string             `json:"revision"`
+	}
+	if err := json.Unmarshal([]byte(raw), &loaded); code != 200 || err != nil || loaded.Revision == "" ||
+		len(loaded.Grants) != 1 || loaded.Grants[0].Target != "board-01" || loaded.Grants[0].Level != "operate" {
+		t.Fatalf("claude's grants: %d %s", code, raw)
+	}
+	// Meanwhile the device dialog lowers claude to view.
+	_, device := b.local("GET", "/api/v1/admin/targets/board-01", nil)
+	device["access"] = map[string]any{"default": "view", "grants": []map[string]any{
+		{"user": "alice", "level": "manage"}, {"user": "claude", "level": "view"},
+	}}
+	if code, body := b.local("PUT", "/api/v1/admin/targets/board-01", device); code != 200 {
+		t.Fatalf("device save: %d %v", code, body)
+	}
+	// The Users dialog saves what it loaded: operate.
+	stale := map[string]any{"grants": []map[string]any{{"target": "board-01", "level": "operate"}}, "revision": loaded.Revision}
+	code, body := b.local("PUT", "/api/v1/admin/users/claude/grants", stale)
+	if code != http.StatusConflict || body["code"] != "conflict" ||
+		body["error"] != "the boards of this user changed since you opened them; reopen the user" {
+		t.Fatalf("save with the old revision: %d %v", code, body)
+	}
+	delete(stale, "revision")
+	if code, body := b.local("PUT", "/api/v1/admin/users/claude/grants", stale); code != http.StatusConflict || body["code"] != "conflict" {
+		t.Fatalf("save without a revision: %d %v", code, body)
+	}
+	if code, body := b.rest("POST", "/api/v1/targets/board-01/control/acquire", agentSecret, nil); code != http.StatusForbidden {
+		t.Fatalf("claude acquires after the refused saves: %d %v", code, body)
+	}
+	_, raw = b.do("GET", "/api/v1/admin/users/claude/grants", "", nil)
+	if !strings.Contains(raw, `"level":"view"`) {
+		t.Fatalf("claude's grants after the refused saves: %s", raw)
+	}
+	// Reopened, the save goes through and answers with the new revision.
+	code, raw = b.putGrants("claude", []map[string]any{{"target": "board-01", "level": "operate"}})
+	var saved struct {
+		Grants   []config.UserGrant `json:"grants"`
+		Revision string             `json:"revision"`
+	}
+	if err := json.Unmarshal([]byte(raw), &saved); code != 200 || err != nil || len(saved.Grants) != 1 ||
+		saved.Grants[0].Level != "operate" || saved.Revision == "" {
+		t.Fatalf("save after reopening: %d %s", code, raw)
 	}
 }

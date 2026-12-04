@@ -381,6 +381,19 @@ func (a *Access) Revision() string {
 	return hex.EncodeToString(sum[:8])
 }
 
+// GrantsRevision is a short fingerprint of a user's grants, as GrantsOf
+// returns them. Like Access.Revision, it lets an editor of the grants
+// notice that someone changed them meanwhile.
+func GrantsRevision(g []UserGrant) string {
+	b, err := json.Marshal(g)
+	if err != nil {
+		// A UserGrant is strings only; it always marshals.
+		panic(err)
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:8])
+}
+
 // Clone returns a deep copy of a; nil stays nil.
 func (a *Access) Clone() *Access {
 	if a == nil {

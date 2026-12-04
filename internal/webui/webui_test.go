@@ -231,7 +231,7 @@ func TestUsersAndGrants(t *testing.T) {
 	if n := strings.Count(js, "grantRow({"); n < 2 {
 		t.Errorf("grantRow is called %d times, want it shared by the Users dialog and the device dialog", n)
 	}
-	for _, want := range []string{"/grants`, grants)", "body.access = "} {
+	for _, want := range []string{"/grants`, { grants, revision: state.userGrantsRevision })", "body.access = "} {
 		if !strings.Contains(js, want) {
 			t.Errorf("app.js lacks %q", want)
 		}

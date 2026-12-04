@@ -65,6 +65,7 @@
     boards: [], // every board's default level and consoles, for the Users dialog
     usersOpen: "", // the user whose Boards table is open
     userGrants: [], // that user's grants
+    userGrantsRevision: "", // the revision of those grants, as loaded
     editingUser: "", // the user in the user form; "" for a new one
     agents: [], // agent users, for Connect AI & people
     hostKey: "",
@@ -2170,7 +2171,9 @@
       return renderUsers();
     }
     try {
-      state.userGrants = (await api("GET", `/api/v1/admin/users/${encodeURIComponent(name)}/grants`)) || [];
+      const loaded = await api("GET", `/api/v1/admin/users/${encodeURIComponent(name)}/grants`);
+      state.userGrants = loaded.grants || [];
+      state.userGrantsRevision = loaded.revision;
     } catch (err) {
       return formError("users-error", err.message);
     }
@@ -2233,7 +2236,11 @@
     }
     btn.disabled = true;
     try {
-      state.userGrants = await api("PUT", `/api/v1/admin/users/${encodeURIComponent(name)}/grants`, grants);
+      // The revision loaded makes the server refuse the save if a device
+      // changed these grants meanwhile; the error says to reopen.
+      const saved = await api("PUT", `/api/v1/admin/users/${encodeURIComponent(name)}/grants`, { grants, revision: state.userGrantsRevision });
+      state.userGrants = saved.grants || [];
+      state.userGrantsRevision = saved.revision;
       toast(`Saved the boards of ${name}`);
     } catch (err) {
       formError("users-error", err.message);
@@ -2448,7 +2455,13 @@
       }
       state.agents.push(agent);
       try {
-        if (boards.length) await api("PUT", `/api/v1/admin/users/${encodeURIComponent(name)}/grants`, boards.map((target) => ({ target, level: "operate" })));
+        if (boards.length) {
+          // A new agent may already have grants, made for its name on another bench.
+          const path = `/api/v1/admin/users/${encodeURIComponent(name)}/grants`;
+          const { grants, revision } = await api("GET", path);
+          const kept = grants.filter((g) => !boards.includes(g.target));
+          await api("PUT", path, { grants: [...kept, ...boards.map((target) => ({ target, level: "operate" }))], revision });
+        }
       } catch (err) {
         toast(`Agent "${name}" was created, but its boards were not saved: ${err.message}`, "error");
       }

@@ -28,9 +28,10 @@ type Manager interface {
 	// RotateUserToken gives a user a new token; the old one stops working.
 	RotateUserToken(name string) (UserInfo, error)
 	// UserGrants returns a user's grants on every device.
-	UserGrants(name string) ([]config.UserGrant, error)
-	// SetUserGrants replaces a user's grants on every device.
-	SetUserGrants(name string, g []config.UserGrant) ([]config.UserGrant, error)
+	UserGrants(name string) (UserGrants, error)
+	// SetUserGrants replaces a user's grants on every device, if they
+	// are still those of g.Revision (else ErrGrantsChanged).
+	SetUserGrants(name string, g UserGrants) (UserGrants, error)
 	// TargetConfig returns the saved configuration of a device.
 	TargetConfig(name string) (config.Target, error)
 	// AddTarget creates and starts a device.
@@ -178,6 +179,16 @@ type UserInfo struct {
 	// Token is the user's bearer token, for handing it to its owner.
 	Token   string   `json:"token"`
 	SSHKeys []string `json:"ssh_keys"`
+}
+
+// UserGrants is a user's grants on every device, as the user's Boards
+// table edits them.
+type UserGrants struct {
+	Grants []config.UserGrant `json:"grants"`
+	// Revision is a fingerprint of the grants as they were loaded. A save
+	// sends back the revision it loaded and is refused if the grants have
+	// changed since, so it does not undo someone else's change.
+	Revision string `json:"revision"`
 }
 
 // UserUpdate creates a user or changes one; fields left out stay as they
@@ -346,7 +357,7 @@ func (s *Server) userRoutes(admin func(string, http.HandlerFunc)) {
 		reply(w, http.StatusOK, out, err)
 	})
 	admin("PUT /api/v1/admin/users/{name}/grants", func(w http.ResponseWriter, r *http.Request) {
-		var g []config.UserGrant
+		var g UserGrants
 		if err := decode(r, &g); err != nil {
 			writeErr(w, err)
 			return

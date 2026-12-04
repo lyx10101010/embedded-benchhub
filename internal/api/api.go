@@ -191,7 +191,7 @@ func Classify(err error) (int, ErrorBody) {
 	case errors.Is(err, xfer.ErrRefused), errors.Is(err, xfer.ErrTooManyRetries):
 		body.Code = "transfer_failed"
 		return http.StatusConflict, body
-	case errors.Is(err, ErrAccessChanged), errors.Is(err, ErrAccessRevisionMissing):
+	case errors.Is(err, ErrAccessChanged), errors.Is(err, ErrAccessRevisionMissing), errors.Is(err, ErrGrantsChanged):
 		body.Code = "conflict"
 		return http.StatusConflict, body
 	case errors.Is(err, ErrCannotUpdate):
@@ -262,6 +262,11 @@ var ErrBadLogin = errors.New("wrong user name or password")
 // someone else changed it, so the save does not bring back a revoked
 // grant.
 var ErrAccessChanged = errors.New("the access of this device changed since you opened it; reopen the device")
+
+// ErrGrantsChanged refuses a save of a user's grants that were loaded
+// before someone changed them, from a device or from the user's side, so
+// the save does not undo that change.
+var ErrGrantsChanged = errors.New("the boards of this user changed since you opened them; reopen the user")
 
 // ErrAccessRevisionMissing refuses a device save that carries access but
 // not the revision of the access it replaces: without it, a change made

@@ -142,30 +142,46 @@ func (a *App) RotateUserToken(name string) (api.UserInfo, error) {
 	return userInfo(*saved), nil
 }
 
-// UserGrants returns a user's grants on every board. The user may be one
-// of another bench, who has grants here but no account.
-func (a *App) UserGrants(name string) ([]config.UserGrant, error) {
+// UserGrants returns a user's grants on every board, with their revision.
+// The user may be one of another bench, who has grants here but no
+// account.
+func (a *App) UserGrants(name string) (api.UserGrants, error) {
 	if err := config.CheckUserName(name); err != nil {
-		return nil, errConfig{err}
+		return api.UserGrants{}, errConfig{err}
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.cfg.GrantsOf(name), nil
+	return grantsOf(a.cfg, name), nil
+}
+
+// grantsOf is name's grants in c, with their revision.
+func grantsOf(c *config.Config, name string) api.UserGrants {
+	g := c.GrantsOf(name)
+	return api.UserGrants{Grants: g, Revision: config.GrantsRevision(g)}
 }
 
 // SetUserGrants replaces a user's grants on every board. Nothing changes
-// when one of them is invalid.
-func (a *App) SetUserGrants(name string, g []config.UserGrant) ([]config.UserGrant, error) {
+// when one of them is invalid, or when the grants are no longer those of
+// g.Revision: a device saved meanwhile may have changed them, and saving
+// the old ones would undo that.
+func (a *App) SetUserGrants(name string, g api.UserGrants) (api.UserGrants, error) {
 	next, err := a.changeUsers(func(c *config.Config) error {
-		if err := c.SetGrantsOf(name, g); err != nil {
+		if err := config.CheckUserName(name); err != nil {
+			return errConfig{err}
+		}
+		// changeUsers holds the lock: the check and the save are one step.
+		if grantsOf(c, name).Revision != g.Revision {
+			return api.ErrGrantsChanged
+		}
+		if err := c.SetGrantsOf(name, g.Grants); err != nil {
 			return errConfig{err}
 		}
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return api.UserGrants{}, err
 	}
-	return next.GrantsOf(name), nil
+	return grantsOf(next, name), nil
 }
 
 // isSelf says by is the user name, signed in over the network. The local
