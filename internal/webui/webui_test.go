@@ -307,8 +307,18 @@ func TestUsersAndGrants(t *testing.T) {
 	}
 	js := string(data)
 	users := pageSection(t, page, "users")
-	if !regexp.MustCompile(`<a id="users-add"[^>]*href="#/users/new"`).MatchString(users) {
-		t.Error("the Users page has no Add user link to #/users/new")
+	// User names never start with "_": #/users/new stays free for a user
+	// called new.
+	if !regexp.MustCompile(`<a id="users-add"[^>]*href="#/users/_new"`).MatchString(users) {
+		t.Error("the Users page has no Add user link to #/users/_new")
+	}
+	if !strings.Contains(js, `const NEW_USER = "_new";`) || strings.Contains(js, `key === "new"`) {
+		t.Error(`app.js does not route a new user to #/users/_new`)
+	}
+	for _, want := range []string{`$("users-token-value").textContent = "";`, `if (!path.startsWith("/users/")) hideToken();`} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js lacks %q: a token shown would stay in the page", want)
+		}
 	}
 	for _, id := range []string{"users-rows", "user-form", "user-page-title", "users-token-value", "user-token-new", "user-boards", "user-delete", "user-delete-error"} {
 		if !strings.Contains(users, `id="`+id+`"`) {

@@ -663,6 +663,8 @@
       state.editor = null;
     }
     state.address = path;
+    // A token shown on a user's page is gone once the page is left.
+    if (!path.startsWith("/users/")) hideToken();
     // The editor of a new device is part of Add device, but sits on the
     // Devices page with the editor of the others.
     showPage(page, page === "add" && parts[1] === "device" ? "devices" : page);
@@ -2446,9 +2448,13 @@
   // ---- users --------------------------------------------------------------------
   //
   // The Users tab lists the users, #/users. Each user has a page,
-  // #/users/<name>, and a new one #/users/new: its profile, its token, what
-  // it may do on each board, and Delete. The page is an editor like a
+  // #/users/<name>, and a new one #/users/_new: its profile, its token,
+  // what it may do on each board, and Delete. The page is an editor like a
   // device's: leaving it with unsaved changes asks first.
+
+  // NEW_USER is the address part of a new user's page. User names never
+  // start with "_", so a user called "new" keeps #/users/new.
+  const NEW_USER = "_new";
 
   // showUsers shows the list, or with a user in parts (the address's parts,
   // still encoded) that user's page.
@@ -2457,6 +2463,7 @@
     $("users-view").hidden = !!key;
     if (!key) {
       $("user-form").hidden = true;
+      hideToken();
       return loadUsers();
     }
     if (parts.length > 2) setAddress(`/users/${key}`);
@@ -2464,7 +2471,7 @@
     if (state.editor === prefix) return;
     state.editor = prefix;
     state.dirty = false;
-    openUserPage(key === "new" ? null : safeDecode(key));
+    openUserPage(key === NEW_USER ? null : safeDecode(key));
   }
 
   // loadUsers fetches the users and lists them.
@@ -2533,6 +2540,7 @@
     // A later address, or leaving the page, makes this load moot.
     const moot = () => gen !== editorGen || state.editor !== prefix;
     $("user-form").hidden = true;
+    hideToken();
     let u = null;
     try {
       const path = name && `/api/v1/admin/users/${encodeURIComponent(name)}/grants`;
@@ -2584,7 +2592,7 @@
     const fresh = state.freshToken;
     state.freshToken = null;
     if (u && fresh && fresh.name === u.name) showToken(u, fresh.token, fresh.why);
-    else $("users-token").hidden = true;
+    else hideToken();
     $("user-token-section").hidden = !u;
     $("user-boards-section").hidden = !u;
     $("user-delete-section").hidden = !u;
@@ -2649,6 +2657,14 @@
     $("users-token-text").textContent = `${why} Copy it now and give it to ${u.kind === "agent" ? "whoever sets up the agent" : u.name}:`;
     $("users-token-value").textContent = token;
     $("users-token").hidden = false;
+  }
+
+  // hideToken hides the token box and takes the token out of the page, so
+  // that it is not left behind in a hidden element.
+  function hideToken() {
+    $("users-token").hidden = true;
+    $("users-token-text").textContent = "";
+    $("users-token-value").textContent = "";
   }
 
   async function newToken(name) {
