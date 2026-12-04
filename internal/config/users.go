@@ -89,8 +89,22 @@ var (
 	errOldSSHKeys = errors.New(`ssh_authorized_keys: SSH keys now belong to users; delete this section and add each key to its owner's ssh_keys in Settings, Users, or under users in this file (docs/linux-service.md)`)
 )
 
-// checkUsers validates the users.
-func (c *Config) checkUsers() error {
+// CheckUserName checks a user name against the rule for names. Grants use
+// it too, also for users of other benches, so that every name a grant
+// holds could log in.
+func CheckUserName(name string) error {
+	if !userName.MatchString(name) {
+		return fmt.Errorf("user name %q: use 1-32 lower-case letters, digits, '.', '_' or '-', starting with a letter or digit", name)
+	}
+	if slices.Contains(reservedNames, name) {
+		return fmt.Errorf("the user name %q is reserved", name)
+	}
+	return nil
+}
+
+// CheckUsers validates the users, for example after one was added or
+// changed. It trims names and lower-cases kinds in place.
+func (c *Config) CheckUsers() error {
 	names := map[string]bool{}
 	tokens := map[string]bool{}
 	for i := range c.Users {
@@ -98,11 +112,8 @@ func (c *Config) checkUsers() error {
 		u.Name = strings.TrimSpace(u.Name)
 		u.Kind = strings.ToLower(strings.TrimSpace(u.Kind))
 		where := fmt.Sprintf("users[%d] (%s)", i, u.Name)
-		if !userName.MatchString(u.Name) {
-			return fmt.Errorf("users[%d]: name %q: use 1-32 lower-case letters, digits, '.', '_' or '-', starting with a letter or digit", i, u.Name)
-		}
-		if slices.Contains(reservedNames, u.Name) {
-			return fmt.Errorf("%s: the name %q is reserved", where, u.Name)
+		if err := CheckUserName(u.Name); err != nil {
+			return fmt.Errorf("users[%d]: %w", i, err)
 		}
 		if names[u.Name] {
 			return fmt.Errorf("duplicate user name %q", u.Name)
@@ -233,6 +244,9 @@ func normalizeAccess(t *Target) error {
 		if g.User == "" {
 			return fmt.Errorf("access: grant %d has no user", i+1)
 		}
+		if err := CheckUserName(g.User); err != nil {
+			return fmt.Errorf("access: grant %d: %w", i+1, err)
+		}
 		if seen[g.User] {
 			return fmt.Errorf("access: user %q has two grants; give each user one", g.User)
 		}
@@ -286,6 +300,9 @@ func (c *Config) GrantsOf(user string) []UserGrant {
 // SetGrantsOf replaces user's grants on every board with grants. Nothing
 // changes when any of them is invalid.
 func (c *Config) SetGrantsOf(user string, grants []UserGrant) error {
+	if err := CheckUserName(user); err != nil {
+		return err
+	}
 	byTarget := map[string]Grant{}
 	for _, ug := range grants {
 		i := slices.IndexFunc(c.Targets, func(t Target) bool { return t.Name == ug.Target })
@@ -348,8 +365,8 @@ func (c *Config) RemoveUser(name string) error {
 	return nil
 }
 
-// cloneAccess returns a deep copy of a.
-func cloneAccess(a *Access) *Access {
+// Clone returns a deep copy of a; nil stays nil.
+func (a *Access) Clone() *Access {
 	if a == nil {
 		return nil
 	}

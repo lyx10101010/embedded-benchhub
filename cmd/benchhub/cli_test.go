@@ -72,8 +72,9 @@ func newCLIBench(t *testing.T, setup ...func(*config.Config)) *cliBench {
 		LogDir: filepath.Join(t.TempDir(), "logs"),
 		Users: []config.User{
 			{Name: "alice", Kind: config.KindHuman, Token: humanToken},
-			{Name: "claude", Kind: config.KindAgent, Token: agentToken},
-			{Name: "watcher", Kind: config.KindHuman, Token: viewerToken},
+			{Name: "claude", Kind: config.KindAgent, Token: agentToken, BLE: true},
+			// watcher has the Bluetooth permission for the ble command.
+			{Name: "watcher", Kind: config.KindHuman, Token: viewerToken, BLE: true},
 		},
 		Targets: []config.Target{{
 			Name: "board-01",

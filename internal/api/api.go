@@ -31,17 +31,17 @@ type Server struct {
 	// ListRelays lists the USB HID relay boards that are plugged in; it
 	// may be nil.
 	ListRelays func() (any, error)
-	// Manager changes devices and settings for the local administrator. The
+	// Manager changes devices, users and settings for administrators. The
 	// admin API is disabled when it is nil.
 	Manager Manager
-	// Updater checks for and installs newer releases, for the local
-	// administrator; nil leaves the update endpoints out.
+	// Updater checks for and installs newer releases, for
+	// administrators; nil leaves the update endpoints out.
 	Updater Updater
 	// Uploads stores firmware files for flashing; may be nil.
 	Uploads *uploads.Store
 	// AgentsMayUse says whether the bench's owner lets agents use a group
 	// of tools that is off by default (programming and erasing chips); nil
-	// means yes. People always may.
+	// means yes. It does not limit people.
 	AgentsMayUse func(group string) bool
 	// Bluetooth is the bench's Bluetooth LE adapter; nil when the system
 	// has no Bluetooth support.
@@ -59,6 +59,7 @@ func (s *Server) Handler() http.Handler {
 	api := http.NewServeMux()
 
 	api.HandleFunc("GET /api/v1/whoami", s.whoami)
+	api.HandleFunc("POST /api/v1/logout", s.logout)
 	api.HandleFunc("GET /api/v1/ports", s.ports)
 	api.HandleFunc("GET /api/v1/relays", s.relays)
 	api.HandleFunc("POST /api/v1/ws-ticket", s.wsTicket)
@@ -88,6 +89,8 @@ func (s *Server) Handler() http.Handler {
 	}
 
 	mux.Handle("/api/", s.Auth.Middleware(api))
+	// Signing in is how a browser gets its credentials.
+	mux.HandleFunc("POST /api/v1/login", s.login)
 	// Browsers authenticate the WebSocket with a ticket, not a header.
 	mux.HandleFunc("GET /ws/targets/{target}/consoles/{console}", s.websocket)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -139,6 +142,9 @@ func Classify(err error) (int, ErrorBody) {
 	var inUse *target.InUseError
 	var bleInUse *bluetooth.InUseError
 	switch {
+	case errors.Is(err, ErrBadLogin):
+		body.Code = "bad_login"
+		return http.StatusUnauthorized, body
 	case errors.As(err, &held):
 		body.Code, body.Holder = "held", &held.Holder
 		return http.StatusConflict, body
@@ -245,6 +251,9 @@ func Classify(err error) (int, ErrorBody) {
 
 var errNotFound = errors.New("not found")
 
+// ErrBadLogin refuses a login. It does not say whether the user exists.
+var ErrBadLogin = errors.New("wrong user name or password")
+
 // ErrToolOff means the bench's owner keeps agents from this operation.
 var ErrToolOff = errors.New("this is turned off for agents on this bench")
 
@@ -326,7 +335,37 @@ func decode(r *http.Request, v any) error {
 
 func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
-	writeJSON(w, http.StatusOK, map[string]any{"actor": p.Actor, "admin": p.Admin, "version": s.Version})
+	writeJSON(w, http.StatusOK, map[string]any{"actor": p.Actor, "admin": p.Admin, "ble": p.BLE, "version": s.Version})
+}
+
+// loginRequest is the body of POST /api/v1/login.
+type loginRequest struct {
+	Name     string `json:"name"`
+	Password string `json:"password"`
+}
+
+// login starts a browser session for a person's name and password.
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	var req loginRequest
+	if err := decode(r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	session, p, ok := s.Auth.Login(req.Name, req.Password)
+	if !ok {
+		writeErr(w, ErrBadLogin)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"token": session, "actor": p.Actor, "admin": p.Admin})
+}
+
+// logout ends the caller's session. A personal token stays valid: it is
+// not the browser's to end.
+func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	if secret, ok := auth.Bearer(r); ok {
+		s.Auth.Logout(secret)
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) ports(w http.ResponseWriter, _ *http.Request) {
@@ -363,7 +402,7 @@ func (s *Server) wsTicket(w http.ResponseWriter, r *http.Request) {
 func (s *Server) listTargets(w http.ResponseWriter, r *http.Request) {
 	out := []target.Status{}
 	for _, t := range s.Registry.Visible(actor(r)) {
-		out = append(out, t.Status())
+		out = append(out, t.StatusFor(actor(r)))
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -374,7 +413,7 @@ func (s *Server) getTarget(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, t.Status())
+	writeJSON(w, http.StatusOK, t.StatusFor(actor(r)))
 }
 
 func (s *Server) acquire(w http.ResponseWriter, r *http.Request) {
@@ -415,7 +454,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, t.Status())
+	writeJSON(w, http.StatusOK, t.StatusFor(actor(r)))
 }
 
 func (s *Server) disconnect(w http.ResponseWriter, r *http.Request) {
@@ -428,7 +467,7 @@ func (s *Server) disconnect(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, t.Status())
+	writeJSON(w, http.StatusOK, t.StatusFor(actor(r)))
 }
 
 func (s *Server) release(w http.ResponseWriter, r *http.Request) {

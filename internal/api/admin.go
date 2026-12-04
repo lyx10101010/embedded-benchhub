@@ -10,9 +10,27 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
 )
 
-// Manager changes devices and settings at runtime. internal/app implements
-// it; every change is saved to the configuration file.
+// Manager changes devices, users and settings at runtime. internal/app
+// implements it; every change is saved to the configuration file.
 type Manager interface {
+	// Users lists the users, with their tokens.
+	Users() []UserInfo
+	// AddUser creates a user with a new token.
+	AddUser(u UserUpdate) (UserInfo, error)
+	// UpdateUser changes a user on behalf of by. An administrator may not
+	// remove their own administrator flag (target.ErrForbidden), unless
+	// by is the local administrator.
+	UpdateUser(by auth.Principal, name string, u UserUpdate) (UserInfo, error)
+	// RemoveUser deletes a user and the user's grants, and releases the
+	// control the user holds. An administrator may not remove themselves
+	// (target.ErrForbidden), unless by is the local administrator.
+	RemoveUser(by auth.Principal, name string) error
+	// RotateUserToken gives a user a new token; the old one stops working.
+	RotateUserToken(name string) (UserInfo, error)
+	// UserGrants returns a user's grants on every device.
+	UserGrants(name string) ([]config.UserGrant, error)
+	// SetUserGrants replaces a user's grants on every device.
+	SetUserGrants(name string, g []config.UserGrant) ([]config.UserGrant, error)
 	// TargetConfig returns the saved configuration of a device.
 	TargetConfig(name string) (config.Target, error)
 	// AddTarget creates and starts a device.
@@ -28,8 +46,8 @@ type Manager interface {
 }
 
 // Updater checks GitHub for a newer release of benchhub and installs it.
-// internal/app implements it. Only the local administrator may use it: an
-// update replaces the program and restarts it.
+// internal/app implements it. Only administrators may use it, the local
+// one or an admin user: an update replaces the program and restarts it.
 type Updater interface {
 	// UpdateStatus returns what the last check found, without asking.
 	UpdateStatus() UpdateStatus
@@ -146,6 +164,38 @@ type Address struct {
 	MCPURL string `json:"mcp_url"`
 }
 
+// UserInfo is a user as administrators see it.
+type UserInfo struct {
+	Name string `json:"name"`
+	// Kind is human or agent.
+	Kind  string `json:"kind"`
+	Admin bool   `json:"admin"`
+	// BLE says the user may use the bench's Bluetooth adapter.
+	BLE bool `json:"ble"`
+	// HasPassword says the user can log in with a password; the password
+	// itself is never shown.
+	HasPassword bool `json:"has_password"`
+	// Token is the user's bearer token, for handing it to its owner.
+	Token   string   `json:"token"`
+	SSHKeys []string `json:"ssh_keys"`
+}
+
+// UserUpdate creates a user or changes one; fields left out stay as they
+// are.
+type UserUpdate struct {
+	// Name and Kind are used only when the user is created. Kind defaults
+	// to human.
+	Name  *string `json:"name,omitempty"`
+	Kind  *string `json:"kind,omitempty"`
+	Admin *bool   `json:"admin,omitempty"`
+	BLE   *bool   `json:"ble,omitempty"`
+	// Password sets a person's password; "" removes it.
+	Password *string `json:"password,omitempty"`
+	// SSHKeys replaces the user's public keys, one authorized_keys line
+	// each.
+	SSHKeys *[]string `json:"ssh_keys,omitempty"`
+}
+
 // SettingsUpdate is a partial settings change.
 type SettingsUpdate struct {
 	// IdleRelease is a Go duration, or a number of minutes; "0" is never.
@@ -246,5 +296,62 @@ func (s *Server) adminRoutes(mux *http.ServeMux) {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	})
+	s.userRoutes(admin)
+}
+
+// userRoutes administer users and their grants.
+func (s *Server) userRoutes(admin func(string, http.HandlerFunc)) {
+	reply := func(w http.ResponseWriter, status int, v any, err error) {
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, status, v)
+	}
+	admin("GET /api/v1/admin/users", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, s.Manager.Users())
+	})
+	admin("POST /api/v1/admin/users", func(w http.ResponseWriter, r *http.Request) {
+		var u UserUpdate
+		if err := decode(r, &u); err != nil {
+			writeErr(w, err)
+			return
+		}
+		out, err := s.Manager.AddUser(u)
+		reply(w, http.StatusCreated, out, err)
+	})
+	admin("PATCH /api/v1/admin/users/{name}", func(w http.ResponseWriter, r *http.Request) {
+		var u UserUpdate
+		if err := decode(r, &u); err != nil {
+			writeErr(w, err)
+			return
+		}
+		out, err := s.Manager.UpdateUser(principal(r), r.PathValue("name"), u)
+		reply(w, http.StatusOK, out, err)
+	})
+	admin("DELETE /api/v1/admin/users/{name}", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.Manager.RemoveUser(principal(r), r.PathValue("name")); err != nil {
+			writeErr(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	admin("POST /api/v1/admin/users/{name}/token", func(w http.ResponseWriter, r *http.Request) {
+		out, err := s.Manager.RotateUserToken(r.PathValue("name"))
+		reply(w, http.StatusOK, out, err)
+	})
+	admin("GET /api/v1/admin/users/{name}/grants", func(w http.ResponseWriter, r *http.Request) {
+		out, err := s.Manager.UserGrants(r.PathValue("name"))
+		reply(w, http.StatusOK, out, err)
+	})
+	admin("PUT /api/v1/admin/users/{name}/grants", func(w http.ResponseWriter, r *http.Request) {
+		var g []config.UserGrant
+		if err := decode(r, &g); err != nil {
+			writeErr(w, err)
+			return
+		}
+		out, err := s.Manager.SetUserGrants(r.PathValue("name"), g)
+		reply(w, http.StatusOK, out, err)
 	})
 }

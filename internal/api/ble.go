@@ -16,14 +16,29 @@ import (
 // MaxBLEScan is the longest scan a caller may ask for.
 const MaxBLEScan = bluetooth.MaxScan
 
+// ErrNoBluetooth refuses a user whom no administrator has let use the
+// bench's Bluetooth adapter. It is an access error (target.ErrForbidden).
+var ErrNoBluetooth error = noBluetooth{}
+
+type noBluetooth struct{}
+
+func (noBluetooth) Error() string {
+	return "Bluetooth is not turned on for you; an administrator can turn it on under Settings, Users"
+}
+
+func (noBluetooth) Unwrap() error { return target.ErrForbidden }
+
 // The Bluetooth endpoints are the bench's, not a device's: any device in
-// range may be connected to. Agents need the owner's leave for all of
-// them, as for the MCP tools.
+// range may be connected to. So every one of them needs the user's
+// Bluetooth permission, and agents also need the owner's leave, as for
+// the MCP tools.
 // Without Bluetooth on this system they answer ble_unsupported.
 func (s *Server) bleRoutes(mux *http.ServeMux) {
 	handle := func(pattern string, h http.HandlerFunc) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			switch {
+			case !principal(r).BLE:
+				writeErr(w, ErrNoBluetooth)
 			case s.Bluetooth == nil:
 				writeErr(w, bluetooth.ErrUnsupported)
 			case s.agentMayUse(w, r, groupBLE):

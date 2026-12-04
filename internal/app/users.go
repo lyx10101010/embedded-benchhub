@@ -1,0 +1,239 @@
+package app
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/api"
+	"github.com/lyx10101010/embedded-benchhub/internal/auth"
+	"github.com/lyx10101010/embedded-benchhub/internal/config"
+	"github.com/lyx10101010/embedded-benchhub/internal/target"
+)
+
+// ---- api.Manager: users ---------------------------------------------------
+
+// Users lists the users, with their tokens, for administrators.
+func (a *App) Users() []api.UserInfo {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make([]api.UserInfo, 0, len(a.cfg.Users))
+	for _, u := range a.cfg.Users {
+		out = append(out, userInfo(u))
+	}
+	return out
+}
+
+// userInfo is u as administrators see it: without the password hash.
+func userInfo(u config.User) api.UserInfo {
+	keys := slices.Clone(u.SSHKeys)
+	if keys == nil {
+		keys = []string{}
+	}
+	return api.UserInfo{
+		Name: u.Name, Kind: u.Kind, Admin: u.Admin, BLE: u.BLE,
+		HasPassword: u.PasswordHash != "", Token: u.Token, SSHKeys: keys,
+	}
+}
+
+// noUser is the error for a user name nobody has.
+func noUser(name string) error {
+	return fmt.Errorf("%w: unknown user %q", target.ErrUnknown, name)
+}
+
+// AddUser creates a user with a new token. A person may get a password
+// at once; an agent uses its token.
+func (a *App) AddUser(u api.UserUpdate) (api.UserInfo, error) {
+	if u.Name == nil {
+		return api.UserInfo{}, errConfig{errors.New("a new user needs a name")}
+	}
+	hash, err := passwordHash(u.Password)
+	if err != nil {
+		return api.UserInfo{}, err
+	}
+	nu := config.User{Name: *u.Name, Kind: config.KindHuman, Token: config.NewToken()}
+	if u.Kind != nil {
+		nu.Kind = *u.Kind
+	}
+	applyUserUpdate(&nu, u, hash)
+	next, err := a.changeUsers(func(c *config.Config) error {
+		c.Users = append(c.Users, nu)
+		return nil
+	})
+	if err != nil {
+		return api.UserInfo{}, err
+	}
+	// Checking the users trims the name, so take the saved one.
+	saved := next.Users[len(next.Users)-1]
+	a.logger.Info("user added", "user", saved.Name, "kind", saved.Kind, "admin", saved.Admin)
+	return userInfo(saved), nil
+}
+
+// UpdateUser changes a user. Name and kind stay: they are part of who the
+// user is in logs and grants. An administrator other than the local one
+// may not drop their own admin flag, so nobody locks the last remote
+// administrator out by accident.
+func (a *App) UpdateUser(by auth.Principal, name string, u api.UserUpdate) (api.UserInfo, error) {
+	if isSelf(by, name) && u.Admin != nil && !*u.Admin {
+		return api.UserInfo{}, fmt.Errorf("%w: you cannot take away your own administrator rights; another administrator, or the browser on the bench PC, can", target.ErrForbidden)
+	}
+	hash, err := passwordHash(u.Password)
+	if err != nil {
+		return api.UserInfo{}, err
+	}
+	next, err := a.changeUsers(func(c *config.Config) error {
+		cu, ok := c.User(name)
+		if !ok {
+			return noUser(name)
+		}
+		applyUserUpdate(cu, u, hash)
+		return nil
+	})
+	if err != nil {
+		return api.UserInfo{}, err
+	}
+	saved, _ := next.User(name)
+	a.logger.Info("user changed", "user", name, "by", by.Actor.String())
+	return userInfo(*saved), nil
+}
+
+// RemoveUser deletes a user and the user's grants. The token, sessions
+// and SSH keys stop working at once, and control the user holds on any
+// board is released.
+func (a *App) RemoveUser(by auth.Principal, name string) error {
+	if isSelf(by, name) {
+		return fmt.Errorf("%w: you cannot remove yourself; another administrator, or the browser on the bench PC, can", target.ErrForbidden)
+	}
+	var gone target.Actor
+	_, err := a.changeUsers(func(c *config.Config) error {
+		u, ok := c.User(name)
+		if !ok {
+			return noUser(name)
+		}
+		gone = target.Actor{Kind: target.Kind(u.Kind), Name: u.Name}
+		return c.RemoveUser(name)
+	})
+	if err != nil {
+		return err
+	}
+	for _, t := range a.Registry.All() {
+		t.Release(gone)
+	}
+	a.logger.Info("user removed", "user", name, "by", by.Actor.String())
+	return nil
+}
+
+// RotateUserToken gives a user a new token; the old one stops working at
+// once.
+func (a *App) RotateUserToken(name string) (api.UserInfo, error) {
+	next, err := a.changeUsers(func(c *config.Config) error {
+		u, ok := c.User(name)
+		if !ok {
+			return noUser(name)
+		}
+		u.Token = config.NewToken()
+		return nil
+	})
+	if err != nil {
+		return api.UserInfo{}, err
+	}
+	saved, _ := next.User(name)
+	a.logger.Info("user token replaced", "user", name)
+	return userInfo(*saved), nil
+}
+
+// UserGrants returns a user's grants on every board. The user may be one
+// of another bench, who has grants here but no account.
+func (a *App) UserGrants(name string) ([]config.UserGrant, error) {
+	if err := config.CheckUserName(name); err != nil {
+		return nil, errConfig{err}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.cfg.GrantsOf(name), nil
+}
+
+// SetUserGrants replaces a user's grants on every board. Nothing changes
+// when one of them is invalid.
+func (a *App) SetUserGrants(name string, g []config.UserGrant) ([]config.UserGrant, error) {
+	next, err := a.changeUsers(func(c *config.Config) error {
+		if err := c.SetGrantsOf(name, g); err != nil {
+			return errConfig{err}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return next.GrantsOf(name), nil
+}
+
+// isSelf says by is the user name, signed in over the network. The local
+// administrator is nobody's account: its name is reserved.
+func isSelf(by auth.Principal, name string) bool {
+	return by.Name == name && !by.Same(auth.LocalAdmin().Actor)
+}
+
+// passwordHash hashes a new password; nil means no change and "" removes
+// the password.
+func passwordHash(pw *string) (*string, error) {
+	if pw == nil || *pw == "" {
+		return pw, nil
+	}
+	h, err := auth.HashPassword(*pw)
+	if err != nil {
+		return nil, errConfig{err}
+	}
+	return &h, nil
+}
+
+// applyUserUpdate copies the fields of up that may change into u. hash is
+// the hashed up.Password.
+func applyUserUpdate(u *config.User, up api.UserUpdate, hash *string) {
+	if up.Admin != nil {
+		u.Admin = *up.Admin
+	}
+	if up.BLE != nil {
+		u.BLE = *up.BLE
+	}
+	if hash != nil {
+		u.PasswordHash = *hash
+	}
+	if up.SSHKeys != nil {
+		u.SSHKeys = slices.Clone(*up.SSHKeys)
+	}
+}
+
+// changeUsers applies change to a copy of the configuration, checks the
+// users and every board's grants against them, saves, and puts the result
+// to work: tokens, sessions, SSH keys and access levels. It returns the
+// configuration now in use, which nobody changes any more.
+func (a *App) changeUsers(change func(*config.Config) error) (*config.Config, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	next := a.cfg.Clone()
+	if err := change(next); err != nil {
+		return nil, err
+	}
+	if err := next.CheckUsers(); err != nil {
+		return nil, errConfig{err}
+	}
+	// A new agent may already have a grant meant for a person of another
+	// bench; the configuration would not load again.
+	for i := range next.Targets {
+		if err := next.CheckAccess(&next.Targets[i]); err != nil {
+			return nil, errConfig{fmt.Errorf("device %q: %w", next.Targets[i].Name, err)}
+		}
+	}
+	if err := next.Save(); err != nil {
+		return nil, fmt.Errorf("saving configuration: %w", err)
+	}
+	a.cfg = next
+	a.Auth.SetUsers(usersOf(next))
+	if err := a.setSSHKeys(next); err != nil {
+		// CheckUsers parsed the keys already.
+		a.logger.Warn("could not install the SSH keys", "error", err)
+	}
+	a.applyAccessLocked()
+	return next, nil
+}

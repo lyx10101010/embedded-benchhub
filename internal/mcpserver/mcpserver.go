@@ -167,11 +167,11 @@ func Handler(opts Options) http.Handler {
 		Stateless: true,
 	})
 	verify := func(_ context.Context, token string, _ *http.Request) (*mcpauth.TokenInfo, error) {
-		a, ok := opts.Auth.Lookup(token)
+		p, ok := opts.Auth.Lookup(token)
 		if !ok {
 			return nil, mcpauth.ErrInvalidToken
 		}
-		return &mcpauth.TokenInfo{UserID: a.Name, Scopes: []string{string(a.Kind)}}, nil
+		return &mcpauth.TokenInfo{UserID: p.Name, Scopes: []string{string(p.Kind)}, Extra: map[string]any{principalKey: p}}, nil
 	}
 	return mcpauth.RequireBearerToken(verify, &mcpauth.RequireBearerTokenOptions{AllowMissingExpiration: true})(h)
 }
@@ -248,13 +248,18 @@ func NewServer(opts Options, groups ...string) *mcp.Server {
 
 type tools struct{ opts Options }
 
-// actorFrom recovers the caller from the verified bearer token.
-func actorFrom(req *mcp.CallToolRequest) (target.Actor, error) {
-	if req != nil && req.Extra != nil && req.Extra.TokenInfo != nil && len(req.Extra.TokenInfo.Scopes) > 0 {
-		ti := req.Extra.TokenInfo
-		return target.Actor{Kind: target.Kind(ti.Scopes[0]), Name: ti.UserID}, nil
+// principalKey is where the verifier puts the caller in TokenInfo.Extra.
+const principalKey = "principal"
+
+// principalFrom recovers the caller, with the administrator and Bluetooth
+// permissions, from the verified bearer token.
+func principalFrom(req *mcp.CallToolRequest) (auth.Principal, error) {
+	if req != nil && req.Extra != nil && req.Extra.TokenInfo != nil {
+		if p, ok := req.Extra.TokenInfo.Extra[principalKey].(auth.Principal); ok {
+			return p, nil
+		}
 	}
-	return target.Actor{}, errors.New("unauthenticated")
+	return auth.Principal{}, errors.New("unauthenticated")
 }
 
 func text(s string) *mcp.CallToolResult {
@@ -346,13 +351,14 @@ func (t *tools) registerLog(s *mcp.Server) {
 type empty struct{}
 
 func (t *tools) listTargets(_ context.Context, req *mcp.CallToolRequest, _ empty) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
+	a := who.Actor
 	var out []target.Status
 	for _, tg := range t.opts.Registry.Visible(a) {
-		out = append(out, tg.Status())
+		out = append(out, tg.StatusFor(a))
 	}
 	return text(fmt.Sprintf("you are %s\n%s", a, asJSON(out))), nil, nil
 }
@@ -362,22 +368,24 @@ type statusIn struct {
 }
 
 func (t *tools) status(_ context.Context, req *mcp.CallToolRequest, in statusIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
+	a := who.Actor
 	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	return text(asJSON(tg.Status())), nil, nil
+	return text(asJSON(tg.StatusFor(a))), nil, nil
 }
 
 func (t *tools) acquire(_ context.Context, req *mcp.CallToolRequest, in statusIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
+	a := who.Actor
 	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
@@ -395,10 +403,11 @@ type connectIn struct {
 }
 
 func (t *tools) connect(ctx context.Context, req *mcp.CallToolRequest, in connectIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
+	a := who.Actor
 	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
@@ -406,14 +415,15 @@ func (t *tools) connect(ctx context.Context, req *mcp.CallToolRequest, in connec
 	if err := tg.Connect(ctx, a, in.TakeOver); err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	return text("connected; ports are opening\n" + asJSON(tg.Status())), nil, nil
+	return text("connected; ports are opening\n" + asJSON(tg.StatusFor(a))), nil, nil
 }
 
 func (t *tools) disconnect(ctx context.Context, req *mcp.CallToolRequest, in statusIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
+	a := who.Actor
 	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
@@ -421,14 +431,15 @@ func (t *tools) disconnect(ctx context.Context, req *mcp.CallToolRequest, in sta
 	if err := tg.Disconnect(ctx, a); err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	return text("disconnected\n" + asJSON(tg.Status())), nil, nil
+	return text("disconnected\n" + asJSON(tg.StatusFor(a))), nil, nil
 }
 
 func (t *tools) release(_ context.Context, req *mcp.CallToolRequest, in statusIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
+	a := who.Actor
 	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
@@ -445,10 +456,11 @@ type readIn struct {
 }
 
 func (t *tools) read(ctx context.Context, req *mcp.CallToolRequest, in readIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
+	a := who.Actor
 	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
@@ -474,10 +486,11 @@ type writeIn struct {
 }
 
 func (t *tools) write(ctx context.Context, req *mcp.CallToolRequest, in writeIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
+	a := who.Actor
 	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
@@ -541,10 +554,11 @@ func matchText(m stream.Match) string {
 }
 
 func (t *tools) expect(ctx context.Context, req *mcp.CallToolRequest, in expectIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
+	a := who.Actor
 	tg, re, since, err := t.expectArgs(a, in)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
@@ -562,10 +576,11 @@ type expectSendIn struct {
 }
 
 func (t *tools) expectSend(ctx context.Context, req *mcp.CallToolRequest, in expectSendIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
+	a := who.Actor
 	tg, re, since, err := t.expectArgs(a, in.expectIn)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
@@ -590,10 +605,11 @@ type execIn struct {
 }
 
 func (t *tools) exec(ctx context.Context, req *mcp.CallToolRequest, in execIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
+	a := who.Actor
 	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
@@ -627,10 +643,11 @@ type breakIn struct {
 }
 
 func (t *tools) breakLine(ctx context.Context, req *mcp.CallToolRequest, in breakIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
+	a := who.Actor
 	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
@@ -648,10 +665,11 @@ type linesIn struct {
 }
 
 func (t *tools) setLines(ctx context.Context, req *mcp.CallToolRequest, in linesIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
+	a := who.Actor
 	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
@@ -671,10 +689,11 @@ type configIn struct {
 }
 
 func (t *tools) config(ctx context.Context, req *mcp.CallToolRequest, in configIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
+	a := who.Actor
 	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
@@ -692,10 +711,11 @@ type logIn struct {
 }
 
 func (t *tools) getLog(_ context.Context, req *mcp.CallToolRequest, in logIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
+	a := who.Actor
 	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")

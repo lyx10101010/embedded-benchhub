@@ -105,6 +105,9 @@ func TestAccessValidation(t *testing.T) {
 		"bad default":     `{default: root}`,
 		"bad level":       `{grants: [{user: alice, level: admin}]}`,
 		"duplicate grant": `{grants: [{user: alice, level: view}, {user: alice, level: operate}]}`,
+		"bad user name":   `{grants: [{user: "Alice Smith", level: view}]}`,
+		"ssh separator":   `{grants: [{user: "alice+b1", level: view}]}`,
+		"reserved name":   `{grants: [{user: local, level: view}]}`,
 	} {
 		body := "targets: [{name: b1, consoles: [{name: shell, port: x}], access: " + access + "}]\n"
 		if _, err := load(t, body); err == nil {
@@ -208,6 +211,15 @@ func TestSetGrantsOfRewritesTargets(t *testing.T) {
 	// A refused change changes nothing.
 	if got := c.GrantsOf("agent-x"); len(got) != 1 || got[0].Target != "b1" {
 		t.Fatalf("after refused changes: %+v", got)
+	}
+	// A user of another bench may have grants, under a valid name only.
+	if err := c.SetGrantsOf("bob.elsewhere", []UserGrant{{Target: "b1", Level: "view"}}); err != nil {
+		t.Fatalf("grant to a user of another bench: %v", err)
+	}
+	for _, name := range []string{"Bob", "bob/b1", "benchhub", ""} {
+		if err := c.SetGrantsOf(name, []UserGrant{{Target: "b1", Level: "view"}}); err == nil {
+			t.Errorf("grant to %q accepted", name)
+		}
 	}
 	if err := c.SetGrantsOf("agent-x", nil); err != nil || len(c.GrantsOf("agent-x")) != 0 {
 		t.Fatalf("clearing: %v %+v", err, c.GrantsOf("agent-x"))

@@ -49,10 +49,11 @@ type sendFileIn struct {
 }
 
 func (t *tools) sendFile(ctx context.Context, req *mcp.CallToolRequest, in sendFileIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
+	a := who.Actor
 	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")

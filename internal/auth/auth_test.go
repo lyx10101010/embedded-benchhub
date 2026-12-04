@@ -3,6 +3,7 @@ package auth
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -192,11 +193,18 @@ func TestSessionFollowsUserChanges(t *testing.T) {
 	}
 	bobSession, _, _ := a.Login("bob", "bob-password")
 
+	// Auth keeps its own copy: changing the caller's slice changes nothing
+	// until SetUsers, and nothing after it.
 	users[0].Admin = false
+	if p, ok := a.Lookup(session); !ok || !p.Admin {
+		t.Fatalf("the caller's slice changed auth: %+v %v", p, ok)
+	}
 	a.SetUsers(users)
+	users[0].Admin = true
 	if p, ok := a.Lookup(session); !ok || p.Admin || p.BLE {
 		t.Fatalf("after losing admin: %+v %v", p, ok)
 	}
+	users[0].Admin = false
 
 	a.SetUsers(users[1:])
 	if _, ok := a.Lookup(session); ok {
@@ -212,6 +220,42 @@ func TestSessionFollowsUserChanges(t *testing.T) {
 	}
 	if _, ok := a.Lookup(bobSession); !ok {
 		t.Fatal("bob lost his session")
+	}
+}
+
+// A new password ends the sessions started with the old one: whoever
+// learned it is signed out. Other users keep theirs.
+func TestPasswordChangeEndsSessions(t *testing.T) {
+	users := testUsers(t)
+	a := New(users)
+	alice, _, _ := a.Login("alice", "alice-password")
+	bob, _, _ := a.Login("bob", "bob-password")
+
+	changed := slices.Clone(users)
+	changed[1].Token = "bob-new-token-0123456789"
+	a.SetUsers(changed)
+	if _, ok := a.Lookup(bob); !ok {
+		t.Fatal("a new token ended bob's session")
+	}
+	changed[1].PasswordHash = hashOf(t, "bob-new-password")
+	a.SetUsers(changed)
+	if _, ok := a.Lookup(bob); ok {
+		t.Fatal("bob's session survived a new password")
+	}
+	if _, ok := a.Lookup(alice); !ok {
+		t.Fatal("alice lost her session when bob's password changed")
+	}
+	if _, _, ok := a.Login("bob", "bob-password"); ok {
+		t.Fatal("the old password still logs in")
+	}
+	if _, _, ok := a.Login("bob", "bob-new-password"); !ok {
+		t.Fatal("the new password does not log in")
+	}
+	// Removing the password ends the sessions too.
+	changed[0].PasswordHash = ""
+	a.SetUsers(changed)
+	if _, ok := a.Lookup(alice); ok {
+		t.Fatal("alice's session survived the removal of her password")
 	}
 }
 

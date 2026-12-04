@@ -23,7 +23,8 @@ const (
 
 // withBLE gives the bench a simulated Bluetooth adapter that hears two
 // devices: a development kit being tested, which is not one of the bench's
-// boards, and somebody's watch. on lets agents use Bluetooth.
+// boards, and somebody's watch. Every harness user, and a second agent,
+// codex, may use Bluetooth. on lets agents use Bluetooth on this bench.
 func withBLE(t *testing.T, on bool) (func(*config.Config, *fakedev.Device), *fakedev.Peripheral, *fakedev.Peripheral) {
 	devkit := fakedev.NewPeripheral("DevKit", devkitBLE)
 	watch := fakedev.NewPeripheral("Somebody's Watch", watchBLE)
@@ -35,9 +36,7 @@ func withBLE(t *testing.T, on bool) (func(*config.Config, *fakedev.Device), *fak
 	return func(cfg *config.Config, _ *fakedev.Device) {
 		cfg.Users = append(cfg.Users, config.User{Name: "codex", Kind: config.KindAgent, Token: agent2Secret, BLE: true})
 		for i := range cfg.Users {
-			if cfg.Users[i].Name == "claude" {
-				cfg.Users[i].BLE = true
-			}
+			cfg.Users[i].BLE = true
 		}
 		if on {
 			cfg.MCPToolsOn = append(cfg.MCPToolsOn, "ble")
@@ -165,7 +164,8 @@ func TestAgentTestsABluetoothDevice(t *testing.T) {
 }
 
 // Agents reach every device in range, so they get Bluetooth only when the
-// owner turns it on, over MCP and over REST alike. People always may.
+// owner turns it on, over MCP and over REST alike. People with the
+// Bluetooth permission always may.
 func TestBluetoothIsOffForAgentsByDefault(t *testing.T) {
 	setup, devkit, _ := withBLE(t, false)
 	b := newDisconnectedBench(t, setup)
@@ -217,6 +217,59 @@ func TestBluetoothIsOffForAgentsByDefault(t *testing.T) {
 	}
 	if code, raw := b.raw("GET", "/api/v1/ble/connections", agentSecret); code != http.StatusOK || !strings.Contains(raw, `"name":"alice"`) {
 		t.Fatalf("agent lists connections: %d %s", code, raw)
+	}
+}
+
+// Bluetooth reaches every device in range, so a user needs an
+// administrator's leave to use it, over REST and MCP alike.
+func TestBLENeedsPermission(t *testing.T) {
+	setup, devkit, _ := withBLE(t, true)
+	b := newDisconnectedBench(t, setup, func(cfg *config.Config, _ *fakedev.Device) {
+		for i := range cfg.Users {
+			if cfg.Users[i].Name == "alice" || cfg.Users[i].Name == "claude" {
+				cfg.Users[i].BLE = false
+			}
+		}
+	})
+	const why = "Bluetooth is not turned on for you; an administrator can turn it on under Settings, Users"
+	for _, r := range []struct{ method, path string }{
+		{"GET", "/api/v1/ble/scan?seconds=1"},
+		{"GET", "/api/v1/ble/connections"},
+		{"POST", "/api/v1/ble/connect"},
+		{"GET", "/api/v1/ble/devices/" + devkitBLE + "/read?characteristic=2a19"},
+	} {
+		code, body := b.rest(r.method, r.path, humanSecret, map[string]any{"address": devkitBLE})
+		if code != http.StatusForbidden || body["code"] != "forbidden" || body["error"] != why {
+			t.Fatalf("alice %s %s without Bluetooth: %d %v", r.method, r.path, code, body)
+		}
+	}
+	cs := b.mcp(agentSecret)
+	for _, c := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"ble_scan", map[string]any{"seconds": 1}},
+		{"ble_connect", map[string]any{"address": devkitBLE}},
+		{"ble_connections", nil},
+	} {
+		if out, isErr := call(t, cs, c.tool, c.args); !isErr || out != "[forbidden] "+why {
+			t.Fatalf("claude %s without Bluetooth: %v %s", c.tool, isErr, out)
+		}
+	}
+	if devkit.Connected() {
+		t.Fatal("a refused connect reached the device")
+	}
+
+	for _, name := range []string{"alice", "claude"} {
+		if code, body := b.local("PATCH", "/api/v1/admin/users/"+name, map[string]any{"ble": true}); code != http.StatusOK || body["ble"] != true {
+			t.Fatalf("turn Bluetooth on for %s: %d %v", name, code, body)
+		}
+	}
+	if code, raw := b.raw("GET", "/api/v1/ble/scan?seconds=1", humanSecret); code != http.StatusOK || !strings.Contains(raw, devkitBLE) {
+		t.Fatalf("alice scans with Bluetooth: %d %s", code, raw)
+	}
+	if out, isErr := call(t, cs, "ble_scan", map[string]any{"seconds": 1}); isErr || !strings.Contains(out, devkitBLE) {
+		t.Fatalf("claude scans with Bluetooth: %s", out)
 	}
 }
 

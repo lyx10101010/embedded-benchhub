@@ -344,6 +344,56 @@ func TestUserKeysLogIn(t *testing.T) {
 	}
 }
 
+// Removing a key from a user in Settings, Users ends its SSH logins at
+// once, without a restart; adding it back lets it in again.
+func TestRemovedUserKeyStopsLogIn(t *testing.T) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key.PublicKey()))) + " alice@laptop"
+	b := newServedBench(t, "127.0.0.1:0", "", func(c *config.Config) {
+		c.Users[0].SSHKeys = []string{line}
+	})
+	web := b.app.Settings().Port
+	sshPort := freePort(t)
+	if code, _, body := b.admin(web, "PATCH", "/api/v1/admin/settings", map[string]any{"ssh": true, "ssh_port": sshPort}); code != 200 {
+		t.Fatalf("ssh on: %d %s", code, body)
+	}
+	login := func() error {
+		client, err := ssh.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", sshPort), &ssh.ClientConfig{
+			User: "nobody", Auth: []ssh.AuthMethod{ssh.PublicKeys(key)},
+			HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second,
+		})
+		if err == nil {
+			_ = client.Close()
+		}
+		return err
+	}
+	if err := login(); err != nil {
+		t.Fatalf("key login: %v", err)
+	}
+	if code, _, body := b.admin(web, "PATCH", "/api/v1/admin/users/alice", map[string]any{"ssh_keys": []string{}}); code != 200 || !strings.Contains(body, `"ssh_keys":[]`) {
+		t.Fatalf("remove alice's key: %d %s", code, body)
+	}
+	if err := login(); err == nil {
+		t.Fatal("a removed key still logs in")
+	}
+	if u, _ := b.saved().User("alice"); len(u.SSHKeys) != 0 {
+		t.Fatalf("the removed key is saved: %v", u.SSHKeys)
+	}
+	if code, _, body := b.admin(web, "PATCH", "/api/v1/admin/users/alice", map[string]any{"ssh_keys": []string{line}}); code != 200 {
+		t.Fatalf("add alice's key back: %d %s", code, body)
+	}
+	if err := login(); err != nil {
+		t.Fatalf("key login after adding it back: %v", err)
+	}
+}
+
 // Stopping, as for the restart after an update, must neither wait for
 // requests that wait for news, such as a page's long polls, nor fail
 // because of them: main restarts only after a clean stop.

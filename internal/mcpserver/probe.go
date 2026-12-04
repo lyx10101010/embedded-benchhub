@@ -107,10 +107,11 @@ type monitorIn struct {
 }
 
 func (t *tools) probeMonitor(ctx context.Context, req *mcp.CallToolRequest, in monitorIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
+	a := who.Actor
 	if strings.TrimSpace(in.Command) == "" {
 		return nil, nil, badArgs("command is required")
 	}
@@ -134,10 +135,11 @@ type probeLogIn struct {
 }
 
 func (t *tools) probeLog(_ context.Context, req *mcp.CallToolRequest, in probeLogIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
+	a := who.Actor
 	tg, _, err := t.probeTarget(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
@@ -158,10 +160,11 @@ func (t *tools) probeLog(_ context.Context, req *mcp.CallToolRequest, in probeLo
 }
 
 func (t *tools) probeStatus(_ context.Context, req *mcp.CallToolRequest, in probeIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
+	a := who.Actor
 	_, p, err := t.probeTarget(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
@@ -178,10 +181,11 @@ type flashIn struct {
 }
 
 func (t *tools) probeFlash(ctx context.Context, req *mcp.CallToolRequest, in flashIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
+	a := who.Actor
 	tg, _, err := t.probeTarget(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
@@ -230,10 +234,11 @@ func (t *tools) probeFlash(ctx context.Context, req *mcp.CallToolRequest, in fla
 }
 
 func (t *tools) probeErase(ctx context.Context, req *mcp.CallToolRequest, in probeIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
+	a := who.Actor
 	tg, _, err := t.probeTarget(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
@@ -269,10 +274,11 @@ func (t *tools) probeGo(ctx context.Context, req *mcp.CallToolRequest, in probeI
 }
 
 func (t *tools) runControl(_ context.Context, req *mcp.CallToolRequest, name string, op func(*target.Target, target.Actor) error) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
+	a := who.Actor
 	tg, p, err := t.probeTarget(a, name)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
@@ -290,10 +296,11 @@ type readMemIn struct {
 }
 
 func (t *tools) probeReadMemory(ctx context.Context, req *mcp.CallToolRequest, in readMemIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
+	a := who.Actor
 	tg, _, err := t.probeTarget(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
@@ -316,10 +323,11 @@ type writeMemIn struct {
 }
 
 func (t *tools) probeWriteMemory(ctx context.Context, req *mcp.CallToolRequest, in writeMemIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
+	a := who.Actor
 	tg, _, err := t.probeTarget(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
@@ -339,10 +347,11 @@ func (t *tools) probeWriteMemory(ctx context.Context, req *mcp.CallToolRequest, 
 }
 
 func (t *tools) probeRegisters(ctx context.Context, req *mcp.CallToolRequest, in probeIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
+	a := who.Actor
 	tg, _, err := t.probeTarget(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
@@ -366,10 +375,11 @@ type writeRegIn struct {
 }
 
 func (t *tools) probeWriteRegister(ctx context.Context, req *mcp.CallToolRequest, in writeRegIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
+	a := who.Actor
 	tg, _, err := t.probeTarget(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")

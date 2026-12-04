@@ -59,6 +59,19 @@ func (t *tools) registerBLE(s *mcp.Server) {
 		Description: "Return the notifications a device sent since a sequence number, waiting up to timeout_ms for the first when there are none yet, and with idle_ms collecting more until the device is quiet that long."}, t.bleNotifications)
 }
 
+// bleActor returns the caller of a Bluetooth tool, who needs an
+// administrator's leave to use the adapter, as over REST.
+func (t *tools) bleActor(req *mcp.CallToolRequest) (target.Actor, error) {
+	p, err := principalFrom(req)
+	if err != nil {
+		return target.Actor{}, err
+	}
+	if !p.BLE {
+		return target.Actor{}, toolErr(api.ErrNoBluetooth, "")
+	}
+	return p.Actor, nil
+}
+
 type bleScanIn struct {
 	Seconds int    `json:"seconds,omitempty" jsonschema:"how long to listen (default 5, max 30)"`
 	Name    string `json:"name,omitempty" jsonschema:"only devices whose advertised name contains this text, ignoring case"`
@@ -66,7 +79,7 @@ type bleScanIn struct {
 }
 
 func (t *tools) bleScan(ctx context.Context, req *mcp.CallToolRequest, in bleScanIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	a, err := t.bleActor(req)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -82,7 +95,7 @@ type bleAddressIn struct {
 }
 
 func (t *tools) bleConnect(ctx context.Context, req *mcp.CallToolRequest, in bleAddressIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	a, err := t.bleActor(req)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -101,7 +114,7 @@ func (t *tools) bleStatus(a target.Actor, address string) (*mcp.CallToolResult, 
 }
 
 func (t *tools) bleDisconnect(_ context.Context, req *mcp.CallToolRequest, in bleAddressIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	a, err := t.bleActor(req)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -111,7 +124,10 @@ func (t *tools) bleDisconnect(_ context.Context, req *mcp.CallToolRequest, in bl
 	return text("disconnected"), nil, nil
 }
 
-func (t *tools) bleConnections(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+func (t *tools) bleConnections(_ context.Context, req *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+	if _, err := t.bleActor(req); err != nil {
+		return nil, nil, err
+	}
 	return text(asJSON(t.opts.Bluetooth.Connections())), nil, nil
 }
 
@@ -123,7 +139,7 @@ type bleChar struct {
 }
 
 func (t *tools) bleRead(ctx context.Context, req *mcp.CallToolRequest, in bleChar) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	a, err := t.bleActor(req)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -142,7 +158,7 @@ type bleWriteIn struct {
 }
 
 func (t *tools) bleWrite(ctx context.Context, req *mcp.CallToolRequest, in bleWriteIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	a, err := t.bleActor(req)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -166,7 +182,7 @@ type bleSubscribeIn struct {
 }
 
 func (t *tools) bleSubscribe(ctx context.Context, req *mcp.CallToolRequest, in bleSubscribeIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	a, err := t.bleActor(req)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -189,7 +205,7 @@ type bleNotificationsIn struct {
 }
 
 func (t *tools) bleNotifications(ctx context.Context, req *mcp.CallToolRequest, in bleNotificationsIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	a, err := t.bleActor(req)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -73,20 +74,32 @@ type ticket struct {
 // TicketTTL is how long a WebSocket ticket stays valid.
 const TicketTTL = 30 * time.Second
 
-// New creates an authenticator for the given users.
+// New creates an authenticator for the given users. It keeps a copy, so
+// later changes to the slice need SetUsers.
 func New(users []User) *Auth {
-	return &Auth{users: users, sessions: make(map[string]session), tickets: make(map[string]ticket)}
+	return &Auth{users: slices.Clone(users), sessions: make(map[string]session), tickets: make(map[string]ticket)}
 }
 
 // SetUsers replaces the users, for example after one was added or changed.
 // Sessions of users who are gone end, also if a user of the same name is
-// added later.
+// added later. So do sessions of a user whose password changed: whoever
+// learned the old one is signed out.
 func (a *Auth) SetUsers(users []User) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.users = users
+	before := a.users
+	a.users = slices.Clone(users)
+	hashOf := func(list []User, name string) (string, bool) {
+		i := slices.IndexFunc(list, func(u User) bool { return u.Name == name })
+		if i < 0 {
+			return "", false
+		}
+		return list[i].PasswordHash, true
+	}
 	for id, s := range a.sessions {
-		if _, ok := a.userLocked(s.user); !ok {
+		now, ok := hashOf(a.users, s.user)
+		was, _ := hashOf(before, s.user)
+		if !ok || now != was {
 			delete(a.sessions, id)
 		}
 	}
@@ -104,13 +117,28 @@ func (a *Auth) userLocked(name string) (User, bool) {
 
 // Lookup returns the principal for a user's token or a session. It
 // compares against every token in constant time so timing does not reveal
-// which prefix matched.
+// which prefix matched. Tokens are checked under the read lock, since
+// every request does it; only a session, which is extended on use, needs
+// the write lock.
 func (a *Auth) Lookup(secret string) (Principal, bool) {
 	if secret == "" {
 		return Principal{}, false
 	}
+	if p, ok := a.tokenOwner(secret); ok {
+		return p, true
+	}
+	if !strings.HasPrefix(secret, sessionPrefix) {
+		return Principal{}, false
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.sessionLocked(secret)
+}
+
+// tokenOwner returns the user whose token secret is.
+func (a *Auth) tokenOwner(secret string) (Principal, bool) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
 	var (
 		found Principal
 		ok    bool
@@ -120,21 +148,29 @@ func (a *Auth) Lookup(secret string) (Principal, bool) {
 			found, ok = u.Principal(), true
 		}
 	}
-	if !ok && strings.HasPrefix(secret, sessionPrefix) {
-		found, ok = a.sessionLocked(secret)
-	}
 	return found, ok
+}
+
+// Bearer returns the secret of an "Authorization: Bearer" header. found is
+// false when the request has no Authorization header; a header of another
+// scheme gives an empty secret.
+func Bearer(r *http.Request) (secret string, found bool) {
+	h := r.Header.Get("Authorization")
+	if h == "" {
+		return "", false
+	}
+	secret, _ = strings.CutPrefix(h, "Bearer ")
+	if secret == h {
+		return "", true
+	}
+	return strings.TrimSpace(secret), true
 }
 
 // FromRequest authenticates a request: by bearer token if one is sent,
 // otherwise as the local administrator if the request qualifies.
 func (a *Auth) FromRequest(r *http.Request) (Principal, bool) {
-	if h := r.Header.Get("Authorization"); h != "" {
-		secret, found := strings.CutPrefix(h, "Bearer ")
-		if !found {
-			return Principal{}, false
-		}
-		return a.Lookup(strings.TrimSpace(secret))
+	if secret, found := Bearer(r); found {
+		return a.Lookup(secret)
 	}
 	if r.Header.Get(LocalHeader) != "" && IsLocal(r) {
 		return LocalAdmin(), true

@@ -69,10 +69,11 @@ func consoleEnd(tg *target.Target, name string) (string, int64) {
 }
 
 func (t *tools) powerStatus(_ context.Context, req *mcp.CallToolRequest, in probeIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
+	a := who.Actor
 	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
@@ -81,10 +82,11 @@ func (t *tools) powerStatus(_ context.Context, req *mcp.CallToolRequest, in prob
 }
 
 func (t *tools) powerSet(ctx context.Context, req *mcp.CallToolRequest, name string, on bool) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
+	a := who.Actor
 	tg, err := t.lookup(a, name)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
@@ -114,10 +116,11 @@ type powerCycleIn struct {
 }
 
 func (t *tools) powerCycle(ctx context.Context, req *mcp.CallToolRequest, in powerCycleIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
+	a := who.Actor
 	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")

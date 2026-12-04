@@ -585,6 +585,22 @@ func (a *App) keepPasswords(name string, tc *config.Target, was map[string]strin
 	}
 }
 
+// keepAccess gives an edited device that was sent without access the
+// access it has, so an editor that does not know about grants keeps them.
+// Access that is sent, even empty, replaces it.
+func (a *App) keepAccess(name string, tc *config.Target) {
+	if tc.Access != nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, old := range a.cfg.Targets {
+		if old.Name == name {
+			tc.Access = old.Access.Clone()
+		}
+	}
+}
+
 // consoleOrigins tells for each console of an edited device which console
 // of the saved device it was: the one of the same name, or the one named
 // in RenamedFrom, which it clears. A console that is new has no entry,
@@ -763,6 +779,7 @@ func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error)
 		return config.Target{}, errConfig{err}
 	}
 	a.keepPasswords(name, &tc, was)
+	a.keepAccess(name, &tc)
 	if err := config.NormalizeTarget(&tc); err != nil {
 		return config.Target{}, errConfig{err}
 	}

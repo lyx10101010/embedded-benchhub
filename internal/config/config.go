@@ -433,7 +433,7 @@ func (c *Config) normalize() (bool, error) {
 	if _, err := c.AgentIdleReleaseDuration(); err != nil {
 		return false, err
 	}
-	if err := c.checkUsers(); err != nil {
+	if err := c.CheckUsers(); err != nil {
 		return false, err
 	}
 	changed := false
@@ -819,7 +819,7 @@ func (c *Config) Clone() *Config {
 			}
 			t.Probe = &p
 		}
-		t.Access = cloneAccess(t.Access)
+		t.Access = t.Access.Clone()
 		out.Targets[i] = t
 	}
 	return &out

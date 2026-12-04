@@ -52,10 +52,11 @@ type serialFlashIn struct {
 }
 
 func (t *tools) serialFlash(ctx context.Context, req *mcp.CallToolRequest, in serialFlashIn) (*mcp.CallToolResult, any, error) {
-	a, err := actorFrom(req)
+	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
+	a := who.Actor
 	tg, err := t.lookup(a, in.Target)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
