@@ -878,3 +878,20 @@ func TestStatusGivesEachConsolesLevel(t *testing.T) {
 		}
 	}
 }
+
+// A device save that carries access must say which access it replaces:
+// without access_revision it is refused, and the message says what to send.
+func TestDeviceSaveWithAccessNeedsItsRevision(t *testing.T) {
+	b := newDisconnectedBench(t)
+	_, device := b.local("GET", "/api/v1/admin/targets/board-01", nil)
+	delete(device, "access_revision")
+	device["access"] = map[string]any{"default": "operate"}
+	code, body := b.local("PUT", "/api/v1/admin/targets/board-01", device)
+	if code != http.StatusConflict || body["code"] != "conflict" ||
+		body["error"] != "access_revision is required with access: send back the access_revision that GET returned" {
+		t.Fatalf("save with access but no revision: %d %v", code, body)
+	}
+	if code, body := b.rest("POST", "/api/v1/targets/board-01/control/acquire", viewerSecret, nil); code != http.StatusForbidden {
+		t.Fatalf("watcher acquires after the refused save: %d %v", code, body)
+	}
+}

@@ -610,12 +610,15 @@ func (a *App) keepPasswords(name string, tc *config.Target, was map[string]strin
 // access it has, so an editor that does not know about grants keeps them.
 // Access that is sent, even empty, replaces it. It returns the revision
 // the save must find unchanged: the one sent with the access, or the one
-// of the access kept.
-func (a *App) keepAccess(name string, tc *config.Target) string {
+// of the access kept. Access sent without its revision is refused.
+func (a *App) keepAccess(name string, tc *config.Target) (string, error) {
 	rev := tc.AccessRevision
 	tc.AccessRevision = ""
 	if tc.Access != nil {
-		return rev
+		if rev == "" {
+			return "", api.ErrAccessRevisionMissing
+		}
+		return rev, nil
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -624,7 +627,7 @@ func (a *App) keepAccess(name string, tc *config.Target) string {
 			tc.Access = old.Access.Clone()
 		}
 	}
-	return tc.Access.Revision()
+	return tc.Access.Revision(), nil
 }
 
 // consoleOrigins tells for each console of an edited device which console
@@ -806,7 +809,10 @@ func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error)
 		return config.Target{}, errConfig{err}
 	}
 	a.keepPasswords(name, &tc, was)
-	rev := a.keepAccess(name, &tc)
+	rev, err := a.keepAccess(name, &tc)
+	if err != nil {
+		return config.Target{}, err
+	}
 	if err := config.NormalizeTarget(&tc); err != nil {
 		return config.Target{}, errConfig{err}
 	}
