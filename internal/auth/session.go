@@ -79,11 +79,13 @@ func (a *Auth) stillCurrentLocked(u User) (User, bool) {
 }
 
 // Login checks a person's name and password and starts a browser session.
-// from is the address the login comes from: failures slow down its next
-// attempts.
+// from is the address the login comes from: failures slow down the next
+// attempts from it, and the next attempts for the same name.
 func (a *Auth) Login(from, name, password string) (id string, p Principal, ok bool) {
-	a.throttle.wait(from)
-	defer func() { a.throttle.record(from, ok) }()
+	if !a.throttle.wait(from, name) {
+		return "", Principal{}, false
+	}
+	defer func() { a.throttle.record(from, name, ok) }()
 	checked, ok := a.checkPassword(name, password)
 	if !ok {
 		return "", Principal{}, false
@@ -121,8 +123,10 @@ func (a *Auth) Logout(id string) {
 // Password checks a person's name and password without starting a
 // session, for the SSH server. from is as for Login.
 func (a *Auth) Password(from, name, password string) (p Principal, ok bool) {
-	a.throttle.wait(from)
-	defer func() { a.throttle.record(from, ok) }()
+	if !a.throttle.wait(from, name) {
+		return Principal{}, false
+	}
+	defer func() { a.throttle.record(from, name, ok) }()
 	checked, ok := a.checkPassword(name, password)
 	if !ok {
 		return Principal{}, false

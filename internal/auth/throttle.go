@@ -11,112 +11,182 @@ import (
 const (
 	// maxComparing is how many password comparisons run at once.
 	maxComparing = 4
-	// firstDelay is how long the next attempt from an address waits after
-	// one failure; it doubles with each further failure up to maxDelay.
+	// firstDelay is how long the next attempt from an address, or for a
+	// user name, waits after one failure; it doubles with each further
+	// failure up to maxDelay.
 	firstDelay = 250 * time.Millisecond
 	maxDelay   = 5 * time.Second
-	// maxTracked bounds the addresses remembered, so a flood from many
-	// addresses cannot grow memory without end.
+	// maxTracked bounds the addresses, and separately the user names,
+	// remembered, so a flood from many addresses or with many names
+	// cannot grow memory without end.
 	maxTracked = 4096
-	// forgetAfter is how long an address is remembered after its last
-	// failure.
+	// maxWait is the longest an attempt waits for its turn. Attempts that
+	// arrive together queue up, and an attacker sending many at once for
+	// one name would otherwise hold connections, and that name's turns,
+	// for as long as they like; an attempt whose turn is further away is
+	// refused at once, without a comparison and without taking a turn.
+	maxWait = 30 * time.Second
+	// forgetAfter is how long an address or name is remembered after it
+	// was last tried.
 	forgetAfter = 15 * time.Minute
 )
 
-// throttle bounds concurrent password comparisons and slows down an
-// address after failed logins. An unknown user and a wrong password count
-// alike, so the delays do not tell them apart either.
+// throttle bounds concurrent password comparisons and slows down
+// guessing. Failures are counted per address and per user name: the
+// address slows down one guesser, and the name slows down guessing one
+// account from many addresses. An unknown name gets a counter like a
+// known one, so the delays do not tell them apart.
 type throttle struct {
 	slots chan struct{}
 
-	mu     sync.Mutex
-	first  time.Duration
-	max    time.Duration
-	failed map[string]failures
+	mu    sync.Mutex
+	first time.Duration
+	max   time.Duration
+	addrs backoff
+	names backoff
 	// now and sleep are the clock; tests replace them.
 	now   func() time.Time
 	sleep func(time.Duration)
 }
 
-// failures is the failed logins of one address since its last success.
+// backoff is the failed logins of each address, or each user name, since
+// its last success.
+type backoff map[string]failures
+
+// failures is the failed logins of one address or name.
 type failures struct {
-	n    int
+	n int
+	// next is when the next attempt may start. Each attempt takes its
+	// turn from it before it starts, so attempts that arrive together
+	// run one after another instead of all at once.
+	next time.Time
+	// last is when the address or name was last tried, to forget it.
 	last time.Time
 }
 
 func newThrottle() *throttle {
 	return &throttle{
-		slots:  make(chan struct{}, maxComparing),
-		first:  firstDelay,
-		max:    maxDelay,
-		failed: make(map[string]failures),
-		now:    time.Now,
-		sleep:  time.Sleep,
+		slots: make(chan struct{}, maxComparing),
+		first: firstDelay,
+		max:   maxDelay,
+		addrs: make(backoff),
+		names: make(backoff),
+		now:   time.Now,
+		sleep: time.Sleep,
 	}
 }
 
-// delayLocked is how long an attempt after f must wait from f.last.
-func (th *throttle) delayLocked(f failures) time.Duration {
-	if f.n == 0 || th.first <= 0 {
+// delayLocked is the delay that n failures earn.
+func (th *throttle) delayLocked(n int) time.Duration {
+	if n == 0 || th.first <= 0 {
 		return 0
 	}
 	d := th.first
-	for i := 1; i < f.n && d < th.max; i++ {
+	for i := 1; i < n && d < th.max; i++ {
 		d *= 2
 	}
 	return min(d, th.max)
 }
 
-// wait holds an attempt from the address from until the delay its last
-// failures earned has passed.
-func (th *throttle) wait(from string) {
-	th.mu.Lock()
-	f := th.failed[from]
-	since := th.now().Sub(f.last)
-	d := th.delayLocked(f) - since
-	if f.n > 0 && since > forgetAfter {
-		delete(th.failed, from)
-		d = 0
+// currentLocked is the failures of key, or none when they are old.
+func (b backoff) currentLocked(key string, now time.Time) failures {
+	f := b[key]
+	if now.Sub(f.last) > forgetAfter {
+		delete(b, key)
+		return failures{}
 	}
-	th.mu.Unlock()
-	if d > 0 {
-		th.sleep(d)
-	}
+	return f
 }
 
-// record notes the outcome of an attempt from the address from. A success
-// forgets the address's failures.
-func (th *throttle) record(from string, ok bool) {
-	th.mu.Lock()
-	defer th.mu.Unlock()
-	if ok {
-		delete(th.failed, from)
-		return
+// putLocked stores the failures of key, making room first if key is new.
+func (b backoff) putLocked(key string, f failures, now time.Time) {
+	if _, known := b[key]; !known && len(b) >= maxTracked {
+		b.makeRoomLocked(now)
 	}
-	now := th.now()
-	f, known := th.failed[from]
-	if !known && len(th.failed) >= maxTracked {
-		th.makeRoomLocked(now)
-	}
-	th.failed[from] = failures{n: f.n + 1, last: now}
+	b[key] = f
 }
 
-// makeRoomLocked forgets addresses whose failures are old, or else the
-// address that failed longest ago.
-func (th *throttle) makeRoomLocked(now time.Time) {
+// makeRoomLocked forgets entries that are old, or else the one tried
+// longest ago.
+func (b backoff) makeRoomLocked(now time.Time) {
 	var oldest string
 	var at time.Time
-	for k, f := range th.failed {
+	for k, f := range b {
 		if now.Sub(f.last) > forgetAfter {
-			delete(th.failed, k)
+			delete(b, k)
 			continue
 		}
 		if oldest == "" || f.last.Before(at) {
 			oldest, at = k, f.last
 		}
 	}
-	if len(th.failed) >= maxTracked {
-		delete(th.failed, oldest)
+	if len(b) >= maxTracked {
+		delete(b, oldest)
+	}
+}
+
+// wait holds an attempt for name from the address from until its turn.
+// The turn is taken under the lock and the wait happens outside it: the
+// next attempt from the same address, or for the same name, comes a delay
+// later, however many arrive together. It returns false, at once, when
+// the turn is more than maxWait away; the attempt then fails.
+func (th *throttle) wait(from, name string) bool {
+	th.mu.Lock()
+	if th.first <= 0 {
+		th.mu.Unlock()
+		return true
+	}
+	now := th.now()
+	fa := th.addrs.currentLocked(from, now)
+	fn := th.names.currentLocked(name, now)
+	slot := now
+	if fa.next.After(slot) {
+		slot = fa.next
+	}
+	if fn.next.After(slot) {
+		slot = fn.next
+	}
+	if slot.Sub(now) > maxWait {
+		th.mu.Unlock()
+		return false
+	}
+	// An attempt in flight may fail; the next one keeps at least the
+	// first delay from it.
+	fa.next = slot.Add(th.delayLocked(max(fa.n, 1)))
+	fn.next = slot.Add(th.delayLocked(max(fn.n, 1)))
+	fa.last, fn.last = now, now
+	th.addrs.putLocked(from, fa, now)
+	th.names.putLocked(name, fn, now)
+	th.mu.Unlock()
+	if d := slot.Sub(now); d > 0 {
+		th.sleep(d)
+	}
+	return true
+}
+
+// record notes the outcome of an attempt for name from the address from.
+// A success forgets the failures of that address and that name only:
+// signing in to one's own account does not reset another's.
+func (th *throttle) record(from, name string, ok bool) {
+	th.mu.Lock()
+	defer th.mu.Unlock()
+	if ok {
+		delete(th.addrs, from)
+		delete(th.names, name)
+		return
+	}
+	now := th.now()
+	for _, e := range []struct {
+		b   backoff
+		key string
+	}{{th.addrs, from}, {th.names, name}} {
+		f := e.b.currentLocked(e.key, now)
+		f.n++
+		f.last = now
+		if next := now.Add(th.delayLocked(f.n)); next.After(f.next) {
+			f.next = next
+		}
+		e.b.putLocked(e.key, f, now)
 	}
 }
 
