@@ -1,11 +1,13 @@
 // Package sshserver lets people use their own terminal (OpenSSH, PuTTY) on
-// benchhub's consoles: "ssh -p 7322 <device>@<bench-pc>" attaches to the
+// benchhub's consoles: "ssh -p 7322 <user>+<device>@<bench-pc>" attaches to the
 // device's console with the same control rules as the browser.
 //
-// The SSH password is a user's token, so a user may do the same as over
-// HTTP: what the device's access grants them. A user's public keys may log
-// in instead of a password. Ctrl-] opens a small menu (take control, hand
-// to AI, break, quit).
+// The login name is "<user>+<device>" or "<user>+<device>/<console>". The
+// password is the user's password or personal token, and then a user may do
+// the same as over HTTP: what the device's access grants them. A user's
+// public keys may log in instead of a password. A login without a user
+// ("<device>") works with a personal token alone, which names its owner.
+// Ctrl-] opens a small menu (take control, hand to AI, break, quit).
 package sshserver
 
 import (
@@ -23,6 +25,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -49,8 +52,18 @@ type Server struct {
 	Logger   *slog.Logger
 	Version  string
 	// PublicKey, when set, lets people log in with a public key instead of
-	// a token. It returns who the key belongs to.
-	PublicKey func(ssh.PublicKey) (target.Actor, bool)
+	// a password. It returns who the key belongs to.
+	PublicKey func(ssh.PublicKey) (auth.Principal, bool)
+}
+
+// splitLogin splits the SSH login name "user+device/console" into the user
+// and the device part. A login without "+" names no user. User names cannot
+// contain "+", so the first one is the separator.
+func splitLogin(login string) (user, device string) {
+	if user, device, ok := strings.Cut(login, "+"); ok {
+		return user, device
+	}
+	return "", login
 }
 
 // LoadOrCreateHostKey reads an ed25519 host key from path, creating it with
@@ -78,27 +91,49 @@ func LoadOrCreateHostKey(path string) (ssh.Signer, error) {
 	return ssh.NewSignerFromKey(key)
 }
 
+// errWrongLogin is the one answer to a refused password, whether the user
+// does not exist, has no password or typed it wrong.
+var errWrongLogin = errors.New("wrong user name or password")
+
 func (s *Server) config() *ssh.ServerConfig {
-	perms := func(a target.Actor) *ssh.Permissions {
-		return &ssh.Permissions{Extensions: map[string]string{"kind": string(a.Kind), "name": a.Name}}
+	perms := func(p auth.Principal) *ssh.Permissions {
+		return &ssh.Permissions{Extensions: map[string]string{
+			"kind":  string(p.Kind),
+			"name":  p.Name,
+			"admin": strconv.FormatBool(p.Admin),
+			"ble":   strconv.FormatBool(p.BLE),
+		}}
 	}
 	cfg := &ssh.ServerConfig{
 		PasswordCallback: func(c ssh.ConnMetadata, pw []byte) (*ssh.Permissions, error) {
-			p, ok := s.Auth.Lookup(string(pw))
-			if !ok {
-				return nil, errors.New("invalid token")
+			user, _ := splitLogin(c.User())
+			secret := string(pw)
+			// A browser session is not a password: it would let anyone who
+			// saw one in a log or a URL use it for a shell on the hardware.
+			// Token never accepts one.
+			if p, ok := s.Auth.Token(secret); ok && (user == "" || p.Name == user) {
+				return perms(p), nil
 			}
-			return perms(p.Actor), nil
+			// Without a user part there is nobody whose password to check.
+			if user != "" {
+				if p, ok := s.Auth.Password(user, secret); ok {
+					return perms(p), nil
+				}
+			}
+			return nil, errWrongLogin
 		},
 		ServerVersion: "SSH-2.0-benchhub",
 	}
 	if s.PublicKey != nil {
 		cfg.PublicKeyCallback = func(c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-			actor, ok := s.PublicKey(key)
+			p, ok := s.PublicKey(key)
 			if !ok {
 				return nil, errors.New("unknown public key")
 			}
-			return perms(actor), nil
+			if user, _ := splitLogin(c.User()); user != "" && user != p.Name {
+				return nil, errors.New("this public key belongs to another user")
+			}
+			return perms(p), nil
 		}
 	}
 	cfg.AddHostKey(s.HostKey)
@@ -136,13 +171,20 @@ func (s *Server) handleConn(ctx context.Context, c net.Conn, cfg *ssh.ServerConf
 	// Stopping the server (SSH turned off in Settings) ends the session.
 	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
 	go ssh.DiscardRequests(reqs)
-	actor := target.Actor{Kind: target.Kind(conn.Permissions.Extensions["kind"]), Name: conn.Permissions.Extensions["name"]}
+	ext := conn.Permissions.Extensions
+	principal := auth.Principal{
+		Actor: target.Actor{Kind: target.Kind(ext["kind"]), Name: ext["name"], Admin: ext["admin"] == "true"},
+		BLE:   ext["ble"] == "true",
+	}
+	actor := principal.Actor
+	_, device := splitLogin(conn.User())
 	if s.Logger != nil {
-		s.Logger.Info("ssh session", "user", conn.User(), "actor", actor.String(), "from", c.RemoteAddr().String())
+		// The login name holds no secret; the password never reaches here.
+		s.Logger.Info("ssh session", "login", conn.User(), "actor", actor.String(), "from", c.RemoteAddr().String())
 	}
 	for nc := range chans {
 		if nc.ChannelType() == "direct-tcpip" {
-			go s.forward(ctx, nc, conn.User(), actor)
+			go s.forward(ctx, nc, device, actor)
 			continue
 		}
 		if nc.ChannelType() != "session" {
@@ -153,7 +195,7 @@ func (s *Server) handleConn(ctx context.Context, c net.Conn, cfg *ssh.ServerConf
 		if err != nil {
 			continue
 		}
-		go s.session(ctx, ch, requests, conn.User(), actor)
+		go s.session(ctx, ch, requests, device, actor)
 	}
 }
 
@@ -163,9 +205,9 @@ const GDBHost = "gdb"
 
 // forward handles a port forward ("ssh -L"). It is not a way into the
 // bench's network: the one destination is the GDB server of the device
-// named by the SSH user, so that a person can attach their own debugger
-// from another machine, as who they logged in as.
-func (s *Server) forward(ctx context.Context, nc ssh.NewChannel, user string, actor target.Actor) {
+// named by the device part of the SSH login, so that a person can attach
+// their own debugger from another machine, as who they logged in as.
+func (s *Server) forward(ctx context.Context, nc ssh.NewChannel, device string, actor target.Actor) {
 	var dest struct {
 		Host       string
 		Port       uint32
@@ -173,19 +215,19 @@ func (s *Server) forward(ctx context.Context, nc ssh.NewChannel, user string, ac
 		OriginPort uint32
 	}
 	if err := ssh.Unmarshal(nc.ExtraData(), &dest); err != nil || dest.Host != GDBHost {
-		_ = nc.Reject(ssh.Prohibited, "benchhub forwards only to a device's debugger: use -L <port>:gdb:1 and the device as the user name")
+		_ = nc.Reject(ssh.Prohibited, "benchhub forwards only to a device's debugger: use -L <port>:gdb:1 and log in as <user>+<device>")
 		return
 	}
-	name, _, _ := strings.Cut(user, "/")
+	name, _, _ := strings.Cut(device, "/")
 	t, err := s.Registry.GetFor(actor, name)
 	if err != nil || name == "" {
-		_ = nc.Reject(ssh.ConnectionFailed, fmt.Sprintf("unknown device %q: log in with the device as the user name", name))
+		_ = nc.Reject(ssh.ConnectionFailed, fmt.Sprintf("unknown device %q: log in as <user>+<device>", name))
 		return
 	}
 	// Refuse before accepting, so the client's debugger sees a failed
 	// connection and not one that closes at once.
 	if actor.Kind != target.KindHuman || t.Level(actor, "") < target.LevelOperate {
-		_ = nc.Reject(ssh.Prohibited, "this login may not debug this device")
+		_ = nc.Reject(ssh.Prohibited, target.ErrForbidden.Error())
 		return
 	}
 	if _, err := t.Probe(); err != nil {
@@ -207,8 +249,9 @@ func (s *Server) forward(ctx context.Context, nc ssh.NewChannel, user string, ac
 }
 
 // session waits for a shell request, then attaches the channel to the
-// console named by the SSH user name ("device" or "device/console").
-func (s *Server) session(ctx context.Context, ch ssh.Channel, requests <-chan *ssh.Request, user string, actor target.Actor) {
+// console named by the device part of the SSH login ("device" or
+// "device/console").
+func (s *Server) session(ctx context.Context, ch ssh.Channel, requests <-chan *ssh.Request, device string, actor target.Actor) {
 	defer ch.Close()
 	started := make(chan struct{})
 	var once sync.Once
@@ -238,7 +281,7 @@ func (s *Server) session(ctx context.Context, ch ssh.Channel, requests <-chan *s
 	case <-time.After(30 * time.Second):
 		return
 	}
-	code := s.attach(ctx, ch, user, actor)
+	code := s.attach(ctx, ch, device, actor)
 	_ = exitStatus(ch, code)
 }
 
@@ -253,8 +296,8 @@ func (s *Server) notice(w io.Writer, format string, args ...any) {
 
 // lookup resolves "device" or "device/console" among the devices actor
 // may see.
-func (s *Server) lookup(user string, actor target.Actor) (*target.Target, *stream.Console, error) {
-	tname, cname, _ := strings.Cut(user, "/")
+func (s *Server) lookup(device string, actor target.Actor) (*target.Target, *stream.Console, error) {
+	tname, cname, _ := strings.Cut(device, "/")
 	t, err := s.Registry.GetFor(actor, tname)
 	if err != nil {
 		var names []string
@@ -276,10 +319,10 @@ func (s *Server) lookup(user string, actor target.Actor) (*target.Target, *strea
 // would arrive as keystrokes.
 var queries = regexp.MustCompile(`\x1b\[(?:[0-9]*n|[>=]?[0-9]*c|\?[0-9;]*\$p)`)
 
-func (s *Server) attach(ctx context.Context, ch ssh.Channel, user string, actor target.Actor) uint32 {
-	t, console, err := s.lookup(user, actor)
+func (s *Server) attach(ctx context.Context, ch ssh.Channel, device string, actor target.Actor) uint32 {
+	t, console, err := s.lookup(device, actor)
 	if err != nil {
-		_, _ = fmt.Fprintf(ch, "benchhub: %v\r\nConnect with: ssh -p <port> <device>@<bench-pc>\r\n", err)
+		_, _ = fmt.Fprintf(ch, "benchhub: %v\r\nConnect with: ssh -p <port> <user>+<device>@<bench-pc>\r\n", err)
 		return 1
 	}
 	ctx, cancel := context.WithCancel(ctx)

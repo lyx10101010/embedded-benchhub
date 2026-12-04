@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/auth"
@@ -24,6 +25,10 @@ const (
 	humanTok  = "human-token-0123456789"
 	agentTok  = "agent-token-0123456789"
 	viewerTok = "viewer-token-0123456789"
+	aliceTok  = "alice-token-0123456789"
+	bobTok    = "bob-token-0123456789"
+	alicePW   = "alice-password"
+	rootPW    = "root-password"
 )
 
 var agent = target.Actor{Kind: target.KindAgent, Name: "claude"}
@@ -87,6 +92,17 @@ type bench struct {
 	addr string
 	tg   *target.Target
 	port *shellPort
+	auth *auth.Auth
+}
+
+// hashed hashes pw at bcrypt's lowest cost, which keeps the tests fast.
+func hashed(t *testing.T, pw string) string {
+	t.Helper()
+	h, err := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(h)
 }
 
 func newBench(t *testing.T) *bench {
@@ -102,13 +118,19 @@ func newBench(t *testing.T) *bench {
 	// watcher has no grant, so it only watches.
 	tg.SetAccess(target.Access{Default: target.LevelView, Grants: []target.Grant{
 		{User: "share", Level: target.LevelManage},
-		{User: "alice@laptop", Level: target.LevelManage},
+		{User: "alice", Level: target.LevelManage},
 		{User: "claude", Level: target.LevelOperate},
 	}})
+	// A board only the administrator sees.
+	vault := target.New("vault", "", []target.ConsoleSpec{{Console: stream.NewConsole(stream.ConsoleOptions{Name: "uart0", Open: func() (stream.Port, error) { return newShellPort(), nil }})}}, nil)
+	vault.SetAccess(target.Access{Default: target.LevelNone})
 	a := auth.New([]auth.User{
 		{Name: "share", Kind: target.KindHuman, Token: humanTok},
 		{Name: "claude", Kind: target.KindAgent, Token: agentTok},
 		{Name: "watcher", Kind: target.KindHuman, Token: viewerTok},
+		{Name: "alice", Kind: target.KindHuman, Token: aliceTok, PasswordHash: hashed(t, alicePW)},
+		{Name: "bob", Kind: target.KindHuman, Token: bobTok},
+		{Name: "root", Kind: target.KindHuman, Admin: true, PasswordHash: hashed(t, rootPW)},
 	})
 	key, err := LoadOrCreateHostKey(filepath.Join(t.TempDir(), "hostkey"))
 	if err != nil {
@@ -118,17 +140,17 @@ func newBench(t *testing.T) *bench {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := &Server{Registry: target.NewRegistry(tg), Auth: a, HostKey: key, PublicKey: func(k ssh.PublicKey) (target.Actor, bool) {
+	srv := &Server{Registry: target.NewRegistry(tg, vault), Auth: a, HostKey: key, PublicKey: func(k ssh.PublicKey) (auth.Principal, bool) {
 		if bytes.Equal(k.Marshal(), personKey.PublicKey().Marshal()) {
-			return target.Actor{Kind: target.KindHuman, Name: "alice@laptop"}, true
+			return auth.Principal{Actor: target.Actor{Kind: target.KindHuman, Name: "alice"}}, true
 		}
-		return target.Actor{}, false
+		return auth.Principal{}, false
 	}}
 	go func() { _ = srv.Serve(ctx, ln) }()
 	for !con.Status().Connected {
 		time.Sleep(5 * time.Millisecond)
 	}
-	return &bench{t: t, addr: ln.Addr().String(), tg: tg, port: port}
+	return &bench{t: t, addr: ln.Addr().String(), tg: tg, port: port, auth: a}
 }
 
 // term is one interactive SSH session.
@@ -324,7 +346,160 @@ func TestPublicKeyLogin(t *testing.T) {
 	me.waitFor("Ctrl-] for the menu")
 	me.send("id\r")
 	me.waitFor("ok")
-	if c := b.tg.Control(); c.Holder == nil || !c.Holder.Same(target.Actor{Kind: target.KindHuman, Name: "alice@laptop"}) {
+	if c := b.tg.Control(); c.Holder == nil || !c.Holder.Same(target.Actor{Kind: target.KindHuman, Name: "alice"}) {
 		t.Fatalf("control after typing with a key: %+v", c)
+	}
+}
+
+func TestSplitLogin(t *testing.T) {
+	for _, c := range []struct{ login, user, device string }{
+		{"alice+board-01/uart0", "alice", "board-01/uart0"},
+		{"alice+board-01", "alice", "board-01"},
+		{"board-01", "", "board-01"},
+		{"board-01/uart0", "", "board-01/uart0"},
+		{"+board-01", "", "board-01"},
+		{"alice+", "alice", ""},
+		{"alice+a+b", "alice", "a+b"},
+		{"", "", ""},
+	} {
+		if user, device := splitLogin(c.login); user != c.user || device != c.device {
+			t.Errorf("splitLogin(%q) = (%q, %q), want (%q, %q)", c.login, user, device, c.user, c.device)
+		}
+	}
+}
+
+func TestSSHPasswordNeedsUser(t *testing.T) {
+	b := newBench(t)
+	session, _, ok := b.auth.Login("alice", alicePW)
+	if !ok {
+		t.Fatal("login")
+	}
+	for _, c := range []struct {
+		name, login, secret string
+		ok                  bool
+	}{
+		{"password with the user", "alice+board", alicePW, true},
+		{"password without a user", "board", alicePW, false},
+		{"password of another user", "bob+board", alicePW, false},
+		{"password of nobody", "mallory+board", alicePW, false},
+		{"wrong password", "alice+board", "not-the-password", false},
+		{"token without a user", "board", aliceTok, true},
+		{"token with its user", "alice+board", aliceTok, true},
+		{"token of another user", "bob+board", aliceTok, false},
+		{"session id with its user", "alice+board", session, false},
+		{"session id without a user", "board", session, false},
+		{"user without a password", "bob+board", "bob-password", false},
+		{"empty password", "alice+board", "", false},
+	} {
+		tm, err := b.login(c.login, c.secret)
+		if (err == nil) != c.ok {
+			t.Errorf("%s: login %q: err = %v, want ok = %v", c.name, c.login, err, c.ok)
+			continue
+		}
+		if err != nil {
+			if !strings.Contains(err.Error(), "unable to authenticate") {
+				t.Errorf("%s: %v", c.name, err)
+			}
+			continue
+		}
+		tm.waitFor("[benchhub] board · uart0")
+		if strings.Contains(tm.text(), "unknown device") {
+			t.Errorf("%s: the device part was not split off: %q", c.name, tm.text())
+		}
+	}
+}
+
+func TestSSHPublicKeyNamesTheUser(t *testing.T) {
+	b := newBench(t)
+	if _, err := b.loginWith("bob+board", ssh.PublicKeys(personKey)); err == nil {
+		t.Fatal("alice's key logged in as bob")
+	}
+	me, err := b.loginWith("alice+board", ssh.PublicKeys(personKey))
+	if err != nil {
+		t.Fatalf("alice's key as alice: %v", err)
+	}
+	me.waitFor("Ctrl-] for the menu")
+}
+
+func TestSSHWatchOnlyByLevel(t *testing.T) {
+	b := newBench(t)
+	// watcher has no grant, so the board's default (view) applies.
+	v, err := b.login("watcher+board/uart0", viewerTok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.waitFor("watch only")
+	if strings.Contains(v.text(), "Ctrl-] for the menu") {
+		t.Fatal("a viewer was offered the menu")
+	}
+	v.send("reboot\r")
+	v.waitFor("can only watch")
+	time.Sleep(50 * time.Millisecond)
+	if got := b.port.Written(); got != "" {
+		t.Fatalf("the device received %q from a viewer", got)
+	}
+	if c := b.tg.Control(); c.Holder != nil {
+		t.Fatalf("a viewer took control: %+v", c)
+	}
+}
+
+func TestSSHHiddenBoard(t *testing.T) {
+	b := newBench(t)
+	u, err := b.login("alice+vault", alicePW)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.waitFor(`unknown device "vault"`)
+	u.waitFor("<user>+<device>@<bench-pc>")
+	<-u.done
+	if strings.Contains(u.text(), "devices: board, vault") {
+		t.Fatalf("a hidden board is listed: %q", u.text())
+	}
+	if err := u.session.Wait(); err == nil {
+		t.Fatal("a hidden board should exit with an error status")
+	}
+}
+
+func TestSSHAdminSeesEverything(t *testing.T) {
+	b := newBench(t)
+	r, err := b.login("root+vault", rootPW)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The admin flag travels from the login into the session.
+	r.waitFor("[benchhub] vault · uart0")
+	r.waitFor("Ctrl-] for the menu")
+}
+
+// Forwarding needs a person who may operate the board.
+func TestSSHForwardNeedsOperate(t *testing.T) {
+	b := newBench(t)
+	dial := func(login, secret string) error {
+		client, err := ssh.Dial("tcp", b.addr, &ssh.ClientConfig{
+			User: login, Auth: []ssh.AuthMethod{ssh.Password(secret)},
+			HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("login %q: %v", login, err)
+		}
+		defer client.Close()
+		c, err := client.Dial("tcp", "gdb:1")
+		if err == nil {
+			_ = c.Close()
+		}
+		return err
+	}
+	if err := dial("bob+board", bobTok); err == nil || !strings.Contains(err.Error(), target.ErrForbidden.Error()) {
+		t.Fatalf("a viewer may forward: %v", err)
+	}
+	if err := dial("claude+board", agentTok); err == nil || !strings.Contains(err.Error(), target.ErrForbidden.Error()) {
+		t.Fatalf("an agent may forward: %v", err)
+	}
+	if err := dial("alice+vault", alicePW); err == nil || !strings.Contains(err.Error(), "unknown device") {
+		t.Fatalf("a hidden board may be forwarded to: %v", err)
+	}
+	// An operator gets past the checks and meets the board's missing probe.
+	if err := dial("alice+board", alicePW); err == nil || strings.Contains(err.Error(), target.ErrForbidden.Error()) {
+		t.Fatalf("an operator was refused as forbidden: %v", err)
 	}
 }

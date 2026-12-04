@@ -1123,7 +1123,7 @@ func (a *App) setSSHKeys(cfg *config.Config) error {
 }
 
 // sshKeyOwner tells who a public key belongs to.
-func (a *App) sshKeyOwner(key ssh.PublicKey) (target.Actor, bool) {
+func (a *App) sshKeyOwner(key ssh.PublicKey) (auth.Principal, bool) {
 	p, ok := (*a.sshKeys.Load())[string(key.Marshal())]
-	return p.Actor, ok
+	return p, ok
 }
