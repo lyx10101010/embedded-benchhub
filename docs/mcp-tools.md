@@ -1,6 +1,6 @@
 # MCP tools
 
-benchhub serves MCP over streamable HTTP at `/mcp`. Authenticate with `Authorization: Bearer <token>`, where the token is the personal token of a user of kind `agent` (**Settings → Users**, or **Connect AI & people**, which creates one and shows the command). Each agent has its own user, so the bench, the timeline and the session log tell agents apart.
+benchhub serves MCP over streamable HTTP at `/mcp`. Authenticate with `Authorization: Bearer <token>`, where the token is the personal token of a user of kind `agent` (the **Users** tab, or the **Connect** tab, which creates one and shows the command). Each agent has its own user, so the bench, the timeline and the session log tell agents apart.
 
 ```sh
 claude mcp add --transport http benchhub http://<bench-pc>:7300/mcp \
@@ -115,7 +115,7 @@ For boards whose supply runs through a USB relay (`list_targets` shows `power`);
 
 ### Bluetooth LE tools
 
-The bench PC's Bluetooth adapter connects to any device in range, as a phone would; see [ble.md](ble.md). The adapter belongs to the PC, not to a board, so every Bluetooth tool needs the agent's user to have the Bluetooth permission (**Settings → Users**; off by default). Without it a call fails with `[forbidden]`. These tools belong to the bench, not to a target: they take the device's `address` from a scan instead (`C0:11:22:33:44:55`; lower case and `-` are accepted). A characteristic is named by `characteristic`, its UUID (short like `2a19` for the standard ones, in full otherwise), and by `service` too when two services have it.
+The bench PC's Bluetooth adapter connects to any device in range, as a phone would; see [ble.md](ble.md). The adapter belongs to the PC, not to a board, so every Bluetooth tool needs the agent's user to have the Bluetooth permission (the **Users** tab; off by default). Without it a call fails with `[forbidden]`. These tools belong to the bench, not to a target: they take the device's `address` from a scan instead (`C0:11:22:33:44:55`; lower case and `-` are accepted). A characteristic is named by `characteristic`, its UUID (short like `2a19` for the standard ones, in full otherwise), and by `service` too when two services have it.
 
 A connection belongs to whoever opened it. "Owner only" below means another agent gets `ble_in_use`; a person may still disconnect it.
 

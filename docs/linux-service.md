@@ -33,9 +33,9 @@ A browser on another machine has no way in until a user exists, so create one be
 benchhub user add alice -admin -config ~/.config/benchhub/benchhub.yaml
 ```
 
-It asks for a password twice (or reads one line from standard input when it is not a terminal) and prints the user's personal token once. The file is created if it is missing. Other users, and AI agents, can be added later in the browser under **Settings → Users**.
+It asks for a password twice (or reads one line from standard input when it is not a terminal) and prints the user's personal token once. The file is created if it is missing. Other users, and AI agents, can be added later in the browser on the **Users** tab.
 
-`benchhub user add|list|passwd|token|rm` edit the file, so they refuse to run while benchhub is serving that configuration: stop the service first, or use **Settings → Users** in the browser. `benchhub user list` works at any time.
+`benchhub user add|list|passwd|token|rm` edit the file, so they refuse to run while benchhub is serving that configuration: stop the service first, or use the **Users** tab in the browser. `benchhub user list` works at any time.
 
 ## 4. The unit
 
@@ -97,7 +97,7 @@ journalctl --user -u benchhub            # what benchhub says; add -f to follow
 
 benchhub also keeps its own log in `logs/benchhub.log` next to the configuration.
 
-**Updates.** **Check for updates** (the version at the bottom left of the page) works as on any bench. When an administrator installs a release, benchhub replaces the program file and restarts in place with the same process ID, so systemd does not see a stop. Devices that were connected are connected again. The unit's user must be able to write to `~/.local/bin/` for this to work.
+**Updates.** **Check for updates** (the version at the top right of the page, which opens **Settings → About & updates**) works as on any bench. When an administrator installs a release, benchhub replaces the program file and restarts in place with the same process ID, so systemd does not see a stop. Devices that were connected are connected again. The unit's user must be able to write to `~/.local/bin/` for this to work.
 
 ## Configurations from before users existed
 
@@ -105,6 +105,6 @@ Older versions of benchhub kept role tokens (`tokens:`) and one list of SSH keys
 
 1. Stop benchhub.
 2. Delete the `tokens:` and `ssh_authorized_keys:` sections from `benchhub.yaml`.
-3. Create the users with `benchhub user add`: one administrator for yourself, one `-kind agent` user for each agent, and one user for each colleague. SSH keys go under their owner's `ssh_keys:`, or into **Settings → Users** later.
-4. Start benchhub. Boards without an `access:` block can be watched by every signed-in user and operated only by administrators; give people and agents `operate` on a board in **Settings → Users**, or in the device's **Access** tab.
-5. Run the new `claude mcp add …` command from **Connect AI & people** wherever an agent runs: the old shared agent token no longer works.
+3. Create the users with `benchhub user add`: one administrator for yourself, one `-kind agent` user for each agent, and one user for each colleague. SSH keys go under their owner's `ssh_keys:`, or into the **Users** tab later.
+4. Start benchhub. Boards without an `access:` block can be watched by every signed-in user and operated only by administrators; give people and agents `operate` on a board on the **Users** tab (a user's **Boards**), or in the device's **Access** tab.
+5. Run the new `claude mcp add …` command from the **Connect** tab wherever an agent runs: the old shared agent token no longer works.

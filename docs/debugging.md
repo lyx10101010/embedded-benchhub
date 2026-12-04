@@ -26,7 +26,7 @@ The GDB protocol has no login, and the port controls the chip, so benchhub does 
 ssh -p 7322 -N -L 3331:gdb:1 <user>+<device>@<bench-pc>
 ```
 
-Log in with your user's password or personal token, or with a public key listed under your user in **Settings → Users**. Leave that command running and attach as on the bench PC: `target remote localhost:3331`.
+Log in with your user's password or personal token, or with a public key listed under your user on the **Users** tab. Leave that command running and attach as on the bench PC: `target remote localhost:3331`.
 
 `<user>+<device>` is your user name and the device's name, as in the SSH command for consoles. A bare `<device>` works when the password is a personal token. `gdb:1` is fixed: the SSH server forwards to a device's debugger and to nothing else, so this is not a way into the bench's network. Only people may attach a debugger, and they need `operate` on the whole board; a user who may only view, an agent, or a user whose grant covers only some consoles cannot.
 
