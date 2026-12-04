@@ -229,11 +229,15 @@ func (a *App) changeUsers(change func(*config.Config) error) (*config.Config, er
 		return nil, fmt.Errorf("saving configuration: %w", err)
 	}
 	a.cfg = next
+	// The boards get their new access before the users change: open
+	// browser streams and SSH sessions check what their user may still
+	// watch as soon as the users change.
+	a.applyAccessLocked()
 	a.Auth.SetUsers(usersOf(next))
 	if err := a.setSSHKeys(next); err != nil {
 		// CheckUsers parsed the keys already.
 		a.logger.Warn("could not install the SSH keys", "error", err)
 	}
-	a.applyAccessLocked()
+	a.refreshHolders()
 	return next, nil
 }

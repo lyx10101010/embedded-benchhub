@@ -487,10 +487,26 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	}
 	since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
 	evs, _ := t.Events().Since(since)
-	if evs == nil {
-		evs = []target.Event{}
+	out := []target.Event{}
+	for _, e := range evs {
+		if t.MaySee(actor(r), e) {
+			out = append(out, e)
+		}
 	}
-	writeJSON(w, http.StatusOK, evs)
+	writeJSON(w, http.StatusOK, out)
+}
+
+// ReadLog reads a's view of t's session log l: the entries of the
+// consoles a may watch and, when a may watch the whole board, the board's
+// own events. Asking for a console a may not watch is forbidden.
+func ReadLog(l *audit.Log, t *target.Target, a target.Actor, q audit.Query) ([]audit.Entry, error) {
+	if q.Console != "" {
+		if err := t.MayRead(a, q.Console); err != nil {
+			return nil, err
+		}
+	}
+	q.Allow = func(e audit.Entry) bool { return t.MayRead(a, e.Console) == nil }
+	return l.Read(q)
 }
 
 func (s *Server) log(w http.ResponseWriter, r *http.Request) {
@@ -509,7 +525,7 @@ func (s *Server) log(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
-	entries, err := l.Read(audit.Query{Day: q.Get("day"), Console: q.Get("console"), Limit: limit})
+	entries, err := ReadLog(l, t, actor(r), audit.Query{Day: q.Get("day"), Console: q.Get("console"), Limit: limit})
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -539,7 +555,11 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request) {
 	maxBytes, _ := strconv.Atoi(q.Get("max_bytes"))
 	waitMS, _ := strconv.Atoi(q.Get("wait_ms"))
 	raw := q.Get("raw") == "1" || q.Get("raw") == "true"
-	res, err := t.Read(r.Context(), r.PathValue("console"), since, maxBytes, time.Duration(waitMS)*time.Millisecond, raw)
+	res, err := t.Read(r.Context(), actor(r), r.PathValue("console"), since, maxBytes, time.Duration(waitMS)*time.Millisecond, raw)
+	if errors.Is(err, target.ErrForbidden) {
+		writeErr(w, err)
+		return
+	}
 	if err != nil {
 		writeErr(w, notFound{err})
 		return
@@ -642,7 +662,7 @@ func (s *Server) expect(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	m, err := t.Expect(r.Context(), r.PathValue("console"), since, re, target.ClampWait(req.TimeoutMS))
+	m, err := t.Expect(r.Context(), actor(r), r.PathValue("console"), since, re, target.ClampWait(req.TimeoutMS))
 	writeMatch(w, m, err)
 }
 

@@ -173,6 +173,32 @@ func (t *Target) maxLevel(a Actor) Level {
 // Visible reports whether a may see the target at all.
 func (t *Target) Visible(a Actor) bool { return t.maxLevel(a) >= LevelView }
 
+// MayRead fails unless a may watch console, or the whole board when
+// console is empty. Seeing a board does not mean seeing all of it: a user
+// granted one console of a board others cannot see reads that console
+// only, and nothing that belongs to the board as a whole, such as the
+// probe, the power switch or the board's events.
+func (t *Target) MayRead(a Actor, console string) error {
+	if t.Level(a, console) >= LevelView {
+		return nil
+	}
+	if console == "" {
+		return fmt.Errorf("%w: you may only use some of this device's consoles", ErrForbidden)
+	}
+	return fmt.Errorf("%w: you may not watch console %q", ErrForbidden, console)
+}
+
+// MaySee reports whether a may see e in the device's timeline: events of
+// a console need view access to it, and other events view access to the
+// whole board. Changes of control are shown to everyone who sees the
+// board, since its status shows who holds control anyway.
+func (t *Target) MaySee(a Actor, e Event) bool {
+	if e.Kind == "control" && e.Console == "" {
+		return t.Visible(a)
+	}
+	return t.MayRead(a, e.Console) == nil
+}
+
 // forbidden builds the error for a missing level.
 func forbidden(console string) error {
 	if console == "" {

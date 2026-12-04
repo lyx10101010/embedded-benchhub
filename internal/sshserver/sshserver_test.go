@@ -124,6 +124,12 @@ func newBench(t *testing.T) *bench {
 	// A board only the administrator sees.
 	vault := target.New("vault", "", []target.ConsoleSpec{{Console: stream.NewConsole(stream.ConsoleOptions{Name: "uart0", Open: func() (stream.Port, error) { return newShellPort(), nil }})}}, nil)
 	vault.SetAccess(target.Access{Default: target.LevelNone})
+	// A board bob sees only because of its shell console.
+	duo := target.New("duo", "", []target.ConsoleSpec{
+		{Console: stream.NewConsole(stream.ConsoleOptions{Name: "shell", Open: func() (stream.Port, error) { return newShellPort(), nil }})},
+		{Console: stream.NewConsole(stream.ConsoleOptions{Name: "uart", Open: func() (stream.Port, error) { return newShellPort(), nil }})},
+	}, nil)
+	duo.SetAccess(target.Access{Default: target.LevelNone, Grants: []target.Grant{{User: "bob", Level: target.LevelOperate, Consoles: []string{"shell"}}}})
 	a := auth.New([]auth.User{
 		{Name: "share", Kind: target.KindHuman, Token: humanTok},
 		{Name: "claude", Kind: target.KindAgent, Token: agentTok},
@@ -140,7 +146,7 @@ func newBench(t *testing.T) *bench {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := &Server{Registry: target.NewRegistry(tg, vault), Auth: a, HostKey: key, PublicKey: func(k ssh.PublicKey) (auth.Principal, bool) {
+	srv := &Server{Registry: target.NewRegistry(tg, vault, duo), Auth: a, HostKey: key, PublicKey: func(k ssh.PublicKey) (auth.Principal, bool) {
 		if bytes.Equal(k.Marshal(), personKey.PublicKey().Marshal()) {
 			return auth.Principal{Actor: target.Actor{Kind: target.KindHuman, Name: "alice"}}, true
 		}
@@ -536,4 +542,24 @@ func TestSSHSessionFollowsUserChanges(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("the session of a removed user did not end")
 	}
+}
+
+// A console the user may not watch cannot be attached to, though the
+// board is visible because of another console.
+func TestSSHConsoleNeedsView(t *testing.T) {
+	b := newBench(t)
+	u, err := b.login("bob+duo/uart", bobTok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.waitFor(`you may not watch console "uart"`)
+	<-u.done
+	if err := u.session.Wait(); err == nil {
+		t.Fatal("a console the user may not watch should exit with an error status")
+	}
+	s, err := b.login("bob+duo/shell", bobTok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.waitFor("[benchhub] duo · shell · Ctrl-] for the menu")
 }

@@ -118,7 +118,7 @@ func (s *Server) probeLog(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	log, err := t.ProbeLog()
+	log, err := t.ProbeLog(actor(r))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -142,6 +142,10 @@ func (s *Server) probeTarget(w http.ResponseWriter, r *http.Request) (*target.Ta
 func (s *Server) probeStatus(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.probeTarget(w, r)
 	if !ok {
+		return
+	}
+	if err := t.MayRead(actor(r), ""); err != nil {
+		writeErr(w, err)
 		return
 	}
 	p, _ := t.Probe()
@@ -300,7 +304,7 @@ func (s *Server) probeReadMemory(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, errors.New("length must be a number of bytes"))
 		return
 	}
-	b, err := t.ProbeReadMemory(r.Context(), addr, n)
+	b, err := t.ProbeReadMemory(r.Context(), actor(r), addr, n)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -338,7 +342,7 @@ func (s *Server) probeRegisters(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	regs, err := t.ProbeRegisters(r.Context())
+	regs, err := t.ProbeRegisters(r.Context(), actor(r))
 	if err != nil {
 		writeErr(w, err)
 		return

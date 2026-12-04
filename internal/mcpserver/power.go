@@ -78,7 +78,7 @@ func (t *tools) powerStatus(_ context.Context, req *mcp.CallToolRequest, in prob
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	return t.powerDone(tg, 0, "", nil)
+	return t.powerDone(tg, 0, "", tg.MayRead(a, ""))
 }
 
 func (t *tools) powerSet(ctx context.Context, req *mcp.CallToolRequest, name string, on bool) (*mcp.CallToolResult, any, error) {
@@ -152,7 +152,7 @@ func (t *tools) powerCycle(ctx context.Context, req *mcp.CallToolRequest, in pow
 		}
 		m, err = tg.ExpectSend(ctx, a, in.Console, since, re, reply, target.ClampWait(in.TimeoutMS))
 	} else {
-		m, err = tg.Expect(ctx, in.Console, since, re, target.ClampWait(in.TimeoutMS))
+		m, err = tg.Expect(ctx, a, in.Console, since, re, target.ClampWait(in.TimeoutMS))
 	}
 	if err != nil {
 		return nil, nil, toolErr(fmt.Errorf("the power was cycled, but: %w", err), m.Before)

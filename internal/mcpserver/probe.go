@@ -144,7 +144,7 @@ func (t *tools) probeLog(_ context.Context, req *mcp.CallToolRequest, in probeLo
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	log, err := tg.ProbeLog()
+	log, err := tg.ProbeLog(a)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -165,8 +165,11 @@ func (t *tools) probeStatus(_ context.Context, req *mcp.CallToolRequest, in prob
 		return nil, nil, err
 	}
 	a := who.Actor
-	_, p, err := t.probeTarget(a, in.Target)
+	tg, p, err := t.probeTarget(a, in.Target)
 	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	if err := tg.MayRead(a, ""); err != nil {
 		return nil, nil, toolErr(err, "")
 	}
 	return text(asJSON(p.Status())), nil, nil
@@ -309,7 +312,7 @@ func (t *tools) probeReadMemory(ctx context.Context, req *mcp.CallToolRequest, i
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	b, err := tg.ProbeReadMemory(ctx, addr, in.Length)
+	b, err := tg.ProbeReadMemory(ctx, a, addr, in.Length)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -356,7 +359,7 @@ func (t *tools) probeRegisters(ctx context.Context, req *mcp.CallToolRequest, in
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	regs, err := tg.ProbeRegisters(ctx)
+	regs, err := tg.ProbeRegisters(ctx, a)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}

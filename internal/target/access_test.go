@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -191,6 +192,55 @@ func TestConsoleGrantLimitsWrites(t *testing.T) {
 	}
 	if err := tg.Connect(ctx, agentX, false); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("connect: %v", err)
+	}
+}
+
+// Seeing a board is not seeing all of it: a user granted one console of a
+// hidden-by-default board reads that console only, and nothing of the
+// board as a whole.
+func TestReadsNeedViewOfWhatIsRead(t *testing.T) {
+	tg := twoConsoleTarget(t, Access{Default: LevelNone, Grants: []Grant{
+		{User: "agent-x", Level: LevelOperate, Consoles: []string{"shell"}},
+	}})
+	tg.SetPower(&fakePower{}, 0)
+	tg.SetProbe(newSlowProbe())
+	ctx := context.Background()
+	if !tg.Visible(agentX) {
+		t.Fatal("agent-x does not see the board")
+	}
+	if _, err := tg.Read(ctx, agentX, "shell", nil, 0, 0, false); err != nil {
+		t.Fatalf("read shell: %v", err)
+	}
+	if err := tg.MayRead(agentX, "shell"); err != nil {
+		t.Fatalf("may read shell: %v", err)
+	}
+	for what, err := range map[string]error{
+		"read uart": func() error { _, err := tg.Read(ctx, agentX, "uart", nil, 0, 0, false); return err }(),
+		"expect uart": func() error {
+			_, err := tg.Expect(ctx, agentX, "uart", 0, regexp.MustCompile("x"), time.Millisecond)
+			return err
+		}(),
+		"may read uart":  tg.MayRead(agentX, "uart"),
+		"may read board": tg.MayRead(agentX, ""),
+		"memory":         func() error { _, err := tg.ProbeReadMemory(ctx, agentX, 0x20000000, 4); return err }(),
+		"registers":      func() error { _, err := tg.ProbeRegisters(ctx, agentX); return err }(),
+		"probe log":      func() error { _, err := tg.ProbeLog(agentX); return err }(),
+	} {
+		if !errors.Is(err, ErrForbidden) {
+			t.Errorf("%s: %v, want forbidden", what, err)
+		}
+	}
+	// The status still lists the consoles, but not the probe and power
+	// switch, which belong to the board as a whole.
+	if st := tg.StatusFor(agentX); len(st.Consoles) != 2 || st.Probe != nil || st.Power != nil {
+		t.Errorf("status for agent-x: %+v", st)
+	}
+	if st := tg.StatusFor(manager); st.Probe != nil {
+		t.Errorf("status for someone who sees nothing: %+v", st)
+	}
+	root := Actor{Kind: KindHuman, Name: "root", Admin: true}
+	if st := tg.StatusFor(root); st.Probe == nil || st.Power == nil {
+		t.Errorf("status for an administrator: %+v", st)
 	}
 }
 

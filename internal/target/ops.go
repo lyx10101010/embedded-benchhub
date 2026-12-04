@@ -136,10 +136,14 @@ func (t *Target) SetBaud(ctx context.Context, a Actor, console string, baud int)
 	return nil
 }
 
-// Expect waits for a pattern. Anyone may call it; it never writes.
-func (t *Target) Expect(ctx context.Context, console string, since int64, re *regexp.Regexp, timeout time.Duration) (stream.Match, error) {
+// Expect waits for a pattern. It never writes; a needs view access to
+// the console.
+func (t *Target) Expect(ctx context.Context, a Actor, console string, since int64, re *regexp.Regexp, timeout time.Duration) (stream.Match, error) {
 	spec, err := t.liveSpec(console)
 	if err != nil {
+		return stream.Match{}, err
+	}
+	if err := t.MayRead(a, spec.Console.Name()); err != nil {
 		return stream.Match{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -257,10 +261,14 @@ type ReadResult struct {
 
 // Read returns console output. With since == nil it returns the most recent
 // maxBytes of output (a "what is on screen" view). If nothing new is
-// available it waits up to wait for output to arrive. Anyone may read.
-func (t *Target) Read(ctx context.Context, console string, since *int64, maxBytes int, wait time.Duration, raw bool) (ReadResult, error) {
+// available it waits up to wait for output to arrive. a needs view access
+// to the console.
+func (t *Target) Read(ctx context.Context, a Actor, console string, since *int64, maxBytes int, wait time.Duration, raw bool) (ReadResult, error) {
 	spec, err := t.spec(console)
 	if err != nil {
+		return ReadResult{}, err
+	}
+	if err := t.MayRead(a, spec.Console.Name()); err != nil {
 		return ReadResult{}, err
 	}
 	if maxBytes <= 0 {

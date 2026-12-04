@@ -64,7 +64,8 @@ func (t *Target) powerOf() (Power, error) {
 	return t.power, nil
 }
 
-// PowerStatus returns the state of the power switch. Anyone may read it.
+// PowerStatus returns the state of the power switch. Transports check
+// first that the caller may watch the whole board (MayRead).
 func (t *Target) PowerStatus() (PowerStatus, error) {
 	p, err := t.powerOf()
 	if err != nil {

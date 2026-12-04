@@ -325,6 +325,9 @@ func (s *Server) lookup(device string, actor target.Actor) (*target.Target, *str
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := t.MayRead(actor, c.Name()); err != nil {
+		return nil, nil, err
+	}
 	return t, c, nil
 }
 
@@ -410,9 +413,15 @@ func (s *Server) attach(ctx context.Context, ch ssh.Channel, device string, p au
 				_ = ch.Close()
 				return
 			case <-users:
-				if _, ok := s.current(p); !ok {
+				now, ok := s.current(p)
+				err := errUserGone
+				if ok {
+					// A grant may have changed with the users.
+					err = t.MayRead(now, console.Name())
+				}
+				if err != nil {
 					wmu.Lock()
-					s.notice(ch, "%v", errUserGone)
+					s.notice(ch, "%v", err)
 					wmu.Unlock()
 					_ = ch.Close()
 					return

@@ -177,6 +177,9 @@ type Query struct {
 	Since, Until time.Time
 	// Limit keeps only the last Limit matching entries (default 200).
 	Limit int
+	// Allow, when set, keeps only the entries it accepts, before Limit
+	// counts them: those the reader may see.
+	Allow func(Entry) bool
 }
 
 // Read returns entries matching q, oldest first.
@@ -218,6 +221,9 @@ func (l *Log) Read(q Query) ([]Entry, error) {
 			continue
 		}
 		if !q.Until.IsZero() && e.Time.After(q.Until) {
+			continue
+		}
+		if q.Allow != nil && !q.Allow(e) {
 			continue
 		}
 		out = append(out, e)

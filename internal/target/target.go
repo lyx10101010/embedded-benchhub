@@ -441,10 +441,15 @@ type Status struct {
 	YourLevel string `json:"your_level,omitempty"`
 }
 
-// StatusFor is Status as seen by a: it adds a's access level.
+// StatusFor is Status as seen by a: it adds a's access level. The probe
+// and power switch belong to the board as a whole; someone who may only
+// watch some of its consoles does not see them.
 func (t *Target) StatusFor(a Actor) Status {
 	st := t.Status()
 	st.YourLevel = t.maxLevel(a).String()
+	if t.MayRead(a, "") != nil {
+		st.Probe, st.Power = nil, nil
+	}
 	return st
 }
 

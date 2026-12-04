@@ -182,8 +182,11 @@ func (t *Target) ProbeReset(ctx context.Context, a Actor, halt bool) error {
 	return nil
 }
 
-// ProbeReadMemory reads memory. Anyone may read.
-func (t *Target) ProbeReadMemory(ctx context.Context, addr uint64, n int) ([]byte, error) {
+// ProbeReadMemory reads memory. a needs view access to the whole board.
+func (t *Target) ProbeReadMemory(ctx context.Context, a Actor, addr uint64, n int) ([]byte, error) {
+	if err := t.MayRead(a, ""); err != nil {
+		return nil, err
+	}
 	p, err := t.Probe()
 	if err != nil {
 		return nil, err
@@ -214,9 +217,12 @@ func (t *Target) ProbeWriteMemory(ctx context.Context, a Actor, addr uint64, dat
 	return nil
 }
 
-// ProbeRegisters reads the CPU registers (the CPU must be halted). Anyone
-// may read.
-func (t *Target) ProbeRegisters(ctx context.Context) ([]Register, error) {
+// ProbeRegisters reads the CPU registers (the CPU must be halted). a
+// needs view access to the whole board.
+func (t *Target) ProbeRegisters(ctx context.Context, a Actor) ([]Register, error) {
+	if err := t.MayRead(a, ""); err != nil {
+		return nil, err
+	}
 	p, err := t.Probe()
 	if err != nil {
 		return nil, err
@@ -258,8 +264,12 @@ func (t *Target) ProbeMonitor(ctx context.Context, a Actor, command string) (str
 	return out, nil
 }
 
-// ProbeLog returns the probe software's recent output. Anyone may read it.
-func (t *Target) ProbeLog() (string, error) {
+// ProbeLog returns the probe software's recent output. a needs view
+// access to the whole board.
+func (t *Target) ProbeLog(a Actor) (string, error) {
+	if err := t.MayRead(a, ""); err != nil {
+		return "", err
+	}
 	p, err := t.Probe()
 	if err != nil {
 		return "", err

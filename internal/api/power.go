@@ -32,7 +32,7 @@ func (s *Server) powerStatus(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	s.powerDone(w, t, nil)
+	s.powerDone(w, t, t.MayRead(actor(r), ""))
 }
 
 func (s *Server) powerSet(w http.ResponseWriter, r *http.Request, on bool) {

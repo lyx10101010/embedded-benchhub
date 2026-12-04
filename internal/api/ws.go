@@ -72,6 +72,10 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if err := t.MayRead(actor, console.Name()); err != nil {
+		writeErr(w, err)
+		return
+	}
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
@@ -114,6 +118,8 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	// the port's opening without a noticeable delay.
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
+	// viewer is who the timeline is filtered for, as the user is now.
+	viewer := actor
 	for {
 		usersCh := s.Auth.Changed()
 		ringCh := ring.Changed()
@@ -121,6 +127,9 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 		for i := range evs {
 			e := evs[i]
 			lastSeq = e.Seq
+			if !t.MaySee(viewer, e) {
+				continue
+			}
 			msg := wsMessage{Type: "event", Event: &e}
 			if e.Kind == "control" {
 				c := t.Control()
@@ -165,10 +174,19 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 			_ = conn.Close(websocket.StatusNormalClosure, "device changed")
 			return
 		case <-usersCh:
-			if _, ok := s.Auth.Current(p); !ok {
+			now, ok := s.Auth.Current(p)
+			if !ok {
 				gone()
 				return
 			}
+			// A grant may have changed with the users; a console the
+			// user may no longer watch stops streaming.
+			if err := t.MayRead(now.Actor, console.Name()); err != nil {
+				_ = send(wsMessage{Type: "error", Error: err.Error(), Code: "forbidden"})
+				_ = conn.Close(websocket.StatusPolicyViolation, "forbidden")
+				return
+			}
+			viewer = now.Actor
 		case <-ringCh:
 		case <-evCh:
 		case <-ticker.C:

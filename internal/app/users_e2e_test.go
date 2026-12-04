@@ -555,3 +555,109 @@ func TestOpenWebSocketFollowsUserChanges(t *testing.T) {
 		}
 	}
 }
+
+// withShellOnlyAgent gives board-01 a second console, uart1, on another
+// simulated device, hides the board from users without a grant and grants
+// claude operate on uart1 only. alice still manages the board.
+func withShellOnlyAgent(t *testing.T) func(*config.Config, *fakedev.Device) {
+	return func(cfg *config.Config, _ *fakedev.Device) {
+		second, err := fakedev.New(time.Second)
+		if err != nil {
+			t.Skipf("no pty: %v", err)
+		}
+		t.Cleanup(func() { _ = second.Close() })
+		t0 := &cfg.Targets[0]
+		t0.Consoles = append(t0.Consoles, config.Console{Name: "uart1", Driver: "serial", Port: second.Path, Baud: 57600, Newline: `\r`})
+		t0.Access = &config.Access{Default: "none", Grants: []config.Grant{
+			{User: "alice", Level: "manage"},
+			{User: "claude", Level: "operate", Consoles: []string{"uart1"}},
+		}}
+	}
+}
+
+// An agent granted one console of a board others cannot see reads that
+// console only: not the other console's output, not the keys others typed
+// there in the session log, and nothing of the board as a whole.
+func TestShellOnlyAgentReadsOnlyItsConsole(t *testing.T) {
+	b := newDisconnectedBench(t, withRelay(t), withShellOnlyAgent(t))
+	if err := b.app.connect("board-01", target.Actor{}, false); err != nil {
+		t.Fatal(err)
+	}
+	board, _ := b.app.Registry.Get("board-01")
+	waitConnected(t, board.Status)
+
+	// alice types a secret on uart0.
+	if code, body := b.rest("POST", "/api/v1/targets/board-01/control/acquire", humanSecret, nil); code != 200 {
+		t.Fatalf("alice acquires: %d %v", code, body)
+	}
+	if code, body := b.rest("POST", "/api/v1/targets/board-01/consoles/uart0/write", humanSecret, map[string]any{"data": "secret-uart0\r"}); code != 200 {
+		t.Fatalf("alice writes: %d %v", code, body)
+	}
+	b.rest("POST", "/api/v1/targets/board-01/control/release", humanSecret, nil)
+
+	const base = "/api/v1/targets/board-01"
+	for _, path := range []string{base + "/consoles/uart0/read", base + "/power"} {
+		if code, body := b.rest("GET", path, agentSecret, nil); code != http.StatusForbidden || body["code"] != "forbidden" {
+			t.Errorf("GET %s: %d %v", path, code, body)
+		}
+	}
+	if code, body := b.rest("POST", base+"/consoles/uart0/expect", agentSecret, map[string]any{"pattern": "x", "since": 0, "timeout_ms": 10}); code != http.StatusForbidden {
+		t.Errorf("expect on uart0: %d %v", code, body)
+	}
+	if code, body := b.rest("GET", base+"/consoles/uart1/read", agentSecret, nil); code != 200 {
+		t.Errorf("read uart1: %d %v", code, body)
+	}
+	if code, st := b.rest("GET", base, agentSecret, nil); code != 200 || st["power"] != nil || len(st["consoles"].([]any)) != 2 {
+		t.Errorf("status: %d %v", code, st)
+	}
+
+	cs := b.mcp(agentSecret)
+	for name, args := range map[string]map[string]any{
+		"console_read":   {"console": "uart0"},
+		"console_expect": {"console": "uart0", "pattern": "x", "since": 0, "timeout_ms": 10},
+		"power_status":   {},
+	} {
+		if out, isErr := call(t, cs, name, args); !isErr || !strings.HasPrefix(out, "[forbidden]") {
+			t.Errorf("%s: %v %s", name, isErr, out)
+		}
+	}
+	if out, isErr := call(t, cs, "acquire_control", nil); isErr {
+		t.Fatalf("claude acquires: %s", out)
+	}
+	if out, isErr := call(t, cs, "console_write", map[string]any{"console": "uart1", "data": `hello-uart1\r`}); isErr {
+		t.Fatalf("claude writes uart1: %s", out)
+	}
+	out, isErr := call(t, cs, "get_log", nil)
+	if isErr || strings.Contains(out, "secret-uart0") || strings.Contains(out, "acquired control") || !strings.Contains(out, "hello-uart1") {
+		t.Errorf("get_log: %v %s", isErr, out)
+	}
+	_, raw := b.raw("GET", base+"/log", agentSecret)
+	var entries []map[string]any
+	if err := json.Unmarshal([]byte(raw), &entries); err != nil || len(entries) == 0 {
+		t.Fatalf("REST log: %v %s", err, raw)
+	}
+	for _, e := range entries {
+		if e["console"] != "uart1" {
+			t.Errorf("REST log shows %v", e)
+		}
+	}
+	_, raw = b.raw("GET", base+"/events", agentSecret)
+	if strings.Contains(raw, `"console":"uart0"`) || strings.Contains(raw, `"kind":"connection"`) {
+		t.Errorf("events: %s", raw)
+	}
+	if code, body := b.rest("GET", base+"/log?console=uart0", agentSecret, nil); code != http.StatusForbidden {
+		t.Errorf("REST log of uart0: %d %v", code, body)
+	}
+
+	// Nor can the browser's stream of uart0 be opened.
+	_, body := b.rest("POST", "/api/v1/ws-ticket", agentSecret, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	url := "ws" + strings.TrimPrefix(b.srv.URL, "http") + "/ws/targets/board-01/consoles/uart0?ticket=" + body["ticket"].(string)
+	if conn, resp, err := websocket.Dial(ctx, url, nil); err == nil {
+		_ = conn.CloseNow()
+		t.Error("the stream of uart0 opened for claude")
+	} else if resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Errorf("stream of uart0: %v %v", resp, err)
+	}
+}

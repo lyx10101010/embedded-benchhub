@@ -476,7 +476,7 @@ func (t *tools) read(ctx context.Context, req *mcp.CallToolRequest, in readIn) (
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	res, err := tg.Read(ctx, in.Console, in.Since, in.MaxBytes, time.Duration(in.WaitMS)*time.Millisecond, in.Raw)
+	res, err := tg.Read(ctx, a, in.Console, in.Since, in.MaxBytes, time.Duration(in.WaitMS)*time.Millisecond, in.Raw)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -574,7 +574,7 @@ func (t *tools) expect(ctx context.Context, req *mcp.CallToolRequest, in expectI
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	m, err := tg.Expect(ctx, in.Console, since, re, target.ClampWait(in.TimeoutMS))
+	m, err := tg.Expect(ctx, a, in.Console, since, re, target.ClampWait(in.TimeoutMS))
 	if err != nil {
 		return nil, nil, toolErr(err, m.Before)
 	}
@@ -738,7 +738,7 @@ func (t *tools) getLog(_ context.Context, req *mcp.CallToolRequest, in logIn) (*
 	if l == nil {
 		return text("no session log for this target"), nil, nil
 	}
-	entries, err := l.Read(audit.Query{Day: in.Day, Console: in.Console, Limit: in.Limit})
+	entries, err := api.ReadLog(l, tg, a, audit.Query{Day: in.Day, Console: in.Console, Limit: in.Limit})
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
