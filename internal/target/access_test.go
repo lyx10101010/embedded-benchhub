@@ -481,3 +481,51 @@ func TestStatusGivesEachConsolesLevel(t *testing.T) {
 		t.Errorf("a console carol may watch shows %+v", shell)
 	}
 }
+
+// Bringing the holder's rights up to date while the holder works is safe:
+// run with -race.
+func TestRefreshHolderWhileTheHolderWorks(t *testing.T) {
+	tg := twoConsoleTarget(t, Access{Default: LevelOperate})
+	root := Actor{Kind: KindHuman, Name: "root", Admin: true}
+	if _, err := tg.Acquire(root); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	var others sync.WaitGroup
+	loop := func(f func()) {
+		others.Add(1)
+		go func() {
+			defer others.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					f()
+				}
+			}
+		}()
+	}
+	admin := false
+	loop(func() {
+		admin = !admin
+		tg.RefreshHolder(func(a Actor) (Actor, bool) { a.Admin = admin; return a, true })
+	})
+	loop(func() { tg.SetAccess(Access{Default: LevelOperate}) })
+	for i := range 2000 {
+		_, done, err := tg.Session(context.Background(), root, "", false)
+		if err != nil {
+			t.Fatalf("session %d: %v", i, err)
+		}
+		done()
+		if _, err := tg.Acquire(root); err != nil {
+			t.Fatalf("acquire %d: %v", i, err)
+		}
+		_ = tg.Control()
+	}
+	close(stop)
+	others.Wait()
+	if c := tg.Control(); c.Holder == nil || !c.Holder.Same(root) {
+		t.Fatalf("control after the refreshes: %+v", c)
+	}
+}

@@ -69,7 +69,13 @@ type Control struct {
 }
 
 type holder struct {
-	actor      Actor
+	// actor is who holds control. It never changes, so it may be read
+	// without the target's mutex.
+	actor Actor
+	// admin is the holder's administrator flag as it is now: it starts as
+	// actor.Admin and RefreshHolder keeps it up to date. Guarded by the
+	// target's mutex.
+	admin      bool
 	since      time.Time
 	lastActive time.Time
 	// sessions counts the holder's operations in flight (Session); the
@@ -328,6 +334,7 @@ func (t *Target) controlLocked() Control {
 		return Control{State: "free"}
 	}
 	a := t.holder.actor
+	a.Admin = t.holder.admin
 	return Control{State: string(a.Kind), Holder: &a, Since: t.holder.since}
 }
 
@@ -365,7 +372,7 @@ func (t *Target) Acquire(a Actor) (Control, error) {
 	}
 	ctx, cancel := context.WithCancelCause(context.Background())
 	now := time.Now()
-	t.holder = &holder{actor: a, since: now, lastActive: now, ctx: ctx, cancel: cancel}
+	t.holder = &holder{actor: a, admin: a.Admin, since: now, lastActive: now, ctx: ctx, cancel: cancel}
 	c := t.controlLocked()
 	t.mu.Unlock()
 

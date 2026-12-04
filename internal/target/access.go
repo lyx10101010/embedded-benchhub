@@ -85,8 +85,13 @@ func (t *Target) SetAccess(acc Access) {
 	t.mu.Lock()
 	t.access = acc
 	h := t.holder
+	var now Actor
+	if h != nil {
+		now = h.actor
+		now.Admin = h.admin
+	}
 	t.mu.Unlock()
-	if h != nil && t.maxLevel(h.actor) < LevelOperate {
+	if h != nil && t.maxLevel(now) < LevelOperate {
 		t.releaseHolder(h, "control released: access changed")
 	}
 }
@@ -110,7 +115,7 @@ func (t *Target) RefreshHolder(current func(Actor) (Actor, bool)) {
 	}
 	t.mu.Lock()
 	if t.holder == h {
-		h.actor = now
+		h.admin = now.Admin
 	}
 	t.mu.Unlock()
 	if t.maxLevel(now) < LevelOperate {
