@@ -311,6 +311,33 @@ func (c *fakeConnector) Connected() bool {
 	return c.connected
 }
 
+// An operation that takes longer than the idle limit, such as a long
+// exec or a flash, is activity: its holder is not released during it,
+// and the idle time counts from its end.
+func TestReleaseIdleSparesAnOperationInFlight(t *testing.T) {
+	tg := twoConsoleTarget(t, Access{Default: LevelView, Grants: []Grant{{User: "agent-x", Level: LevelOperate}}})
+	if _, err := tg.Acquire(agentX); err != nil {
+		t.Fatal(err)
+	}
+	const limit = 20 * time.Millisecond
+	ctx, done, err := tg.Session(context.Background(), agentX, "shell", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(3 * limit)
+	if tg.ReleaseIdle(0, limit) || ctx.Err() != nil {
+		t.Fatalf("released during an operation: %+v, %v", tg.Control(), context.Cause(ctx))
+	}
+	done()
+	if tg.ReleaseIdle(0, limit) {
+		t.Fatal("released at once after an operation ended")
+	}
+	time.Sleep(2 * limit)
+	if !tg.ReleaseIdle(0, limit) {
+		t.Fatalf("not released when idle after the operation: %+v", tg.Control())
+	}
+}
+
 func TestReleaseIdleAgents(t *testing.T) {
 	tg := twoConsoleTarget(t, Access{Default: LevelView, Grants: []Grant{{User: "agent-x", Level: LevelOperate}}})
 	if _, err := tg.Acquire(agentX); err != nil {

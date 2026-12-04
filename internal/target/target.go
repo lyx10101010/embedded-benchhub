@@ -72,8 +72,11 @@ type holder struct {
 	actor      Actor
 	since      time.Time
 	lastActive time.Time
-	ctx        context.Context
-	cancel     context.CancelCauseFunc
+	// sessions counts the holder's operations in flight (Session); the
+	// holder is not idle while one runs. Guarded by the target's mutex.
+	sessions int
+	ctx      context.Context
+	cancel   context.CancelCauseFunc
 }
 
 // ConsoleSpec is a console plus the settings needed to drive it.
@@ -183,7 +186,8 @@ func (t *Target) touch(a Actor) {
 
 // ReleaseIdle releases control held by someone who has been inactive past
 // the limit for their kind, so others can work again. A limit of 0 means
-// never. It reports whether control was released.
+// never. An operation in flight, such as a long exec or a flash, is
+// activity. It reports whether control was released.
 func (t *Target) ReleaseIdle(human, agent time.Duration) bool {
 	t.mu.Lock()
 	h := t.holder
@@ -195,7 +199,7 @@ func (t *Target) ReleaseIdle(human, agent time.Duration) bool {
 	if h.actor.Kind == KindAgent {
 		idle = agent
 	}
-	if idle <= 0 || time.Since(h.lastActive) < idle {
+	if idle <= 0 || h.sessions > 0 || time.Since(h.lastActive) < idle {
 		t.mu.Unlock()
 		return false
 	}
@@ -421,7 +425,21 @@ func (t *Target) Session(parent context.Context, a Actor, console string, autoAc
 	}
 	ctx, cancel := context.WithCancelCause(parent)
 	stop := context.AfterFunc(h.ctx, func() { cancel(context.Cause(h.ctx)) })
-	return ctx, func() { stop(); cancel(context.Canceled) }, nil
+	t.mu.Lock()
+	h.sessions++
+	t.mu.Unlock()
+	var once sync.Once
+	return ctx, func() {
+		once.Do(func() {
+			stop()
+			cancel(context.Canceled)
+			// The idle time counts from the end of the operation.
+			t.mu.Lock()
+			h.sessions--
+			h.lastActive = time.Now()
+			t.mu.Unlock()
+		})
+	}, nil
 }
 
 // Status is a snapshot of a target for listings.

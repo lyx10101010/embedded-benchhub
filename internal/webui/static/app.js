@@ -1186,7 +1186,8 @@
       if (err.code === "in_use" && !takeOver) {
         state.connBusy = "";
         renderConnection(t);
-        retry = confirm(`${err.message.split(";")[0]}.\n\nDisconnect ${err.device} and connect ${t.name}?`);
+        // A device the user may not see is not named: "another device".
+        retry = confirm(`${err.message.split(";")[0]}.\n\nDisconnect ${err.device || "the other device"} and connect ${t.name}?`);
       } else {
         toast(err.message, "error");
       }

@@ -716,3 +716,39 @@ func TestDeviceSaveDoesNotResurrectGrants(t *testing.T) {
 		t.Fatalf("the revision is saved: %v %s", err, raw)
 	}
 }
+
+// A board that uses the same port as a hidden one is "in use by another
+// device": the refusal does not name the board the caller may not see.
+func TestInUseDoesNotNameAHiddenBoard(t *testing.T) {
+	b := newDisconnectedBench(t, withBoard2("none"))
+	if err := b.app.connect("board-02", target.Actor{}, false); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := b.rest("POST", "/api/v1/targets/board-01/control/acquire", agentSecret, nil); code != 200 {
+		t.Fatalf("claude acquires: %d %v", code, body)
+	}
+	for _, takeOver := range []bool{false, true} {
+		code, body := b.rest("POST", "/api/v1/targets/board-01/connect", agentSecret, map[string]any{"take_over": takeOver})
+		msg, _ := body["error"].(string)
+		if code < 400 || strings.Contains(msg, "board-02") || body["device"] != nil || !strings.Contains(msg, "another device") {
+			t.Errorf("connect (take over %v): %d %v", takeOver, code, body)
+		}
+	}
+	// alice sees board-02 and is told its name.
+	if code, body := b.rest("POST", "/api/v1/targets/board-01/connect", humanSecret, nil); code != http.StatusConflict {
+		t.Fatalf("alice connects while claude holds control: %d %v", code, body)
+	}
+	b.rest("POST", "/api/v1/targets/board-01/control/release", agentSecret, nil)
+	_, board2 := b.local("GET", "/api/v1/admin/targets/board-02", nil)
+	board2["access"] = map[string]any{"default": "view"}
+	if code, body := b.local("PUT", "/api/v1/admin/targets/board-02", board2); code != 200 {
+		t.Fatalf("show board-02: %d %v", code, body)
+	}
+	if err := b.app.connect("board-02", target.Actor{}, false); err != nil {
+		t.Fatal(err)
+	}
+	code, body := b.rest("POST", "/api/v1/targets/board-01/connect", humanSecret, nil)
+	if code != http.StatusConflict || body["code"] != "in_use" || body["device"] != "board-02" {
+		t.Fatalf("alice connects board-01: %d %v", code, body)
+	}
+}

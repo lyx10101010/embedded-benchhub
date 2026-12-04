@@ -14,12 +14,22 @@ var ErrDisconnected = errors.New("the device is disconnected; connect it first")
 type InUseError struct {
 	// Resource names the port, for example "COM5" or "the J-Link".
 	Resource string
-	// Device is the device that uses it.
+	// Device is the device that uses it; empty when the caller may not
+	// see that device.
 	Device string
 }
 
 func (e *InUseError) Error() string {
-	return fmt.Sprintf("%s is in use by device %s; disconnect it first, or take it over", e.Resource, e.Device)
+	return fmt.Sprintf("%s is in use by %s; disconnect it first, or take it over", e.Resource, DeviceName(e.Device))
+}
+
+// DeviceName is "device NAME" in messages, or "another device" when name
+// is empty because the reader may not see the device.
+func DeviceName(name string) string {
+	if name == "" {
+		return "another device"
+	}
+	return "device " + name
 }
 
 // Connector opens and closes a target's ports. internal/app implements it.

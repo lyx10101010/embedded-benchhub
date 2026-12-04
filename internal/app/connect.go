@@ -66,7 +66,7 @@ func (a *App) connect(name string, actor target.Actor, takeOver bool) error {
 		}
 		a.mu.Unlock()
 		if !takeOver {
-			return &target.InUseError{Resource: conflicts[0].resource, Device: conflicts[0].device}
+			return &target.InUseError{Resource: conflicts[0].resource, Device: a.nameFor(actor, conflicts[0].device)}
 		}
 		for _, c := range conflicts {
 			other, err := a.Registry.Get(c.device)
@@ -74,12 +74,21 @@ func (a *App) connect(name string, actor target.Actor, takeOver bool) error {
 				continue
 			}
 			if err := other.Yield(actor, name, c.resource); err != nil {
-				return fmt.Errorf("%s is in use by device %s: %w", c.resource, c.device, err)
+				return fmt.Errorf("%s is in use by %s: %w", c.resource, target.DeviceName(a.nameFor(actor, c.device)), err)
 			}
 		}
 		// Check again: another device may have connected meanwhile.
 		takeOver = false
 	}
+}
+
+// nameFor is the name of device as actor may be told it: empty when actor
+// may not see the device, which reads as "another device".
+func (a *App) nameFor(actor target.Actor, device string) string {
+	if t, err := a.Registry.Get(device); err == nil && t.Visible(actor) {
+		return device
+	}
+	return ""
 }
 
 // reconnect starts a reconfigured device that was connected, unless its new
