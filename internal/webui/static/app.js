@@ -54,6 +54,7 @@
     control: { state: "free" },
     ws: null,
     retry: 0,
+    lastError: "", // the stream's last refusal, shown if it then closes
     closing: false,
     replaying: true,
     editing: null,
@@ -644,7 +645,7 @@
     // A device's dot is green when one of its consoles is open, or its
     // probe is ready when it has no console.
     const p = t.probe;
-    const real = t.consoles.filter((x) => x.driver !== "rtt");
+    const real = t.consoles.filter((x) => x.driver !== "rtt" && mayWatch(x));
     const open = t.consoles.filter((x) => x.connected);
     const ok = c ? open.length > 0 : p && p.state === "ready";
     // While a port is still being opened, the device is on its way, not
@@ -742,11 +743,20 @@
     renderSubBar(t);
   }
 
-  // currentConsole is the console shown in the terminal.
+  // currentConsole is the console shown in the terminal: the one chosen,
+  // or else the first the user may watch.
   function currentConsole(t) {
     if (!t) return null;
-    return t.consoles.find((c) => c.name === state.console) || t.consoles[0] || null;
+    return t.consoles.find((c) => c.name === state.console) || t.consoles.find(mayWatch) || null;
   }
+
+  // mayWatch says the user may watch console c. The server refuses the
+  // stream of any other console, so the page does not open it.
+  function mayWatch(c) {
+    return !!c && c.your_level !== "none";
+  }
+
+  const NOT_WATCHABLE = "You may not watch this console";
 
   // renderSubBar shows console tabs (when a device has several) and the
   // debug probe's state and actions.
@@ -761,8 +771,14 @@
         b.setAttribute("role", "tab");
         b.setAttribute("aria-selected", String(c === cur));
         b.title = connectionText(c, true);
+        if (!mayWatch(c)) {
+          // aria-disabled rather than disabled, so the title still shows.
+          b.setAttribute("aria-disabled", "true");
+          b.title = NOT_WATCHABLE;
+        }
         b.onclick = () => {
-          if (c === currentConsole(currentTarget())) return;
+          if (!mayWatch(c)) return;
+          if (c === currentConsole(currentTarget()) && (state.ws || state.connecting)) return;
           state.console = c.name;
           renderHeader();
           $("timeline").replaceChildren();
@@ -2777,10 +2793,19 @@
       loadEvents(t.name);
       return;
     }
+    const con = currentConsole(t);
+    if (!mayWatch(con)) {
+      // Opening it would be refused; asking again and again would not help.
+      term.reset();
+      term.write(`\x1b[2m${con ? NOT_WATCHABLE : "You may not watch any console of this device"}.\x1b[0m\r\n`);
+      return;
+    }
     state.closing = false;
     state.connecting = true;
     const target = t.name;
-    const consoleName = currentConsole(t).name;
+    // The stream stays on this console: should the user lose it, the page
+    // says so instead of quietly showing another one.
+    const consoleName = (state.console = con.name);
     let ticket;
     try {
       ticket = (await api("POST", "/api/v1/ws-ticket")).ticket;
@@ -2803,13 +2828,23 @@
       if (ev.data instanceof ArrayBuffer) term.write(new Uint8Array(ev.data));
       else handle(JSON.parse(ev.data));
     };
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       if (state.ws !== ws) return;
       state.ws = null;
-      if (!state.closing) {
-        scheduleReconnect();
-        refreshTargets(); // notices at once when benchhub itself is gone
+      if (state.closing) return;
+      if (ev.code === 1008 && ev.reason === "forbidden") {
+        // The user may no longer watch this console. That is final:
+        // trying again would be refused the same way.
+        hideBanner();
+        term.write(`\r\n\x1b[33m${state.lastError || NOT_WATCHABLE}\x1b[0m\r\n`);
+        state.lastError = "";
+        refreshTargets();
+        return;
       }
+      // A stream refused before it opened says nothing about why. The
+      // device list, asked again first, tells the next attempt whether the
+      // console may still be watched.
+      refreshTargets().then(scheduleReconnect); // also notices at once when benchhub itself is gone
     };
   }
 
@@ -2868,6 +2903,9 @@
       case "error":
         if (m.control) setControl(m.control);
         showBanner(m.error);
+        // When the stream closes right after it, onclose says why in the
+        // terminal.
+        state.lastError = m.code === "forbidden" ? m.error : "";
         break;
       case "lost":
         addEvent({ time: new Date().toISOString(), kind: "lost", detail: `${m.lost} bytes were overwritten before they could be shown` });

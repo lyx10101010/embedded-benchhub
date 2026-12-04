@@ -844,3 +844,37 @@ func TestBusyWebSocketFollowsUserChanges(t *testing.T) {
 		})
 	}
 }
+
+// The board's status tells a user which consoles they may watch, so the
+// page opens one of those: claude, granted uart1 only, sees its level on
+// each console and nothing but the name and state of uart0.
+func TestStatusGivesEachConsolesLevel(t *testing.T) {
+	b := newBench(t, withRelay(t), withShellOnlyAgent(t))
+	code, st := b.rest("GET", "/api/v1/targets/board-01", agentSecret, nil)
+	if code != 200 {
+		t.Fatalf("status: %d %v", code, st)
+	}
+	consoles, _ := st["consoles"].([]any)
+	if len(consoles) != 2 {
+		t.Fatalf("consoles: %v", st["consoles"])
+	}
+	uart0, uart1 := consoles[0].(map[string]any), consoles[1].(map[string]any)
+	if uart0["name"] != "uart0" || uart0["your_level"] != "none" || uart1["name"] != "uart1" || uart1["your_level"] != "operate" {
+		t.Fatalf("levels: %v", consoles)
+	}
+	for _, hidden := range []string{"port", "driver", "baud", "transfer", "last_error"} {
+		if _, ok := uart0[hidden]; ok {
+			t.Errorf("uart0 shows %s to claude: %v", hidden, uart0)
+		}
+	}
+	if uart0["end"] != float64(0) || uart1["port"] == nil {
+		t.Errorf("uart0 %v, uart1 %v", uart0, uart1)
+	}
+	// alice manages the board and sees both consoles in full.
+	_, st = b.rest("GET", "/api/v1/targets/board-01", humanSecret, nil)
+	for _, c := range st["consoles"].([]any) {
+		if c := c.(map[string]any); c["your_level"] != "manage" || c["port"] == nil {
+			t.Errorf("alice sees %v", c)
+		}
+	}
+}

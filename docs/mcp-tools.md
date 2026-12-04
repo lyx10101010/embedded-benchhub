@@ -41,7 +41,7 @@ In `benchhub.yaml` the settings are `mcp_tools_off: [probe, log]` and `mcp_tools
 
 | Tool | Needs control | What it does |
 |---|---|---|
-| `list_targets` | no | The boards the agent may see, with `your_level` on each, consoles (connected, offsets, byte counts) and control state. A console's `state` is `connecting` while its port is being opened, `open`, `reconnecting` after the port was lost, `failed` when it has not opened within 10 seconds (benchhub keeps trying; `last_error` says why), `paused` while a flashing tool has it, or `closed` when the board is disconnected. |
+| `list_targets` | no | The boards the agent may see, with `your_level` on each, consoles (connected, offsets, byte counts, and `your_level` on each console) and control state. Of a console the agent may not view, only its name, state and level are shown. A console's `state` is `connecting` while its port is being opened, `open`, `reconnecting` after the port was lost, `failed` when it has not opened within 10 seconds (benchhub keeps trying; `last_error` says why), `paused` while a flashing tool has it, or `closed` when the board is disconnected. |
 | `status` | no | The same for one board. |
 | `acquire_control` | — | Take control. Fails with `[held]` if a person or another agent holds it, and with `[forbidden]` when the agent may only view the board. Control an agent holds is released after `agent_idle_release` (10 minutes by default) without a write. |
 | `release_control` | — | Give control back. |
@@ -198,7 +198,7 @@ Every tool has a REST endpoint under `/api/v1/targets/{target}`:
 
 | Method and path | Body |
 |---|---|
-| `GET /api/v1/targets` | → the boards you may see, each with `your_level` |
+| `GET /api/v1/targets` | → the boards you may see, each with `your_level`, and each console with its own `your_level` |
 | `POST …/control/acquire`, `POST …/control/release` | |
 | `POST …/connect`, `POST …/disconnect` | `{"take_over": true}` (connect, optional) → the board's status |
 | `GET …/consoles/{console}/read?since=&max_bytes=&wait_ms=&raw=` | |

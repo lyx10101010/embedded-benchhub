@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"regexp"
 	"strings"
 	"sync"
@@ -437,5 +438,46 @@ func TestLoweredHolderLosesControl(t *testing.T) {
 	tg.RefreshHolder(func(a Actor) (Actor, bool) { return a, a.Name != "manager" })
 	if c := tg.Control(); c.State != "free" {
 		t.Fatalf("control of a removed user: %+v", c)
+	}
+}
+
+// The status says, for each console, what the caller may do there, and
+// shows nothing but the name and state of a console the caller may not
+// watch: a page then opens a console it may watch, not one it would be
+// refused.
+func TestStatusGivesEachConsolesLevel(t *testing.T) {
+	tg := twoConsoleTarget(t, Access{Default: LevelNone, Grants: []Grant{
+		{User: "agent-x", Level: LevelOperate, Consoles: []string{"uart"}},
+		{User: "carol", Level: LevelView},
+	}})
+	tg.mu.Lock()
+	tg.consoles["shell"].transfer = &TransferStatus{Name: "secret.bin", Protocol: "ymodem", Total: 4096}
+	tg.consoles["shell"].Port = "/dev/ttyUSB7"
+	tg.mu.Unlock()
+	tg.consoles["shell"].Console.Ring().Write([]byte("secret output"))
+	levels := func(a Actor) map[string]string {
+		out := map[string]string{}
+		for _, c := range tg.StatusFor(a).Consoles {
+			out[c.Name] = c.YourLevel
+		}
+		return out
+	}
+	carol := Actor{Kind: KindHuman, Name: "carol"}
+	root := Actor{Kind: KindHuman, Name: "root", Admin: true}
+	for who, want := range map[Actor]map[string]string{
+		agentX: {"shell": "none", "uart": "operate"},
+		carol:  {"shell": "view", "uart": "view"},
+		root:   {"shell": "manage", "uart": "manage"},
+	} {
+		if got := levels(who); !maps.Equal(got, want) {
+			t.Errorf("levels for %s: %v, want %v", who.Name, got, want)
+		}
+	}
+	shell := tg.StatusFor(agentX).Consoles[0]
+	if shell.Name != "shell" || shell.Transfer != nil || shell.Port != "" || shell.End != 0 {
+		t.Errorf("a console agent-x may not watch shows %+v", shell)
+	}
+	if shell := tg.StatusFor(carol).Consoles[0]; shell.Transfer == nil || shell.Port != "/dev/ttyUSB7" {
+		t.Errorf("a console carol may watch shows %+v", shell)
 	}
 }

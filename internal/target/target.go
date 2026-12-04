@@ -118,6 +118,10 @@ type ConsoleInfo struct {
 	// AutoLogin says benchhub answers this console's login prompts
 	// itself, for example after a reboot.
 	AutoLogin bool `json:"auto_login,omitempty"`
+	// YourLevel is the caller's level on this console; StatusFor fills
+	// it in. A page opens a console the caller may watch ("view" or
+	// more), not one whose stream would be refused.
+	YourLevel string `json:"your_level,omitempty"`
 }
 
 // Target is one board and its resources.
@@ -459,14 +463,23 @@ type Status struct {
 	YourLevel string `json:"your_level,omitempty"`
 }
 
-// StatusFor is Status as seen by a: it adds a's access level. The probe
-// and power switch belong to the board as a whole; someone who may only
-// watch some of its consoles does not see them.
+// StatusFor is Status as seen by a: it adds a's access level on the board
+// and on each console. The probe and power switch belong to the board as
+// a whole; someone who may only watch some of its consoles does not see
+// them. Of a console a may not watch, only the name and state are shown.
 func (t *Target) StatusFor(a Actor) Status {
 	st := t.Status()
 	st.YourLevel = t.maxLevel(a).String()
 	if t.MayRead(a, "") != nil {
 		st.Probe, st.Power = nil, nil
+	}
+	for i, c := range st.Consoles {
+		l := t.Level(a, c.Name)
+		if l < LevelView {
+			c = ConsoleInfo{ConsoleStatus: stream.ConsoleStatus{Name: c.Name, State: c.State, Connected: c.Connected}}
+		}
+		c.YourLevel = l.String()
+		st.Consoles[i] = c
 	}
 	return st
 }
