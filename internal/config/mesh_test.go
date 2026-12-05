@@ -166,3 +166,25 @@ func TestAccessMeshLevel(t *testing.T) {
 		t.Fatalf("after dropping alice's grant: %+v", tg.Access)
 	}
 }
+
+// Ignoring a hub when MaxIgnored are ignored drops the one ignored
+// longest ago, so ignoring keeps working; the order stays.
+func TestMeshIgnoreDropsOldestWhenFull(t *testing.T) {
+	m := &Mesh{}
+	id := func(i int) string { return fmt.Sprintf("%032x", i+1) }
+	for i := range MaxIgnored {
+		m.Ignore(id(i))
+	}
+	m.Ignore(id(5)) // already ignored: nothing changes
+	if len(m.Ignored) != MaxIgnored || m.Ignored[0] != id(0) || m.Ignored[MaxIgnored-1] != id(MaxIgnored-1) {
+		t.Fatalf("%d ignored, first %s, last %s", len(m.Ignored), m.Ignored[0], m.Ignored[len(m.Ignored)-1])
+	}
+	m.Ignore(id(MaxIgnored))
+	m.Ignore(id(MaxIgnored + 1))
+	if len(m.Ignored) != MaxIgnored || m.Ignored[0] != id(2) || m.Ignored[MaxIgnored-2] != id(MaxIgnored) || m.Ignored[MaxIgnored-1] != id(MaxIgnored+1) {
+		t.Fatalf("after two more: %d ignored, first %s, last two %v", len(m.Ignored), m.Ignored[0], m.Ignored[MaxIgnored-2:])
+	}
+	if err := meshConfig(&Mesh{Name: "lab-a", Key: NewMeshKey(), Ignored: m.Ignored}).CheckMesh(); err != nil {
+		t.Fatal(err)
+	}
+}

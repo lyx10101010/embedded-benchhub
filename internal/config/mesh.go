@@ -124,6 +124,26 @@ func (m *Mesh) HolderGraceDuration() (time.Duration, error) {
 	return d, nil
 }
 
+// Ignore adds the hub id, which is canonical, to the ignored hubs, unless
+// it is there already. When MaxIgnored are ignored, the one ignored
+// longest ago is dropped: ignoring must keep working, and the oldest is
+// the least likely to still be asking.
+func (m *Mesh) Ignore(id string) {
+	if slices.Contains(m.Ignored, id) {
+		return
+	}
+	if over := len(m.Ignored) + 1 - MaxIgnored; over > 0 {
+		m.Ignored = slices.Delete(m.Ignored, 0, over)
+	}
+	m.Ignored = append(m.Ignored, id)
+}
+
+// Unignore removes the hub id from the ignored hubs: adding a hub by hand
+// is a decision, which lifts an earlier "ignore".
+func (m *Mesh) Unignore(id string) {
+	m.Ignored = slices.DeleteFunc(m.Ignored, func(i string) bool { return i == id })
+}
+
 // Clone returns a deep copy of m; nil stays nil.
 func (m *Mesh) Clone() *Mesh {
 	if m == nil {

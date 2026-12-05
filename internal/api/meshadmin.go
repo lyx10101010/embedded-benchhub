@@ -131,8 +131,7 @@ type LinkUpdate struct {
 
 // MeshUpdate is a partial change of this hub's mesh settings.
 type MeshUpdate struct {
-	// Name renames this hub; "" takes it out of the mesh, which needs it
-	// to have no links.
+	// Name renames this hub. A hub is always in the mesh: "" is refused.
 	Name *string `json:"name,omitempty"`
 	// HolderGrace is a Go duration; "" is the default.
 	HolderGrace *string `json:"holder_grace,omitempty"`

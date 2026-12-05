@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -162,6 +163,9 @@ func TestMeshAdminRefusals(t *testing.T) {
 	bad("PUT", "/api/v1/admin/mesh", map[string]any{"name": "Lab A"}, http.StatusBadRequest, "hub name")
 	bad("PUT", "/api/v1/admin/mesh", map[string]any{"name": "lab.a"}, http.StatusBadRequest, "hub name")
 	bad("PUT", "/api/v1/admin/mesh", map[string]any{"holder_grace": "soon"}, http.StatusBadRequest, "holder_grace")
+	// A hub is always in the mesh: no name would take it out.
+	bad("PUT", "/api/v1/admin/mesh", map[string]any{"name": ""}, http.StatusBadRequest, "a hub always has a name in the mesh")
+	bad("PUT", "/api/v1/admin/mesh", map[string]any{"name": "  "}, http.StatusBadRequest, "a hub always has a name in the mesh")
 	out, _ := meshJSON(t, b, "PUT", "/api/v1/admin/mesh", map[string]any{"name": "lab-a"}, http.StatusOK)
 	own, _ := out["id"].(string)
 	key := savedMesh(t, b).Key
@@ -188,7 +192,7 @@ func TestMeshAdminRefusals(t *testing.T) {
 	meshJSON(t, b, "POST", "/api/v1/admin/mesh/links", map[string]any{"id": idB, "address": addr}, http.StatusCreated)
 	bad("POST", "/api/v1/admin/mesh/links", map[string]any{"id": config.FormatHubID(idB)}, http.StatusBadRequest, config.FormatHubID(idB))
 	bad("PUT", "/api/v1/admin/mesh/links/"+idB, map[string]any{"id": idC}, http.StatusBadRequest, "cannot change")
-	bad("PUT", "/api/v1/admin/mesh", map[string]any{"name": ""}, http.StatusBadRequest, "mesh.name")
+	bad("PUT", "/api/v1/admin/mesh", map[string]any{"name": ""}, http.StatusBadRequest, "a hub always has a name in the mesh")
 	bad("PUT", "/api/v1/admin/mesh", map[string]any{"discovery": "yes"}, http.StatusBadRequest, "invalid JSON")
 
 	bad("PUT", "/api/v1/admin/mesh/links/lab-x", map[string]any{"off": true}, http.StatusNotFound, "lab-x")
@@ -474,15 +478,15 @@ func TestIgnoreRequest(t *testing.T) {
 func TestMeshChangeGivesIdentity(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		do   func(b *bench)
+		do   func(t *testing.T, b *bench)
 	}{
-		{"discovery", func(b *bench) {
+		{"discovery", func(t *testing.T, b *bench) {
 			meshJSON(t, b, "PUT", "/api/v1/admin/mesh", map[string]any{"discovery": false}, http.StatusOK)
 		}},
-		{"grace", func(b *bench) {
+		{"grace", func(t *testing.T, b *bench) {
 			meshJSON(t, b, "PUT", "/api/v1/admin/mesh", map[string]any{"holder_grace": "1m"}, http.StatusOK)
 		}},
-		{"link", func(b *bench) {
+		{"link", func(t *testing.T, b *bench) {
 			meshJSON(t, b, "POST", "/api/v1/admin/mesh/links", map[string]any{"id": idB}, http.StatusCreated)
 		}},
 	} {
@@ -491,7 +495,7 @@ func TestMeshChangeGivesIdentity(t *testing.T) {
 			if m := savedMesh(t, b); m.Key != "" {
 				t.Fatalf("a bench with a mesh already: %+v", m)
 			}
-			tc.do(b)
+			tc.do(t, b)
 			m := savedMesh(t, b)
 			if _, id, err := m.Identity(); err != nil || !hexID.MatchString(id) {
 				t.Fatalf("saved mesh has no usable key: %v", err)
@@ -732,5 +736,76 @@ func TestLinkRoutesTakeIDOrName(t *testing.T) {
 	code, raw = b.do("DELETE", "/api/v1/admin/mesh/links/Not%20A%20Hub", "", nil)
 	if code != http.StatusBadRequest {
 		t.Fatalf("neither an ID nor a name: %d %s", code, raw)
+	}
+}
+
+// Ignoring keeps working when MaxIgnored hubs are ignored: the one
+// ignored longest ago is dropped.
+func TestIgnoreWhenFullDropsOldest(t *testing.T) {
+	_, b, idA := requestingPair(t)
+	full := make([]string, config.MaxIgnored)
+	for i := range full {
+		full[i] = fmt.Sprintf("%032x", 0x1000+i)
+	}
+	if _, err := b.app.changeMesh(func(c *config.Config) error {
+		c.Mesh.Ignored = slices.Clone(full)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.app.IgnoreRequest(idA); err != nil {
+		t.Fatal(err)
+	}
+	got := savedMesh(t, b).Ignored
+	if want := append(slices.Clone(full[1:]), idA); !slices.Equal(got, want) {
+		t.Fatalf("ignored: %d IDs, first %s, last %s", len(got), got[0], got[len(got)-1])
+	}
+}
+
+// The real path of a dial back: Listen tells the node its web port, the
+// hello presents it (loopback to a hub on this machine), the request
+// holds it as its address, and accepting dials the requester there. The
+// link comes up before the requester asks again.
+func TestAcceptDialsBackOnServedPorts(t *testing.T) {
+	named := func(name string) func(*config.Config) {
+		return func(c *config.Config) {
+			c.EnsureMeshIdentity()
+			c.Mesh.Name = name
+		}
+	}
+	a := newServedBench(t, "127.0.0.1:0", "", named("lab-a"))
+	b := newServedBench(t, "127.0.0.1:0", "", named("lab-b"))
+	idA, idB := a.app.node.ID(), b.app.node.ID()
+	addrA, addrB := fmt.Sprintf("127.0.0.1:%d", a.app.Settings().Port), fmt.Sprintf("127.0.0.1:%d", b.app.Settings().Port)
+	if _, err := a.app.AddLink(api.LinkUpdate{ID: idB, Address: &addrB}); err != nil {
+		t.Fatal(err)
+	}
+	request := func() (mesh.Request, bool) {
+		reqs := b.app.node.Pending()
+		if len(reqs) != 1 || reqs[0].ID != idA {
+			return mesh.Request{}, false
+		}
+		return reqs[0], true
+	}
+	waitUntil(t, 10*time.Second, "lab-b holds lab-a's request", func() bool { _, ok := request(); return ok })
+	r, _ := request()
+	if r.Address != addrA {
+		t.Fatalf("request address %q, want lab-a's web port %q", r.Address, addrA)
+	}
+	// lab-a asks again 4 to 6 s after each pending answer. Accept right
+	// after one: coming up sooner than 4 s after it is the dial back.
+	waitUntil(t, 10*time.Second, "lab-a asks again", func() bool {
+		next, ok := request()
+		return ok && next.Last.After(r.Last)
+	})
+	r, _ = request()
+	if _, err := b.app.AcceptRequest(idA, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 10*time.Second, "both connected", func() bool {
+		return linkState(a.app, "lab-b") == "connected" && linkState(b.app, "lab-a") == "connected"
+	})
+	if took := time.Since(r.Last); took > 3500*time.Millisecond {
+		t.Fatalf("connected %v after lab-a's last request: not the dial back", took)
 	}
 }

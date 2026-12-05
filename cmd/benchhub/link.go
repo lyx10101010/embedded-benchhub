@@ -226,6 +226,8 @@ func (c *linkCmd) add(args []string) int {
 		}
 	}
 	cfg.Mesh.Links = append(cfg.Mesh.Links, l)
+	// Adding a hub by hand lifts an earlier "ignore", as the page does.
+	cfg.Mesh.Unignore(id)
 	if err := c.saveMesh(cfg); err != nil {
 		return c.fail(err)
 	}

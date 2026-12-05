@@ -328,7 +328,34 @@ func TestMeshHelpHasNoSecret(t *testing.T) {
 			t.Fatalf("help mentions a secret: %s", text)
 		}
 	}
-	if !strings.Contains(a, "benchhub mesh\n") && !strings.Contains(a, "benchhub mesh ") {
+	// The bare command, on a line of its own: "benchhub mesh name" is
+	// another command.
+	bare := false
+	for _, line := range strings.Split(a, "\n") {
+		bare = bare || strings.TrimSpace(line) == "benchhub mesh"
+	}
+	if !bare {
 		t.Fatalf("mesh help lacks the bare command: %s", a)
+	}
+}
+
+// Adding an ignored hub by hand is a decision, which lifts the ignore,
+// as in the page and the REST API.
+func TestLinkAddLiftsIgnore(t *testing.T) {
+	path := userConfig(t, "")
+	if code, _, errOut := meshCmd("", "name", "lab-a", "-config", path); code != exitOK {
+		t.Fatalf("mesh name: %q", errOut)
+	}
+	cfg := load(t, path)
+	cfg.Mesh.Ignored = []string{idC, idB}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errOut := link("", "add", config.FormatHubID(idB), "-config", path); code != exitOK {
+		t.Fatalf("add an ignored hub: exit %d, %q, %q", code, out, errOut)
+	}
+	m := load(t, path).Mesh
+	if _, ok := m.LinkByID(idB); !ok || len(m.Ignored) != 1 || m.Ignored[0] != idC {
+		t.Fatalf("saved: links %+v, ignored %v", m.Links, m.Ignored)
 	}
 }

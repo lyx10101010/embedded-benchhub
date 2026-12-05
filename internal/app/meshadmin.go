@@ -141,10 +141,17 @@ func findLink(m *config.Mesh, link string) (*config.Link, error) {
 	return l, nil
 }
 
+// errNoHubName refuses to rename this hub to nothing: a hub is always in
+// the mesh, and its name is how the other hubs route to it.
+var errNoHubName = errConfig{errors.New("a hub always has a name in the mesh: give it one of lower-case letters, digits and '-'")}
+
 // UpdateMesh renames this hub or changes its holder grace or discovery
 // switch. A rename closes every link: the other hubs route by this
-// hub's name.
+// hub's name. An empty name is refused.
 func (a *App) UpdateMesh(u api.MeshUpdate) (api.MeshInfo, error) {
+	if u.Name != nil && strings.TrimSpace(*u.Name) == "" {
+		return api.MeshInfo{}, errNoHubName
+	}
 	var renamed bool
 	var from string
 	m, err := a.changeMesh(func(c *config.Config) error {
@@ -206,9 +213,7 @@ func (a *App) AddLink(u api.LinkUpdate) (api.LinkInfo, error) {
 			return errConfig{fmt.Errorf("there is already a link to hub %s", config.FormatHubID(id))}
 		}
 		c.Mesh.Links = append(c.Mesh.Links, nl)
-		// Adding a hub by hand is a decision, which lifts an earlier
-		// "ignore".
-		c.Mesh.Ignored = slices.DeleteFunc(c.Mesh.Ignored, func(i string) bool { return i == id })
+		c.Mesh.Unignore(id)
 		return nil
 	})
 	if err != nil {
@@ -294,7 +299,7 @@ func (a *App) AcceptRequest(id string, users []string) (api.LinkInfo, error) {
 			return errConfig{fmt.Errorf("there is already a link to hub %s", config.FormatHubID(r.ID))}
 		}
 		c.Mesh.Links = append(c.Mesh.Links, nl)
-		c.Mesh.Ignored = slices.DeleteFunc(c.Mesh.Ignored, func(i string) bool { return i == r.ID })
+		c.Mesh.Unignore(r.ID)
 		return nil
 	})
 	if err != nil {
@@ -316,9 +321,7 @@ func (a *App) IgnoreRequest(id string) error {
 		return err
 	}
 	if _, err := a.changeMesh(func(c *config.Config) error {
-		if !slices.Contains(c.Mesh.Ignored, r.ID) {
-			c.Mesh.Ignored = append(c.Mesh.Ignored, r.ID)
-		}
+		c.Mesh.Ignore(r.ID)
 		return nil
 	}); err != nil {
 		return err
@@ -413,9 +416,11 @@ func (a *App) applyMesh(change func(*config.Config) error) (*config.Mesh, error)
 		return nil, fmt.Errorf("saving configuration: %w", err)
 	}
 	a.cfg = next
-	// The node never waits while holding its lock, and calls nothing
-	// that takes a.mu, so it is applied under a.mu: two changes reach
-	// it in the order they were saved.
+	// Applied under a.mu, so that two changes reach the node in the
+	// order they were saved. That holds only because SetConfig never
+	// waits while holding the node's lock and does not call OnLinkName,
+	// which takes a.mu: a node calling back from SetConfig would
+	// deadlock here.
 	if err := a.node.SetConfig(*next.Mesh.Clone()); err != nil {
 		a.logger.Warn("the mesh settings are saved but not in use until benchhub restarts", "error", err)
 	}
