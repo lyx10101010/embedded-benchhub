@@ -24,6 +24,11 @@ const meshLogName = "_mesh"
 // for Settings → Mesh.
 const meshEventsKept = 500
 
+// meshDiscovery is how the mesh finds other hubs on the LAN; the zero
+// value is the real network. Tests replace it, so that no test opens UDP
+// port 7300 or broadcasts.
+var meshDiscovery mesh.DiscoveryNet
+
 // meshRemote adapts *mesh.Node to api.Remote: api does not import mesh.
 type meshRemote struct{ n *mesh.Node }
 
@@ -74,6 +79,7 @@ func (a *App) newMesh(cfg *config.Config) (*mesh.Node, error) {
 			events.Add(target.Event{Kind: "mesh", Time: e.Time, Detail: e.Detail})
 		},
 		OnLinkName: a.learnLinkName,
+		Discovery:  meshDiscovery,
 	})
 }
 

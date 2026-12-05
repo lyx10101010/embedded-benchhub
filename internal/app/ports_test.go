@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/ble"
 	"github.com/lyx10101010/embedded-benchhub/internal/fakedev"
+	"github.com/lyx10101010/embedded-benchhub/internal/mesh"
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
 
@@ -549,5 +551,159 @@ func TestALANAddressKeepsThisMachinesBrowser(t *testing.T) {
 	b2 := newServedBench(t, net.JoinHostPort(ip, "0"), "")
 	if code, _, body := b2.admin(b2.app.Settings().Port, "GET", "/api/v1/admin/settings", nil); code != 200 {
 		t.Fatalf("started on a LAN address, this machine's browser: %d %s", code, body)
+	}
+}
+
+// A hub listening on 0.0.0.0 runs LAN discovery: in tests it gets a fake
+// network, so that no test opens UDP port 7300 or broadcasts.
+func init() { meshDiscovery = (&testLAN{}).net() }
+
+// testUDP is a discovery socket that never touches the network: it reads
+// nothing and keeps what is sent.
+type testUDP struct {
+	closed chan struct{}
+	once   sync.Once
+	mu     sync.Mutex
+	sent   [][]byte
+}
+
+func (c *testUDP) ReadFrom([]byte) (int, net.Addr, error) {
+	<-c.closed
+	return 0, nil, net.ErrClosed
+}
+
+func (c *testUDP) WriteTo(p []byte, _ net.Addr) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sent = append(c.sent, bytes.Clone(p))
+	return len(p), nil
+}
+
+func (c *testUDP) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return nil
+}
+
+func (c *testUDP) isClosed() bool {
+	select {
+	case <-c.closed:
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *testUDP) LocalAddr() net.Addr {
+	return &net.UDPAddr{IP: net.IPv4zero, Port: mesh.DiscoveryPort}
+}
+func (c *testUDP) SetDeadline(time.Time) error      { return nil }
+func (c *testUDP) SetReadDeadline(time.Time) error  { return nil }
+func (c *testUDP) SetWriteDeadline(time.Time) error { return nil }
+
+// testLAN is the network an App's LAN discovery sees in tests: the
+// sockets it opened.
+type testLAN struct {
+	mu    sync.Mutex
+	socks []*testUDP
+}
+
+func (l *testLAN) net() mesh.DiscoveryNet {
+	return mesh.DiscoveryNet{
+		Listen: func() (net.PacketConn, error) {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			c := &testUDP{closed: make(chan struct{})}
+			l.socks = append(l.socks, c)
+			return c, nil
+		},
+		Targets: func() []net.Addr { return []net.Addr{&net.UDPAddr{IP: net.IPv4bcast, Port: mesh.DiscoveryPort}} },
+	}
+}
+
+// announcedPort is the web port the open discovery socket announced last;
+// 0 when no socket is open or it sent nothing.
+func (l *testLAN) announcedPort(t *testing.T, id string) int {
+	t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, c := range l.socks {
+		if c.isClosed() {
+			continue
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if len(c.sent) == 0 {
+			return 0
+		}
+		var p struct {
+			ID      string `json:"id"`
+			WebPort int    `json:"web_port"`
+		}
+		if err := json.Unmarshal(c.sent[len(c.sent)-1], &p); err != nil || p.ID != id {
+			t.Fatalf("announcement %q", c.sent[len(c.sent)-1])
+		}
+		return p.WebPort
+	}
+	return 0
+}
+
+func (l *testLAN) open() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, c := range l.socks {
+		if !c.isClosed() {
+			return true
+		}
+	}
+	return false
+}
+
+// The mesh learns the web port and whether it is on the LAN: it presents
+// the port to hubs that dial back, and announces the hub only on the LAN.
+func TestWebPortReachesTheMesh(t *testing.T) {
+	lan := &testLAN{}
+	old := meshDiscovery
+	meshDiscovery = lan.net()
+	t.Cleanup(func() { meshDiscovery = old })
+
+	b := newServedBench(t, "0.0.0.0:0", "")
+	port := b.app.Settings().Port
+	id := b.app.node.ID()
+	waitFor(t, "the hub announces its web port", func() bool { return lan.announcedPort(t, id) == port })
+
+	// This machine only: discovery stops.
+	if code, _, body := b.admin(port, "PATCH", "/api/v1/admin/settings", map[string]any{"host": "127.0.0.1"}); code != 200 {
+		t.Fatalf("this machine only: %d %s", code, body)
+	}
+	waitFor(t, "discovery stops", func() bool { return !lan.open() })
+
+	// Every network on another port: it starts again, with that port.
+	to := freePort(t)
+	if code, _, body := b.admin(port, "PATCH", "/api/v1/admin/settings", map[string]any{"host": "0.0.0.0", "port": to}); code != 200 {
+		t.Fatalf("every network: %d %s", code, body)
+	}
+	waitFor(t, "the hub announces its new port", func() bool { return lan.announcedPort(t, id) == to })
+}
+
+// waitFor waits up to 5 s for ok.
+func waitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatalf("not within 5s: %s", what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestOnLAN(t *testing.T) {
+	for host, want := range map[string]bool{
+		"": true, "0.0.0.0": true, "::": true, "192.0.2.10": true, "bench-pc": true,
+		"127.0.0.1": false, "::1": false, "localhost": false, "127.0.0.2": false,
+	} {
+		if got := onLAN(host); got != want {
+			t.Errorf("onLAN(%q) = %v, want %v", host, got, want)
+		}
 	}
 }

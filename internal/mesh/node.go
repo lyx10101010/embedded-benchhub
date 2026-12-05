@@ -55,6 +55,10 @@ type Options struct {
 	// It runs without the node's locks held, and may call SetConfig: a
 	// link whose only change is its name stays up.
 	OnLinkName func(id, name string)
+	// Discovery is how LAN discovery reaches the network; the zero value
+	// is the real network. Tests replace it so that they never
+	// broadcast.
+	Discovery DiscoveryNet
 }
 
 // LinkStatus is the state of one configured link, for Settings → Mesh.
@@ -124,6 +128,9 @@ type Node struct {
 	// webPort is this hub's web port, which it tells the hubs it links
 	// with so they can dial back; 0 while it is not known.
 	webPort atomic.Int64
+	// announceNow makes discovery announce this hub at once: its web
+	// port changed.
+	announceNow chan struct{}
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -148,6 +155,14 @@ type Node struct {
 	seen      map[string]bool      // hubs ever reached
 	lostSince map[string]time.Time // seen hubs without a route now
 	conflicts map[string]bool      // names in conflict now
+	// webLAN says the web port is on the LAN, not loopback only;
+	// discoveryOn that mesh.discovery is not off. Discovery runs, and
+	// stopDiscovery stops it, only with both.
+	webLAN        bool
+	discoveryOn   bool
+	stopDiscovery context.CancelFunc
+	// nearby are the hubs discovery heard, by ID and address.
+	nearby []Nearby
 }
 
 // New returns the node of a hub with the mesh configuration cfg, whose
@@ -178,6 +193,9 @@ func New(cfg config.Mesh, opts Options) (*Node, error) {
 		seen:      map[string]bool{},
 		lostSince: map[string]time.Time{},
 		conflicts: map[string]bool{},
+
+		announceNow: make(chan struct{}, 1),
+		discoveryOn: m.DiscoveryOn(),
 	}
 	n.http = n.newHTTPTransport()
 	n.protoVersion.Store(Proto)
@@ -265,10 +283,6 @@ func (n *Node) addressesLocked(ls *linkState) []string {
 	}
 	return out
 }
-
-// discovered returns the addresses where LAN discovery saw the hub id:
-// none until there is discovery.
-func (n *Node) discovered(id string) []string { return nil }
 
 // markBadLocked skips address for the link ls for a while: a hub with
 // another key answered there.
@@ -387,6 +401,7 @@ func (n *Node) Run(ctx context.Context) {
 	for _, ls := range n.links {
 		n.startDialLocked(ls)
 	}
+	n.syncDiscoveryLocked()
 	n.mu.Unlock()
 
 	batch := time.NewTicker(batchEvery)
@@ -555,6 +570,8 @@ func (n *Node) SetConfig(cfg config.Mesh) error {
 	}
 	n.ignored = idSet(m.Ignored)
 	ignored := n.ignored
+	n.discoveryOn = m.DiscoveryOn()
+	n.syncDiscoveryLocked()
 	want := map[string]config.Link{}
 	for _, l := range m.Links {
 		want[l.ID] = l
@@ -690,6 +707,7 @@ func (n *Node) Close() {
 		return
 	}
 	n.closed = true
+	n.syncDiscoveryLocked()
 	var ss []*session
 	for _, ls := range n.links {
 		if ls.stop != nil {

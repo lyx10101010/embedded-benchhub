@@ -117,7 +117,7 @@ func (h *testHub) start(t *testing.T, links ...config.Link) *Node {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n.webPort.Store(int64(h.webPort))
+	n.SetWeb(h.webPort, false)
 	h.node.Store(n)
 	ctx, cancel := context.WithCancel(context.Background())
 	go n.Run(ctx)

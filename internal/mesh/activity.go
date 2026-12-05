@@ -7,13 +7,14 @@ import (
 )
 
 // Event is one entry of the mesh activity log: a link up or down, a hub
-// asking to link, a refused handshake or claim, a name in conflict. It
-// never holds a key.
+// asking to link, a refused handshake or claim, a name in conflict, LAN
+// discovery failing. It never holds a key.
 type Event struct {
 	// Time is when it happened.
 	Time time.Time `json:"time"`
 	// Kind is link_up, link_down, link_requested, handshake_refused,
-	// claim_refused or conflict.
+	// claim_refused, conflict or discovery (LAN discovery cannot open
+	// its port or send, or works again).
 	Kind string `json:"kind"`
 	// Hub is the hub it is about; empty when the name was not valid.
 	Hub string `json:"hub,omitempty"`

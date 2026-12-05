@@ -69,7 +69,29 @@ func (a *App) Listen(listen string) error {
 			a.net.ssh = &sshPort{ln: ln}
 		}
 	}
+	a.tellMeshWebLocked()
 	return nil
+}
+
+// tellMeshWebLocked tells the mesh node the web port in use, which it
+// presents to other hubs so they can dial back, and whether that port is
+// on the LAN, where the node announces this hub. Every network (0.0.0.0)
+// counts as the LAN; loopback alone does not.
+func (a *App) tellMeshWebLocked() {
+	if a.net.web == nil || a.node == nil {
+		return
+	}
+	a.node.SetWeb(listenerPort(a.net.web), onLAN(hostOf(a.net.web.Addr().String())))
+}
+
+// onLAN tells whether a web port on host is reachable from other
+// machines.
+func onLAN(host string) bool {
+	if host == "" || needsLoopback(host) {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsUnspecified()
 }
 
 // Serve serves the ports opened by Listen until ctx is cancelled or the web
@@ -395,6 +417,7 @@ func (a *App) reopenWebLocked(addr string) {
 	if a.net.srv != nil {
 		go a.serveWeb(a.net.srv, ln)
 	}
+	a.tellMeshWebLocked()
 }
 
 // reopenSSHLocked opens the SSH port at addr again after a move that
@@ -425,6 +448,7 @@ func (a *App) commitLocked(m *portMove) {
 		}
 		old.retire(retireGrace)
 		a.logger.Info("web port moved", "listen", m.web.Addr().String())
+		a.tellMeshWebLocked()
 	}
 	if m.ssh {
 		a.stopSSHLocked()
