@@ -228,7 +228,14 @@ func (n *Node) dispatch(w http.ResponseWriter, r *http.Request) {
 		writeMeshErr(w, self, forbidden(self, auth.ErrBadClaim.Error()))
 		return
 	}
-	p, err := n.opts.Auth.Remote(user, r.Header.Get(HeaderKind), r.Header.Get(HeaderOrigin))
+	// No user of another hub signed in here: this hub's own users and its
+	// bench browser never arrive over a link.
+	origin := r.Header.Get(HeaderOrigin)
+	if origin == self {
+		writeMeshErr(w, self, forbidden(self, auth.ErrBadClaim.Error()))
+		return
+	}
+	p, err := n.opts.Auth.Remote(user, r.Header.Get(HeaderKind), origin)
 	if err != nil {
 		writeMeshErr(w, self, forbidden(self, err.Error()))
 		return

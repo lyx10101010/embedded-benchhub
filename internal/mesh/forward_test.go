@@ -363,6 +363,9 @@ func TestClaimNames(t *testing.T) {
 		{"local@lab-x", "human", "lab-a"},
 		{"alice", "admin", "lab-a"},
 		{"alice", "human", "Lab A"},
+		// No user of another hub signed in to this one.
+		{"alice", "human", "lab-c"},
+		{"local@lab-c", "human", "lab-c"},
 	}
 	for _, c := range refused {
 		resp, b := rawRequest(t, l.bn, "lab-c", claimHeaders(c.user, c.kind, c.origin, "lab-a,lab-b"))
