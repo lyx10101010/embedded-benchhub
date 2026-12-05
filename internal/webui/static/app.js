@@ -38,6 +38,10 @@
     mode: "local", // "local" (bench machine) or "token" (a session or personal token)
     token: "",
     you: null,
+    self: null, // the user as whoami named them; you follows each stream's hello
+    hub: "", // this hub's name in the mesh; "" when it is in none
+    hubs: [], // the other hubs and whether they answered, from /api/v1/mesh/hubs
+    linkDown: null, // {name, hub, board}: the shown board, whose hub's link went down
     admin: false,
     targets: [],
     current: null,
@@ -69,6 +73,8 @@
     editingUser: "", // the user on the user page; "" for a new one
     freshToken: null, // {name, token, why}: a token just made, shown once on its user's page
     settingsTab: "general", // the settings page's tab
+    mesh: null, // this hub's place in the mesh, as Settings → Mesh loaded it
+    meshEdit: null, // the link the link form changes: its hub, "" for a new one, null while closed
     agents: [], // agent users, for the Connect page
     hostKey: "",
     page: "", // the page shown, as in PAGES
@@ -319,8 +325,21 @@
   $("u-kind").onchange = syncUserKind;
   $("u-password-clear").onchange = () => ($("u-password").disabled = $("u-password-clear").checked);
   $("settings-form").addEventListener("submit", onSaveSettings);
-  $("settings-form").addEventListener("input", markDirty);
-  $("settings-form").addEventListener("change", markDirty);
+  // A link is saved by its own form's buttons, not by Save.
+  for (const type of ["input", "change"]) {
+    $("settings-form").addEventListener(type, (e) => {
+      if (!$("mesh-link-form").contains(e.target)) markDirty();
+    });
+  }
+  $("mesh-link-form").addEventListener("keydown", (e) => {
+    // Enter saves the link rather than the settings.
+    if (e.key !== "Enter" || e.target.tagName !== "INPUT") return;
+    e.preventDefault();
+    saveLink();
+  });
+  $("mesh-link-add").onclick = () => openLinkForm(null);
+  $("ml-save").onclick = saveLink;
+  $("ml-cancel").onclick = closeLinkForm;
   $("settings-cancel").onclick = () => {
     // Back to the settings as saved.
     state.dirty = false;
@@ -562,6 +581,8 @@
 
   async function start(me) {
     state.you = me.actor;
+    state.self = me.actor;
+    state.hub = me.hub || "";
     state.admin = !!me.admin;
     state.ble.allowed = !!me.ble;
     state.version = me.version;
@@ -657,6 +678,7 @@
     // is left.
     if (!path.startsWith("/users/")) hideToken();
     if (page !== "connect") hideAgentToken();
+    if (page !== "settings") hideMeshSecret();
     // The editor of a new device is part of Add device, but sits on the
     // Devices page with the editor of the others.
     showPage(page, page === "add" && parts[1] === "device" ? "devices" : page);
@@ -731,11 +753,25 @@
 
   async function refreshTargets() {
     try {
-      state.targets = await api("GET", "/api/v1/targets");
+      // A hub that did not answer has no boards in the list; the hubs say
+      // why it is missing.
+      const [targets, hubs] = await Promise.all([
+        api("GET", "/api/v1/targets"),
+        state.hub ? api("GET", "/api/v1/mesh/hubs").catch(() => []) : [],
+      ]);
+      state.targets = targets;
+      state.hubs = hubs || [];
     } catch (err) {
       if (err.status === undefined) serverGone();
       return;
     }
+    // The board shown stays while the link to its hub is down, so that its
+    // panes can say so and connect again once the link is back.
+    const down = state.linkDown;
+    if (down && down.name === state.current && !state.targets.some((t) => t.name === down.name)) {
+      state.targets.push({ ...down.board, linkDown: true });
+    }
+    if (state.page === "settings" && state.settingsTab === "mesh" && state.mesh && !$("settings-form").hidden) loadMesh();
     if (retry) {
       retry.terminate();
       retry = null;
@@ -796,8 +832,59 @@
   }
 
   function renderDeviceList() {
-    // Without devices the list stays empty: the console page says so.
-    showNodes($("device-list"), state.targets.map((t) => deviceButton(t)));
+    // Without devices the list stays empty: the console page says so. A
+    // bench that reaches no other hub lists its devices without heads.
+    const groups = hubGroups();
+    showNodes($("device-list"), !groups.some((g) => g.hub) ? state.targets.map((t) => deviceButton(t))
+      : groups.flatMap((g) => [groupHead(g, "dev-group"), ...g.boards.map((t) => deviceButton(t))]));
+  }
+
+  // localTargets are this hub's own boards: the ones it sets up, grants
+  // access to and opens ports for.
+  function localTargets() {
+    return state.targets.filter((t) => !t.hub);
+  }
+
+  // hubGroups sorts the boards by hub: this hub's first, then one group per
+  // other hub, as {hub, path, boards, down, error}. A hub that did not
+  // answer, or whose name two hubs claim, is a group too, with or without
+  // boards: down says why it is greyed. A group of this hub without boards
+  // is left out.
+  function hubGroups() {
+    const groups = [{ hub: "", path: [], boards: [], down: "", error: "" }];
+    const of = (hub) => {
+      let g = groups.find((x) => x.hub === hub);
+      if (!g) groups.push((g = { hub, path: [], boards: [], down: "", error: "" }));
+      return g;
+    };
+    for (const t of state.targets) {
+      const g = of(t.hub || "");
+      g.boards.push(t);
+      if (t.path) g.path = t.path;
+      if (t.linkDown) g.down ||= "link down";
+    }
+    for (const h of state.hubs) {
+      if (h.state === "ok") continue;
+      const g = of(h.name);
+      if (h.path && h.path.length) g.path = h.path;
+      g.down = h.state === "conflict" ? "two hubs have this name" : "not answering";
+      g.error = h.error || "";
+    }
+    return groups.filter((g) => g.hub || g.boards.length);
+  }
+
+  // groupHead is the head of a group of hubGroups: the hub's name and how
+  // many hops away it is, with the path as its title, or why it is greyed.
+  function groupHead(g, cls) {
+    const head = el("div", cls + (g.down ? " off" : ""));
+    if (!g.hub) {
+      head.append(el("span", "hub", state.hub || "This hub"), el("span", "hops", "this hub"));
+      return head;
+    }
+    const n = g.path.length;
+    head.append(el("span", "hub", g.hub), el("span", "hops", g.down || (n === 1 ? "1 hop" : `${n} hops`)));
+    head.title = g.down ? g.error || `${g.hub}: ${g.down}` : [state.hub, ...g.path].filter(Boolean).join(" → ");
+    return head;
   }
 
   // shownKeys holds, for a box that showNodes fills, what it shows.
@@ -828,7 +915,7 @@
     const real = t.consoles.filter((x) => x.driver !== "rtt" && mayWatch(x));
     const more = real.length > 1 ? ` +${real.length - 1}` : "";
     const sub = [real[0] && connectionText(real[0], false) + more, p && probeName(p) + " " + p.device].filter(Boolean).join(" · ");
-    b.append(deviceDot(t).dot, el("span", "name", t.name), controlBadge(t.control), el("span", "sub", sub));
+    b.append(deviceDot(t).dot, el("span", "name", t.name), controlBadge(t.control, t.hub || ""), el("span", "sub", sub));
     b.onclick = () => {
       select(t.name);
       $("app").classList.remove("nav-open");
@@ -842,6 +929,11 @@
   // is green when one of the device's consoles is open, or its probe is
   // ready when it has no console.
   function deviceDot(t) {
+    if (t.linkDown) {
+      const dot = el("span", "dot off");
+      dot.title = `The link to ${t.hub} is down`;
+      return { dot, word: "Link down" };
+    }
     const c = t.consoles[0];
     const p = t.probe;
     const open = t.consoles.filter((x) => x.connected);
@@ -865,28 +957,34 @@
       showNodes(box, [el("div", "dev-none", "No devices yet. Add one from the Add device tab.")]);
       return;
     }
-    showNodes(box, state.targets.map((t) => {
-      const row = el("a", "dev-row");
-      row.href = `#/devices/${encodeURIComponent(t.name)}/general`;
-      const { dot, word } = deviceDot(t);
-      const sub = el("span", "dev-sub");
-      sub.append(dot, el("span", "", [word, t.description].filter(Boolean).join(" · ")));
-      const text = el("span", "dev-text");
-      text.append(el("span", "dev-name", t.name), sub);
-      const cons = el("span", "dev-cons");
-      for (const c of t.consoles) {
-        const chip = el("span", "chip");
-        chip.append(el("b", "", c.name), " " + c.driver);
-        chip.title = connectionText(c, true);
-        cons.appendChild(chip);
-      }
-      if (!t.consoles.length) cons.appendChild(el("span", "chip", "no console"));
-      const ctl = controlBadge(t.control);
-      const chev = svgIcon("M6 3.5l4.5 4.5L6 12.5");
-      chev.classList.add("chev");
-      row.append(text, cons, ctl, chev);
-      return row;
-    }));
+    const groups = hubGroups();
+    const heads = groups.some((g) => g.hub);
+    showNodes(box, groups.flatMap((g) => [...(heads ? [groupHead(g, "dev-group-row")] : []), ...g.boards.map(deviceRow)]));
+  }
+
+  // deviceRow is a device's row on the Devices page. A board of another
+  // hub leads to a page that says where its settings are.
+  function deviceRow(t) {
+    const row = el("a", "dev-row");
+    row.href = `#/devices/${encodeURIComponent(t.name)}/general`;
+    const { dot, word } = deviceDot(t);
+    const sub = el("span", "dev-sub");
+    sub.append(dot, el("span", "", [word, t.description].filter(Boolean).join(" · ")));
+    const text = el("span", "dev-text");
+    text.append(el("span", "dev-name", t.name), sub);
+    const cons = el("span", "dev-cons");
+    for (const c of t.consoles) {
+      const chip = el("span", "chip");
+      chip.append(el("b", "", c.name), " " + c.driver);
+      chip.title = connectionText(c, true);
+      cons.appendChild(chip);
+    }
+    if (!t.consoles.length) cons.appendChild(el("span", "chip", "no console"));
+    const ctl = controlBadge(t.control, t.hub || "");
+    const chev = svgIcon("M6 3.5l4.5 4.5L6 12.5");
+    chev.classList.add("chev");
+    row.append(text, cons, ctl, chev);
+    return row;
   }
 
   // svgIcon draws a 16×16 line icon from an SVG path.
@@ -910,7 +1008,8 @@
 
   // controlBadge sums up who holds a device: Free, the holder when one
   // actor holds all that is held, or Shared when several hold parts of it.
-  function controlBadge(ctl) {
+  // hub is the board's hub, "" for this hub's own.
+  function controlBadge(ctl, hub) {
     const b = el("span", "badge");
     const holders = holdersOf(ctl);
     if (!holders.length) {
@@ -919,10 +1018,10 @@
       b.textContent = "Shared";
       b.classList.add("partial");
     } else {
-      b.textContent = holderLabel(holders[0]);
+      b.textContent = holderLabel(holders[0], hub);
       b.classList.add(holders[0].kind || "partial");
     }
-    b.title = controlText(ctl);
+    b.title = controlText(ctl, hub);
     return b;
   }
 
@@ -946,7 +1045,10 @@
     }
     // Another device's panes close: their streams are of no use now.
     const changed = name !== state.current;
-    if (changed) closePanes();
+    if (changed) {
+      closePanes();
+      state.linkDown = null;
+    }
     state.current = name;
     renderDeviceList();
     $("no-devices").hidden = true;
@@ -984,6 +1086,8 @@
       return;
     }
     const c = currentConsole(t) || {};
+    // A board of another hub is set up there.
+    $("edit-device").hidden = !state.admin || !!t.hub;
     $("device-name").textContent = t.name;
     $("device-meta").textContent = connectionText(c, true);
     $("key-cluster").hidden = !t.consoles.length;
@@ -1531,7 +1635,7 @@
       return;
     }
     const used = {};
-    for (const t of state.targets) {
+    for (const t of localTargets()) {
       for (const c of t.consoles) if (c.driver === "serial") (used[c.port] ||= []).push(t.name);
     }
     if (!ports.length) {
@@ -1613,7 +1717,7 @@
     if (state.editor === prefix) {
       // While the device still loads, the form is hidden and shows the
       // tab when it is ready.
-      if (!$("device-form").hidden) showDeviceTab(state.deviceTab);
+      if (!$("device-form").hidden && $("remote-note").hidden) showDeviceTab(state.deviceTab);
       return;
     }
     state.editor = prefix;
@@ -1637,6 +1741,15 @@
           newline: "\\r", prompt: PROMPTS.auto, isNew: true, key: newKey() };
   }
 
+  // remoteHub is the hub of board name when it is another hub's, else "".
+  // Names of this hub's boards have no '/'.
+  function remoteHub(name) {
+    const t = state.targets.find((x) => x.name === name);
+    if (t) return t.hub || "";
+    const i = name.indexOf("/");
+    return i > 0 ? name.slice(0, i) : "";
+  }
+
   // openDevicePage loads device name's settings into the editor, or a new
   // device's (name null) with its first console as fresh says ({port,
   // driver}), and shows it.
@@ -1655,6 +1768,17 @@
     $("device-delete").hidden = !name;
     for (const d of $("device-form").querySelectorAll("details")) d.open = false;
     state.consoles = [];
+    // A board of another hub has its settings there: the page only says so
+    // and leads to its console.
+    const remote = name ? remoteHub(name) : "";
+    $("remote-note").hidden = !remote;
+    $("remote-note").textContent = remote ? `This board's settings are on ${remote}.` : "";
+    $("d-tabs").hidden = $("d-panels").hidden = !!remote;
+    $("device-form").querySelector(".page-foot").hidden = !!remote;
+    if (remote) {
+      $("device-form").hidden = false;
+      return;
+    }
     let cfg = { name: suggestName(), description: "", consoles: [newConsole(fresh.driver, fresh.port)] };
     try {
       const [saved, users] = await Promise.all([
@@ -2092,7 +2216,7 @@
     const sel = $("f-port-select");
     const ports = state.ports || [];
     const used = {};
-    for (const t of state.targets) for (const c of t.consoles) if (t.name !== state.editing) used[c.port] = t.name;
+    for (const t of localTargets()) for (const c of t.consoles) if (t.name !== state.editing) used[c.port] = t.name;
     sel.replaceChildren();
     for (const p of ports) {
       const label = `${p.name} — ${portDescription(p)}${used[p.name] ? ` (used by ${used[p.name]})` : ""}`;
@@ -2380,6 +2504,7 @@
 
   function loadAccess(access) {
     $("f-default").value = (access && access.default) || "view";
+    $("d-access-mesh").value = (access && access.mesh) || "none";
     state.grants = ((access && access.grants) || []).map((g) => ({
       user: g.user,
       level: g.level,
@@ -2466,7 +2591,10 @@
       if (g.consoles.length) out.consoles = g.consoles.map((k) => names.get(k) ?? k.slice(SAVED.length));
       grants.push(out);
     }
-    return { default: $("f-default").value, grants };
+    const out = { default: $("f-default").value, grants };
+    // none is what a board without it gets.
+    if ($("d-access-mesh").value !== "none") out.mesh = $("d-access-mesh").value;
+    return out;
   }
 
   // ---- users --------------------------------------------------------------------
@@ -2512,7 +2640,7 @@
   // user's Boards table shows, from the board's settings.
   function loadBoards() {
     return Promise.all(
-      state.targets.map(async (t) => {
+      localTargets().map(async (t) => {
         try {
           const cfg = await api("GET", `/api/v1/admin/targets/${encodeURIComponent(t.name)}`);
           const rtt = !!cfg.probe && cfg.probe.rtt !== false;
@@ -2857,7 +2985,7 @@
       : "SSH is off. To let people use PuTTY or ssh, turn it on in Settings, on the Network tab.";
     if (sshUp) {
       const host = new URL(a.base).hostname;
-      const device = state.current || state.targets[0]?.name || "DEVICE";
+      const device = (currentTarget() && !currentTarget().hub && state.current) || localTargets()[0]?.name || "DEVICE";
       const user = state.mode === "local" ? "USER" : state.you.name;
       $("ssh-command").textContent = `ssh -p ${st.ssh_port} ${user}+${device}@${host}`;
     }
@@ -2878,8 +3006,10 @@
     const ticked = new Set([...box.querySelectorAll("input:checked")].map((cb) => cb.value));
     if (!box.children.length && state.current) ticked.add(state.current);
     box.replaceChildren();
-    if (!state.targets.length) box.appendChild(el("span", "none", "No devices yet. Add a device first, or give access later."));
-    for (const t of state.targets) {
+    // Only this hub's boards: a board of another hub is granted there.
+    const boards = localTargets();
+    if (!boards.length) box.appendChild(el("span", "none", "No devices yet. Add a device first, or give access later."));
+    for (const t of boards) {
       const row = el("label", "check");
       const cb = document.createElement("input");
       cb.type = "checkbox";
@@ -2948,7 +3078,7 @@
   // leaving it with unsaved changes asks first. About & updates shows the
   // version and installs a new release; it has nothing to save.
 
-  const SETTINGS_TABS = ["general", "network", "tools", "about"];
+  const SETTINGS_TABS = ["general", "network", "tools", "mesh", "about"];
 
   // showSettings shows the settings on the tab parts names (the address's
   // parts), loading them when the page is opened.
@@ -2972,9 +3102,13 @@
     const moot = () => gen !== editorGen || state.editor !== "/settings/";
     state.settingsTab = tab;
     $("settings-form").hidden = true;
-    let st;
+    let st, mesh;
     try {
-      st = await api("GET", "/api/v1/admin/settings");
+      // Settings → Mesh says why it is empty rather than the page failing.
+      [st, mesh] = await Promise.all([
+        api("GET", "/api/v1/admin/settings"),
+        api("GET", "/api/v1/admin/mesh").catch((err) => ({ error: err.message })),
+      ]);
     } catch (err) {
       if (moot()) return;
       toast(err.message, "error");
@@ -2982,6 +3116,7 @@
     }
     if (moot()) return;
     state.settings = st;
+    fillMesh(mesh);
     fillIdle($("s-idle"), st.idle_release);
     fillIdle($("s-agent-idle"), st.agent_idle_release);
     fillHosts(st);
@@ -3131,6 +3266,8 @@
 
   async function onSaveSettings(e) {
     e.preventDefault();
+    const meshChange = meshToSave();
+    if (meshChange === null) return;
     const before = state.settings || {};
     const port = Number($("s-port").value);
     const sshPort = Number($("s-ssh-port").value);
@@ -3163,6 +3300,17 @@
     state.settings = st;
     state.dirty = false;
     syncSSHFields();
+    if (Object.keys(meshChange).length) {
+      try {
+        const m = await api("PUT", "/api/v1/admin/mesh", meshChange);
+        state.hub = m.name;
+        fillMesh(m);
+        if (m.notice) toast(m.notice);
+      } catch (err) {
+        state.dirty = true;
+        return settingsError("mesh", err.message);
+      }
+    }
     if (moving) {
       // The old port closes; continue on the new one.
       location.replace(`${location.protocol}//${location.hostname}:${st.port}/${location.hash}`);
@@ -3173,6 +3321,263 @@
     $("s-ssh-error").hidden = true;
     toast("Settings saved");
     if (state.view === "ble") loadBLEAgents();
+  }
+
+  // ---- Settings → Mesh ----------------------------------------------------------
+  //
+  // This hub's name and holder grace are settings like the others, saved
+  // by Save. Each link has buttons of its own, and a secret this hub makes
+  // is shown once, like a new user's token: the API never returns it again.
+
+  // HUB_NAME is what a hub may be called.
+  const HUB_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
+  // LINK_STATES words a link's state, with the chip's class.
+  const LINK_STATES = {
+    connected: ["Connected", "ok"],
+    dialing: ["Dialing", "wait"],
+    waiting: ["Waiting to be dialed", "wait"],
+    refused: ["Refused", "bad"],
+    off: ["Off", ""],
+  };
+
+  // fillMesh shows m, from GET or PUT /api/v1/admin/mesh, on the Mesh tab,
+  // its name and holder grace in the fields; or m.error, when it could not
+  // be loaded.
+  function fillMesh(m) {
+    $("mesh-error").hidden = !m.error;
+    $("mesh-error").textContent = m.error ? `The mesh settings could not be loaded: ${m.error}` : "";
+    state.mesh = m.error ? null : m;
+    $("s-mesh-name").value = m.name || "";
+    $("s-mesh-id").textContent = m.id || "";
+    $("s-mesh-id").parentElement.hidden = !m.id;
+    const grace = m.holder_grace || "2m";
+    const sel = $("s-mesh-grace");
+    if (![...sel.options].some((o) => o.value === grace)) sel.appendChild(new Option(grace, grace));
+    sel.value = grace;
+    closeLinkForm();
+    if (state.mesh) {
+      renderMesh(m);
+      loadMeshActivity();
+    }
+  }
+
+  // meshToSave returns the change of this hub's name and holder grace to
+  // save, {} for none, or null when it is refused or not confirmed.
+  function meshToSave() {
+    const m = state.mesh;
+    if (!m) return {};
+    const out = {};
+    const name = $("s-mesh-name").value.trim();
+    if (name !== m.name) {
+      if (name && !HUB_NAME.test(name)) {
+        settingsError("mesh", "A hub's name has lower-case letters, digits and '-', and starts with a letter or digit.");
+        return null;
+      }
+      if (m.name && (m.links || []).length && !confirm(`Rename this hub from ${m.name} to ${name || "nothing"}?\n\nEvery link closes: the other hubs know this hub as ${m.name}. Rename the link to it on each of them.`)) return null;
+      out.name = name;
+    }
+    if ($("s-mesh-grace").value !== m.holder_grace) out.holder_grace = $("s-mesh-grace").value;
+    return out;
+  }
+
+  // loadMesh shows the links' and hubs' state now, leaving the fields as
+  // they are: the page asks every few seconds while the tab is shown.
+  async function loadMesh() {
+    try {
+      const m = await api("GET", "/api/v1/admin/mesh");
+      if (!state.mesh) return;
+      state.mesh = m;
+      renderMesh(m);
+    } catch (_) {
+      return;
+    }
+    loadMeshActivity();
+  }
+
+  // renderMesh shows the links and the hubs reached.
+  function renderMesh(m) {
+    const links = m.links || [];
+    $("mesh-links-table").hidden = !links.length;
+    $("mesh-links-none").hidden = links.length > 0;
+    showNodes($("mesh-links"), links.map(linkRow));
+    const up = links.filter((l) => l.state === "connected").length;
+    $("s-mesh-count").textContent = links.length ? `${up}/${links.length}` : "";
+    $("s-mesh-count").title = links.length ? `${up} of ${links.length} links connected` : "";
+    renderMeshHubs(m);
+  }
+
+  // linkRow is a link's row: the hub, where it is dialed, its state with
+  // the last error and since when, the users it may speak for, and its
+  // buttons.
+  function linkRow(l) {
+    const tr = el("tr");
+    tr.append(el("td", "mono", l.hub));
+    tr.append(el("td", l.address ? "mono" : "no", l.address || "waits to be dialed"));
+    const [word, cls] = LINK_STATES[l.state] || [l.state, ""];
+    const st = el("td", "link-state");
+    st.append(el("span", "chip " + cls, word));
+    // A zero time is "not yet".
+    if (l.since && !l.since.startsWith("0001-")) st.append(el("small", "", ` since ${new Date(l.since).toLocaleString()}`));
+    if (l.error) st.append(el("small", "link-error", l.error));
+    if (!l.secret_set) st.append(el("small", "link-error", "No secret: rotate it, or paste the other hub's."));
+    tr.append(st);
+    const users = l.users || [];
+    tr.append(el("td", users.length ? "" : "no", users.length ? users.join(", ") : "everyone"));
+    const actions = el("td", "actions");
+    const button = (text, cls, onclick) => {
+      const b = el("button", "btn small" + cls, text);
+      b.type = "button";
+      b.onclick = onclick;
+      return b;
+    };
+    actions.append(
+      button("Edit", "", () => openLinkForm(l)),
+      button("Rotate secret", "", () => rotateLink(l.hub)),
+      button("Remove", " danger", () => removeLink(l.hub)),
+    );
+    tr.append(actions);
+    return tr;
+  }
+
+  // renderMeshHubs lists the hubs reached, names in conflict first with
+  // the claims on them, and notes hubs that run another version.
+  function renderMeshHubs(m) {
+    const hubs = (m.hubs || []).slice().sort((a, b) => (b.conflict ? 1 : 0) - (a.conflict ? 1 : 0));
+    if (!hubs.length) {
+      showNodes($("mesh-hubs"), [el("div", "mesh-none", m.name ? "No other hub is reached." : "This hub is in no mesh: give it a name, then add a link.")]);
+    } else {
+      showNodes($("mesh-hubs"), hubs.map((h) => {
+        const row = el("div", "mesh-hub" + (h.conflict ? " conflict" : ""));
+        row.append(el("span", "mono hub", h.name), el("span", "mono path", [m.name, ...(h.path || [])].filter(Boolean).join(" → ")));
+        const v = el("span", "version" + (h.version && h.version !== state.version ? " differs" : ""), h.version || "");
+        if (h.version && h.version !== state.version) v.title = `This hub runs ${state.version}`;
+        row.append(v);
+        if (h.conflict) {
+          const claims = el("div", "claims");
+          claims.append(el("span", "chip bad", "Two hubs have this name"));
+          for (const c of h.claims || []) claims.append(el("span", "mono", `ID ${c.id} ${c.via ? "via " + c.via : "(this hub)"}`));
+          row.append(claims);
+        }
+        return row;
+      }));
+    }
+    const other = hubs.filter((h) => h.version && h.version !== state.version);
+    $("mesh-version-note").hidden = !other.length;
+    $("mesh-version-note").textContent = other.length
+      ? `${other.map((h) => h.name).join(", ")} ${other.length === 1 ? "runs" : "run"} another version of benchhub than this hub (${state.version}). They work together, but what one of them lacks is refused; update them to one release.`
+      : "";
+  }
+
+  // loadMeshActivity shows the mesh activity log, newest first.
+  async function loadMeshActivity() {
+    let evs;
+    try {
+      evs = (await api("GET", "/api/v1/admin/mesh/activity")) || [];
+    } catch (_) {
+      return;
+    }
+    const items = evs.slice(-100).reverse().map((e) => eventItem(e, true));
+    showNodes($("mesh-activity"), items.length ? items : [el("li", "empty-line", "Nothing yet.")]);
+  }
+
+  // openLinkForm opens the link form for link l, or for a new link.
+  function openLinkForm(l) {
+    state.meshEdit = l ? l.hub : "";
+    $("ml-title").textContent = l ? `Link to ${l.hub}` : "New link";
+    $("ml-hub").value = l ? l.hub : "";
+    $("ml-address").value = (l && l.address) || "";
+    $("ml-users").value = ((l && l.users) || []).join(", ");
+    $("ml-secret").value = "";
+    $("ml-secret-hint").textContent = l
+      ? "Paste a secret the other hub made, to replace this link's. Empty: keep it."
+      : "Paste the secret the other hub made for its link to this one. Empty: this hub makes one, to paste there.";
+    $("ml-off").checked = !!(l && l.off);
+    $("ml-save").textContent = l ? "Save link" : "Add link";
+    $("ml-error").hidden = true;
+    $("mesh-link-form").hidden = false;
+    $("mesh-link-add").hidden = true;
+    $("ml-hub").focus();
+  }
+
+  function closeLinkForm() {
+    state.meshEdit = null;
+    $("ml-secret").value = "";
+    $("mesh-link-form").hidden = true;
+    $("mesh-link-add").hidden = false;
+  }
+
+  // saveLink adds the link in the form, or saves the one it changes. A
+  // secret this hub makes for a new link is shown once.
+  async function saveLink() {
+    const editing = state.meshEdit;
+    if (editing === null) return;
+    const hub = $("ml-hub").value.trim();
+    if (!HUB_NAME.test(hub)) return formError("ml-error", "Enter the other hub's name: lower-case letters, digits and '-'.");
+    const body = {
+      hub,
+      address: $("ml-address").value.trim(),
+      users: $("ml-users").value.split(",").map((u) => u.trim()).filter(Boolean),
+      off: $("ml-off").checked,
+    };
+    const secret = $("ml-secret").value.trim();
+    if (secret) body.secret = secret;
+    try {
+      if (editing) {
+        await api("PUT", `/api/v1/admin/mesh/links/${encodeURIComponent(editing)}`, body);
+        toast(`Saved the link to ${hub}`);
+      } else {
+        const r = await api("POST", "/api/v1/admin/mesh/links", body);
+        if (r.secret) showMeshSecret(r.hub, r.secret, false);
+        else hideMeshSecret();
+        toast(`Added a link to ${hub}`);
+      }
+    } catch (err) {
+      return formError("ml-error", err.message);
+    }
+    closeLinkForm();
+    loadMesh();
+  }
+
+  // rotateLink gives the link to hub a new secret and shows it once.
+  async function rotateLink(hub) {
+    if (!confirm(`Give the link to ${hub} a new secret?\n\nThe link closes and stays down until ${hub} has the new secret.`)) return;
+    try {
+      const r = await api("POST", `/api/v1/admin/mesh/links/${encodeURIComponent(hub)}/secret`);
+      showMeshSecret(hub, r.secret, true);
+    } catch (err) {
+      return toast(err.message, "error");
+    }
+    loadMesh();
+  }
+
+  async function removeLink(hub) {
+    if (!confirm(`Remove the link to ${hub}? Its boards, and those of hubs reached only through it, go from the list.`)) return;
+    try {
+      await api("DELETE", `/api/v1/admin/mesh/links/${encodeURIComponent(hub)}`);
+      toast(`Removed the link to ${hub}`);
+    } catch (err) {
+      return toast(err.message, "error");
+    }
+    if (state.meshEdit === hub) closeLinkForm();
+    loadMesh();
+  }
+
+  // showMeshSecret shows the secret of the link to hub, which this hub
+  // just made, rotated says whether it replaced one. It is shown only now.
+  function showMeshSecret(hub, secret, rotated) {
+    const me = (state.mesh && state.mesh.name) || state.hub || "this hub";
+    $("mesh-secret-text").textContent = rotated
+      ? `The link to ${hub} has a new secret. Paste it on ${hub}, into the Edit form of its link to ${me}; the link stays down until then. It is shown only now.`
+      : `The secret of the link to ${hub}. Paste it on ${hub}, when you add its link to ${me} there. It is shown only now: copy it before you leave this page.`;
+    $("mesh-secret-value").textContent = secret;
+    $("mesh-secret").hidden = false;
+  }
+
+  // hideMeshSecret takes a shown secret out of the page.
+  function hideMeshSecret() {
+    $("mesh-secret-value").textContent = "";
+    $("mesh-secret").hidden = true;
   }
 
   // ---- version and updates ---------------------------------------------------
@@ -3659,6 +4064,13 @@
           refreshTargets();
           return;
         }
+        // The link to the board's hub went down (the edge says "link to
+        // <hub> lost"): the pane says so until a stream is back.
+        if (ev.reason && ev.reason.startsWith("link to ")) {
+          const board = state.targets.find((x) => x.name === target);
+          if (board) state.linkDown = { name: target, hub: ev.reason.slice("link to ".length).replace(/ lost$/, ""), board };
+          if (target === state.current) showBanner(linkDownText());
+        }
         // A stream refused before it opened says nothing about why. The
         // device list, asked again first, tells the next attempt whether the
         // console may still be watched.
@@ -3696,6 +4108,7 @@
           // A refusal remembered from an earlier stream is not this one's.
           p.lastError = "";
           state.you = m.you;
+          if (state.linkDown && state.linkDown.name === state.current) state.linkDown = null;
           // With no other stream open the timeline may have missed events
           // (or benchhub restarted and counts them afresh): this stream's
           // replay fills it again.
@@ -3810,8 +4223,19 @@
   // who holds a console the user may not watch.
   const SOMEONE = { kind: "", name: "" };
 
-  function isMe(a) {
-    return !!a && !!state.you && a.name === state.you.name && a.kind === state.you.kind;
+  // isMe says actor a is the user, on a board of hub (another hub's name,
+  // "" for this hub's own; the shown board's when left out). A board of
+  // another hub knows the user with this hub as origin, and this bench's
+  // browser as local@<this hub>; a plain "local" there is the person at
+  // that hub's bench machine.
+  function isMe(a, hub = currentTarget()?.hub) {
+    if (!a || !a.name) return false;
+    const self = state.self;
+    if (self && state.hub && a.origin === state.hub &&
+        (a.name === self.name || (self.name === "local" && a.name === "local@" + state.hub))) return true;
+    if (hub && a.name === "local") return false;
+    const same = (x) => !!x && a.name === x.name && a.kind === x.kind;
+    return same(state.you) || (same(self) && !a.origin);
   }
 
   // consoleControl is console name's entry in the shown device's Control.
@@ -3877,20 +4301,20 @@
   }
 
   // controlText describes who holds what of a device.
-  function controlText(ctl) {
+  function controlText(ctl, hub = currentTarget()?.hub) {
     const holders = holdersOf(ctl);
     if (!holders.length) return "Nobody has control";
-    if (ctl.state === "human" || ctl.state === "agent") return `${isMe(holders[0]) ? "You have" : who(holders[0]) + " has"} the whole board`;
+    if (ctl.state === "human" || ctl.state === "agent") return `${isMe(holders[0], hub) ? "You have" : who(holders[0], hub) + " has"} the whole board`;
     return (ctl.consoles || []).filter((c) => c.state !== "free")
-      .map((c) => `${isMe(c.holder) ? "You have" : who(c.holder || SOMEONE) + " has"} ${c.name}`).join("; ");
+      .map((c) => `${isMe(c.holder, hub) ? "You have" : who(c.holder || SOMEONE, hub) + " has"} ${c.name}`).join("; ");
   }
 
   // holderLabel is the short text of a control pill: Free, You, or the
   // holder.
-  function holderLabel(h) {
+  function holderLabel(h, hub = currentTarget()?.hub) {
     if (!h) return "Free";
-    if (isMe(h)) return "You";
-    return h.kind === "agent" ? `AI: ${h.name}` : shortName(h);
+    if (isMe(h, hub)) return "You";
+    return h.kind === "agent" ? `AI: ${actorName(h)}` : shortName(h, hub);
   }
 
   // managesConsole says the user may take console name of the shown device
@@ -3961,16 +4385,36 @@
     return !!t && t.your_level === "view";
   }
 
-  function who(a) {
+  // who names actor a in a sentence, on a board of hub as for isMe. A user
+  // of another hub is name@hub, and local@<hub> is the person at that
+  // hub's bench machine, as is a plain "local" on a board of hub.
+  function who(a, hub = currentTarget()?.hub) {
     if (!a) return "Nobody";
     if (!a.name) return "Someone";
-    if (a.kind === "agent") return `AI agent "${a.name}"`;
-    return a.name === "local" ? "The person at the bench machine" : a.name;
+    if (a.kind === "agent") return `AI agent "${actorName(a)}"`;
+    const bench = benchOf(a, hub);
+    if (bench !== null) return bench ? `The person at ${bench}'s bench machine` : "The person at the bench machine";
+    return actorName(a);
   }
 
-  function shortName(a) {
+  function shortName(a, hub = currentTarget()?.hub) {
     if (!a.name) return "Someone";
-    return a.name === "local" ? "Bench PC" : a.name;
+    const bench = benchOf(a, hub);
+    if (bench !== null) return bench ? `Bench PC (${bench})` : "Bench PC";
+    return actorName(a);
+  }
+
+  // benchOf says whose bench machine actor a is: "" for this hub's, a
+  // hub's name for another's, or null when a is not a bench browser.
+  function benchOf(a, hub) {
+    if (a.name.startsWith("local@")) return a.name.slice("local@".length);
+    if (a.name === "local") return hub || "";
+    return null;
+  }
+
+  // actorName is a's name, with @hub for a user of another hub.
+  function actorName(a) {
+    return a.origin && !a.name.endsWith("@" + a.origin) ? `${a.name}@${a.origin}` : a.name;
   }
 
   function typeKey(data) {
@@ -3993,7 +4437,7 @@
     const pill = $("control");
     pill.className = "pill control";
     if (h) pill.classList.add(name ? consoleControl(name).state : state.control.state);
-    pill.textContent = !h ? "Free" : isMe(h) ? "You have control" : h.kind === "agent" ? `AI: ${h.name}` : `${shortName(h)} has control`;
+    pill.textContent = !h ? "Free" : isMe(h) ? "You have control" : h.kind === "agent" ? `AI: ${actorName(h)}` : `${shortName(h)} has control`;
     pill.title = !h ? `Nobody has control${name ? " of " + name : ""}. Start typing to take it, or let an AI agent acquire it.`
       : `${controlText(state.control)}.`;
     const mine = holdsConsole(name);
@@ -4015,7 +4459,10 @@
     flash.disabled = viewer || !!others;
     flash.dataset.title ??= flash.title;
     flash.title = others || flash.dataset.title;
-    if (h && !isMe(h) && !viewer) {
+    const down = linkDownText();
+    if (down) {
+      showBanner(down);
+    } else if (h && !isMe(h) && !viewer) {
       showBanner(`${who(h)} has control of ${name || "the board"}.`, managesConsole(name));
     } else {
       hideBanner();
@@ -4027,6 +4474,13 @@
     }
     if (t && t.probe) renderProbe(t, t.probe);
     if (t && t.power) renderPower(t, t.power);
+  }
+
+  // linkDownText says that the link to the shown board's hub is down, while
+  // it is; "" otherwise.
+  function linkDownText() {
+    const d = state.linkDown;
+    return d && d.name === state.current ? `The link to ${d.hub} is down; reconnecting` : "";
   }
 
   // portLabel says how a console's port is doing (ConsoleStatus.state):
@@ -4080,15 +4534,21 @@
   }
 
   function addEvent(e, list = $("timeline")) {
-    const li = document.createElement("li");
-    if (e.actor) li.classList.add(e.actor.kind);
-    const name = e.actor ? (e.actor.kind === "agent" ? "AI " + e.actor.name : shortName(e.actor)) : "system";
-    const meta = el("div", "meta-line");
-    meta.append(el("span", "", new Date(e.time).toLocaleTimeString()), el("span", "who", name), el("span", "", e.kind));
-    li.append(meta, el("div", "detail", e.detail));
-    list.appendChild(li);
+    list.appendChild(eventItem(e));
     while (list.children.length > 300) list.firstChild.remove();
     list.scrollTop = list.scrollHeight;
+  }
+
+  // eventItem is event e as an item of a timeline: when, who and what.
+  function eventItem(e, long) {
+    const li = document.createElement("li");
+    if (e.actor) li.classList.add(e.actor.kind);
+    const name = e.actor ? (e.actor.kind === "agent" ? "AI " + actorName(e.actor) : shortName(e.actor)) : "system";
+    const meta = el("div", "meta-line");
+    const time = new Date(e.time);
+    meta.append(el("span", "", long ? time.toLocaleString() : time.toLocaleTimeString()), el("span", "who", name), el("span", "", e.kind));
+    li.append(meta, el("div", "detail", e.detail));
+    return li;
   }
 
   // ---- Bluetooth ------------------------------------------------------------

@@ -881,3 +881,56 @@ body:has(.page:not([hidden]) > form:not([hidden]) > .page-foot:not([hidden])) .t
   .user-row .chev { grid-column: 2; grid-row: 1 / span 2; }
   .card-line { flex-wrap: wrap; }
 }
+
+/* ---- the mesh: boards of other hubs, Settings → Mesh ----------------------- */
+
+/* A group of boards in the device list: this hub's, then one per other hub.
+   A greyed group is a hub that did not answer or whose name is claimed twice. */
+.dev-group, .dev-group-row {
+  display: flex; align-items: baseline; gap: 8px; min-width: 0;
+  color: var(--muted); font-size: var(--fs-xs); font-weight: 600; letter-spacing: .04em;
+}
+.dev-group { padding: 10px 8px 3px; }
+.dev-group:first-child { padding-top: 2px; }
+.dev-group-row { padding: 9px 16px 5px; background: var(--card-2); }
+.dev-group-row + .dev-row, .dev-row + .dev-group-row { border-top: 1px solid var(--line-2); }
+:is(.dev-group, .dev-group-row) .hub { color: var(--fg-2); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:is(.dev-group, .dev-group-row) .hops { font-weight: 500; letter-spacing: 0; white-space: nowrap; }
+:is(.dev-group, .dev-group-row).off { opacity: .55; }
+:is(.dev-group, .dev-group-row).off .hops { font-style: italic; }
+.remote-note { margin: 0 0 12px; }
+
+.chip.ok { color: var(--ok); background: var(--human-soft); }
+.chip.wait { color: var(--agent); background: var(--agent-soft); }
+.chip.bad { color: var(--danger); background: var(--danger-soft); }
+.mesh-id { display: inline-block; margin-left: 4px; }
+.mesh-id code { font-size: var(--fs-xs); color: var(--faint); }
+.mesh-links .mono, .mesh-hub .mono { font-family: var(--mono); }
+.mesh-links td { vertical-align: top; }
+.mesh-links .link-state { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.mesh-links .link-state small { color: var(--muted); font-size: var(--fs-sm); }
+.mesh-links .link-error { color: var(--danger) !important; word-break: break-word; }
+.mesh-link-form {
+  display: grid; gap: 8px; margin: 10px 0 4px; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--card-2);
+}
+.mesh-link-form[hidden] { display: none; }
+.mesh-link-form h3 { margin: 0 !important; }
+.mesh-link-form input { background: var(--card); }
+.mesh-link-form .row { gap: 6px; }
+.mesh-list { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin-top: 4px; }
+.mesh-hub {
+  display: grid; grid-template-columns: minmax(80px, auto) minmax(0, 1fr) auto; gap: 4px 14px; align-items: center;
+  padding: 7px 10px; font-size: var(--fs-md);
+}
+.mesh-hub + .mesh-hub { border-top: 1px solid var(--line-2); }
+.mesh-hub .hub { font-weight: 600; color: var(--fg); }
+.mesh-hub .path { color: var(--muted); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mesh-hub .version { color: var(--muted); font-family: var(--mono); font-size: var(--fs-sm); }
+.mesh-hub .version.differs { color: var(--agent); font-weight: 600; }
+.mesh-hub.conflict { background: color-mix(in srgb, var(--danger-soft) 60%, transparent); }
+.mesh-hub .claims { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: var(--fs-sm); color: var(--fg-2); }
+.mesh-none { padding: 10px; color: var(--muted); font-size: var(--fs-md); }
+#mesh-version-note { margin: 4px 0; font-size: var(--fs-md); }
+.mesh-activity { max-height: 280px; margin-top: 4px; padding: 4px; border: 1px solid var(--line); border-radius: 8px; }
+#mesh-link-add { margin-top: 8px; }

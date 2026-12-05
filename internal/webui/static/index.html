@@ -216,6 +216,8 @@
             <span>Open console</span>
           </a>
         </header>
+        <!-- A board of another hub is set up on that hub. -->
+        <p id="remote-note" class="notice remote-note" hidden></p>
         <div class="d-tabs" id="d-tabs" role="tablist" aria-label="Device settings">
           <button type="button" role="tab" data-tab="general" aria-selected="true">General</button>
           <button type="button" role="tab" data-tab="consoles" aria-selected="false">Consoles <span class="count" id="d-count"></span></button>
@@ -223,7 +225,7 @@
           <button type="button" role="tab" data-tab="power" aria-selected="false">Power <i class="on-dot" id="d-power-on" title="This board has a power relay" hidden></i></button>
           <button type="button" role="tab" data-tab="access" aria-selected="false">Access <span class="count" id="d-access-count"></span></button>
         </div>
-        <div class="d-panels card">
+        <div class="d-panels card" id="d-panels">
         <section class="d-panel" id="d-general" role="tabpanel">
           <div class="grid2">
             <label class="field">
@@ -516,6 +518,14 @@
                 <option value="manage">manage: also take control from others</option>
               </select>
               <small>Administrators may always do everything; agents operate at most.</small></label>
+            <label class="field"><span>Users of other hubs</span>
+              <select id="d-access-mesh">
+                <option value="none">none: not see this device</option>
+                <option value="view">view: watch its consoles</option>
+                <option value="operate">operate: take free control and type</option>
+                <option value="manage">manage: also take control from others</option>
+              </select>
+              <small>People and agents who sign in on a linked hub and have no grant here.</small></label>
           </div>
           <h3>Grants</h3>
           <table id="f-grants-table" class="grid-table">
@@ -658,7 +668,7 @@
 
       <h2 class="section-label">AI agent (MCP)</h2>
       <section class="card form-card">
-        <p class="hint">Each agent is a user of its own, with its own token and the boards it may use.</p>
+        <p class="hint">Each agent is a user of its own, with its own token and the boards it may use. Boards of linked hubs show as hub/board.</p>
         <label class="field">
           <span>Agent</span>
           <select id="connect-agent"></select>
@@ -711,11 +721,12 @@
     <!-- #/settings/<tab>; Save and Cancel apply to every tab but About & updates. -->
     <form id="settings-form" class="device-page" novalidate hidden>
       <div class="page-body">
-        <p class="page-intro">How this bench runs: control hand-over, updates, network and the tools AI agents get.</p>
+        <p class="page-intro">How this bench runs: control hand-over, updates, network, the tools AI agents get and links to other hubs.</p>
         <div class="d-tabs" id="s-tabs" role="tablist" aria-label="Settings">
           <button type="button" role="tab" data-tab="general" aria-selected="true">General</button>
           <button type="button" role="tab" data-tab="network" aria-selected="false">Network <i class="on-dot" id="s-ssh-on" hidden></i></button>
           <button type="button" role="tab" data-tab="tools" aria-selected="false">AI tools <span class="count" id="s-tools-badge"></span></button>
+          <button type="button" role="tab" data-tab="mesh" aria-selected="false">Mesh <span class="count" id="s-mesh-count"></span></button>
           <button type="button" role="tab" data-tab="about" aria-selected="false">About &amp; updates <i class="on-dot accent" id="s-update-on" title="A newer release is available" hidden></i></button>
         </div>
         <div class="d-panels card">
@@ -773,6 +784,62 @@
           <p class="hint">Every tool an agent is offered takes room in its context, used or not. Reading and typing on consoles is always offered; untick what your agents do not need. Tools for hardware no device has are left out anyway.</p>
           <div id="s-tools" class="tool-groups"></div>
           <p class="hint" id="s-tools-count"></p>
+        </section>
+        <section class="d-panel" id="s-panel-mesh" role="tabpanel" hidden>
+          <p id="mesh-error" class="form-error" hidden></p>
+          <h3>This hub</h3>
+          <div class="grid2">
+            <label class="field"><span>Name in the mesh</span>
+              <input id="s-mesh-name" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="lab-a">
+              <small>Lower-case letters, digits and '-'. Other hubs know this hub by it; renaming it closes every link. <span class="mesh-id">ID <code id="s-mesh-id"></code></span></small></label>
+            <label class="field"><span>Keep control of users of an unreachable hub for</span>
+              <select id="s-mesh-grace">
+                <option value="0s">No time: release it at once</option>
+                <option value="30s">30 seconds</option><option value="1m">1 minute</option><option value="2m">2 minutes</option>
+                <option value="5m">5 minutes</option><option value="10m">10 minutes</option><option value="30m">30 minutes</option>
+                <option value="1h">1 hour</option>
+              </select>
+              <small>A link can drop for a moment; control held over it is kept this long.</small></label>
+          </div>
+          <h3>Links</h3>
+          <p class="hint">A link joins this hub to one other hub. Boards of every hub the links reach show as hub/board. Link only hubs whose owners you trust with the users you let through.</p>
+          <table id="mesh-links-table" class="grid-table mesh-links">
+            <thead><tr><th>Hub</th><th>Address</th><th>State</th><th>Users</th><th></th></tr></thead>
+            <tbody id="mesh-links"></tbody>
+          </table>
+          <p id="mesh-links-none" class="hint" hidden>No links yet.</p>
+          <div id="mesh-secret" class="token-box" hidden>
+            <p id="mesh-secret-text" class="hint"></p>
+            <div class="copy-box"><code id="mesh-secret-value"></code><button id="mesh-secret-copy" type="button" class="btn small" data-copy="mesh-secret-value">Copy</button></div>
+          </div>
+          <div id="mesh-link-form" class="mesh-link-form" hidden>
+            <h3 id="ml-title">New link</h3>
+            <div class="grid2">
+              <label class="field"><span>Other hub's name</span>
+                <input id="ml-hub" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="lab-b">
+                <small>As that hub calls itself in its Settings → Mesh.</small></label>
+              <label class="field"><span>Its address</span>
+                <input id="ml-address" autocomplete="off" spellcheck="false" placeholder="host:7300">
+                <small>Its web page's host and port. Empty: this hub waits for the other to dial.</small></label>
+            </div>
+            <div class="grid2">
+              <label class="field"><span>Users it may speak for here</span>
+                <input id="ml-users" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Everyone">
+                <small>User names, separated by commas; local@&lt;hub&gt; is the person at that hub's bench machine. Empty: every user.</small></label>
+              <label class="field"><span>Secret from the other hub</span>
+                <input id="ml-secret" type="password" autocomplete="off" spellcheck="false">
+                <small id="ml-secret-hint"></small></label>
+            </div>
+            <label class="check"><input type="checkbox" id="ml-off"> <span>Keep the link down for now</span></label>
+            <p id="ml-error" class="form-error" hidden></p>
+            <div class="row"><button id="ml-save" type="button" class="btn primary">Add link</button><button id="ml-cancel" type="button" class="btn">Cancel</button></div>
+          </div>
+          <div class="row"><button id="mesh-link-add" type="button" class="btn small">Add a link</button></div>
+          <h3>Hubs reached</h3>
+          <p id="mesh-version-note" class="notice" hidden></p>
+          <div id="mesh-hubs" class="mesh-list"></div>
+          <h3>Activity</h3>
+          <ol id="mesh-activity" class="timeline mesh-activity"></ol>
         </section>
         <section class="d-panel" id="s-panel-about" role="tabpanel" hidden>
           <h3>benchhub</h3>

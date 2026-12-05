@@ -83,7 +83,7 @@ func TestSettingsTabs(t *testing.T) {
 	for _, m := range regexp.MustCompile(`(?s)<section class="d-panel" id="s-panel-([a-z]+)".*?</section>`).FindAllStringSubmatch(settings, -1) {
 		panels[m[1]] = m[0]
 	}
-	if got, want := strings.Join(tabs, " "), "general network tools about"; got != want {
+	if got, want := strings.Join(tabs, " "), "general network tools mesh about"; got != want {
 		t.Errorf("settings tabs are %q, want %q", got, want)
 	}
 	list := regexp.MustCompile(`const SETTINGS_TABS = \[([^\]]*)\]`).FindStringSubmatch(js)
@@ -99,7 +99,8 @@ func TestSettingsTabs(t *testing.T) {
 		t.Errorf("settings page has %d panels for %d tabs", len(panels), len(tabs))
 	}
 	for _, id := range []string{"s-idle", "s-update-check", "s-port", "s-agent-idle", "s-ssh", "s-ssh-port", "s-ssh-error", "s-tools", "s-tools-count", "s-listen",
-		"ab-version", "ab-latest", "ab-checked", "ab-message", "ab-check", "ab-install"} {
+		"ab-version", "ab-latest", "ab-checked", "ab-message", "ab-check", "ab-install",
+		"s-mesh-name", "s-mesh-grace", "mesh-links", "mesh-hubs", "mesh-activity"} {
 		n := 0
 		for _, body := range panels {
 			if strings.Contains(body, `id="`+id+`"`) {
@@ -803,5 +804,42 @@ func TestControlPerPane(t *testing.T) {
 		if strings.Contains(js, gone) {
 			t.Errorf("app.js still has %q: control is held per console", gone)
 		}
+	}
+}
+
+// TestMeshPage checks that the page knows the mesh: Settings → Mesh with
+// the hub's name, its links, a secret shown once, the hubs it reaches and
+// the mesh activity; boards of other hubs, whose settings are on their own
+// hub; the level of users of other hubs in the access editor; and the
+// banner of a pane whose link went down.
+func TestMeshPage(t *testing.T) {
+	read := func(name string) string {
+		t.Helper()
+		data, err := files.ReadFile("static/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	page, js := read("index.html"), read("app.js")
+	for _, want := range []string{`data-tab="mesh"`, `id="s-mesh-name"`, `id="mesh-links"`, `id="mesh-link-add"`, `id="mesh-secret"`,
+		`id="mesh-hubs"`, `id="mesh-activity"`, `id="remote-note"`, `id="d-access-mesh"`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("index.html lacks %s", want)
+		}
+	}
+	for _, want := range []string{"/api/v1/mesh/hubs", "/api/v1/admin/mesh", "state.hub", "This board's settings are on ", "is down; reconnecting"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js lacks %q", want)
+		}
+	}
+	if !strings.Contains(page+js, "Users of other hubs") {
+		t.Error(`neither index.html nor app.js says "Users of other hubs"`)
+	}
+	if !strings.Contains(pageSection(t, page, "connect"), "Boards of linked hubs show as hub/board.") {
+		t.Error("the Connect page does not say how boards of linked hubs are named")
+	}
+	if !strings.Contains(pageSection(t, page, "devices"), `id="d-access-mesh"`) {
+		t.Error("#d-access-mesh is not in the device editor")
 	}
 }
