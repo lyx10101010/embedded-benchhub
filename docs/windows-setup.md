@@ -96,7 +96,7 @@ If the PC has several network adapters, choose the address the other machines ca
 
 ## Updating
 
-Click your name at the top right of the page (**Signed in as …**), which opens **Settings → About & updates**, then **Check for updates** and **Update to …**. benchhub downloads the new release from GitHub, checks it, replaces `benchhub.exe` (the old one stays as `benchhub.exe.old` until the next start), and restarts without a console window, behind the same tray icon. Devices that were connected are connected again and the page reloads. The download comes from github.com: a bench PC behind a proxy needs `HTTPS_PROXY` set for benchhub. To update by hand, quit benchhub from the tray icon, unpack the new package over the old one and start it again.
+As an administrator, click your name at the top right of the page (**Signed in as …**), which opens **Settings → About & updates**, then **Check for updates** and **Update to …**. benchhub downloads the new release from GitHub, checks it, replaces `benchhub.exe` (the old one stays as `benchhub.exe.old` until the next start), and restarts without a console window, behind the same tray icon. Devices that were connected are connected again and the page reloads. The download comes from github.com: a bench PC behind a proxy needs `HTTPS_PROXY` set for benchhub. To update by hand, quit benchhub from the tray icon, unpack the new package over the old one and start it again.
 
 ## Running without a window
 

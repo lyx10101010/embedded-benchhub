@@ -189,7 +189,7 @@ The hub a board is plugged into still decides everything about it: who may see a
 
 ### Updating
 
-Click your name at the top right (**Signed in as alice**; hovering shows the version), which opens **Settings → About & updates**, and **Check for updates**. When GitHub has a newer release, **Update to …** downloads the package for this PC, checks it against the release's checksums, replaces the program and restarts benchhub. The devices that were connected are connected again, and the open page reloads by itself. benchhub also looks once a day and shows a dot next to the version when there is a new release; it never installs one on its own. Only an administrator can update, and **Settings → General** turns the daily check off for a bench without internet access. No server of your own is needed: releases come from GitHub.
+As an administrator, click your name at the top right (**Signed in as alice**; hovering shows the version), which opens **Settings → About & updates**, and **Check for updates**. Anyone else gets a small popover with the version there. When GitHub has a newer release, **Update to …** downloads the package for this PC, checks it against the release's checksums, replaces the program and restarts benchhub. The devices that were connected are connected again, and the open page reloads by itself. benchhub also looks once a day and shows a dot next to the version when there is a new release; it never installs one on its own. Only an administrator can update, and **Settings → General** turns the daily check off for a bench without internet access. No server of your own is needed: releases come from GitHub.
 
 ### Session log
 

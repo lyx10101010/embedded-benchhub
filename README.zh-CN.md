@@ -189,7 +189,7 @@ benchhub release router-01
 
 ### 在线更新
 
-点右上角你的名字（**Signed in as alice**，鼠标停在上面能看到版本号），会打开 **Settings → About & updates**，再点 **Check for updates**。GitHub 上有新版本时，点 **Update to …**：benchhub 下载适合这台电脑的包，用 Release 里的校验和核对，替换程序后自动重启。之前连着的设备会重新连上，打开着的页面也会自己刷新。benchhub 每天还会自动查一次，有新版本时在版本号旁边显示一个点，但不会自己安装。只有管理员能更新；没有外网的 bench 可以在 **Settings → General** 里关掉每天的检查。不需要自己搭服务器，新版本直接从 GitHub 下载。
+管理员点右上角自己的名字（**Signed in as alice**，鼠标停在上面能看到版本号），会打开 **Settings → About & updates**，再点 **Check for updates**；其他用户点它只会弹出一个显示版本号的小窗口。GitHub 上有新版本时，点 **Update to …**：benchhub 下载适合这台电脑的包，用 Release 里的校验和核对，替换程序后自动重启。之前连着的设备会重新连上，打开着的页面也会自己刷新。benchhub 每天还会自动查一次，有新版本时在版本号旁边显示一个点，但不会自己安装。只有管理员能更新；没有外网的 bench 可以在 **Settings → General** 里关掉每天的检查。不需要自己搭服务器，新版本直接从 GitHub 下载。
 
 ### 会话日志
 
