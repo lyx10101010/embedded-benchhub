@@ -843,3 +843,30 @@ func TestMeshPage(t *testing.T) {
 		t.Error("#d-access-mesh is not in the device editor")
 	}
 }
+
+// TestRemoteBoardsLeaveNothingLocal checks that a board of another hub
+// offers nothing that acts on this machine (its settings button, the
+// command that attaches GDB to a local port), and that a link's secret,
+// shown once, leaves the page with Settings and keeps a reload away.
+func TestRemoteBoardsLeaveNothingLocal(t *testing.T) {
+	data, err := files.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(data)
+	if !strings.Contains(funcBody(t, js, "renderProbe"), `gdb.hidden = !p.gdb_port || viewer || !!t.hub;`) {
+		t.Error("a board of another hub offers a GDB command for a port on this machine")
+	}
+	if !strings.Contains(funcBody(t, js, "renderHeader"), `$("edit-device").hidden = !state.admin || !!t.hub;`) {
+		t.Error("a board of another hub offers its settings button")
+	}
+	if !strings.Contains(funcBody(t, js, "route"), `if (page !== "settings") hideMeshSecret();`) {
+		t.Error("leaving Settings leaves a link's secret in the page")
+	}
+	if !strings.Contains(funcBody(t, js, "hideMeshSecret"), `$("mesh-secret-value").textContent = "";`) {
+		t.Error("hideMeshSecret does not empty #mesh-secret-value")
+	}
+	if !strings.Contains(funcBody(t, js, "reloadIfUpdated"), `!$("mesh-secret").hidden`) {
+		t.Error("an update reloads the page over a link's secret shown once")
+	}
+}

@@ -823,6 +823,8 @@
   // seconds.
   function reloadIfUpdated() {
     if (!state.newVersion || state.inflight || state.dirty || document.querySelector("dialog[open]")) return false;
+    // A secret or token shown once would be lost for good.
+    if (!$("mesh-secret").hidden || !$("users-token").hidden) return false;
     location.reload();
     return true;
   }
@@ -1271,7 +1273,9 @@
     $("probe-memory").disabled = p.state !== "ready" || !!p.debugger;
     // A person's own GDB attaches to this port; clicking copies the command.
     const gdb = $("probe-gdb");
-    gdb.hidden = !p.gdb_port || viewer;
+    // GDB attaches on the probe's own PC: the port of another hub's board
+    // is a port there, and here it may be one of this hub's boards.
+    gdb.hidden = !p.gdb_port || viewer || !!t.hub;
     if (p.gdb_port) {
       gdb.textContent = p.debugger ? "Debugger attached" : `GDB :${p.gdb_port}`;
       gdb.title = p.debugger
@@ -4068,8 +4072,10 @@
         // <hub> lost"): the pane says so until a stream is back.
         if (ev.reason && ev.reason.startsWith("link to ")) {
           const board = state.targets.find((x) => x.name === target);
-          if (board) state.linkDown = { name: target, hub: ev.reason.slice("link to ".length).replace(/ lost$/, ""), board };
-          if (target === state.current) showBanner(linkDownText());
+          if (board) {
+            state.linkDown = { name: target, hub: ev.reason.slice("link to ".length).replace(/ lost$/, ""), board };
+            if (target === state.current) showBanner(linkDownText());
+          }
         }
         // A stream refused before it opened says nothing about why. The
         // device list, asked again first, tells the next attempt whether the
