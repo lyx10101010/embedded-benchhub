@@ -96,6 +96,9 @@ type Node struct {
 	// fullTablesIn counts the full tables received, for tests.
 	fullTablesIn atomic.Int64
 	inbound      atomic.Pointer[http.Handler]
+	// http carries every request to another hub, from this hub as the
+	// edge and in transit.
+	http *http.Transport
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -141,6 +144,7 @@ func New(cfg config.Mesh, opts Options) (*Node, error) {
 		lostSince: map[string]time.Time{},
 		conflicts: map[string]bool{},
 	}
+	n.http = n.newHTTPTransport()
 	n.protoVersion.Store(Proto)
 	n.ctx, n.cancel = context.WithCancel(context.Background())
 	n.pollGroups(true)
@@ -216,11 +220,19 @@ func (n *Node) spawn(f func()) bool {
 	return true
 }
 
-// SetInbound sets the handler of requests that neighbours send over the
-// links.
+// SetInbound sets the handler of the requests for this hub that
+// neighbours send over the links. The dispatcher stands in front of it:
+// it refuses claims the link does not allow and requests that loop,
+// sends requests for other hubs on, and gives h only requests for this
+// hub, with the user's principal (auth.Remote) in the context.
 func (n *Node) SetInbound(h http.Handler) { n.inbound.Store(&h) }
 
-func (n *Node) inboundHandler() http.Handler {
+// inboundHandler serves every request that arrives over a link: the
+// dispatcher.
+func (n *Node) inboundHandler() http.Handler { return http.HandlerFunc(n.dispatch) }
+
+// ownerHandler is the handler SetInbound set, for requests for this hub.
+func (n *Node) ownerHandler() http.Handler {
 	if h := n.inbound.Load(); h != nil && *h != nil {
 		return *h
 	}

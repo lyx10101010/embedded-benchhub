@@ -410,6 +410,11 @@ func TestFullTableResent(t *testing.T) {
 	}
 }
 
+// meshHeadersFromA are the header lines of a request from alice on lab-a
+// for lab-b, as lab-a sends it.
+const meshHeadersFromA = "Benchhub-Mesh-To: lab-b\r\nBenchhub-Mesh-User: alice\r\nBenchhub-Mesh-Kind: human\r\n" +
+	"Benchhub-Mesh-Origin: lab-a\r\nBenchhub-Mesh-Via: lab-a\r\n"
+
 // upLinks connects a to b, a dialing, and waits for both sides.
 func upLinks(t *testing.T) (*testHub, *testHub, *Node, *Node) {
 	t.Helper()
@@ -447,7 +452,7 @@ func TestStreamBackpressure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.WriteString(conn, "GET /flood HTTP/1.1\r\nHost: lab-b.mesh\r\n\r\n"); err != nil {
+	if _, err := io.WriteString(conn, "GET /flood HTTP/1.1\r\nHost: lab-b.mesh\r\n"+meshHeadersFromA+"\r\n"); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(500 * time.Millisecond)
@@ -518,7 +523,7 @@ func TestAcceptedStreamsPastTheLimitAreClosed(t *testing.T) {
 		<-release
 	}))
 	get := func(c io.ReadWriter) error {
-		if _, err := io.WriteString(c, "GET / HTTP/1.1\r\nHost: lab-b.mesh\r\n\r\n"); err != nil {
+		if _, err := io.WriteString(c, "GET / HTTP/1.1\r\nHost: lab-b.mesh\r\n"+meshHeadersFromA+"\r\n"); err != nil {
 			return err
 		}
 		_, err := http.ReadResponse(bufio.NewReader(c), nil)

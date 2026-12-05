@@ -68,9 +68,16 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid or expired ticket", http.StatusUnauthorized)
 		return
 	}
+	s.serveConsole(w, r, p, usersCh)
+}
+
+// serveConsole streams one console to p, an authenticated user as
+// configured now, by the protocol websocket describes. usersCh is the
+// Auth.Changed channel taken before p was looked up.
+func (s *Server) serveConsole(w http.ResponseWriter, r *http.Request, p auth.Principal, usersCh <-chan struct{}) {
 	actor := p.Actor
-	// The ticket stands in for the auth middleware, so the target lookup
-	// sees who is asking.
+	// p stands in for the auth middleware, so the target lookup sees who
+	// is asking.
 	r = r.WithContext(auth.WithPrincipal(r.Context(), p))
 	t, err := s.target(r)
 	if err != nil {
@@ -86,7 +93,14 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	conn, err := websocket.Accept(w, r, nil)
+	var opts *websocket.AcceptOptions
+	if servedHub(r.Context()) != "" {
+		// The request came over an authenticated link, carrying the
+		// Origin of the page on the user's own hub. That hub checked
+		// who the user is; this hub's Host means nothing to that page.
+		opts = &websocket.AcceptOptions{InsecureSkipVerify: true}
+	}
+	conn, err := websocket.Accept(w, r, opts)
 	if err != nil {
 		return
 	}

@@ -50,6 +50,16 @@ type Server struct {
 	Bluetooth *bluetooth.Hub
 	// MCP is mounted at /mcp when set. It does its own authentication.
 	MCP http.Handler
+	// Remote reaches the boards of other hubs; nil when this hub is in no
+	// mesh.
+	Remote Remote
+	// MeshMCP is mounted at /mcp of MeshHandler when set: the MCP server
+	// for users of other hubs, who come with a principal in the context.
+	MeshMCP http.Handler
+	// MeshLink is mounted at GET /mesh/v1/link when set, outside the auth
+	// middleware: other hubs open their links there, proving themselves
+	// with the link's secret.
+	MeshLink http.Handler
 	// Web serves the browser UI at / when set.
 	Web     http.Handler
 	Version string
@@ -66,6 +76,38 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/v1/relays", s.relays)
 	api.HandleFunc("POST /api/v1/ws-ticket", s.wsTicket)
 	api.HandleFunc("GET /api/v1/targets", s.listTargets)
+	s.targetRoutes(api)
+	s.bleRoutes(api)
+	if s.Manager != nil {
+		s.adminRoutes(api)
+	}
+
+	mux.Handle("/api/", s.Auth.Middleware(api))
+	// Signing in is how a browser gets its credentials.
+	mux.HandleFunc("POST /api/v1/login", s.login)
+	// Browsers authenticate the WebSocket with a ticket, not a header.
+	mux.HandleFunc("GET /ws/targets/{target}/consoles/{console}", s.websocket)
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("ok\n"))
+	})
+	if s.MeshLink != nil {
+		mux.Handle("GET /mesh/v1/link", s.MeshLink)
+	}
+	if s.MCP != nil {
+		mux.Handle("/mcp", s.MCP)
+	}
+	if s.Web != nil {
+		mux.Handle("/", s.Web)
+	}
+	return stripMeshHeaders(s.headers(mux))
+}
+
+// targetRoutes registers the routes of one board: its status, control,
+// connection, timeline, log, consoles, probe, power switch and file
+// transfers. The public port and MeshHandler both have exactly these,
+// with the same handlers, so every access and control check is the same
+// for a user of another hub as for one of this hub.
+func (s *Server) targetRoutes(api *http.ServeMux) {
 	api.HandleFunc("GET /api/v1/targets/{target}", s.getTarget)
 	api.HandleFunc("POST /api/v1/targets/{target}/control/acquire", s.acquire)
 	api.HandleFunc("POST /api/v1/targets/{target}/control/release", s.release)
@@ -83,28 +125,8 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST "+c+"/lines", s.lines)
 	api.HandleFunc("POST "+c+"/config", s.config)
 	s.probeRoutes(api)
-	s.bleRoutes(api)
 	s.powerRoutes(api)
 	s.transferRoutes(api)
-	if s.Manager != nil {
-		s.adminRoutes(api)
-	}
-
-	mux.Handle("/api/", s.Auth.Middleware(api))
-	// Signing in is how a browser gets its credentials.
-	mux.HandleFunc("POST /api/v1/login", s.login)
-	// Browsers authenticate the WebSocket with a ticket, not a header.
-	mux.HandleFunc("GET /ws/targets/{target}/consoles/{console}", s.websocket)
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("ok\n"))
-	})
-	if s.MCP != nil {
-		mux.Handle("/mcp", s.MCP)
-	}
-	if s.Web != nil {
-		mux.Handle("/", s.Web)
-	}
-	return s.headers(mux)
 }
 
 // VersionHeader names the running version on every response. An open web
@@ -341,9 +363,16 @@ func principal(r *http.Request) auth.Principal {
 func actor(r *http.Request) target.Actor { return principal(r).Actor }
 
 // target looks up the request's target among those the caller may see.
+// Over the mesh a missing board is named hub/board, and the error does
+// not list the boards the caller may see: a reply names boards only as
+// hub/board.
 func (s *Server) target(r *http.Request) (*target.Target, error) {
-	t, err := s.Registry.GetFor(actor(r), r.PathValue("target"))
+	name := r.PathValue("target")
+	t, err := s.Registry.GetFor(actor(r), name)
 	if err != nil {
+		if servedHub(r.Context()) != "" {
+			return nil, notFound{unknownTarget{qualify(r.Context(), name)}}
+		}
 		return nil, notFound{err}
 	}
 	return t, nil
@@ -441,7 +470,7 @@ func (s *Server) wsTicket(w http.ResponseWriter, r *http.Request) {
 func (s *Server) listTargets(w http.ResponseWriter, r *http.Request) {
 	out := []target.Status{}
 	for _, t := range s.Registry.Visible(actor(r)) {
-		out = append(out, t.StatusFor(actor(r)))
+		out = append(out, s.statusFor(r, t))
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -452,7 +481,7 @@ func (s *Server) getTarget(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, t.StatusFor(actor(r)))
+	writeJSON(w, http.StatusOK, s.statusFor(r, t))
 }
 
 func (s *Server) acquire(w http.ResponseWriter, r *http.Request) {
@@ -519,10 +548,18 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := t.Connect(r.Context(), actor(r), req.TakeOver); err != nil {
+		// Over the mesh the device in the way is named hub/device, as
+		// a user of another hub addresses it.
+		var inUse *target.InUseError
+		if errors.As(err, &inUse) && servedHub(r.Context()) != "" && inUse.Device != "" {
+			q := *inUse
+			q.Device = qualify(r.Context(), q.Device)
+			err = &q
+		}
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, t.StatusFor(actor(r)))
+	writeJSON(w, http.StatusOK, s.statusFor(r, t))
 }
 
 func (s *Server) disconnect(w http.ResponseWriter, r *http.Request) {
@@ -535,7 +572,7 @@ func (s *Server) disconnect(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, t.StatusFor(actor(r)))
+	writeJSON(w, http.StatusOK, s.statusFor(r, t))
 }
 
 func (s *Server) release(w http.ResponseWriter, r *http.Request) {
