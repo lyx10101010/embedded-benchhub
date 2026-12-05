@@ -3718,7 +3718,9 @@
           break;
         case "error":
           if (m.control) setControl(m.control);
-          if (p === focusedPane()) showBanner(m.error);
+          // Keys refused because someone holds this console: a manager
+          // keeps the Take control button.
+          if (p === focusedPane()) showBanner(m.error, m.code === "held" && managesConsole(p.console));
           // When the stream closes right after it, onclose says why in the
           // terminal.
           p.lastError = m.code === "forbidden" ? m.error : "";
