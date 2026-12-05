@@ -26,8 +26,8 @@ Only plain `vX.Y.Z` tags start the workflow. benchhub's updater compares these v
 
 | File | Contents |
 |---|---|
-| `benchhub-vX.Y.Z-windows-amd64.zip`, `…-windows-arm64.zip` | `benchhub.exe`, `LICENSE`, both READMEs |
-| `benchhub-vX.Y.Z-linux-amd64.tar.gz`, `…-linux-arm64.tar.gz` | `benchhub`, `LICENSE`, both READMEs |
+| `benchhub-vX.Y.Z-windows-amd64.zip`, `…-windows-arm64.zip` | `benchhub.exe`, `LICENSE`, `THIRD-PARTY-NOTICES.md`, both READMEs |
+| `benchhub-vX.Y.Z-linux-amd64.tar.gz`, `…-linux-arm64.tar.gz` | `benchhub`, `LICENSE`, `THIRD-PARTY-NOTICES.md`, both READMEs |
 | `benchhub-vX.Y.Z-darwin-amd64.tar.gz`, `…-darwin-arm64.tar.gz` | the same, for macOS |
 | `changelog-vX.Y.Z.md` | the release notes |
 | `SHA256SUMS` | checksums of all of the above |
