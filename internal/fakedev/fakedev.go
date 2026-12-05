@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/creack/pty"
@@ -167,6 +168,11 @@ func New(countdown time.Duration) (*Device, error) {
 		_ = slave.Close()
 		return nil, err
 	}
+	if err := pollable(master); err != nil {
+		_ = master.Close()
+		_ = slave.Close()
+		return nil, err
+	}
 	path := slave.Name()
 	// The driver opens the slave by path; keeping our handle open as well
 	// avoids an EIO on the master when the driver reconnects.
@@ -180,6 +186,23 @@ func New(countdown time.Duration) (*Device, error) {
 	}
 	go d.reader(slave)
 	return d, nil
+}
+
+// pollable makes f's reads wait in the runtime's poller again. pty.Open
+// calls f.Fd() on the master, which puts it into blocking mode, and a read
+// blocked in the kernel is not woken by Close: the reader goroutine would
+// sit in it for good, holding the master and the slave open, because our
+// own slave handle keeps the master from ever reporting a hang-up.
+func pollable(f *os.File) error {
+	sc, err := f.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var serr error
+	if err := sc.Control(func(fd uintptr) { serr = syscall.SetNonblock(int(fd), true) }); err != nil {
+		return err
+	}
+	return serr
 }
 
 // reader moves bytes typed by the host into the input channel.
