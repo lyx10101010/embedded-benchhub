@@ -47,6 +47,8 @@ type wsMessage struct {
 // websocket streams one console to a browser and accepts its keystrokes.
 //
 // Protocol: the client connects with ?ticket=<from POST /api/v1/ws-ticket>.
+// A board of another hub (hub/board) is streamed from there, message by
+// message, by relayConsole.
 // The server sends a "hello" message, then binary frames with console output
 // and JSON messages of type "control", "status", "event" and "error". The
 // client sends {"type":"input","data":...}, {"type":"take"},
@@ -67,6 +69,20 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		http.Error(w, "invalid or expired ticket", http.StatusUnauthorized)
 		return
+	}
+	if s.Remote != nil {
+		name := r.PathValue("target")
+		hub, board, ok := SplitName(name, s.Remote.Self())
+		switch {
+		case !ok:
+			writeErr(w, notFound{unknownTarget{name}})
+			return
+		case hub != "":
+			s.relayConsole(w, r, p, usersCh, hub, board)
+			return
+		}
+		// This hub's own name as the prefix: the board here.
+		r.SetPathValue("target", board)
 	}
 	s.serveConsole(w, r, p, usersCh)
 }
@@ -124,10 +140,7 @@ func (s *Server) serveConsole(w http.ResponseWriter, r *http.Request, p auth.Pri
 
 	// gone ends the stream of a user who was removed meanwhile; the page
 	// shows why, and signing in again fails.
-	gone := func() {
-		_ = send(wsMessage{Type: "error", Error: errUserGone.Error(), Code: "unauthorized"})
-		_ = conn.Close(websocket.StatusPolicyViolation, "user removed")
-	}
+	gone := func() { endUserGone(send, conn) }
 	go s.wsReader(ctx, cancel, conn, t, console.Name(), p, send, gone)
 
 	ring := console.Ring()
@@ -236,6 +249,13 @@ func latestEvent(t *target.Target) (target.Event, int64) {
 
 // errUserGone ends the stream of a user who was removed.
 var errUserGone = errors.New("your user was removed from this bench; sign in again")
+
+// endUserGone ends conn, the stream of a user who was removed meanwhile:
+// the page shows why, and signing in again fails.
+func endUserGone(send func(wsMessage) error, conn *websocket.Conn) {
+	_ = send(wsMessage{Type: "error", Error: errUserGone.Error(), Code: "unauthorized"})
+	_ = conn.Close(websocket.StatusPolicyViolation, "user removed")
+}
 
 // wsReader acts on the browser's messages as p's user is configured at
 // that moment, not as when the stream opened: rights lost meanwhile are

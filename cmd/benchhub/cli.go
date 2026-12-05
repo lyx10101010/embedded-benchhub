@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -119,12 +120,7 @@ func (c *cli) run(cmd string, args []string) int {
 		if *asJSON {
 			return printJSON(ts)
 		}
-		tw := tabwriter.NewWriter(c.stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(tw, "DEVICE\tCONNECTED\tCONTROL\tCONSOLES")
-		for _, t := range ts {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", t.Name, yesNo(t.Connected), controlText(t.Control), consolesText(t.Consoles))
-		}
-		_ = tw.Flush()
+		c.listTable(ts)
 		return exitOK
 
 	case "status":
@@ -550,6 +546,33 @@ func (c *cli) sendKeys(ctx context.Context, s *client.Session) error {
 			}
 			return err
 		}
+	}
+}
+
+// listTable prints the devices as one table. The devices of another hub
+// follow under a line "<hub> (<n> hops)", in the server's order; the
+// columns line up across hubs.
+func (c *cli) listTable(ts []client.Target) {
+	var table bytes.Buffer
+	tw := tabwriter.NewWriter(&table, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "DEVICE\tCONNECTED\tCONTROL\tCONSOLES")
+	for _, t := range ts {
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", t.Name, yesNo(t.Connected), controlText(t.Control), consolesText(t.Consoles))
+	}
+	_ = tw.Flush()
+	rows := strings.SplitAfter(table.String(), "\n")
+	_, _ = io.WriteString(c.stdout, rows[0])
+	hub := ""
+	for i, t := range ts {
+		if t.Hub != "" && t.Hub != hub {
+			hops := "hops"
+			if len(t.Path) == 1 {
+				hops = "hop"
+			}
+			fmt.Fprintf(c.stdout, "%s (%d %s)\n", t.Hub, len(t.Path), hops)
+		}
+		hub = t.Hub
+		_, _ = io.WriteString(c.stdout, rows[i+1])
 	}
 }
 

@@ -49,6 +49,9 @@ func (e *Error) Error() string { return e.Message }
 type Actor struct {
 	Kind string `json:"kind"`
 	Name string `json:"name"`
+	// Origin is the hub a user of another hub signed in to; empty for
+	// the server's own users.
+	Origin string `json:"origin,omitempty"`
 }
 
 // Control says who may type. State is free, human or agent when nobody or
@@ -116,6 +119,11 @@ type Target struct {
 	Control     Control   `json:"control"`
 	Consoles    []Console `json:"consoles"`
 	Power       *Power    `json:"power,omitempty"`
+	// Hub is the hub the device is on, for a device of another hub that
+	// the server reaches over its mesh; empty for the server's own.
+	Hub string `json:"hub,omitempty"`
+	// Path lists the hubs a request passes to reach Hub, ending with it.
+	Path []string `json:"path,omitempty"`
 }
 
 // ReadResult is a slice of console output.

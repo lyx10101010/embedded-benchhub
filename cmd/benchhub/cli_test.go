@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -527,5 +528,42 @@ func TestTakeAndReleaseConsoles(t *testing.T) {
 	}
 	if code, _, errOut := b.run(humanToken, "take"); code != exitUsage {
 		t.Fatalf("take without a device: %d %q", code, errOut)
+	}
+}
+
+// list shows the boards of other hubs after this hub's, under a line
+// that names each hub and how far it is.
+func TestListGroupsByHub(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/targets" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `[
+			{"name":"board-01","connected":true,"control":{"state":"free"},"consoles":[{"name":"uart0","connected":true}]},
+			{"name":"lab-c/board","connected":false,"hub":"lab-c","path":["lab-b","lab-c"],"control":{"state":"free"},"consoles":[{"name":"uart","connected":false}]},
+			{"name":"lab-d/imx","connected":false,"hub":"lab-d","path":["lab-d"],"control":{"state":"free"},"consoles":[]}]`)
+	}))
+	defer srv.Close()
+	var out, errOut syncBuffer
+	c := &cli{stdin: strings.NewReader(""), stdout: &out, stderr: &errOut, getenv: func(k string) string {
+		return map[string]string{"BENCHHUB_URL": srv.URL}[k]
+	}}
+	if code := c.run("list", nil); code != exitOK {
+		t.Fatalf("list: %d %q", code, errOut.String())
+	}
+	lines := strings.Split(strings.TrimRight(out.String(), "\n"), "\n")
+	if len(lines) != 6 {
+		t.Fatalf("list:\n%s", out.String())
+	}
+	if !strings.HasPrefix(lines[0], "DEVICE") || !strings.HasPrefix(lines[1], "board-01 ") ||
+		lines[2] != "lab-c (2 hops)" || !strings.HasPrefix(lines[3], "lab-c/board ") ||
+		lines[4] != "lab-d (1 hop)" || !strings.HasPrefix(lines[5], "lab-d/imx ") {
+		t.Fatalf("list:\n%s", out.String())
+	}
+	// One table: the columns line up across hubs.
+	if strings.Index(lines[1], "yes") != strings.Index(lines[3], "no") {
+		t.Fatalf("columns do not line up:\n%s", out.String())
 	}
 }

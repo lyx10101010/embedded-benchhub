@@ -53,6 +53,9 @@ type Server struct {
 	// Remote reaches the boards of other hubs; nil when this hub is in no
 	// mesh.
 	Remote Remote
+	// Fanout lists the boards of other hubs next to this hub's own; nil
+	// lists this hub's only.
+	Fanout *Fanout
 	// MeshMCP is mounted at /mcp of MeshHandler when set: the MCP server
 	// for users of other hubs, who come with a principal in the context.
 	MeshMCP http.Handler
@@ -76,13 +79,14 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/v1/relays", s.relays)
 	api.HandleFunc("POST /api/v1/ws-ticket", s.wsTicket)
 	api.HandleFunc("GET /api/v1/targets", s.listTargets)
+	api.HandleFunc("GET /api/v1/mesh/hubs", s.meshHubs)
 	s.targetRoutes(api)
 	s.bleRoutes(api)
 	if s.Manager != nil {
 		s.adminRoutes(api)
 	}
 
-	mux.Handle("/api/", s.Auth.Middleware(api))
+	mux.Handle("/api/", s.Auth.Middleware(s.forward(api)))
 	// Signing in is how a browser gets its credentials.
 	mux.HandleFunc("POST /api/v1/login", s.login)
 	// Browsers authenticate the WebSocket with a ticket, not a header.
@@ -165,6 +169,11 @@ type ErrorBody struct {
 // uses the same codes in its error messages.
 func Classify(err error) (int, ErrorBody) {
 	body := ErrorBody{Error: err.Error()}
+	var me meshError
+	if errors.As(err, &me) {
+		body.Code = me.MeshCode()
+		return meshStatus(body.Code), body
+	}
 	var held *target.HeldError
 	var inUse *target.InUseError
 	var bleInUse *bluetooth.InUseError
@@ -390,7 +399,11 @@ func decode(r *http.Request, v any) error {
 
 func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
-	writeJSON(w, http.StatusOK, map[string]any{"actor": p.Actor, "admin": p.Admin, "ble": p.BLE, "version": s.Version})
+	hub := ""
+	if s.Remote != nil {
+		hub = s.Remote.Self()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"actor": p.Actor, "admin": p.Admin, "ble": p.BLE, "version": s.Version, "hub": hub})
 }
 
 // loginRequest is the body of POST /api/v1/login.
@@ -467,10 +480,16 @@ func (s *Server) wsTicket(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"ticket": s.Auth.IssueTicket(principal(r))})
 }
 
+// listTargets lists the boards the caller may see: this hub's, then
+// those of the other hubs. A request that came over the mesh gets this
+// hub's boards only, so a listing never travels on from hub to hub.
 func (s *Server) listTargets(w http.ResponseWriter, r *http.Request) {
-	out := []target.Status{}
+	out := []Board{}
 	for _, t := range s.Registry.Visible(actor(r)) {
-		out = append(out, s.statusFor(r, t))
+		out = append(out, Board{Status: s.statusFor(r, t)})
+	}
+	if s.Fanout != nil && servedHub(r.Context()) == "" {
+		out = append(out, s.Fanout.Boards(r.Context(), principal(r))...)
 	}
 	writeJSON(w, http.StatusOK, out)
 }

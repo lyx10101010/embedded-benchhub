@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,16 +15,6 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/stream"
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
-
-// fakeRemote is the mesh as the owner's api sees it: only its own name
-// matters here.
-type fakeRemote struct{ self string }
-
-func (f fakeRemote) Self() string { return f.self }
-func (f fakeRemote) Hubs() []Hub  { return nil }
-func (f fakeRemote) Transport(auth.Principal, string) (http.RoundTripper, error) {
-	return nil, errors.New("no mesh in this test")
-}
 
 // fakeManager answers the admin routes these tests reach.
 type fakeManager struct{ Manager }
@@ -68,7 +57,7 @@ func meshServer(t *testing.T) *Server {
 		}),
 		Manager: fakeManager{},
 		Updater: fakeUpdater{},
-		Remote:  fakeRemote{self: "lab-c"},
+		Remote:  &fakeRemote{self: "lab-c"},
 	}
 }
 
@@ -332,5 +321,37 @@ func TestPublicPortStripsMeshHeaders(t *testing.T) {
 		if v := link.got.Values(k); len(v) != 0 {
 			t.Errorf("/mesh/v1/link got %s: %q", k, v)
 		}
+	}
+}
+
+// A hub that a request came to over the mesh lists only its own boards:
+// listing never travels on from there.
+func TestMeshListDoesNotFanOut(t *testing.T) {
+	s := meshServer(t)
+	other := newFakeRemote(t, "lab-c", []Hub{{Name: "lab-d", Path: []string{"lab-d"}}}, map[string]http.Handler{
+		"lab-d": http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, http.StatusOK, []target.Status{{Name: "lab-d/far"}})
+		}),
+	})
+	s.Fanout = NewFanout(other)
+	alice := remotePrincipal(t, s, "alice")
+	w := meshDo(t, s, &alice, "GET", "/api/v1/targets", "")
+	var list []Board
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("list: %d %s", w.Code, w.Body)
+	}
+	if len(list) != 1 || list[0].Name != "lab-c/board" || list[0].Hub != "" {
+		t.Fatalf("list over the mesh: %s", w.Body)
+	}
+	if n := other.transports.Load(); n != 0 {
+		t.Fatalf("the listing tried to reach another hub %d times", n)
+	}
+	// On the public port the same server lists lab-d's boards too.
+	r := httptest.NewRequest("GET", "/api/v1/targets", nil)
+	r.Header.Set("Authorization", "Bearer "+watcherToken)
+	pw := httptest.NewRecorder()
+	s.Handler().ServeHTTP(pw, r)
+	if err := json.Unmarshal(pw.Body.Bytes(), &list); err != nil || len(list) != 3 || list[2].Name != "lab-d/far" {
+		t.Fatalf("list on the public port: %d %s", pw.Code, pw.Body)
 	}
 }

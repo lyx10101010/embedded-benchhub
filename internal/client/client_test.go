@@ -55,3 +55,30 @@ func TestClientAcquireConsoles(t *testing.T) {
 		t.Fatalf("release everything: %v %q", err, body)
 	}
 }
+
+// A board of another hub keeps its name in one path segment, and its
+// listing says which hub it is on and how it is reached.
+func TestClientRemoteTarget(t *testing.T) {
+	var path string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.EscapedPath()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"name":"lab-c/board","connected":true,"hub":"lab-c","path":["lab-b","lab-c"],
+			"control":{"state":"human","holder":{"kind":"human","name":"alice","origin":"lab-a"}},"consoles":[]}`)
+	}))
+	defer srv.Close()
+	cl := &Client{URL: srv.URL}
+	tg, err := cl.Target(context.Background(), "lab-c/board")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path != "/api/v1/targets/lab-c%2Fboard" {
+		t.Fatalf("path: %s", path)
+	}
+	if tg.Name != "lab-c/board" || tg.Hub != "lab-c" || len(tg.Path) != 2 || tg.Path[0] != "lab-b" || tg.Path[1] != "lab-c" {
+		t.Fatalf("target: %+v", tg)
+	}
+	if h := tg.Control.Holder; h == nil || h.Origin != "lab-a" {
+		t.Fatalf("holder: %+v", tg.Control.Holder)
+	}
+}
