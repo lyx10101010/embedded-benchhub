@@ -25,9 +25,9 @@ import (
 type Client struct {
 	// URL is the server's address, for example http://localhost:7300.
 	URL string
-	// Token is a share-link or agent token. Without one the client asks as
-	// the bench machine itself, which the server accepts only over
-	// loopback.
+	// Token is a session (from Login), personal or share-link token.
+	// Without one the client asks as the bench machine itself, which the
+	// server accepts only over loopback.
 	Token string
 	// HTTP is the client used for requests (default: one without proxies,
 	// because a bench is on the local network).
@@ -207,6 +207,29 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		return nil
 	}
 	return json.Unmarshal(data, out)
+}
+
+// Login signs in with a person's name and password and returns the
+// session secret to use as Token. The server counts a wrong password
+// against the caller's address, like a login in the browser.
+func (c *Client) Login(ctx context.Context, name, password string) (token string, err error) {
+	var out struct {
+		Token string `json:"token"`
+	}
+	body := map[string]string{"name": name, "password": password}
+	if err := c.do(ctx, "POST", "/api/v1/login", body, &out); err != nil {
+		return "", err
+	}
+	if out.Token == "" {
+		return "", errors.New("the server signed in but gave no session")
+	}
+	return out.Token, nil
+}
+
+// Logout ends the session that Token is. A personal token is not
+// revoked by it.
+func (c *Client) Logout(ctx context.Context) error {
+	return c.do(ctx, "POST", "/api/v1/logout", nil, nil)
 }
 
 func consolePath(target, console string) string {

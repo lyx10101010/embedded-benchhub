@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/app"
+	"github.com/lyx10101010/embedded-benchhub/internal/client"
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/serial"
 	"github.com/lyx10101010/embedded-benchhub/internal/update"
@@ -64,8 +65,17 @@ Usage:
   benchhub version       print the version
 
 Client commands talk to a running benchhub (-url, or $BENCHHUB_URL; default
-http://localhost:7300) with a token ($BENCHHUB_TOKEN, or -token). On the
-bench machine no token is needed.
+http://localhost:7300). Sign in once with benchhub login; the sign-in is kept
+per address in the benchhub folder of your user configuration directory
+(credentials.json, readable by you only). A command uses, in this order:
+-token, $BENCHHUB_TOKEN, the saved sign-in for the address.
+  benchhub login [-url URL] [-name NAME]
+                                     sign in with your name and password
+                                     (asked for; without echo at a
+                                     terminal, otherwise one line from
+                                     standard input). The password is not
+                                     kept, only a session.
+  benchhub logout [-url URL]         end the session and forget the sign-in
   benchhub list                      list the devices
   benchhub status DEVICE             a device's consoles and who holds control
   benchhub read DEVICE               print the newest console output
@@ -101,6 +111,8 @@ func main() {
 	}
 	if clientCommands[cmd] {
 		c := &cli{stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr, getenv: os.Getenv}
+		// Without a configuration directory there is nothing saved to use.
+		c.credFile, _ = client.CredentialsPath()
 		os.Exit(c.run(cmd, args))
 	}
 	var err error

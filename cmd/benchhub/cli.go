@@ -32,6 +32,7 @@ const (
 var clientCommands = map[string]bool{
 	"list": true, "status": true, "read": true, "exec": true, "take": true, "release": true, "attach": true,
 	"connect": true, "disconnect": true, "power": true, "send": true, "flash": true, "ble": true,
+	"login": true, "logout": true,
 }
 
 // escapeKey opens the attach menu: Ctrl+], as in telnet and benchhub's SSH
@@ -43,10 +44,23 @@ type cli struct {
 	stdin          io.Reader
 	stdout, stderr io.Writer
 	getenv         func(string) string
+	// credFile is where benchhub login keeps its credentials. Empty means
+	// there is none: nothing is read or written, which is what tests want.
+	credFile string
+	// savedFor is the address whose saved sign-in this run sends, so a
+	// refusal can say that the sign-in is the problem. Empty when the
+	// token was given with -token or $BENCHHUB_TOKEN.
+	savedFor string
 }
 
 // run runs a client command and returns its exit code.
 func (c *cli) run(cmd string, args []string) int {
+	switch cmd {
+	case "login":
+		return c.login(args)
+	case "logout":
+		return c.logout(args)
+	}
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(c.stderr)
 	url := fs.String("url", c.getenv("BENCHHUB_URL"), "address of benchhub (default http://localhost:7300, or $BENCHHUB_URL)")
@@ -86,14 +100,18 @@ func (c *cli) run(cmd string, args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
-	if *url == "" {
-		*url = "http://localhost:7300"
-	}
-	if !strings.Contains(*url, "://") {
-		*url = "http://" + *url
-	}
+	*url = hubURL(*url)
 	if *token == "" {
 		*token = c.getenv("BENCHHUB_TOKEN")
+	}
+	if *token == "" {
+		saved, err := c.savedSignIn(*url)
+		if err != nil {
+			return c.fail(err)
+		}
+		if saved != "" {
+			*token, c.savedFor = saved, *url
+		}
 	}
 	cl := &client.Client{URL: *url, Token: *token}
 	ctx := context.Background()
@@ -417,7 +435,11 @@ func (c *cli) fail(err error) int {
 	case "held", "not_holder", "revoked", "forbidden", "console_busy", "continuation_prompt", "in_use", "transfer_running", "tool_off":
 		return exitRefused
 	case "unauthorized":
-		fmt.Fprintln(c.stderr, "benchhub: set BENCHHUB_TOKEN to your personal token (shown in Settings, Users), or run this on the bench machine")
+		if c.savedFor != "" {
+			fmt.Fprintf(c.stderr, "benchhub: the saved sign-in for %s is no longer valid; run benchhub login\n", c.savedFor)
+		} else {
+			fmt.Fprintln(c.stderr, "benchhub: run benchhub login (or set BENCHHUB_TOKEN)")
+		}
 	}
 	return exitError
 }
