@@ -418,11 +418,20 @@ func (t *Target) AttachDebugger(ctx context.Context, a Actor) (conn io.ReadWrite
 
 // ServeDebugger attaches a person's debugger, whose connection is client,
 // to the probe and carries bytes both ways until either side closes, the
-// person loses control or ctx ends. It closes client.
+// person loses control or ctx ends. It closes client. A debugger turned
+// away only sees its connection closed, so the refusal goes in the
+// timeline, where the page's Activity shows it; when it names who holds
+// a console, only those who may watch that console see it.
 func (t *Target) ServeDebugger(ctx context.Context, a Actor, client io.ReadWriteCloser) error {
 	defer client.Close()
 	server, sctx, release, err := t.AttachDebugger(ctx, a)
 	if err != nil {
+		e := Event{Kind: "probe", Actor: &a, Detail: "debugger refused: " + err.Error()}
+		var held *HeldError
+		if errors.As(err, &held) {
+			e.Resources = []string{held.Resource}
+		}
+		t.events.Add(e)
 		return err
 	}
 	defer release()

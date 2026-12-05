@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"slices"
 	"strings"
 	"testing"
@@ -585,5 +586,49 @@ func TestControlEventsOfABoardWithoutConsoles(t *testing.T) {
 	}
 	if got := controlSeen(tg, ctlEve); len(got) != 0 {
 		t.Errorf("eve sees %q", got)
+	}
+}
+
+// A debugger turned away leaves a trace in the timeline, since the
+// debugger itself only sees its connection closed. It names who holds
+// what, so only those who may watch that console see it.
+func TestRefusedDebuggerIsInTheTimeline(t *testing.T) {
+	tg := consolesTarget(t, Access{Default: LevelView, Grants: []Grant{
+		{User: "x", Level: LevelOperate},
+		{User: "alice", Level: LevelOperate},
+		{User: "eve", Level: LevelNone, Consoles: []string{"shell"}},
+	}}, "uart", "shell")
+	tg.SetProbe(newSlowProbe())
+	mustAcquire(t, tg, ctlX, "shell")
+	refused := func(a Actor) Event {
+		t.Helper()
+		client, other := net.Pipe()
+		defer other.Close()
+		if err := tg.ServeDebugger(context.Background(), a, client); err == nil {
+			t.Fatalf("%s attached a debugger", a)
+		}
+		evs, _ := tg.Events().Since(0)
+		e := evs[len(evs)-1]
+		if e.Kind != "probe" || !strings.HasPrefix(e.Detail, "debugger refused: ") || e.Actor == nil || !e.Actor.Same(a) {
+			t.Fatalf("latest event %+v", e)
+		}
+		return e
+	}
+	e := refused(alice)
+	if !strings.HasPrefix(e.Detail, "debugger refused: shell is controlled by agent:x since ") {
+		t.Errorf("detail %q", e.Detail)
+	}
+	if !tg.MaySee(alice, e) || !tg.MaySee(ctlX, e) {
+		t.Error("people who watch shell do not see the refusal")
+	}
+	if tg.MaySee(ctlEve, e) {
+		t.Error("eve, who may not watch shell, sees who holds it")
+	}
+	if !tg.Holds(ctlX, "shell") || tg.Holds(alice, "uart") {
+		t.Fatalf("a refused debugger changed control: %+v", tg.Control())
+	}
+	// Other refusals name nobody's console.
+	if e := refused(ctlX); !strings.Contains(e.Detail, "only people attach") || !tg.MaySee(ctlEve, e) {
+		t.Errorf("agent's refusal %+v", e)
 	}
 }

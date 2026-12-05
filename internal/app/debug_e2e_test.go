@@ -169,8 +169,14 @@ func TestPersonAttachesTheirOwnGDB(t *testing.T) {
 			seen = append(seen, e.Detail)
 		}
 	}
-	if len(seen) != 2 {
-		t.Fatalf("timeline: %v", seen)
+	// Refusals are in the timeline too: GDB only sees the connection
+	// closed, so the page's Activity says why.
+	if len(seen) != 4 || !strings.HasPrefix(seen[0], "debugger refused: rtt is controlled by agent:claude since ") ||
+		seen[1] != "attached a debugger" || seen[2] != "debugger refused: "+target.ErrDebugger.Error() || seen[3] != "detached the debugger" {
+		t.Fatalf("timeline: %q", seen)
+	}
+	if code, body := b.call("GET", "/api/v1/targets/nrf-01/events", "", nil); code != 200 || !strings.Contains(string(body), "debugger refused: rtt is controlled by agent:claude") {
+		t.Fatalf("the events do not show the refusal: %d %s", code, body)
 	}
 
 	// A disconnected device offers no port.
