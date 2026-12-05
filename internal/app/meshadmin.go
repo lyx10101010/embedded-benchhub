@@ -234,6 +234,45 @@ func (a *App) MeshActivity() []target.Event {
 // the mesh now in use, a copy. Nothing changes when change or the check
 // fails; a failed check is errConfig.
 func (a *App) changeMesh(change func(*config.Config) error) (*config.Mesh, error) {
+	m, err := a.applyMesh(change)
+	if err == nil {
+		a.releaseDisallowed(m)
+	}
+	return m, err
+}
+
+// releaseDisallowed releases, on every board, what users of a linked hub
+// hold whom that link may no longer speak for: a holder must not keep a
+// board until the idle release once its owner narrowed the link.
+func (a *App) releaseDisallowed(m *config.Mesh) {
+	for _, l := range m.Links {
+		if len(l.Users) == 0 {
+			continue
+		}
+		for _, t := range a.Registry.All() {
+			ctl := t.Control()
+			holders := []*target.Actor{ctl.Holder}
+			for _, c := range ctl.Consoles {
+				holders = append(holders, c.Holder)
+			}
+			var names []string
+			for _, h := range holders {
+				if h != nil && h.Origin == l.Hub && !slices.Contains(l.Users, h.Name) && !slices.Contains(names, h.Name) {
+					names = append(names, h.Name)
+				}
+			}
+			for _, name := range names {
+				why := "control released: " + l.Hub + " may no longer speak for " + name + " here"
+				if t.ReleaseWhere(func(actor target.Actor) bool { return actor.Origin == l.Hub && actor.Name == name }, why) {
+					a.meshEvents.Add(target.Event{Kind: "mesh", Detail: "released " + name + "@" + l.Hub + " on " + t.Name + ": the link no longer allows them"})
+				}
+			}
+		}
+	}
+}
+
+// applyMesh is changeMesh without the releases, under a.mu.
+func (a *App) applyMesh(change func(*config.Config) error) (*config.Mesh, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	next := a.cfg.Clone()

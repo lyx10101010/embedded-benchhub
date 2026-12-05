@@ -22,6 +22,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/lyx10101010/embedded-benchhub/internal/api"
 	"github.com/lyx10101010/embedded-benchhub/internal/audit"
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
 	"github.com/lyx10101010/embedded-benchhub/internal/fakedev"
@@ -669,6 +670,38 @@ func testLinkBackWithinGrace(t *testing.T) {
 	}
 	if tg.Control().State != "free" {
 		t.Fatalf("control after the release: %+v", tg.Control())
+	}
+}
+
+// When the owner narrows a link's users, a holder from that hub who is
+// no longer allowed is released at once, not left to the idle release.
+func TestNarrowedLinkReleasesHolder(t *testing.T) {
+	mb := newMeshBenches(t, [][2]string{{"lab-b", "lab-c"}}, nil)
+	b, c := mb.hub("lab-b"), mb.hub("lab-c")
+	claudeB := target.Actor{Kind: target.KindAgent, Name: "claude", Origin: "lab-b"}
+	if out, isErr := call(t, b.mcp(agentSecret), "acquire_control", map[string]any{"target": "lab-c/board-01", "consoles": []string{"uart0"}}); isErr {
+		t.Fatalf("acquire: %s", out)
+	}
+	tg := board(t, c)
+	// A list that still holds claude keeps what it holds.
+	if _, err := c.app.UpdateLink("lab-b", api.LinkUpdate{Users: &[]string{"claude", "alice"}}); err != nil {
+		t.Fatal(err)
+	}
+	if !tg.Holds(claudeB, "uart0") {
+		t.Fatalf("claude lost uart0 to a link that still allows it: %+v", tg.Control())
+	}
+	if _, err := c.app.UpdateLink("lab-b", api.LinkUpdate{Users: &[]string{"alice"}}); err != nil {
+		t.Fatal(err)
+	}
+	if h := holderOfConsole(tg, "uart0"); h != nil {
+		t.Fatalf("uart0 still held by %+v after lab-b may no longer speak for claude", h)
+	}
+	evs, _ := tg.Events().Since(0)
+	const want = "control released: lab-b may no longer speak for claude here"
+	if !slices.ContainsFunc(evs, func(e target.Event) bool {
+		return e.Kind == "control" && e.Detail == want && e.Actor != nil && e.Actor.Same(claudeB)
+	}) {
+		t.Fatalf("no timeline entry %q: %+v", want, evs)
 	}
 }
 
