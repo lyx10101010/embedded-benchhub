@@ -416,22 +416,32 @@ type holding struct {
 	hs    map[string]*holder
 }
 
-// holdings returns what each actor holds, in board order of their first
-// resource.
+// holdings returns what each holder's own actor holds (sameHolder), in
+// board order of their first resource.
 func (t *Target) holdings() []holding {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.holdingsLocked()
+	return t.holdingsLocked(sameHolder)
 }
 
-func (t *Target) holdingsLocked() []holding {
+// sameHolder reports whether two holders are of the same actor, origin
+// and claimed kind included. Same calls a user of another hub and this
+// hub's user of that name one caller, but what is true of one, such as
+// its hub being unreachable or its access, is not true of the other:
+// releasing for a reason looks at each holder's own actor.
+func sameHolder(a, b Actor) bool {
+	return a.Same(b) && a.Origin == b.Origin && a.Claimed == b.Claimed
+}
+
+// holdingsLocked groups the holders by actor, as same compares them.
+func (t *Target) holdingsLocked(same func(a, b Actor) bool) []holding {
 	var out []holding
 	for _, n := range t.resources() {
 		h := t.holders[n]
 		if h == nil {
 			continue
 		}
-		i := slices.IndexFunc(out, func(x holding) bool { return x.actor.Same(h.actor) })
+		i := slices.IndexFunc(out, func(x holding) bool { return same(x.actor, h.actor) })
 		if i < 0 {
 			out = append(out, holding{actor: h.actor, admin: h.admin, hs: map[string]*holder{}})
 			i = len(out) - 1
@@ -467,7 +477,8 @@ func (t *Target) ReleaseIdle(human, agent time.Duration) bool {
 	}
 	var released []idle
 	t.mu.Lock()
-	for _, hd := range t.holdingsLocked() {
+	// Activity on any resource counts for every resource of the caller.
+	for _, hd := range t.holdingsLocked(Actor.Same) {
 		limit := human
 		if hd.actor.Kind == KindAgent {
 			limit = agent
@@ -501,6 +512,8 @@ func (t *Target) ReleaseIdle(human, agent time.Duration) bool {
 
 // ReleaseWhere releases everything held by each actor match accepts,
 // cancels their calls with why and records why as one event per actor.
+// match is asked about each holder's own actor: a user of another hub
+// and this hub's user of the same name are matched apart.
 // The mesh uses it to free what users of a hub it can no longer reach
 // hold; target knows nothing about hubs. It reports whether anything was
 // released.
@@ -511,7 +524,7 @@ func (t *Target) ReleaseWhere(match func(Actor) bool, why string) bool {
 	}
 	var released []matched
 	t.mu.Lock()
-	for _, hd := range t.holdingsLocked() {
+	for _, hd := range t.holdingsLocked(sameHolder) {
 		if !match(hd.actor) {
 			continue
 		}

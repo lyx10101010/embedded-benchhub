@@ -145,3 +145,103 @@ func TestRefreshHolderDropsAHolderOfAnotherKind(t *testing.T) {
 		t.Error("Same compares the claimed kind")
 	}
 }
+
+// holderOf is who holds resource n, or nil.
+func holderOf(tg *Target, n string) *Actor {
+	tg.mu.Lock()
+	defer tg.mu.Unlock()
+	if h := tg.holders[n]; h != nil {
+		a := h.actor
+		return &a
+	}
+	return nil
+}
+
+// mixedCarls is a board where a local agent carl holds uart and an agent
+// carl of lab-a holds shell. Same calls them one caller, but each holder
+// is released for what is true of its own actor.
+func mixedCarls(t *testing.T) (tg *Target, local, remote Actor) {
+	t.Helper()
+	tg = consolesTarget(t, Access{Default: LevelOperate, Mesh: LevelOperate}, "uart", "shell")
+	local = Actor{Kind: KindAgent, Name: "carl"}
+	remote = Actor{Kind: KindAgent, Name: "carl", Origin: "lab-a", Claimed: KindAgent}
+	mustAcquire(t, tg, local, "uart")
+	mustAcquire(t, tg, remote, "shell")
+	if h := holderOf(tg, "uart"); h == nil || h.Origin != "" {
+		t.Fatalf("uart holder %+v", h)
+	}
+	if h := holderOf(tg, "shell"); h == nil || h.Origin != "lab-a" {
+		t.Fatalf("shell holder %+v", h)
+	}
+	return tg, local, remote
+}
+
+func TestReleaseWhereMatchesEachHolder(t *testing.T) {
+	tg, _, _ := mixedCarls(t)
+	if !tg.ReleaseWhere(func(a Actor) bool { return a.Origin == "lab-a" }, "control released: lab-a unreachable for 2m") {
+		t.Fatal("lab-a's carl was not released")
+	}
+	if holderOf(tg, "shell") != nil {
+		t.Fatal("lab-a's carl still holds shell")
+	}
+	if h := holderOf(tg, "uart"); h == nil || h.Origin != "" {
+		t.Fatalf("the local carl lost uart: %+v", h)
+	}
+
+	tg, _, _ = mixedCarls(t)
+	if !tg.ReleaseWhere(func(a Actor) bool { return a.Origin == "" }, "local") {
+		t.Fatal("the local carl was not released")
+	}
+	if holderOf(tg, "uart") != nil {
+		t.Fatal("the local carl still holds uart")
+	}
+	if h := holderOf(tg, "shell"); h == nil || h.Origin != "lab-a" {
+		t.Fatalf("lab-a's carl lost shell: %+v", h)
+	}
+	evs, _ := tg.Events().Since(0)
+	if e := evs[len(evs)-1]; e.Detail != "local" || e.Actor == nil || e.Actor.Origin != "" {
+		t.Fatalf("event of the release: %+v", e)
+	}
+}
+
+func TestRefreshHolderMatchesEachHolder(t *testing.T) {
+	tg, _, _ := mixedCarls(t)
+	// lab-a's carl is gone; the local carl stays.
+	tg.RefreshHolder(func(a Actor) (Actor, bool) { return a, a.Origin == "" })
+	if holderOf(tg, "shell") != nil {
+		t.Fatal("lab-a's carl still holds shell")
+	}
+	if holderOf(tg, "uart") == nil {
+		t.Fatal("the local carl lost uart")
+	}
+
+	tg, _, _ = mixedCarls(t)
+	tg.RefreshHolder(func(a Actor) (Actor, bool) { return a, a.Origin != "" })
+	if holderOf(tg, "uart") != nil {
+		t.Fatal("the local carl still holds uart")
+	}
+	if holderOf(tg, "shell") == nil {
+		t.Fatal("lab-a's carl lost shell")
+	}
+}
+
+func TestSetAccessMatchesEachHolder(t *testing.T) {
+	tg, _, _ := mixedCarls(t)
+	// Users of other hubs may now only watch.
+	tg.SetAccess(Access{Default: LevelOperate, Mesh: LevelView})
+	if holderOf(tg, "shell") != nil {
+		t.Fatal("lab-a's carl still holds shell")
+	}
+	if holderOf(tg, "uart") == nil {
+		t.Fatal("the local carl lost uart")
+	}
+
+	tg, _, _ = mixedCarls(t)
+	tg.SetAccess(Access{Default: LevelView, Mesh: LevelOperate})
+	if holderOf(tg, "uart") != nil {
+		t.Fatal("the local carl still holds uart")
+	}
+	if holderOf(tg, "shell") == nil {
+		t.Fatal("lab-a's carl lost shell")
+	}
+}

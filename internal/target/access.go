@@ -86,7 +86,7 @@ var ErrForbidden = errors.New("you may not do this on this device")
 func (t *Target) SetAccess(acc Access) {
 	t.mu.Lock()
 	t.access = acc
-	hds := t.holdingsLocked()
+	hds := t.holdingsLocked(sameHolder)
 	t.mu.Unlock()
 	for _, hd := range hds {
 		now := hd.actor
