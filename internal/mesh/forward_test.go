@@ -547,3 +547,21 @@ func TestHeaderNames(t *testing.T) {
 		}
 	}
 }
+
+// A neighbour may send a user name as long as a header allows; the
+// refusals remembered keep only a clipped copy of it.
+func TestRefusalLogClipsUserNames(t *testing.T) {
+	var r refusalLog
+	long := strings.Repeat("x", 60<<10)
+	if _, log := r.note("lab-b", long); !log {
+		t.Fatal("the first refusal was not logged")
+	}
+	if _, log := r.note("lab-b", long); log {
+		t.Fatal("the same name again was logged")
+	}
+	for k := range r.seen {
+		if len(k.user) > 4*maxUserText+8 {
+			t.Fatalf("kept a user name of %d bytes", len(k.user))
+		}
+	}
+}

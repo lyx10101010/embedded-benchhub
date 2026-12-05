@@ -89,7 +89,8 @@ func (r *refusalLog) note(neighbour, user string) (more int, log bool) {
 	if r.seen == nil {
 		r.seen = map[refusalKey]*refusalEntry{}
 	}
-	k := refusalKey{neighbour, user}
+	// Clipped: a neighbour may send a name as long as a header allows.
+	k := refusalKey{neighbour, printable(user, maxUserText)}
 	e := r.seen[k]
 	if e == nil && len(r.seen) >= maxRefusalKeys {
 		for key, old := range r.seen {
