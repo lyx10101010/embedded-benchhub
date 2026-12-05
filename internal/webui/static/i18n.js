@@ -800,5 +800,7 @@ const I18N = {"zh-CN": {
   "None yet. Notifications arrive after someone subscribes to a characteristic.": "暂无。有人订阅某个特征后才会收到通知。",
   "Copied": "已复制",
   "Select and copy": "请选中后复制",
-  "serial": "串口"
+  "serial": "串口",
+  "system": "系统",
+  "{first} {second}": "{first}{second}"
 }};

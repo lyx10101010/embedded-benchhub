@@ -334,6 +334,12 @@
     return s ? s[2] : e.getAttribute(a) || "";
   }
 
+  // sentences joins sentences, as the language does: with a space in
+  // English, without one in Chinese.
+  function sentences(...parts) {
+    return parts.reduce((a, b) => t("{first} {second}", { first: a, second: b }));
+  }
+
   // isKey says whether some language translates s.
   function isKey(s) {
     return Object.values(I18N).some((d) => Object.hasOwn(d, s));
@@ -1584,9 +1590,9 @@
       gdb.textContent = p.debugger ? t("Debugger attached") : "GDB :" + p.gdb_port;
       gdb.title = p.debugger
         ? t("{who} has a debugger attached. benchhub and agents get the probe back when it disconnects.", { who: p.debugger })
-        : t("Attach your own GDB: target remote localhost:{port} (click to copy).", { port: p.gdb_port }) + " " +
-          t("From another computer, tunnel through benchhub's SSH server first: {command}.", { command: `ssh -p <ssh port> -N -L ${p.gdb_port}:gdb:1 ${tg.name}@<this PC>` }) + " " +
-          t("Attaching takes the whole board, and is refused while anyone else holds part of it; agents cannot use the probe meanwhile.");
+        : sentences(t("Attach your own GDB: target remote localhost:{port} (click to copy).", { port: p.gdb_port }),
+          t("From another computer, tunnel through benchhub's SSH server first: {command}.", { command: `ssh -p <ssh port> -N -L ${p.gdb_port}:gdb:1 ${tg.name}@<this PC>` }),
+          t("Attaching takes the whole board, and is refused while anyone else holds part of it; agents cannot use the probe meanwhile."));
       gdb.onclick = () => copy(`target remote localhost:${p.gdb_port}`, gdb);
     }
   }
@@ -3234,7 +3240,7 @@
   function renderTokenText() {
     if (!tokenShown) return;
     const { u, why } = tokenShown;
-    $("users-token-text").textContent = t(why, { name: u.name }) + " " + (u.kind === "agent"
+    $("users-token-text").textContent = sentences(t(why, { name: u.name }), u.kind === "agent"
       ? t("Copy it now and give it to whoever sets up the agent:")
       : t("Copy it now and give it to {name}:", { name: u.name }));
   }
@@ -3736,9 +3742,9 @@
       t("AI agents and people set up with port {port} stop working. Set them up again from the Connect tab.", { port: before.port }))) return;
     const host = $("s-host").value;
     const rehost = before.host && host !== before.host;
+    const lose = t("AI agents and people who reach benchhub on another address lose their connection.");
     if (rehost && host !== "0.0.0.0" && !confirm(t("Listen on {address}?", { address: hostLabel(host) }) + "\n\n" +
-      t("AI agents and people who reach benchhub on another address lose their connection.") +
-      (host === "127.0.0.1" ? " " + t("Other computers cannot reach it any more.") : ""))) return;
+      (host === "127.0.0.1" ? sentences(lose, t("Other computers cannot reach it any more.")) : lose))) return;
     const body = {
       idle_release: $("s-idle").value,
       agent_idle_release: $("s-agent-idle").value,
@@ -4219,8 +4225,8 @@
     $("mq-address").textContent = h.address
       ? t("This hub dials it at {address}.", { address: h.address })
       : h.nearby
-        ? (h.heard ? t("Heard on the local network at {address}.", { address: h.heard }) : t("Heard on the local network.")) + " " +
-          t("Anyone there can announce any name and ID: only the ID you compare tells who it is.")
+        ? sentences(h.heard ? t("Heard on the local network at {address}.", { address: h.heard }) : t("Heard on the local network."),
+          t("Anyone there can announce any name and ID: only the ID you compare tells who it is."))
         : t("No address: this hub waits for it to dial in.");
     $("mq-warn").hidden = !h.shared;
     $("mq-warn").textContent = h.shared ? t("Another hub also calls itself {name}. Make sure this ID is the one {name} shows in its own Settings → Mesh.", { name: h.name }) : "";
@@ -4258,7 +4264,7 @@
     $("mesh-accept-dialog").close();
     $("mesh-add-dialog").close();
     const label = hubLabel(h.name, h.id);
-    toast(t("Added {hub}.", { hub: label }) + " " + addNext(h, label));
+    toast(sentences(t("Added {hub}.", { hub: label }), addNext(h, label)));
     loadMesh();
   }
 
@@ -5286,7 +5292,7 @@
   function eventItem(e, long) {
     const li = document.createElement("li");
     if (e.actor) li.classList.add(e.actor.kind);
-    const name = e.actor ? (e.actor.kind === "agent" ? "AI " + actorName(e.actor) : shortName(e.actor)) : "system";
+    const name = e.actor ? (e.actor.kind === "agent" ? t("AI {name}", { name: actorName(e.actor) }) : shortName(e.actor)) : t("system");
     const meta = el("div", "meta-line");
     const time = new Date(e.time);
     meta.append(el("span", "", long ? time.toLocaleString() : time.toLocaleTimeString()), el("span", "who", name), el("span", "", e.kind));
