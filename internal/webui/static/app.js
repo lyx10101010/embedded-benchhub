@@ -188,31 +188,27 @@
   // ---- language ---------------------------------------------------------------
   //
   // The page is written in English; I18N (i18n.js) holds the other languages,
-  // keyed by the English text. translatePage swaps the page's own text in
-  // place and t() translates what app.js writes, so switching the language
-  // keeps unsaved form edits and the open consoles: nothing reloads.
+  // keyed by the English text. translatePage swaps only the page's own text,
+  // as index.html wrote it, and t() translates what app.js writes when it
+  // draws. A switch translates in place and draws again, so it keeps unsaved
+  // form edits and the open consoles: nothing reloads.
 
   const LANG_KEY = "benchhub.lang";
   // I18N_ATTRS are the attributes people read or hear.
   const I18N_ATTRS = ["title", "placeholder", "aria-label", "alt"];
-  // I18N_SKIP is never translated: the contents of an element marked
-  // data-i18n-skip (terminals, logs, names of boards and users), and code,
-  // keys and what was typed.
+  // I18N_SKIP is never translated: code, keys and what was typed, and the
+  // contents of an element marked data-i18n-skip.
   const I18N_SKIP = "code, kbd, pre, textarea, script, style";
-  // englishText keeps the English a text node showed before translatePage
-  // changed it, so that switching back finds the key again.
-  const englishText = new WeakMap();
-  // fromTranslation leads from a translation back to its English key, for
-  // text that t() wrote. A translation that several keys share is left out.
-  const fromTranslation = new Map();
-  for (const table of Object.values(I18N)) {
-    for (const [en, tr] of Object.entries(table)) {
-      fromTranslation.set(tr, fromTranslation.has(tr) && fromTranslation.get(tr) !== en ? null : en);
-    }
-  }
+  // staticText and staticAttrs are the page's own text, found by
+  // registerPage before app.js writes anything: text node -> English, and
+  // [element, attribute, English]. Only these are ever translated, so a
+  // name app.js shows is never mistaken for a key, whatever it says.
+  const staticText = new Map();
+  const staticAttrs = [];
   let lang = "en";
   // langOverride is the choice made while localStorage is blocked.
   let langOverride = "";
+  registerPage();
   applyLanguage();
   popupMenu($("lang-btn"), $("lang-switch"), (box) => box.querySelector('[aria-checked="true"]'));
   for (const b of $("lang-switch").querySelectorAll("[data-lang]")) {
@@ -254,26 +250,31 @@
   }
 
   // applyLanguage sets the page's language from the choice and translates
-  // the page. It runs before boot(), so that the sign-in and setup dialogs
-  // open in the right language.
+  // the page's own text. It runs before boot(), so that the sign-in and
+  // setup dialogs open in the right language.
   function applyLanguage() {
     const choice = langChoice();
     lang = resolveLang(choice);
     document.documentElement.lang = lang;
-    translatePage(document.body);
+    translatePage();
     for (const b of $("lang-switch").querySelectorAll("[data-lang]")) {
       b.setAttribute("aria-checked", String(b.dataset.lang === choice));
     }
   }
 
-  // switchLanguage applies a new choice and draws again what app.js wrote
-  // and can draw without losing anything. Forms keep what was typed; text
-  // a form or panel wrote itself follows when it is next drawn.
+  // switchLanguage applies a new choice and draws again, from what the page
+  // already has, the parts app.js writes. Forms keep what was typed; text a
+  // form or panel wrote itself follows when it is next drawn.
   function switchLanguage() {
     applyLanguage();
     if (!state.you) return;
-    refreshTargets();
-    if (state.page === "users" && !state.editor) renderUsers();
+    renderTabs();
+    renderDeviceList();
+    renderHeader();
+    if (state.editor) return;
+    if (state.page === "devices") renderDeviceRows();
+    else if (state.page === "add") renderAddPorts();
+    else if (state.page === "users") renderUsers();
   }
 
   // t translates s, an English text, into the page's language and fills in
@@ -284,61 +285,60 @@
     return out;
   }
 
-  // englishOf finds the English of shown, a text on the page. known is the
-  // English remembered for it, which holds while shown is that text or one
-  // of its translations; otherwise the text changed since.
-  function englishOf(shown, known) {
-    if (known !== undefined && known !== null && (shown === known || Object.values(I18N).some((d) => d[known] === shown))) {
-      return known;
-    }
-    return fromTranslation.get(shown) || shown;
-  }
-
   // isKey says whether some language translates s.
   function isKey(s) {
     return Object.values(I18N).some((d) => Object.hasOwn(d, s));
   }
 
-  // translatePage translates the text nodes and the I18N_ATTRS under root
-  // into the page's language. The English is kept, on the node (text) or in
-  // a data-i18n-<attribute> copy (attributes), so that it can run again
-  // after a switch or on nodes added later. Runs of white space count as
-  // one space, as the keys are written.
-  function translatePage(root) {
-    if (root.parentElement?.closest("[data-i18n-skip], " + I18N_SKIP) || root.matches?.(I18N_SKIP)) return;
-    if (root.nodeType === Node.ELEMENT_NODE) translateAttrs(root);
-    if (root.hasAttribute?.("data-i18n-skip")) return;
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+  // shows says whether shown is en or one of its translations: what
+  // translatePage put there, not something app.js wrote since.
+  function shows(shown, en) {
+    return shown === en || Object.values(I18N).some((d) => d[en] === shown);
+  }
+
+  // registerPage notes the text nodes and I18N_ATTRS of index.html that are
+  // dictionary keys. Runs of white space count as one space, as the keys
+  // are written. It runs once, before app.js writes anything.
+  function registerPage() {
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
       acceptNode(n) {
         if (n.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
         if (n.matches(I18N_SKIP)) return NodeFilter.FILTER_REJECT;
-        translateAttrs(n);
+        for (const a of I18N_ATTRS) {
+          const en = n.getAttribute(a);
+          if (en && isKey(en)) staticAttrs.push([n, a, en]);
+        }
         // A skipped element's own attributes are translated; what it holds is not.
         return n.hasAttribute("data-i18n-skip") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
       },
     });
     for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-      const shown = n.data.replace(/\s+/g, " ").trim();
-      if (!shown) continue;
-      const en = englishOf(shown, englishText.get(n));
-      if (!isKey(en)) continue;
-      englishText.set(n, en);
-      const out = t(en);
-      if (out !== shown) n.data = n.data.match(/^\s*/)[0] + out + n.data.match(/\s*$/)[0];
+      const en = n.data.replace(/\s+/g, " ").trim();
+      if (en && isKey(en)) staticText.set(n, en);
     }
   }
 
-  // translateAttrs translates e's I18N_ATTRS, keeping their English in
-  // data-i18n-<attribute>.
-  function translateAttrs(e) {
-    for (const a of I18N_ATTRS) {
-      const shown = e.getAttribute(a);
-      if (!shown) continue;
-      const en = englishOf(shown, e.getAttribute("data-i18n-" + a));
-      if (!isKey(en)) continue;
-      e.setAttribute("data-i18n-" + a, en);
+  // translatePage translates the page's own text, as registerPage found it,
+  // into the page's language. A node or attribute that app.js has replaced
+  // or rewritten since is app.js's to draw, and is dropped.
+  function translatePage() {
+    for (const [n, en] of staticText) {
+      const shown = n.data.replace(/\s+/g, " ").trim();
+      if (!n.isConnected || !shows(shown, en)) {
+        staticText.delete(n);
+        continue;
+      }
       const out = t(en);
-      if (out !== shown) e.setAttribute(a, out);
+      if (out !== shown) n.data = n.data.match(/^\s*/)[0] + out + n.data.match(/\s*$/)[0];
+    }
+    for (let i = staticAttrs.length - 1; i >= 0; i--) {
+      const [e, a, en] = staticAttrs[i];
+      const shown = e.getAttribute(a) || "";
+      if (!shows(shown, en)) {
+        staticAttrs.splice(i, 1);
+        continue;
+      }
+      if (t(en) !== shown) e.setAttribute(a, t(en));
     }
   }
 
@@ -4398,8 +4398,6 @@
       pickKey: "",
     };
     p.pick.setAttribute("aria-label", "Console in this pane");
-    // Console names and what the board prints are never translated.
-    for (const n of [p.pick, p.body]) n.setAttribute("data-i18n-skip", "");
     p.head.append(p.pick, p.port, p.ctl);
     p.body.appendChild(p.box);
     p.el.append(p.head, p.body);

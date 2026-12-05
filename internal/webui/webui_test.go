@@ -1349,8 +1349,9 @@ func TestChineseCoversThePage(t *testing.T) {
 // TestLanguageSwitch checks how the page picks its language: i18n.js is
 // loaded before app.js, the top bar offers Auto, English and Chinese,
 // the choice is kept under benchhub.lang, and the page is translated
-// before boot() can open the setup or sign-in dialog. Chinese text lives
-// only in i18n.js; the menu writes 中文 as character references.
+// before boot() can open the setup or sign-in dialog, and only the text
+// index.html itself holds. Chinese text lives only in i18n.js; the menu
+// writes 中文 as character references.
 func TestLanguageSwitch(t *testing.T) {
 	read := func(name string) string {
 		t.Helper()
@@ -1392,12 +1393,28 @@ func TestLanguageSwitch(t *testing.T) {
 			t.Errorf("%s holds Chinese text; it belongs in i18n.js", name)
 		}
 	}
-	if !strings.Contains(funcBody(t, js, "makePane"), "data-i18n-skip") {
-		t.Error("terminals are not marked data-i18n-skip")
+	// Only the page's own text is translated: registerPage notes it once,
+	// before app.js draws anything, and translatePage walks that record and
+	// nothing else. A name app.js shows, such as a board called "Power",
+	// is never looked up, so it cannot turn into a translation.
+	if n := strings.Count(js, "registerPage();"); n != 1 || strings.Index(js, "registerPage();") > setLang {
+		t.Errorf("registerPage() must run once, before the language is applied (found %d calls)", n)
 	}
-	for _, id := range []string{"device-list", "device-name", "device-meta", "device-menu", "timeline", "whoami", "mesh-activity", "ble-events", "devices-rows", "users-rows"} {
-		if !regexp.MustCompile(`id="` + id + `"[^>]*data-i18n-skip`).MatchString(page) {
-			t.Errorf("#%s shows names or logs but is not marked data-i18n-skip", id)
+	tp := funcBody(t, js, "translatePage")
+	for _, bad := range []string{"createTreeWalker", "querySelector", "childNodes", "document.body", "getElementsBy"} {
+		if strings.Contains(tp, bad) {
+			t.Errorf("translatePage looks at the live page (%s) instead of the registered static text", bad)
 		}
+	}
+	for _, want := range []string{"staticText", "staticAttrs"} {
+		if !strings.Contains(tp, want) {
+			t.Errorf("translatePage does not use %s", want)
+		}
+	}
+	if !strings.Contains(js, "function translatePage() {") {
+		t.Error("translatePage takes a root: it must translate only the registered static text")
+	}
+	if strings.Count(js, "translatePage(") != 2 {
+		t.Error("translatePage is called from more places than applyLanguage")
 	}
 }
