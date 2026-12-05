@@ -204,7 +204,13 @@ func (n *Node) dispatch(w http.ResponseWriter, r *http.Request) {
 	neighbour := neighbourOf(r.Context())
 	user := r.Header.Get(HeaderUser)
 	if refusal, ok := n.checkClaim(neighbour, user); !ok {
-		n.emit("claim_refused", neighbour, refusal)
+		if more, log := n.refusals.note(neighbour, user); log {
+			detail := refusal
+			if more > 0 {
+				detail += fmt.Sprintf(" (%d more refused since the last entry)", more)
+			}
+			n.emit("claim_refused", neighbour, detail)
+		}
 		writeMeshErr(w, "", forbidden("", refusal))
 		return
 	}

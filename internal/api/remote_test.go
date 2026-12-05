@@ -770,6 +770,34 @@ func TestListFanout(t *testing.T) {
 	}
 }
 
+// A hub that refuses the user (403: its link does not let this hub speak
+// for them) logs each refusal; its answer is kept for a minute, not 2 s,
+// so a page polling every 3 s does not ask it again and again.
+func TestListFanoutKeepsRefusal(t *testing.T) {
+	refuse := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusForbidden, ErrorBody{Error: "lab-c does not let lab-a speak for alice here", Code: "forbidden"})
+	})
+	e := newEdge(t, map[string]http.Handler{"lab-c": refuse})
+	clock := &fakeClock{now: time.Now()}
+	e.s.Fanout.now = clock.Now
+	const listing = "GET /api/v1/targets"
+	if l := names(e.listOf(aliceToken)); !slices.Equal(l, []string{"board-01"}) {
+		t.Fatalf("list: %v", l)
+	}
+	clock.add(listCacheTTL)
+	e.listOf(aliceToken)
+	clock.add(listRefusedTTL - listCacheTTL - time.Millisecond)
+	e.listOf(aliceToken)
+	if n := e.remote.count("lab-c", listing); n != 1 {
+		t.Fatalf("lab-c, which refused alice, was asked %d times within a minute", n)
+	}
+	clock.add(time.Millisecond)
+	e.listOf(aliceToken)
+	if n := e.remote.count("lab-c", listing); n != 2 {
+		t.Fatalf("after a minute: lab-c asked %d times", n)
+	}
+}
+
 func TestListFanoutCoalesces(t *testing.T) {
 	release := make(chan struct{})
 	var asked atomic.Int32

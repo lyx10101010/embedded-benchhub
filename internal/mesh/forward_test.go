@@ -280,6 +280,46 @@ func TestClaimRefusedAtOwnerAndTransit(t *testing.T) {
 	})
 }
 
+// A page or an agent polling a board list it may not see makes one
+// refused claim every few seconds. Each is refused, but the activity log
+// gets one entry per neighbour and user in claimWindow, and the next one
+// counts those it left out.
+func TestClaimRefusedRateLimited(t *testing.T) {
+	l := newLine(t, lineOpts{cFromB: []string{"alice"}})
+	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	l.cn.refusals.setClock(func() time.Time { return now })
+	refused := func(user string) {
+		t.Helper()
+		rt, err := l.an.Transport(principalOf("human", user), "lab-c")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, b := get(t, rt, "/x", nil)
+		if msg, _ := decodeErr(t, b); resp.StatusCode != http.StatusForbidden || msg != "lab-c does not let lab-b speak for "+user+" here" {
+			t.Fatalf("%s at lab-c: %d %s", user, resp.StatusCode, b)
+		}
+	}
+	for range 5 {
+		refused("bob")
+	}
+	if evs := l.c.eventsOf("claim_refused"); len(evs) != 1 {
+		t.Fatalf("5 refusals of bob in a row logged %d events: %+v", len(evs), evs)
+	}
+	refused("carol") // another user has an entry of their own
+	if evs := l.c.eventsOf("claim_refused"); len(evs) != 2 || !strings.Contains(evs[1].Detail, "carol") {
+		t.Fatalf("carol: %+v", evs)
+	}
+	if n := l.recC.hits.Load(); n != 0 {
+		t.Fatalf("lab-c's handler ran %d times for refused claims", n)
+	}
+	now = now.Add(claimWindow)
+	refused("bob")
+	evs := l.c.eventsOf("claim_refused")
+	if len(evs) != 3 || !strings.Contains(evs[2].Detail, "bob") || !strings.Contains(evs[2].Detail, "4 more refused") {
+		t.Fatalf("bob after the window: %+v", evs)
+	}
+}
+
 // rawRequest sends one request over a stream lab-b opens to lab-c, with
 // the given headers as they are: what a misbehaving lab-b could send.
 func rawRequest(t *testing.T, from *Node, to string, h map[string]string) (*http.Response, []byte) {

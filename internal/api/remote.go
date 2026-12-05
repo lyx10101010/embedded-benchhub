@@ -381,6 +381,10 @@ const (
 	// listCacheTTL is how long one user's answer from one hub is kept:
 	// the page asks every 3 s.
 	listCacheTTL = 2 * time.Second
+	// listRefusedTTL is how long a hub's refusal of a user is kept. Each
+	// refused listing lands in that hub's activity log; the user's access
+	// there changes only when its owner edits a link.
+	listRefusedTTL = time.Minute
 	// maxListReply is the largest list of boards read from a hub.
 	maxListReply = 16 << 20
 	// maxHubError is the longest error text kept from a hub.
@@ -405,7 +409,7 @@ type Fanout struct {
 // listed is one user's boards on one hub, as that hub listed them.
 type listed struct {
 	boards []target.Status
-	at     time.Time
+	until  time.Time // when to ask again
 }
 
 // NewFanout returns a Fanout that reaches the other hubs through r.
@@ -452,8 +456,8 @@ func (f *Fanout) hubBoards(ctx context.Context, p auth.Principal, h Hub) []Board
 	sts, ok := f.cached(key)
 	if !ok {
 		ch := f.group.DoChan(key, func() (any, error) {
-			sts, err := f.fetch(p, h.Name)
-			f.record(key, h.Name, sts, err)
+			sts, refused, err := f.fetch(p, h.Name)
+			f.record(key, h.Name, sts, refused, err)
 			return sts, err
 		})
 		select {
@@ -477,15 +481,15 @@ func (f *Fanout) cached(key string) ([]target.Status, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	e, ok := f.cache[key]
-	if !ok || f.now().Sub(e.at) >= f.ttl {
+	if !ok || !f.now().Before(e.until) {
 		return nil, false
 	}
 	return e.boards, true
 }
 
 // record keeps a listing's outcome: the boards for key, and whether hub
-// answered.
-func (f *Fanout) record(key, hub string, sts []target.Status, err error) {
+// answered. A refusal is kept for listRefusedTTL, other answers for ttl.
+func (f *Fanout) record(key, hub string, sts []target.Status, refused bool, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	now := f.now()
@@ -495,17 +499,32 @@ func (f *Fanout) record(key, hub string, sts []target.Status, err error) {
 	}
 	delete(f.lastErr, hub)
 	for k, e := range f.cache {
-		if now.Sub(e.at) >= f.ttl {
+		if !now.Before(e.until) {
 			delete(f.cache, k)
 		}
 	}
-	f.cache[key] = listed{boards: sts, at: now}
+	keep := f.ttl
+	if refused {
+		keep = max(keep, listRefusedTTL)
+	}
+	f.cache[key] = listed{boards: sts, until: now.Add(keep)}
 }
 
 // fetch asks hub for p's boards. Names that do not start with hub/ are
 // dropped: a hub lists only its own boards. A hub that refuses p
-// answered all the same; it just has no boards for p.
-func (f *Fanout) fetch(p auth.Principal, hub string) ([]target.Status, error) {
+// answered all the same; it just has no boards for p, and refused is set.
+func (f *Fanout) fetch(p auth.Principal, hub string) (sts []target.Status, refused bool, err error) {
+	sts, err = f.fetchList(p, hub)
+	if errors.Is(err, errRefused) {
+		return []target.Status{}, true, nil
+	}
+	return sts, false, err
+}
+
+// errRefused is fetchList's error for a hub that answered 403.
+var errRefused = errors.New("refused")
+
+func (f *Fanout) fetchList(p auth.Principal, hub string) ([]target.Status, error) {
 	rt, err := f.remote.Transport(p, hub)
 	if err != nil {
 		return nil, err
@@ -542,6 +561,9 @@ func (f *Fanout) fetch(p auth.Principal, hub string) ([]target.Status, error) {
 			eb.Error = fmt.Sprintf("%s answered %s", hub, resp.Status)
 		}
 		return nil, errors.New(clip(eb.Error))
+	}
+	if resp.StatusCode == http.StatusForbidden {
+		return nil, errRefused
 	}
 	if resp.StatusCode != http.StatusOK {
 		return []target.Status{}, nil

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 )
 
 // The headers of a request between hubs. The edge sets them, every hop
@@ -42,6 +44,75 @@ func (n *Node) checkClaim(neighbour, user string) (refusal string, ok bool) {
 		return "", true
 	}
 	return fmt.Sprintf("%s does not let %s speak for %s here", self, neighbour, printable(user, maxUserText)), false
+}
+
+// claimWindow is how often the activity log gets a refused claim of one
+// neighbour for one user. A browser page or an agent polling boards it
+// may not see is refused every few seconds; one entry per window keeps
+// the log for link events.
+const claimWindow = 10 * time.Minute
+
+// maxRefusalKeys bounds the (neighbour, user) pairs remembered. Past it,
+// the refusals of a neighbour's further users share one entry.
+const maxRefusalKeys = 1024
+
+// refusalLog decides which refused claims reach the activity log.
+type refusalLog struct {
+	mu   sync.Mutex
+	now  func() time.Time
+	seen map[refusalKey]*refusalEntry
+}
+
+type refusalKey struct{ neighbour, user string }
+
+type refusalEntry struct {
+	logged time.Time // when the last entry was logged
+	more   int       // refusals left out since
+}
+
+// setClock replaces the clock, for tests.
+func (r *refusalLog) setClock(now func() time.Time) {
+	r.mu.Lock()
+	r.now = now
+	r.mu.Unlock()
+}
+
+// note records one refused claim and reports whether to log it, with the
+// number of refusals of the same pair left out of the log before it.
+func (r *refusalLog) note(neighbour, user string) (more int, log bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	if r.now != nil {
+		now = r.now()
+	}
+	if r.seen == nil {
+		r.seen = map[refusalKey]*refusalEntry{}
+	}
+	k := refusalKey{neighbour, user}
+	e := r.seen[k]
+	if e == nil && len(r.seen) >= maxRefusalKeys {
+		for key, old := range r.seen {
+			if now.Sub(old.logged) >= claimWindow {
+				delete(r.seen, key)
+			}
+		}
+		if len(r.seen) >= maxRefusalKeys {
+			k = refusalKey{neighbour: neighbour}
+			e = r.seen[k]
+		}
+	}
+	if e == nil {
+		r.seen[k] = &refusalEntry{logged: now}
+		return 0, true
+	}
+	if now.Sub(e.logged) < claimWindow {
+		e.more++
+		return 0, false
+	}
+	more = e.more
+	e.logged, e.more = now, 0
+	return more, true
 }
 
 // splitVia parses a Via header: the hubs a request passed so far.

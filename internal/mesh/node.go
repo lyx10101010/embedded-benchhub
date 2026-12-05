@@ -96,6 +96,8 @@ type Node struct {
 	// fullTablesIn counts the full tables received, for tests.
 	fullTablesIn atomic.Int64
 	inbound      atomic.Pointer[http.Handler]
+	// refusals rate-limits refused claims in the activity log.
+	refusals refusalLog
 	// http carries every request to another hub, from this hub as the
 	// edge and in transit.
 	http *http.Transport
