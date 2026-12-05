@@ -624,28 +624,31 @@ func testGraceRunsOut(t *testing.T) {
 	if h := holderOfConsole(tg, "shell"); h == nil || !h.Same(localClaude) || h.Origin != "" {
 		t.Fatalf("lab-c's claude lost shell: %+v", tg.Control())
 	}
-	evs, _ := tg.Events().Since(0)
-	found := false
-	for _, e := range evs {
-		if e.Kind == "control" && e.Detail == "control released: lab-a unreachable for 2s" {
-			found = true
-			if e.Actor == nil || e.Actor.Origin != "lab-a" {
-				t.Errorf("the release names %+v", e.Actor)
+	// The holder goes before the release's entries are written: wait for
+	// them.
+	var release *target.Event
+	eventually(t, "a timeline entry for the release", func() bool {
+		evs, _ := tg.Events().Since(0)
+		for _, e := range evs {
+			if e.Kind == "control" && e.Detail == "control released: lab-a unreachable for 2s" {
+				release = &e
+				return true
 			}
 		}
-	}
-	if !found {
-		t.Fatalf("no timeline entry for the release: %+v", evs)
+		return false
+	})
+	if release.Actor == nil || release.Actor.Origin != "lab-a" {
+		t.Errorf("the release names %+v", release.Actor)
 	}
 	const want = "released holders of lab-a on board-01"
-	acts, _ := c.app.meshEvents.Since(0)
-	if !slices.ContainsFunc(acts, func(e target.Event) bool { return e.Kind == "mesh" && e.Detail == want }) {
-		t.Fatalf("lab-c's mesh activity lacks %q: %+v", want, acts)
-	}
-	es, err := c.app.meshLog.Read(audit.Query{Limit: 10000})
-	if err != nil || !slices.ContainsFunc(es, func(e audit.Entry) bool { return e.Data == want }) {
-		t.Fatalf("lab-c's _mesh log lacks %q: %v %+v", want, err, es)
-	}
+	eventually(t, "lab-c's mesh activity has "+want, func() bool {
+		acts, _ := c.app.meshEvents.Since(0)
+		return slices.ContainsFunc(acts, func(e target.Event) bool { return e.Kind == "mesh" && e.Detail == want })
+	})
+	eventually(t, "lab-c's _mesh log has "+want, func() bool {
+		es, err := c.app.meshLog.Read(audit.Query{Limit: 10000})
+		return err == nil && slices.ContainsFunc(es, func(e audit.Entry) bool { return e.Data == want })
+	})
 	if _, err := os.Stat(filepath.Join(c.app.cfg.ResolvedLogDir(), meshLogName)); err != nil {
 		t.Fatalf("no %s folder: %v", meshLogName, err)
 	}
