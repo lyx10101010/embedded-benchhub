@@ -30,14 +30,16 @@ const (
 const maxUserText = 64
 
 // checkClaim reports whether the link s came over lets its hub speak for
-// user here: the link's users list holds user, or is empty. A session
-// whose link is gone or off speaks for nobody. When refused, refusal is
+// user here: the link's users list holds user, or is empty. Only the
+// link's live session speaks for anyone: one whose link is gone or off,
+// or one that lost to a duplicate or was detached and is still closing,
+// speaks for nobody. When refused, refusal is
 // the text for the caller and the activity log.
 func (n *Node) checkClaim(s *session, user string) (refusal string, ok bool) {
 	n.mu.Lock()
 	self := n.self.Name
 	ls := n.links[s.id]
-	ok = ls != nil && !ls.cfg.Off && (len(ls.cfg.Users) == 0 || slices.Contains(ls.cfg.Users, user))
+	ok = ls != nil && ls.sess == s && !ls.cfg.Off && (len(ls.cfg.Users) == 0 || slices.Contains(ls.cfg.Users, user))
 	n.mu.Unlock()
 	if ok {
 		return "", true

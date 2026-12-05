@@ -604,3 +604,119 @@ func TestDiscoverySocketSharesPort(t *testing.T) {
 	}
 	second.Close()
 }
+
+// One host on the LAN cannot fill the nearby list: it keeps at most
+// maxNearbyPerIP entries, its newest, whatever IDs and ports it
+// announces, and the other hosts' entries stay.
+func TestNearbyCapsEntriesPerSourceIP(t *testing.T) {
+	b := newHub(t, "lab-b", 2)
+	n, err := New(b.config(), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	t0 := time.Now()
+	honest := packet(t, map[string]any{"magic": "benchhub-mesh", "v": 1, "id": fmt.Sprintf("%032x", 999), "name": "lab-c", "web_port": 7300, "version": "v1"})
+	n.noteAnnouncement(honest, &net.UDPAddr{IP: net.IPv4(192, 0, 2, 9), Port: 7300}, t0)
+	flooder := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 66), Port: 7300}
+	for i := range 2 * maxNearby {
+		p := packet(t, map[string]any{"magic": "benchhub-mesh", "v": 1, "id": fmt.Sprintf("%032x", i+1),
+			"name": fmt.Sprintf("hub-%d", i), "web_port": 7301 + i, "version": "v1"})
+		n.noteAnnouncement(p, flooder, t0.Add(time.Duration(i+1)*time.Millisecond))
+	}
+	var fromFlooder []string
+	honestKept := false
+	check := func(at time.Time) {
+		fromFlooder, honestKept = nil, false
+		for _, e := range n.nearbyAt(at) {
+			if strings.HasPrefix(e.Address, "192.0.2.66:") {
+				fromFlooder = append(fromFlooder, e.ID)
+			}
+			honestKept = honestKept || e.Name == "lab-c"
+		}
+		slices.Sort(fromFlooder)
+	}
+	check(t0.Add(time.Second))
+	want := []string{fmt.Sprintf("%032x", 2*maxNearby-1), fmt.Sprintf("%032x", 2*maxNearby)}
+	if !slices.Equal(fromFlooder, want) || !honestKept {
+		t.Fatalf("from one host: %v (want its newest %v); the other host's entry kept: %v", fromFlooder, want, honestKept)
+	}
+	// One ID at many ports is capped too.
+	id := fmt.Sprintf("%032x", 5000)
+	for i := range 10 {
+		p := packet(t, map[string]any{"magic": "benchhub-mesh", "v": 1, "id": id, "name": "lab-x", "web_port": 8000 + i, "version": "v1"})
+		n.noteAnnouncement(p, flooder, t0.Add(time.Second+time.Duration(i)*time.Millisecond))
+	}
+	var addrs []string
+	for _, e := range n.nearbyAt(t0.Add(2 * time.Second)) {
+		if strings.HasPrefix(e.Address, "192.0.2.66:") {
+			addrs = append(addrs, e.Address)
+		}
+	}
+	slices.Sort(addrs)
+	if !slices.Equal(addrs, []string{"192.0.2.66:8008", "192.0.2.66:8009"}) {
+		t.Fatalf("one ID at many ports: %v", addrs)
+	}
+}
+
+// A dynamic link tries at most maxDiscoveredTried addresses discovery
+// heard for its ID in one attempt, the newest.
+func TestDiscoveredCandidatesCapped(t *testing.T) {
+	a, b := newHub(t, "lab-a", 1), newHub(t, "lab-b", 2)
+	n, err := New(b.config(config.Link{ID: a.id}), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	now := time.Now()
+	for i := range 8 {
+		n.noteAnnouncement(announceOf(t, a, 7300), &net.UDPAddr{IP: net.IPv4(192, 0, 2, byte(10+i)), Port: 9}, now.Add(time.Duration(i-8)*time.Second))
+	}
+	n.mu.Lock()
+	ls := n.links[a.id]
+	n.markBadLocked(ls, "192.0.2.17:7300")
+	got := n.addressesLocked(ls)
+	n.mu.Unlock()
+	if want := []string{"192.0.2.16:7300", "192.0.2.15:7300", "192.0.2.14:7300", "192.0.2.13:7300"}; !slices.Equal(got, want) {
+		t.Fatalf("addresses %v, want %v", got, want)
+	}
+}
+
+// An announcement wakes a waiting link only when it brings a source IP
+// not heard for that ID yet: a host repeating it, or varying its port,
+// cannot cut the link's backoff.
+func TestAnnouncementWakesOnlyForNewSourceIP(t *testing.T) {
+	a, b := newHub(t, "lab-a", 1), newHub(t, "lab-b", 2)
+	n, err := New(b.config(config.Link{ID: a.id}), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	n.mu.Lock()
+	wake := n.links[a.id].wake
+	n.mu.Unlock()
+	woken := func() bool {
+		select {
+		case <-wake:
+			return true
+		default:
+			return false
+		}
+	}
+	from := func(last byte) net.Addr { return &net.UDPAddr{IP: net.IPv4(192, 0, 2, last), Port: 9} }
+	now := time.Now()
+	n.noteAnnouncement(announceOf(t, a, 7300), from(10), now)
+	if !woken() {
+		t.Fatal("the first address heard did not wake the link")
+	}
+	for i := range 5 {
+		n.noteAnnouncement(announceOf(t, a, 7301+i), from(10), now.Add(time.Duration(i+1)*time.Millisecond))
+		if woken() {
+			t.Fatalf("announcement %d from the same host woke the link", i)
+		}
+	}
+	n.noteAnnouncement(announceOf(t, a, 7300), from(11), now.Add(time.Second))
+	if !woken() {
+		t.Fatal("a new host did not wake the link")
+	}
+}

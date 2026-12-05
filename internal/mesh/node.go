@@ -158,8 +158,11 @@ type Node struct {
 	// webLAN says the web port is on the LAN, not loopback only;
 	// discoveryOn that mesh.discovery is not off. Discovery runs, and
 	// stopDiscovery stops it, only with both.
-	webLAN        bool
-	discoveryOn   bool
+	webLAN      bool
+	discoveryOn bool
+	// local tells whether a host is this machine, so that a web port on
+	// loopback only is still presented to it; tests replace it.
+	local         func(host string) bool
 	stopDiscovery context.CancelFunc
 	// nearby are the hubs discovery heard, by ID and address.
 	nearby []Nearby
@@ -196,6 +199,7 @@ func New(cfg config.Mesh, opts Options) (*Node, error) {
 
 		announceNow: make(chan struct{}, 1),
 		discoveryOn: m.DiscoveryOn(),
+		local:       isLoopbackHost,
 	}
 	n.http = n.newHTTPTransport()
 	n.protoVersion.Store(Proto)
@@ -278,8 +282,18 @@ func (n *Node) addressesLocked(ls *linkState) []string {
 	}
 	add(ls.cfg.Address, false)
 	add(ls.seen, true)
+	// Anyone on the LAN can announce any ID: only the newest few heard
+	// are tried, so that made-up ones cannot hold up the real one.
+	tried := 0
 	for _, a := range n.discovered(ls.cfg.ID) {
+		if tried == maxDiscoveredTried {
+			break
+		}
+		before := len(out)
 		add(a, true)
+		if len(out) > before {
+			tried++
+		}
 	}
 	return out
 }

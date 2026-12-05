@@ -348,13 +348,22 @@ func TestAcceptDialsBack(t *testing.T) {
 	if r.Address != a.addr() {
 		t.Fatalf("request address %q, want %q", r.Address, a.addr())
 	}
-	// a retries 4 to 6 s after its pending answer: coming up sooner is
-	// b's dial back.
-	start := time.Now()
+	// a asks again 4 to 6 s after each pending answer. Accept right after
+	// one, which b records as the request's last attempt: coming up
+	// sooner than 4 s after it is b's dial back, not a's retry.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if reqs := bn.Pending(); len(reqs) == 1 && reqs[0].Last.After(r.Last) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("a did not ask again within 10 s")
+		}
+	}
+	r = bn.Pending()[0]
 	accept(t, b, bn, r)
 	eventually(t, "both connected", func() bool { return connected(an) && connected(bn) })
-	if took := time.Since(start); took > 3*time.Second {
-		t.Errorf("connected %v after the accept", took)
+	if took := time.Since(r.Last); took > 3500*time.Millisecond {
+		t.Errorf("connected %v after a's last request", took)
 	}
 	eventually(t, "b logs its link up", func() bool { return len(b.eventsOf("link_up")) > 0 })
 	if ups := b.eventsOf("link_up"); len(ups) != 1 || ups[0].Detail != "link to lab-a up (dialed)" {
@@ -432,5 +441,59 @@ func TestLearnedNameReported(t *testing.T) {
 	bn.mu.Unlock()
 	if saved != "lab-a" {
 		t.Fatalf("the node's link has name %q", saved)
+	}
+}
+
+// A hub whose web page listens on loopback only cannot be dialed back
+// from another machine: it presents no web port to a hub there, whose
+// request then has no address and waits for it to ask again. On the LAN,
+// or to a hub on this machine, it presents its port.
+func TestLoopbackWebPortNotPresented(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		lan, remote bool
+		present     bool
+	}{
+		{"loopback web, hub on another machine", false, true, false},
+		{"LAN web, hub on another machine", true, true, true},
+		{"loopback web, hub on this machine", false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, b := newHub(t, "lab-a", 1), newHub(t, "lab-b", 2)
+			a.webPort, a.webLAN, a.remote = 7399, tc.lan, tc.remote
+			// Discovery runs on a LAN web port: never on the real one.
+			a.onLAN(&fakeLAN{})
+			bn := b.start(t)
+			a.start(t, a.to(b, true))
+			eventually(t, "b holds a's request", func() bool { return len(bn.Pending()) == 1 })
+			want := ""
+			if tc.present {
+				want = "127.0.0.1:7399"
+			}
+			if got := bn.Pending()[0].Address; got != want {
+				t.Fatalf("request address %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestPresentPort(t *testing.T) {
+	for _, tc := range []struct {
+		lan  bool
+		host string
+		want int
+	}{
+		{true, "192.0.2.20", 7300},
+		{false, "192.0.2.20", 0},
+		{false, "127.0.0.1", 7300},
+		{false, "127.0.0.2", 7300},
+		{false, "::1", 7300},
+		{false, "localhost", 7300},
+		{false, "lab-b.example", 0},
+		{false, "", 0},
+	} {
+		if got := presentPort(7300, tc.lan, tc.host, isLoopbackHost); got != tc.want {
+			t.Errorf("presentPort(7300, %v, %q) = %d, want %d", tc.lan, tc.host, got, tc.want)
+		}
 	}
 }

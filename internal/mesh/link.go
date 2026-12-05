@@ -513,7 +513,8 @@ func (n *Node) dial(ctx context.Context, id, address string, gen int) (*session,
 	}
 	raw := websocket.NetConn(n.ctx, c, websocket.MessageBinary)
 	c.SetReadLimit(wsReadLimit)
-	hello := helloLine{Name: self.Name, WebPort: int(n.webPort.Load()), Proto: int(n.protoVersion.Load()), Version: n.opts.Version}
+	host, _, _ := net.SplitHostPort(address)
+	hello := helloLine{Name: self.Name, WebPort: n.presentedPort(host), Proto: int(n.protoVersion.Load()), Version: n.opts.Version}
 	tc, p, err := dialHandshake(hctx, raw, key, id, hello)
 	if err != nil {
 		raw.Close()
@@ -606,7 +607,7 @@ func (n *Node) Accept(w http.ResponseWriter, r *http.Request) {
 	raw := websocket.NetConn(n.ctx, c, websocket.MessageBinary)
 	c.SetReadLimit(wsReadLimit)
 	proto := int(n.protoVersion.Load())
-	hello := helloLine{Name: self.Name, WebPort: int(n.webPort.Load()), Proto: proto, Version: n.opts.Version}
+	hello := helloLine{Name: self.Name, WebPort: n.presentedPort(from), Proto: proto, Version: n.opts.Version}
 	var gen int
 	var linked bool
 	decide := func(p peer) decision {

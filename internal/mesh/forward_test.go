@@ -599,3 +599,24 @@ func TestRefusalLogClipsUserNames(t *testing.T) {
 		}
 	}
 }
+
+// Only the live session of a link serves claims: a session that lost to
+// a duplicate, or was detached from its link, speaks for nobody even
+// while it is still closing.
+func TestClaimNeedsTheLinksSession(t *testing.T) {
+	a, b := newHub(t, "lab-a", 1), newHub(t, "lab-b", 2)
+	bn := b.start(t, b.to(a, false))
+	an := a.start(t, a.to(b, true))
+	eventually(t, "connected", func() bool { return connected(an) && connected(bn) })
+	s := bn.current("lab-a")
+	if s == nil {
+		t.Fatal("b has no session with lab-a")
+	}
+	if why, ok := bn.checkClaim(s, "alice"); !ok {
+		t.Fatalf("the live session is refused: %s", why)
+	}
+	other := &session{n: bn, id: a.id, hub: "lab-a", gen: s.gen}
+	if why, ok := bn.checkClaim(other, "alice"); ok || why == "" {
+		t.Fatalf("a session that is not the link's served a claim (%q)", why)
+	}
+}

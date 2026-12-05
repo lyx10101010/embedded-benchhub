@@ -34,6 +34,11 @@ type testHub struct {
 	tweak             func(*Options)
 	// webPort is the web port the node tells other hubs; 0 for none.
 	webPort int
+	// webLAN says that web port is on the LAN, not loopback only.
+	webLAN bool
+	// remote makes the node take every other hub for one on another
+	// machine, as if it were not dialed or reached over loopback.
+	remote bool
 
 	mu     sync.Mutex
 	events []Event
@@ -117,7 +122,10 @@ func (h *testHub) start(t *testing.T, links ...config.Link) *Node {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n.SetWeb(h.webPort, false)
+	if h.remote {
+		n.local = func(string) bool { return false }
+	}
+	n.SetWeb(h.webPort, h.webLAN)
 	h.node.Store(n)
 	ctx, cancel := context.WithCancel(context.Background())
 	go n.Run(ctx)

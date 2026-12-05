@@ -9,6 +9,7 @@ import (
 	"net"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
@@ -31,6 +32,13 @@ const (
 	// maxNearby bounds the nearby list: anyone on the LAN can announce
 	// made-up hubs.
 	maxNearby = 64
+	// maxNearbyPerIP bounds the entries one source IP holds, so that one
+	// host announcing made-up IDs or ports cannot fill the list. Two
+	// leave room for a hub that moved its web port.
+	maxNearbyPerIP = 2
+	// maxDiscoveredTried bounds the addresses discovery heard for one ID
+	// that a link tries in one attempt, the newest.
+	maxDiscoveredTried = 4
 )
 
 var (
@@ -103,6 +111,36 @@ func (n *Node) SetWeb(port int, lan bool) {
 		default:
 		}
 	}
+}
+
+// presentedPort is the web port this hub tells a hub it links with over a
+// connection to or from host.
+func (n *Node) presentedPort(host string) int {
+	n.mu.Lock()
+	lan := n.webLAN
+	n.mu.Unlock()
+	return presentPort(int(n.webPort.Load()), lan, host, n.local)
+}
+
+// presentPort is the web port port to present to a hub at host: a port
+// on loopback only cannot be dialed from another machine, so only a hub
+// on this one, as local tells, is given it there. 0 is none: the other
+// hub then waits for this one to ask again rather than dial a port that
+// does not answer.
+func presentPort(port int, lan bool, host string, local func(string) bool) int {
+	if lan || (host != "" && local(host)) {
+		return port
+	}
+	return 0
+}
+
+// isLoopbackHost tells whether host names this machine's loopback.
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // Nearby returns the hubs heard on the LAN in the last 90 s, other than
@@ -194,23 +232,51 @@ func (n *Node) noteAnnouncement(data []byte, from net.Addr, now time.Time) bool 
 			return true
 		}
 	}
-	if len(n.nearby) >= maxNearby {
-		oldest := 0
-		for i, x := range n.nearby {
-			if x.Seen.Before(n.nearby[oldest].Seen) {
-				oldest = i
+	// A host already heard announcing this ID wakes no link: repeating
+	// it, or varying its port, must not cut a link's backoff.
+	newIP := true
+	fromIP := 0
+	for _, x := range n.nearby {
+		if sameIP(x.Address, ip) {
+			fromIP++
+			if x.ID == e.ID {
+				newIP = false
 			}
 		}
-		n.nearby = slices.Delete(n.nearby, oldest, oldest+1)
+	}
+	if fromIP >= maxNearbyPerIP {
+		n.dropOldestLocked(func(x Nearby) bool { return sameIP(x.Address, ip) })
+	} else if len(n.nearby) >= maxNearby {
+		n.dropOldestLocked(func(Nearby) bool { return true })
 	}
 	n.nearby = append(n.nearby, e)
 	// A link that waits for an address, or failed at the ones it had,
 	// tries this one now. One whose hub answered pending or refused has
 	// found it already.
-	if ls := n.links[e.ID]; ls != nil && ls.sess == nil && ls.state != "pending" && ls.state != "refused" {
+	if ls := n.links[e.ID]; newIP && ls != nil && ls.sess == nil && ls.state != "pending" && ls.state != "refused" {
 		wakeLocked(ls)
 	}
 	return true
+}
+
+// dropOldestLocked drops the nearby entry heard longest ago among those
+// that match.
+func (n *Node) dropOldestLocked(match func(Nearby) bool) {
+	oldest := -1
+	for i, x := range n.nearby {
+		if match(x) && (oldest < 0 || x.Seen.Before(n.nearby[oldest].Seen)) {
+			oldest = i
+		}
+	}
+	if oldest >= 0 {
+		n.nearby = slices.Delete(n.nearby, oldest, oldest+1)
+	}
+}
+
+// sameIP tells whether the host of address is ip.
+func sameIP(address string, ip net.IP) bool {
+	host, _, err := net.SplitHostPort(address)
+	return err == nil && net.ParseIP(host).Equal(ip)
 }
 
 // sourceIP is the IP a packet came from; nil when it is none a hub can be
