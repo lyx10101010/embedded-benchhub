@@ -549,12 +549,9 @@ func (s *Server) release(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	// Release ignores what it does not know, which would hide a typo.
-	for _, n := range consoles {
-		if _, err := t.Console(n); err != nil || n == "" {
-			writeErr(w, fmt.Errorf("%w: device %q has no console %q", target.ErrUnknown, t.Name, n))
-			return
-		}
+	if err := t.CheckConsoles(consoles); err != nil {
+		writeErr(w, err)
+		return
 	}
 	t.Release(actor(r), consoles)
 	writeJSON(w, http.StatusOK, t.ControlFor(actor(r)))

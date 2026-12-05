@@ -74,6 +74,17 @@ func TestAcquireControlConsoles(t *testing.T) {
 		t.Fatalf("console_write on uart0: %v %s", isErr, out)
 	}
 
+	// Releasing what the board does not have is a mistake worth saying,
+	// as over REST: a typo would otherwise leave the console held.
+	for _, name := range []string{"shel", "board"} {
+		out, isErr = call(t, agent, "release_control", map[string]any{"consoles": []string{name}})
+		if !isErr || !strings.HasPrefix(out, "[not_found]") || !strings.Contains(out, `no console "`+name+`"`) {
+			t.Errorf("release_control of %q: %v %s", name, isErr, out)
+		}
+	}
+	if !tg.Holds(claude, "shell") {
+		t.Fatalf("a refused release let go of shell: %+v", tg.Control())
+	}
 	out, isErr = call(t, agent, "release_control", map[string]any{"consoles": []string{"shell"}})
 	if isErr || !strings.HasPrefix(out, "control state now\n") || !strings.Contains(out, `"state": "free"`) {
 		t.Fatalf("release_control: %v %s", isErr, out)

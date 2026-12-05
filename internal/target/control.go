@@ -324,6 +324,18 @@ func (t *Target) acquire(a Actor, consoles []string, takeover bool) (Control, er
 	return c, nil
 }
 
+// CheckConsoles fails with ErrUnknown unless every name is one of the
+// board's consoles. Release ignores what it does not know, which would
+// hide a typo, so transports check what a caller names first.
+func (t *Target) CheckConsoles(names []string) error {
+	for _, n := range names {
+		if _, ok := t.consoles[n]; !ok {
+			return fmt.Errorf("%w: device %q has no console %q", ErrUnknown, t.Name, n)
+		}
+	}
+	return nil
+}
+
 // Release gives up control of consoles, or of everything a holds on the
 // board when consoles is empty. Releasing a console of a whole-board hold
 // gives up ResourceBoard too. Releasing what one does not hold is a no-op.

@@ -458,6 +458,9 @@ func (t *tools) release(_ context.Context, req *mcp.CallToolRequest, in controlI
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
+	if err := tg.CheckConsoles(in.Consoles); err != nil {
+		return nil, nil, toolErr(err, "")
+	}
 	tg.Release(a, in.Consoles)
 	return text("control state now\n" + asJSON(tg.ControlFor(a))), nil, nil
 }
