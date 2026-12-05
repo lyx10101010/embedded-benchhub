@@ -563,6 +563,32 @@ func TestOwnerQualifiesBoardInUse(t *testing.T) {
 	}
 }
 
+// stubProbe is a probe that only reports a status.
+type stubProbe struct{ target.Probe }
+
+func (stubProbe) Status() target.ProbeStatus { return target.ProbeStatus{} }
+
+// The owner leaves its GDB port out of what it prints for another hub:
+// localhost:<port> there is a board of the caller's own hub.
+func TestOwnerHidesGDBPort(t *testing.T) {
+	opts := ownerOptions()
+	board, _ := opts.Registry.Get("board")
+	board.SetProbe(stubProbe{})
+	board.SetDebugPort(3331)
+	srv := httptest.NewServer(withPrincipal(Handler(opts), remoteClaude()))
+	t.Cleanup(srv.Close)
+	for _, tool := range []string{"list_targets", "status"} {
+		args := map[string]any{"target": "board"}
+		if tool == "list_targets" {
+			args = map[string]any{}
+		}
+		out, isErr := callTool(t, srv.URL, "", tool, args)
+		if isErr || !strings.Contains(out, `"probe"`) || strings.Contains(out, "gdb_port") {
+			t.Errorf("%s: error %v, text %s", tool, isErr, out)
+		}
+	}
+}
+
 // Without a target the owner does not list its boards either.
 func TestOwnerNeedsATarget(t *testing.T) {
 	opts := ownerOptions()

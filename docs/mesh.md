@@ -121,7 +121,7 @@ User names are meant to be unique across the team. A grant to `bob` is a grant t
 These work only on the hub the hardware is plugged into. Sign in to that hub directly to use them:
 
 - **Bluetooth LE.** The adapter belongs to its PC. The `ble_*` tools with another hub's board are refused ("Bluetooth is that of the hub you are connected to"), and the **Bluetooth** tab is always your own hub's adapter.
-- **Your own debugger (GDB).** The page offers no GDB button for another hub's board; attach through that hub's SSH server ([debugging.md](debugging.md)).
+- **Your own debugger (GDB).** The page offers no GDB button for another hub's board, and its status over the mesh has no `gdb_port`; attach through that hub's SSH server ([debugging.md](debugging.md)).
 - **SSH console logins.** `ssh -p 7322 alice+imx@<lab-b's PC>` works on `lab-b` itself; another hub does not pass SSH logins on.
 - **Administration.** Devices, users, grants, settings, updates, serial port and relay listings of another hub. Each owner administers their own hub; `/api/v1/admin/…` is never forwarded.
 

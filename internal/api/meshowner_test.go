@@ -92,6 +92,31 @@ func errorOf(t *testing.T, w *httptest.ResponseRecorder) ErrorBody {
 	return b
 }
 
+// The GDB port is on the owner's PC: a user of another hub who tried
+// localhost:<port> would reach a board of their own hub, so the owner
+// leaves it out of what it serves over the mesh.
+func TestMeshStatusHidesGDBPort(t *testing.T) {
+	s := meshServer(t)
+	board, _ := s.Registry.Get("board")
+	board.SetProbe(stubProbe{})
+	board.SetDebugPort(3331)
+	alice := remotePrincipal(t, s, "alice")
+	for _, path := range []string{"/api/v1/targets", "/api/v1/targets/board"} {
+		w := meshDo(t, s, &alice, "GET", path, "")
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"probe"`) || strings.Contains(w.Body.String(), "gdb_port") {
+			t.Fatalf("GET %s over the mesh: %d %s", path, w.Code, w.Body)
+		}
+	}
+	// The public port keeps it.
+	r := httptest.NewRequest("GET", "/api/v1/targets/board", nil)
+	r.Header.Set("Authorization", "Bearer "+watcherToken)
+	pw := httptest.NewRecorder()
+	s.Handler().ServeHTTP(pw, r)
+	if !strings.Contains(pw.Body.String(), `"gdb_port":3331`) {
+		t.Fatalf("board on the public port: %d %s", pw.Code, pw.Body)
+	}
+}
+
 func TestMeshHandlerAllowList(t *testing.T) {
 	s := meshServer(t)
 	s.Bluetooth = nil

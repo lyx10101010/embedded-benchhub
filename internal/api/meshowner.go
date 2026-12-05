@@ -156,7 +156,22 @@ func (s *Server) meshConsole(w http.ResponseWriter, r *http.Request) {
 func (s *Server) statusFor(r *http.Request, t *target.Target) target.Status {
 	st := t.StatusFor(actor(r))
 	st.Name = qualify(r.Context(), st.Name)
+	if servedHub(r.Context()) != "" {
+		st.Probe = withoutGDBPort(st.Probe)
+	}
 	return st
+}
+
+// withoutGDBPort is ps without the GDB port, for a user of another hub:
+// the port is on this hub's PC, and localhost:<port> on theirs may be
+// one of their own boards.
+func withoutGDBPort(ps *target.ProbeStatus) *target.ProbeStatus {
+	if ps == nil || ps.GDBPort == 0 {
+		return ps
+	}
+	q := *ps
+	q.GDBPort = 0
+	return &q
 }
 
 // unknownTarget is a board a user of another hub asked for that does not

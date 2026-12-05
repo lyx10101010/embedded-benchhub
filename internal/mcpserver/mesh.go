@@ -86,10 +86,18 @@ func (t *tools) qualify(name string) string {
 	return name
 }
 
-// statusFor is tg's status as a sees it, with the name qualified.
+// statusFor is tg's status as a sees it, with the name qualified and,
+// for a user of another hub, without the GDB port.
 func (t *tools) statusFor(a target.Actor, tg *target.Target) target.Status {
 	st := tg.StatusFor(a)
 	st.Name = t.qualify(st.Name)
+	if t.opts.Hub != nil && st.Probe != nil && st.Probe.GDBPort != 0 {
+		// The port is on this hub's PC: localhost:<port> on the
+		// caller's may be one of their own boards.
+		ps := *st.Probe
+		ps.GDBPort = 0
+		st.Probe = &ps
+	}
 	return st
 }
 
