@@ -400,6 +400,7 @@ The Settings → Mesh layout follows the Design's Web section, in the existing m
   - `TestMeshPageHasNoSecret`: no element id or visible text containing "secret" in the mesh section or the script.
   - the existing element-id test passes;
   - the add dialog, request card and discovery switch ids exist.
+  - a user's page on the Users tab carries the owner's Boards note under the grants table: "Boards of other hubs are granted on those hubs: lab-b, lab-c.", hidden when no other hub is reached.
 - [ ] Implement.
 - [ ] Headless check with two hubs: the pending state, the request card, accepting, connected.
 - [ ] `make check`.

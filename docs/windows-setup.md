@@ -23,7 +23,7 @@ Double-click `benchhub.exe`. The browser opens `http://localhost:7300/`, and ben
 
 Started from a command prompt, benchhub leaves that window alone. `-no-tray` starts it without the icon and keeps the console window.
 
-The first time, Windows Defender Firewall asks whether benchhub may communicate on networks. Allow **private networks** so agents on other machines can connect. This covers port 7300 for the web UI and MCP, and port 7322 for SSH once you turn it on. Never forward them to the internet.
+The first time, Windows Defender Firewall asks whether benchhub may communicate on networks. Allow **private networks** so agents on other machines can connect. This covers port 7300 for the web UI and MCP, and port 7322 for SSH once you turn it on. The same prompt covers UDP port 7300, which benchhub uses to find other hubs on the network ([mesh.md](mesh.md#mesh-always-on-and-discovery)). Never forward them to the internet.
 
 ## 3. Add the board
 

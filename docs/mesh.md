@@ -8,67 +8,131 @@ The design is in [the phase 3 spec](superpowers/specs/2026-12-05-hub-mesh-design
 
 ## Setting up two hubs
 
-Two hubs, `lab-a` and `lab-b`. `lab-b` listens on `192.0.2.20:7300`. A link uses the hub's web port, so there is no other port to open, but the hub that is dialed must listen where the other can reach it, not on `127.0.0.1` only (**Settings → Network**).
+Two hubs, `lab-a` and `lab-b`, on one network: `lab-a` at `192.0.2.10`, `lab-b` at `192.0.2.20`. Both listen on port 7300 on the network, not on `127.0.0.1` only (**Settings → Network**), because a link uses the hub's web port and there is no other TCP port to open. You do not set anything up beforehand: every hub has a name and an ID from its first start, and links are made by ID, like pairing devices in Syncthing. One side adds the other, the other side confirms.
 
 ### In the browser
 
-1. On `lab-a`, as an administrator (the browser on the bench PC is one), open **Settings → Mesh** and set **Name in the mesh** to `lab-a`. Lower-case letters, digits and `-`, up to 32. Other hubs know this hub by it.
-2. Still there, click **Add a link**. **Other hub's name**: `lab-b`; **Its address**: `192.0.2.20:7300`. Leave **Secret from the other hub** empty and click **Add link**. `lab-a` makes a secret and shows it once, with a copy button. Copy it.
-3. On `lab-b`, open **Settings → Mesh**, set its name to `lab-b`, and add a link: **Other hub's name** `lab-a`, the address empty (then `lab-b` waits for `lab-a` to dial; give it `lab-a`'s address and either side dials), and paste the secret.
+You need an administrator on both hubs (the browser on the bench PC is one).
 
-Within a few seconds the link shows **connected** on both sides, and **Hubs reached** lists the other hub with its version.
+1. On `lab-a`, open **Settings → Mesh** and click **Add a hub**.
+2. Under **Nearby hubs**, click **Add** next to `lab-b`. If `lab-b` is not listed (another subnet, a VPN, discovery off), type its ID under **Hub ID** instead, as `lab-b` shows it in its own **Settings → Mesh**, and its host and port under **Address (optional)**, `192.0.2.20:7300`, then click **Add hub**.
+3. `lab-a` now shows `lab-b` as "Waiting for lab-b to accept this hub", in amber. That is not a failure: `lab-b` has not answered yet.
+4. On `lab-b`, a dot appears on the **Settings** tab. In **Settings → Mesh**, a card at the top says "lab-a wants to link with this hub", with its address and ID. Compare that ID with the one `lab-a` shows in its own **Settings → Mesh** (see [Requests](#requests-and-the-id-you-compare)), then click **Add**. A dialog repeats the ID and asks **Users it may speak for here**; leave it empty for everyone, or limit it (see [The trust model](#the-trust-model)), and click **Add**.
+
+Within a few seconds the link shows **Connected** on both sides, and **Hubs reached** lists the other hub with its version. `lab-b` needs no address for `lab-a`: it learns where `lab-a` is from the request.
+
+Each hub can rename itself in **Settings → Mesh** under **Name in the mesh**: lower-case letters, digits and `-`, up to 32. Until then it has a name made from its host name. Other hubs know a hub by its ID and show whatever name it presents.
 
 ### On the command line
 
-The same, for hubs without a browser. Like `benchhub user`, these commands edit `benchhub.yaml`, so stop benchhub first (`link list` may run any time).
+The same, for hubs without a browser. Like `benchhub user`, these commands edit `benchhub.yaml`, so stop benchhub first. `benchhub mesh` (printing) and `benchhub link list` may run any time.
 
-On `lab-a`:
-
-```sh
-benchhub mesh name lab-a
-benchhub link add lab-b --address 192.0.2.20:7300
-# link to lab-b added
-# secret (shown once; on lab-b, run: benchhub link add lab-a --secret-stdin):
-# <43 characters>
-```
-
-On `lab-b`, paste that secret and press Enter:
+On each hub, print its name and ID. The first run makes the hub's key, so the ID is the one the hub will use:
 
 ```sh
-benchhub mesh name lab-b
-benchhub link add lab-a --secret-stdin
+benchhub mesh
+# name: lab-b
+# id: 91d2-5c07-e8b3-4f16-a2d9-7704-bb3e-c5a8
+benchhub mesh name lab-b    # optional: choose the name
 ```
 
-Then start both hubs. `benchhub link list` shows the links, never their secrets; `benchhub link rm lab-b` removes one. `--users alice,claude` on `link add` limits the users the other hub may speak for here (see [The trust model](#the-trust-model)); without it, everyone.
+On `lab-a`, add `lab-b` by the ID `lab-b` printed, and its address if it has a fixed one:
 
-### The secret
+```sh
+benchhub link add 91d2-5c07-e8b3-4f16-a2d9-7704-bb3e-c5a8 --address 192.0.2.20:7300
+# link to hub 91d2-5c07-e8b3-4f16-a2d9-7704-bb3e-c5a8 added
+```
 
-A link's secret is 32 random bytes that benchhub generates; a typed password is refused, because someone who recorded a handshake could guess it offline. Both sides of a link hold the same secret. It is stored only in `benchhub.yaml`, shown once when it is made, and never sent to a page, logged or put in an error. Copy it to the other hub over a channel you trust.
+Start both hubs. `lab-b` then shows a request from `lab-a` in its page: click **Add** there. (To skip the click, run `benchhub link add <lab-a's ID>` on `lab-b` too, before starting it: each side having added the other is a link.) Also available:
 
-To replace it, click **Rotate secret** on the link in **Settings → Mesh**, or run `benchhub link secret lab-b`. The link goes down until the other hub has the new secret: paste it there into the **Edit** form of its link, or on the command line remove that link and add it again with `--secret-stdin`.
+`link add` needs this hub to have a name, which `benchhub mesh` (above) makes.
+
+```sh
+benchhub link list          # ID, name, address or "dynamic", users or "everyone", off
+benchhub link rm lab-b      # by name or by ID
+```
+
+`--users alice,claude` on `link add` limits the users the other hub may speak for here (see [The trust model](#the-trust-model)); without it, everyone. `link rm` takes a name or an ID; when two links have the same name it asks for the ID.
+
+### What an ID is
+
+Every hub makes an Ed25519 key on its first start and keeps it as `mesh.key` in `benchhub.yaml`. Its **ID** is the first 16 bytes of the SHA-256 of the public key, 32 hex digits, shown in groups of four: `3f9c-0e12-7a4b-95d1-c08e-2b6f-41a7-d3e0`. The hub proves it holds the key in every handshake, so nobody else can present that ID.
+
+- The ID is not a secret. Give it to the other hub's administrator in any way you like, and compare it by eye: the **Copy** button on **Settings → Mesh** copies it. Input accepts dashes, spaces and upper case.
+- The key is a secret. It is only in `benchhub.yaml`, never in a page, a log or an error. Keep that file private, as you do for its tokens.
+- A copy of `benchhub.yaml` on another PC is the same hub. To make a copy a hub of its own, remove `mesh.key` from the copy before it starts, and it gets a key and ID of its own. The hubs that were linked to the old ID show "the hub has another ID" and must add the new one.
+- A name is only what a hub calls itself: it can be changed, and anyone can claim any name. Trust belongs to the ID.
+
+### Requests and the ID you compare
+
+A hub with no link to the one that dials it is not turned away blindly: it is told "pending", and records a **request** in memory with the name the dialer gave, the address it came from and its ID. Requests are shown in **Settings → Mesh**, above everything else, and as a dot on the **Settings** tab, to administrators only. Add or **Ignore** each one.
+
+- **Compare the ID before you click Add.** The name and address of a request are only what the dialer said, and anyone on your LAN can call themselves `lab-a`. The ID is derived from the key, so it cannot be copied. Open **Settings → Mesh** on the real `lab-a` (or run `benchhub mesh` there) and check that its ID is the one in the request. If it is not, **Ignore** it.
+- The other direction is protected without your help: a hub you add by ID (or from Nearby hubs) is dialed with that ID, and a hub at that address that has another key is refused before it hears anything. The link shows "unreachable: the hub at 192.0.2.30:7300 has another ID".
+- **Add** makes the link, with the users you chose, and dials the requester at once; the dial still checks the ID. **Ignore** drops the request and adds the ID to `mesh.ignored`: from then on that hub is refused, with the reason "this hub does not accept links from it", and records no request. Adding the ID by hand under **Add a hub** undoes it.
+- A hub keeps asking while it is waiting, so a request you did not answer reappears after it expires (15 minutes after the last attempt) and after a restart. At most 16 requests are kept, 2 per address; the first stay. Each new request is one line in the activity log ("lab-a (ID 3f9c0e12) at 192.0.2.10 asks to link with this hub"), and, like a failed login, it slows down the next handshakes from that address.
+
+### Mesh always on, and discovery
+
+There is no switch for the mesh itself. Every hub accepts link handshakes and records requests; a hub nobody links to only ever shows a request or nothing. What the **Show this hub to other hubs on the local network** switch controls is whether this hub announces itself, and listens for others, on the LAN.
+
+- Discovery is on by default, and runs only while the web server listens on a network address (**Settings → Network → Listen on**, not "this computer only"). The switch is in **Settings → Mesh**, under **This hub**; change it and click **Save**.
+- A hub announces its ID, name, web port and version by UDP broadcast, at start and about every 30 s. Listening hubs show what they hear under **Nearby hubs** in **Add a hub**, for 90 s after the last announcement. Announcements are only hints: they link nothing, and a link needs each side to add the other. They reach only the local subnet; across subnets or a VPN add the hub by its ID and address.
+- The port is always **UDP 7300**, whatever the web port is. Where a firewall is on, allow UDP 7300 in for benchhub. Windows asks once, the first time discovery starts, whether to allow benchhub through its firewall: allow it on private networks. If the port cannot be opened, or nothing can be sent, the hub carries on and says so once in the activity log; links with an address still work.
+
+### Dynamic addresses
+
+A link's **Address** is optional. Without one the link is "dynamic", and a hub's address may change (DHCP, a laptop on Wi-Fi) without anyone editing a link. A side with no address tries, in order:
+
+1. the configured address, if any;
+2. the address the other hub last connected from (its source IP, with the web port it presented);
+3. the hubs heard by discovery under that ID.
+
+A dynamic link with none of these yet shows **Waiting to be dialed**: it waits for the other hub to dial in, or to be heard on the LAN. Give a link an address on both sides and either side can dial; the link is made by whichever gets there first.
+
+### The states of a link
+
+| State | Meaning |
+|---|---|
+| Connected | The link is up. |
+| Connecting | A dial is in flight. |
+| Waiting for lab-b to accept this hub | The other hub answered "pending": it has no link to this hub yet and shows a request. Not a failure. This hub asks again every 5 s for the first 10 minutes, then every 30 s, so the link comes up soon after the other side clicks **Add**. |
+| Waiting to be dialed | A link with no address known yet. |
+| Unreachable | Nobody answered at the address, or the hub there has another ID, or TLS failed. The last error is under the state. Tried again from 1 s, doubling to 60 s. |
+| Refused | The other hub answered "refused", with its reason: the link is off there, it ignores this hub, another mesh protocol, a name it may not have (this hub's own, or one another linked hub already presents). Tried again like Unreachable. |
+| Off | The link is kept in the file but down. |
+
+A hub refused because another linked hub presents the same name does not retry every second: it backs off from 1 s up to 60 s like any other refusal. Rename one of them (or remove one link) to end it.
 
 ### More hubs
 
-Every hub needs a name of its own, and each link is made on both of its ends. Links form a mesh with no centre: when `lab-a` is linked to `lab-b` and `lab-b` to `lab-c`, `lab-a` reaches the boards of `lab-c` through `lab-b`, and the page shows them as two hops away. A hub has at most 32 links, and a request passes at most 16 hubs.
+Links form a mesh with no centre: when `lab-a` is linked to `lab-b` and `lab-b` to `lab-c`, `lab-a` reaches the boards of `lab-c` through `lab-b`, and the page shows them as two hops away. A hub has at most 32 links, and a request passes at most 16 hubs. Each link is added on both of its ends, as above.
 
-Renaming a hub closes every link, because the other hubs know it by its name: each of them must change its link to the new name.
+Renaming a hub closes every link, because the other hubs keep routes by the name its neighbours know. The links come back by themselves, and the other hubs learn the new name when they do; nobody has to edit a link. A link's name is only learned: it shows what the other hub presented last.
+
+### Editing a link
+
+**Edit** on a link changes its address, its users and whether it is off. Changing the users does not drop the link: it applies from the next request, and when you narrow the list, what that hub's users who are no longer allowed hold on your boards is released at once. Changing the address, or turning the link off, restarts it.
 
 ### In `benchhub.yaml`
 
 ```yaml
 mesh:
   name: lab-a
-  id: 3f9c0e...             # generated on the first start, never edited
+  key: Zk3...               # generated on the first start; a secret, never edited or shared
+  discovery: true           # false: do not announce or listen on the LAN; omitted: on
   holder_grace: 2m          # 0s to 1h; see "When a link drops"
+  ignored:                  # hubs that may not ask again (up to 256 IDs)
+    - 5a07c3e19b2d48f6a1c0d7e3b9f2486c
   links:
-    - hub: lab-b            # the name the other hub presents
-      address: 192.0.2.20:7300   # optional: without it this side only accepts
-      secret: q0S...        # generated; never typed
+    - id: 91d25c07e8b34f16a2d97704bb3ec5a8   # the other hub's ID
+      name: lab-b           # what it called itself last; learned, may be left out
+      address: 192.0.2.20:7300   # optional: without it the link is dynamic
       users: [alice, claude]     # who lab-b may speak for here; omitted: everyone
       off: false            # keeps the link configured but down
 ```
 
-The ID tells two hubs of one name apart. It is not a secret.
+An older mesh section that names hubs instead of IDs is refused at start, with a message telling you to remove its `id` and its links and add the hubs again.
 
 ## Naming boards: `hub/board`
 
@@ -97,6 +161,8 @@ targets:
 
 In the page this is **Users of other hubs** on the device's **Access** tab. A grant names a user, and applies to that user whichever linked hub they sign in to; the name does not have to be a user of this hub. The levels and their rules are the same as for local users (`none` hides the board, which then reads as not found; `forbidden` for what the level does not allow).
 
+On a user's page (the **Users** tab) the table of boards lists this hub's boards only, with a note under it: "Boards of other hubs are granted on those hubs: lab-b, lab-c." Each owner grants access to their own boards.
+
 User names are meant to be unique across the team. A grant to `bob` is a grant to whoever a linked hub says is `bob`, which is why each link has a list of the users it may speak for (below).
 
 ### Who a user of another hub is
@@ -111,8 +177,10 @@ User names are meant to be unique across the team. A grant to `bob` is a grant t
 ## The trust model
 
 - **Trust is hop by hop.** A hub believes which user a request is for only from a hub it has a link to, and only for the users that link's `users` list allows (everyone when the list is empty). A hub in the middle checks the same for its own neighbours, so each owner's list holds on the whole way behind it. A request a link may not carry is refused with `forbidden`, for example "lab-c does not let lab-b speak for alice here", and the refusal goes into the activity log: once per neighbour and user in 10 minutes, with the number of refusals left out since, so a page or an agent polling the board list does not crowd out the link events. Every request is still refused. The hub asking keeps such a refusal for a minute before it lists that hub's boards for the user again.
-- **So a hub you link to can speak for any user its link allows**, including users signed in to hubs behind it, and it can announce routes to any hub name. Link only hubs whose owners you trust with those users, and narrow each link's `users` to the people and agents who need your boards from there. `local@lab-a` in a list is the person at `lab-a`'s bench PC. When you narrow a link, what that hub's users who are no longer on the list hold on your boards is released at once, with the entry "control released: lab-a may no longer speak for bob here" in the board's timeline.
-- **Links are encrypted and authenticated.** A link is a WebSocket on the hub's web port with TLS 1.3 inside it, and both sides prove they hold the link's secret, bound to that TLS session. What a listener on the network sees is encrypted (only the hub name in the request that opens the link is in the clear), a man in the middle cannot complete a handshake, and a recorded session cannot be replayed. A handshake for a hub without a link, for a link that is off, and with a wrong secret all get the same answer. Failed handshakes slow down the next ones from the same address, as failed password logins do.
+- **Accepting a request is the decision to trust.** A hub you link to can speak for any user its link allows, including users signed in to hubs behind it, and it can announce routes to any hub name. A grant to a user name (`bob`) applies to whoever a linked hub says is `bob`. So add only hubs whose owners you trust with those users, compare the ID before you click **Add**, and narrow the link's `users` to the people and agents who need your boards from there. `local@lab-a` in a list is the person at `lab-a`'s bench PC. When you narrow a link, what that hub's users who are no longer on the list hold on your boards is released at once, with the entry "control released: lab-a may no longer speak for bob here" in the board's timeline. **Remove** a link, or **Ignore** a hub, to end the trust.
+- **No secrets are shared.** Hubs know each other by the hash of a public key, the ID; nothing a hub gives another can be used to impersonate either of them, and nothing needs to be copied between hubs but a public ID. A hub's private key never leaves its `benchhub.yaml`.
+- **Links are encrypted and authenticated.** A link is a WebSocket on the hub's web port with mutual TLS 1.3 inside it. Each side presents a certificate of its key, and the ID is the hash of that key, so each side knows whose key the other holds. A hub that dials checks the ID of the hub it reaches before it says anything, so a hub at that address with another key learns nothing. What a listener on the network sees is encrypted; a man in the middle without a linked hub's key cannot take its place, and a recorded session cannot be replayed. Only a hub the acceptor has a link to, that is on, reaches a session; any other gets "pending" or "refused" and no session. Failed handshakes and new requests slow down the next ones from the same address, as failed password logins do.
+- **Discovery is a hint.** What a LAN broadcast says (a name, a port) can be said by anyone on the LAN, and it only fills the **Nearby hubs** list. It links nothing and proves nothing: the ID decides.
 - **What it does not change.** Browsers and agents still reach their own hub over plain HTTP; the advice in [linux-service.md](linux-service.md) (an SSH tunnel, or a TLS reverse proxy) stands.
 - **Never on the internet.** Links are for a LAN or a VPN, like the hubs themselves.
 
@@ -137,11 +205,11 @@ These work only on the hub the hardware is plugged into. Sign in to that hub dir
 
 ### `mesh_unreachable`
 
-When a link drops, the side that has the other's address dials again, waiting from 1 s, doubling up to 60 s, between attempts. Each link's state is in **Settings → Mesh**: connected, dialing, waiting (for the next attempt, or for the other hub to dial), refused (a wrong secret, a hub without a link to this one, another protocol version; the last error says which) or off. A link whose other hub speaks another mesh protocol is refused; different benchhub versions only show a notice.
+When a link drops, the side that has an address for the other (see [Dynamic addresses](#dynamic-addresses)) dials again, waiting from 1 s, doubling up to 60 s, between attempts. Each link's state is in **Settings → Mesh** (see [The states of a link](#the-states-of-a-link)); the last error says why a link is unreachable or refused. A link whose other hub speaks another mesh protocol is refused; different benchhub versions only show a notice.
 
 ### `mesh_conflict`: two hubs of one name
 
-benchhub never guesses which of two hubs called `lab-c` you meant, because a guess could send your keystrokes to the wrong board. When two IDs claim one name anywhere in the mesh, that name becomes unreachable everywhere with `mesh_conflict`, until one of them is renamed or its link removed. **Settings → Mesh** lists names in conflict first, and the activity log records it. A link from a hub that presents this hub's own name is refused at the handshake; if another hub of this hub's name turns up further away, this hub keeps serving its own boards and shows the conflict.
+benchhub never guesses which of two hubs called `lab-c` you meant, because a guess could send your keystrokes to the wrong board. When two IDs claim one name anywhere in the mesh, that name becomes unreachable everywhere with `mesh_conflict`, until one of them is renamed or its link removed. **Settings → Mesh** lists names in conflict first, and the activity log records it. A link from a hub that presents this hub's own name is refused at the handshake, and so is a second linked hub that presents the name of one that is already up ("two linked hubs present the name lab-c"); the refused hub backs off rather than retrying every second. If another hub of this hub's name turns up further away, this hub keeps serving its own boards and shows the conflict.
 
 ### When a link drops: the holder grace
 
@@ -152,7 +220,7 @@ benchhub never guesses which of two hubs called `lab-c` you meant, because a gue
 
 ## The activity log
 
-Each hub keeps a log of its links: links up and down with the reason, refused handshakes (with the address and the hub name it claimed, never the secret or the proof), refused claims (at most one entry per neighbour and user in 10 minutes), names in conflict, and holders released after the grace. **Settings → Mesh** shows the recent entries under **Activity**; the file is `logs/_mesh/<YYYY-MM-DD>.jsonl`.
+Each hub keeps a log of its links: links up and down with the reason, refused handshakes (with the address and the hub name and ID it presented), link requests, discovery problems, refused claims (at most one entry per neighbour and user in 10 minutes), names in conflict, and holders released after the grace. **Settings → Mesh** shows the recent entries under **Activity**; the file is `logs/_mesh/<YYYY-MM-DD>.jsonl`.
 
 What users do on a board is in the session log of the hub the board is plugged into, as for local users, with the user written as `alice@lab-a`. The hubs in between log no operations: there is one record per board, where the board is.
 
