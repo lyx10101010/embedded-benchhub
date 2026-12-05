@@ -321,8 +321,9 @@ func (t *table) hubs() []Hub {
 }
 
 // announce returns what this hub tells neighbour to: its own route first,
-// then its best route for every hub except those learned from to, each
-// with this hub prepended to the path. Routes that would pass MaxPath are
+// then its best route for every hub except those that pass through to
+// (the one learned from to has to as its first hop; the receiver would
+// drop the others as loops), each with this hub prepended to the path. Routes that would pass MaxPath are
 // left out. Conflicting routes are passed on, so every hub sees a
 // conflict.
 func (t *table) announce(to string) []Route {
@@ -332,7 +333,7 @@ func (t *table) announce(to string) []Route {
 	bs := t.bests()
 	keys := make([]ribKey, 0, len(bs))
 	for k, b := range bs {
-		if b.via != to && len(b.r.Path) < MaxPath {
+		if !slices.Contains(b.r.Path, to) && len(b.r.Path) < MaxPath {
 			keys = append(keys, k)
 		}
 	}

@@ -527,3 +527,59 @@ func TestErrors(t *testing.T) {
 		t.Errorf("Hub = %q", e.Hub)
 	}
 }
+
+func TestNoRouteAnnouncedBackToAHubOnItsPath(t *testing.T) {
+	for name, links := range map[string]map[string][]string{
+		"square":   adjacency(pair("a", "b"), pair("b", "c"), pair("c", "d"), pair("d", "a")),
+		"triangle": adjacency(pair("a", "b"), pair("b", "c"), pair("a", "c")),
+		"ring of 6": adjacency(pair("a", "b"), pair("b", "c"), pair("c", "d"), pair("d", "e"),
+			pair("e", "f"), pair("f", "a")),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var names []string
+			for n := range links {
+				names = append(names, n)
+			}
+			tables := newTables(names...)
+			converge(t, links, tables)
+			for from, tos := range links {
+				for _, to := range tos {
+					for _, r := range tables[from].announce(to) {
+						if slices.Contains(r.Path[1:], to) {
+							t.Errorf("%s announced %s to %s although %s is on its path %v", from, r.Hub, to, to, r.Path)
+						}
+					}
+					if n := tables[to].learn(from, tables[from].announce(to), true); n != 0 {
+						t.Errorf("%s dropped %d routes of a healthy neighbour %s", to, n, from)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestAnnounceSkipsRoutesThroughReceiver(t *testing.T) {
+	tb := newTable("lab-a", id(100))
+	tb.learn("lab-c", []Route{route("x", id(1), "lab-c", "lab-b", "x")}, true)
+	tb.learn("lab-d", []Route{route("y", id(2), "lab-d", "y")}, true)
+	var hubs []string
+	for _, r := range tb.announce("lab-b")[1:] {
+		hubs = append(hubs, r.Hub)
+	}
+	if !slices.Equal(hubs, []string{"y"}) {
+		t.Fatalf("to lab-b: %v, want only y (x passes lab-b)", hubs)
+	}
+	// The receiver would have dropped it as a loop; check that it is
+	// what the filter prevents.
+	rb := newTable("lab-b", id(101))
+	if n := rb.learn("lab-a", tb.announce("lab-b"), true); n != 0 {
+		t.Fatalf("lab-b dropped %d", n)
+	}
+	hubs = nil
+	for _, r := range tb.announce("lab-d")[1:] {
+		hubs = append(hubs, r.Hub)
+	}
+	if !slices.Equal(hubs, []string{"x"}) {
+		t.Fatalf("to lab-d: %v", hubs)
+	}
+}
