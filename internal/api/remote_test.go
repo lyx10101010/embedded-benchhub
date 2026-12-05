@@ -219,15 +219,17 @@ func ownerServer(t *testing.T) (*Server, *capturePort) {
 }
 
 const (
-	aliceToken = "alice-token-0123456789"
-	agentToken = "agent-token-0123456789"
+	aliceToken     = "alice-token-0123456789"
+	agentToken     = "agent-token-0123456789"
+	edgeAdminToken = "edge-admin-token-0123456789"
 )
 
-// edgeUsers are the users of the edge lab-a.
+// edgeUsers are the users of the edge lab-a; ada is its administrator.
 var edgeUsers = []auth.User{
 	{Name: "alice", Kind: target.KindHuman, Token: aliceToken},
 	{Name: "watcher", Kind: target.KindHuman, Token: watcherToken},
 	{Name: "claude", Kind: target.KindAgent, Token: agentToken},
+	{Name: "ada", Kind: target.KindHuman, Admin: true, BLE: true, Token: edgeAdminToken},
 }
 
 // edgeManager answers the admin route of one device.
@@ -277,18 +279,14 @@ func newEdge(t *testing.T, owners map[string]http.Handler, hubs ...Hub) *edge {
 	return e
 }
 
-// do sends a request to the edge; token "" is the bench browser.
+// do sends a request to the edge with token.
 func (e *edge) do(method, path, token, body string) (*http.Response, []byte) {
 	e.t.Helper()
 	r, err := http.NewRequest(method, e.url+path, strings.NewReader(body))
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	if token == "" {
-		r.Header.Set(auth.LocalHeader, "1")
-	} else {
-		r.Header.Set("Authorization", "Bearer "+token)
-	}
+	r.Header.Set("Authorization", "Bearer "+token)
 	if body != "" {
 		r.Header.Set("Content-Type", "application/json")
 	}
@@ -438,7 +436,7 @@ func TestForwardREST(t *testing.T) {
 func TestAdminIsNeverForwarded(t *testing.T) {
 	owner, _ := ownerServer(t)
 	e := newEdge(t, map[string]http.Handler{"lab-c": owner.MeshHandler()})
-	resp, b := e.do("GET", "/api/v1/admin/targets/lab-c%2Fboard", "", "")
+	resp, b := e.do("GET", "/api/v1/admin/targets/lab-c%2Fboard", edgeAdminToken, "")
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("admin path with a hub prefix: %d %s", resp.StatusCode, b)
 	}
@@ -889,7 +887,7 @@ func TestMeshHubsHidesIDs(t *testing.T) {
 		t.Fatalf("hubs for alice: %s", b)
 	}
 
-	resp, b = e.do("GET", "/api/v1/mesh/hubs", "", "")
+	resp, b = e.do("GET", "/api/v1/mesh/hubs", edgeAdminToken, "")
 	if err := json.Unmarshal(b, &hubs); err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("hubs for the admin: %d %s", resp.StatusCode, b)
 	}

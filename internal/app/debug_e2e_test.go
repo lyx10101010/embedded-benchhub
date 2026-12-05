@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/lyx10101010/embedded-benchhub/internal/auth"
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
 
@@ -252,4 +254,28 @@ func TestGDBThroughTheSSHServer(t *testing.T) {
 		t.Fatalf("control: %+v", tg.Status().Control)
 	}
 	_ = conn.Close()
+}
+
+// The loopback GDB port is the one place the person at this machine needs
+// no login, as before: GDB cannot sign in, and only this machine can
+// reach the port. Removing the bench browser's administrator must not
+// take it away.
+func TestGDBPortStillLocal(t *testing.T) {
+	b, tg, _ := probeBench(t)
+	port := gdbPort(t, tg)
+	conn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if got, err := newGDB(t, conn).ask("m20000000,4"); err != nil || len(got) != 8 {
+		t.Fatalf("the debugger read %q, %v", got, err)
+	}
+	if h := tg.Status().Control.Holder; h == nil || !h.Same(auth.LocalAdmin().Actor) {
+		t.Fatalf("control while attached: %+v", tg.Status().Control)
+	}
+	// The page shows who that is, and nobody can sign in as them.
+	if code, body := b.call("POST", "/api/v1/login", "", map[string]any{"name": auth.LocalName, "password": adminPassword}); code != http.StatusUnauthorized {
+		t.Fatalf("signing in as %q: %d %s", auth.LocalName, code, body)
+	}
 }

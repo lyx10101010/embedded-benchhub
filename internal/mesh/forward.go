@@ -27,6 +27,8 @@ const copyBuffer = 32 << 10
 
 // credentialHeaders carry a user's credentials for the edge. None of them
 // goes on to another hub: the mesh headers say who the request is for.
+// auth.LocalHeader grants nothing any more, but an older hub would
+// honour it.
 var credentialHeaders = []string{"Authorization", "Cookie", auth.LocalHeader, "Proxy-Authorization"}
 
 // meshHeaders are the headers between hubs.
@@ -142,18 +144,18 @@ type hopTransport struct {
 // Transport returns the RoundTripper that carries p's requests to hub.
 // Whatever URL a request has, it goes to hub with the path and query it
 // has, less the query parameter ticket; the user's credentials stay here,
-// and the mesh headers say who it is for. The bench browser (local) is
-// sent as local@<this hub>.
+// and the mesh headers say who it is for.
 //
 // It fails before any I/O, with an *Error: forbidden for benchhub
-// itself, for a principal without a name and for one that arrived from
-// another hub (it is never forwarded again); the route table's error
-// when hub is unreachable or in conflict.
+// itself, for the person on a loopback GDB port (auth.LocalName), who is
+// nobody's account, for a principal without a name and for one that
+// arrived from another hub (it is never forwarded again); the route
+// table's error when hub is unreachable or in conflict.
 func (n *Node) Transport(p auth.Principal, hub string) (http.RoundTripper, error) {
 	switch {
 	case p.Name == auth.SystemName:
 		return nil, forbidden(hub, "benchhub itself does not act on other hubs")
-	case p.Name == "":
+	case p.Name == "" || p.Name == auth.LocalName:
 		return nil, forbidden(hub, "only a signed-in user can use other hubs")
 	case p.Origin != "":
 		return nil, forbidden(hub, fmt.Sprintf("a user of %s cannot be sent on to another hub", p.Origin))
@@ -161,12 +163,7 @@ func (n *Node) Transport(p auth.Principal, hub string) (http.RoundTripper, error
 	if _, _, err := n.table.lookup(hub); err != nil {
 		return nil, err
 	}
-	self := n.Self()
-	user := p.Name
-	if user == auth.LocalName {
-		user = auth.LocalName + "@" + self
-	}
-	return &hopTransport{n: n, hub: hub, self: self, user: user, kind: string(p.Kind)}, nil
+	return &hopTransport{n: n, hub: hub, self: n.Self(), user: p.Name, kind: string(p.Kind)}, nil
 }
 
 // RoundTrip sends a copy of req to the hub.
@@ -233,8 +230,8 @@ func (n *Node) dispatch(w http.ResponseWriter, r *http.Request) {
 		writeMeshErr(w, self, forbidden(self, auth.ErrBadClaim.Error()))
 		return
 	}
-	// No user of another hub signed in here: this hub's own users and its
-	// bench browser never arrive over a link.
+	// No user of another hub signed in here: this hub's own users never
+	// arrive over a link.
 	origin := r.Header.Get(HeaderOrigin)
 	if origin == self {
 		writeMeshErr(w, self, forbidden(self, auth.ErrBadClaim.Error()))

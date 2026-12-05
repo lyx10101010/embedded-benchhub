@@ -243,9 +243,21 @@ func TestFirstStartAddUseEditRemoveDevice(t *testing.T) {
 			t.Fatalf("delete with a token: %d", status)
 		}
 	}
-	req, _ := http.NewRequest("GET", b.srv.URL+"/api/v1/admin/settings", nil)
-	if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != 401 {
-		t.Fatalf("local request without the header must be refused: %v", resp.StatusCode)
+	// This machine without a credential is nobody, with or without the
+	// header that once made its browser the administrator.
+	for _, header := range []bool{false, true} {
+		req, _ := http.NewRequest("GET", b.srv.URL+"/api/v1/admin/settings", nil)
+		if header {
+			req.Header.Set("X-Benchhub-Local", "1")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("a request from this machine without a credential (header %v): %d", header, resp.StatusCode)
+		}
 	}
 
 	// Settings: plain numbers are minutes.

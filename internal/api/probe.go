@@ -70,7 +70,7 @@ func HexDump(addr uint64, b []byte) string {
 	return sb.String()
 }
 
-func (s *Server) probeRoutes(mux *http.ServeMux) {
+func (s *Server) probeRoutes(mux router) {
 	p := "/api/v1/targets/{target}/probe"
 	mux.HandleFunc("GET "+p, s.probeStatus)
 	mux.HandleFunc("POST "+p+"/files", s.probeUpload)

@@ -21,8 +21,8 @@ import (
 // release control more often than people do.
 const DefaultAgentIdleRelease = 10 * time.Minute
 
-// User is a person or an agent who may use the bench. The browser on the
-// bench machine is not a user: it needs no login.
+// User is a person or an agent who may use the bench. Everyone signs in
+// as a user, also on the bench machine.
 type User struct {
 	Name string `yaml:"name" json:"name"`
 	// Kind is human or agent.
@@ -83,8 +83,8 @@ const (
 // separate the user from the device and console.
 var userName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
 
-// reservedNames are taken by the local administrator and by benchhub
-// itself in logs and events.
+// reservedNames are taken by the person on a loopback GDB port, who is
+// nobody's account, and by benchhub itself in logs and events.
 var reservedNames = []string{"local", "benchhub"}
 
 // MinTokenLength is the shortest token accepted, so a token cannot be

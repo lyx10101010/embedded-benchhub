@@ -1,13 +1,16 @@
 // Package auth decides who is making a request.
 //
-// Three kinds of callers exist:
-//   - the local administrator: a browser on the machine benchhub runs on. It
-//     needs no login, so the program works out of the box;
-//   - users, people and AI agents, who send "Authorization: Bearer <secret>"
-//     with their personal token or, from a browser, a session that a login
-//     with name and password started;
-//   - WebSocket clients, which trade either of the above for a short-lived,
+// Every caller is a user, a person or an AI agent, also on the machine
+// benchhub runs on:
+//   - HTTP clients send "Authorization: Bearer <secret>" with their
+//     personal token or, from a browser or benchhub login, a session that
+//     a login with name and password started;
+//   - WebSocket clients trade either of the above for a short-lived,
 //     single-use ticket because browsers cannot set headers on WebSockets.
+//
+// The first administrator is created with a setup code (setup.go). The
+// one caller that is nobody's account is the person at this machine on a
+// device's loopback GDB port (LocalAdmin): GDB cannot sign in.
 package auth
 
 import (
@@ -28,13 +31,15 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
 
-// LocalHeader must be present on API requests from the local administrator.
-// Browsers only send custom headers cross-origin after a CORS preflight,
-// which benchhub never approves, so another website cannot make the user's
-// browser call the API on its behalf.
+// LocalHeader is the header with which earlier versions let the browser on
+// the bench machine in without a login. It grants nothing now. Hubs still
+// strip it from the requests they forward, because an older hub would
+// honour it.
 const LocalHeader = "X-Benchhub-Local"
 
-// LocalName is the actor name of the local administrator.
+// LocalName is the actor name of the person at this machine on a loopback
+// GDB port (LocalAdmin). It is reserved: no user is called that, so
+// nobody signs in as them.
 const LocalName = "local"
 
 // SystemName is the actor name benchhub itself acts under, for example
@@ -122,8 +127,8 @@ func (a *Auth) Changed() <-chan struct{} {
 
 // Current returns p as its user is configured now: a connection that
 // authenticated a while ago must not keep rights the user has lost since.
-// The local administrator and benchhub itself are not users and stay as
-// they are. ok is false when the user no longer exists. A user of
+// The person on the loopback GDB port and benchhub itself are not users
+// and stay as they are. ok is false when the user no longer exists. A user of
 // another hub need not be a user here: Remote is applied again to the
 // kind that hub claimed, against the current users, so the kind follows
 // this hub's user of that name while there is one, and Admin and BLE stay
@@ -254,27 +259,29 @@ func Bearer(r *http.Request) (secret string, found bool) {
 	return strings.TrimSpace(secret), true
 }
 
-// FromRequest authenticates a request: by bearer token if one is sent,
-// otherwise as the local administrator if the request qualifies.
+// FromRequest authenticates a request by its bearer token: a personal
+// token or a session. Without one nobody is signed in, also on this
+// machine.
 func (a *Auth) FromRequest(r *http.Request) (Principal, bool) {
 	if secret, found := Bearer(r); found {
 		return a.Lookup(secret)
 	}
-	if r.Header.Get(LocalHeader) != "" && IsLocal(r) {
-		return LocalAdmin(), true
-	}
 	return Principal{}, false
 }
 
-// LocalAdmin is the principal of the browser on the bench machine.
+// LocalAdmin is the person at this machine on a device's loopback GDB
+// port, which only this machine can reach and where GDB cannot sign in.
+// No HTTP request is ever this principal.
 func LocalAdmin() Principal {
 	return Principal{Actor: target.Actor{Kind: target.KindHuman, Name: LocalName, Admin: true}, BLE: true}
 }
 
 // IsLocal reports whether r comes from this machine and was addressed to
-// this machine by a loopback name. Checking the Host header defeats DNS
-// rebinding, where a hostile site resolves its own name to 127.0.0.1; the
-// Origin check rejects requests started by pages from other origins.
+// this machine by a loopback name. It grants nothing: the launcher uses it
+// to notice a page open in a browser here. Checking the Host header
+// defeats DNS rebinding, where a hostile site resolves its own name to
+// 127.0.0.1; the Origin check rejects requests started by pages from other
+// origins.
 func IsLocal(r *http.Request) bool {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
@@ -337,8 +344,8 @@ func (a *Auth) Middleware(next http.Handler) http.Handler {
 	})
 }
 
-// RequireAdmin rejects callers that are not administrators: the local
-// administrator or a user with the admin flag.
+// RequireAdmin rejects callers that are not administrators: users with the
+// admin flag.
 func RequireAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if p, _ := From(r.Context()); !p.Admin {

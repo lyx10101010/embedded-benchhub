@@ -170,7 +170,7 @@ func TestMeshHandlerNeedsRemotePrincipal(t *testing.T) {
 	if w.Code != http.StatusUnauthorized || errorOf(t, w).Code != "unauthorized" {
 		t.Fatalf("no principal: %d %s", w.Code, w.Body)
 	}
-	local := auth.LocalAdmin()
+	local := auth.Principal{Actor: target.Actor{Kind: target.KindHuman, Name: "alice"}}
 	w = meshDo(t, s, &local, "GET", "/api/v1/targets/board", "")
 	if w.Code != http.StatusForbidden || errorOf(t, w).Code != "forbidden" {
 		t.Fatalf("a principal of this hub: %d %s", w.Code, w.Body)

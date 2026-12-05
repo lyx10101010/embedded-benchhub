@@ -14,8 +14,7 @@ import (
 const (
 	// HeaderTo names the hub the request is for.
 	HeaderTo = "Benchhub-Mesh-To"
-	// HeaderUser names the user the request is for: a user name, or
-	// local@<edge> for the browser on the edge's bench machine.
+	// HeaderUser names the user the request is for: a user name.
 	HeaderUser = "Benchhub-Mesh-User"
 	// HeaderKind is the user's kind as the edge knows it: human or agent.
 	HeaderKind = "Benchhub-Mesh-Kind"

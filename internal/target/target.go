@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -49,11 +48,10 @@ type Actor struct {
 func (a Actor) Same(b Actor) bool { return a.Kind == b.Kind && a.Name == b.Name }
 
 // String returns kind:name, as timelines and errors show the actor, with
-// @origin for a user of another hub. The bench browser of another hub is
-// already named local@<hub>, so its origin is not repeated.
+// @origin for a user of another hub.
 func (a Actor) String() string {
 	s := string(a.Kind) + ":" + a.Name
-	if a.Origin != "" && !strings.HasSuffix(a.Name, "@"+a.Origin) {
+	if a.Origin != "" {
 		s += "@" + a.Origin
 	}
 	return s

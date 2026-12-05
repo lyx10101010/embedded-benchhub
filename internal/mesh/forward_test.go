@@ -188,15 +188,10 @@ func TestRequestReachesOwnerTwoHops(t *testing.T) {
 		t.Errorf("lab-b's own handler got %d requests in transit", n)
 	}
 
-	// The bench browser of lab-a arrives as local@lab-a, no admin.
-	rt, err = l.an.Transport(auth.LocalAdmin(), "lab-c")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, b = get(t, rt, "/x", nil)
-	p = decodeRecorded(t, b).Principal
-	if p == nil || p.Name != "local@lab-a" || p.Admin || p.BLE || p.Origin != "lab-a" {
-		t.Fatalf("lab-a's bench browser at lab-c: %+v", p)
+	// The person on a loopback GDB port is nobody's account and goes
+	// nowhere else.
+	if _, err := l.an.Transport(auth.LocalAdmin(), "lab-c"); err == nil {
+		t.Fatal("the person on a GDB port was sent to another hub")
 	}
 }
 
@@ -400,6 +395,8 @@ func TestClaimNames(t *testing.T) {
 		// No user of another hub signed in to this one.
 		{"alice", "human", "lab-c"},
 		{"local@lab-c", "human", "lab-c"},
+		// The person at lab-a's bench machine is nobody special any more.
+		{"local@lab-a", "human", "lab-a"},
 	}
 	for _, c := range refused {
 		resp, b := rawRequest(t, l.bn, "lab-c", claimHeaders(c.user, c.kind, c.origin, "lab-a,lab-b"))
@@ -411,16 +408,16 @@ func TestClaimNames(t *testing.T) {
 		t.Fatalf("lab-c's handler ran %d times for refused names", n)
 	}
 
-	h := claimHeaders("local@lab-a", "human", "lab-a", "lab-a,lab-b")
+	h := claimHeaders("alice", "human", "lab-a", "lab-a,lab-b")
 	h["X-Benchhub-Local"] = "1"
 	h["Benchhub-Mesh-Admin"] = "true"
 	resp, b := rawRequest(t, l.bn, "lab-c", h)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("local@lab-a: %d %s", resp.StatusCode, b)
+		t.Fatalf("alice@lab-a: %d %s", resp.StatusCode, b)
 	}
 	rec := decodeRecorded(t, b)
-	if p := rec.Principal; p == nil || p.Name != "local@lab-a" || p.Admin || p.BLE || p.Origin != "lab-a" {
-		t.Fatalf("local@lab-a: %+v", p)
+	if p := rec.Principal; p == nil || p.Name != "alice" || p.Admin || p.BLE || p.Origin != "lab-a" {
+		t.Fatalf("alice@lab-a: %+v", p)
 	}
 	if rec.Local {
 		t.Fatal("a stream with X-Benchhub-Local and Host localhost counts as the bench machine's browser")

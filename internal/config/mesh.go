@@ -51,8 +51,7 @@ type Link struct {
 	// Address is the other hub's host:port. Without it this side waits
 	// for the other hub to dial.
 	Address string `yaml:"address,omitempty" json:"address,omitempty"`
-	// Users are the users the other hub may speak for here: user names,
-	// or local@<hub> for the browser on another hub's bench machine.
+	// Users are the names of the users the other hub may speak for here.
 	// Empty means all.
 	Users []string `yaml:"users,omitempty" json:"users,omitempty"`
 	// Off keeps the link configured but down.
@@ -81,7 +80,8 @@ var hubName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
 var hubID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
-// localPrefix starts the name of another hub's bench browser.
+// localPrefix started the name of the person at another hub's bench
+// machine, who needed no login there. Everyone signs in by name now.
 const localPrefix = "local@"
 
 // errOldMesh refuses a mesh section from before hub keys: its links held
@@ -96,14 +96,12 @@ func CheckHubName(name string) error {
 	return nil
 }
 
-// CheckMeshUser checks a name a link may speak for: a user name, or
-// local@<hub> for the browser on that hub's bench machine.
+// CheckMeshUser checks a name a link may speak for: a user name. A
+// local@<hub> left from before everyone signed in is refused with a
+// message that says so.
 func CheckMeshUser(name string) error {
-	if hub, ok := strings.CutPrefix(name, localPrefix); ok {
-		if err := CheckHubName(hub); err != nil {
-			return fmt.Errorf("user name %q: local@ must be followed by a hub name: %w", name, err)
-		}
-		return nil
+	if strings.HasPrefix(name, localPrefix) {
+		return fmt.Errorf("%s is gone: users sign in by name now", name)
 	}
 	return CheckUserName(name)
 }

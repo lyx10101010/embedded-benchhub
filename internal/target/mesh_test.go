@@ -52,10 +52,6 @@ func TestActorStringShowsOrigin(t *testing.T) {
 	if got := alice.String(); got != "human:alice@lab-a" {
 		t.Errorf("String %q", got)
 	}
-	local := Actor{Kind: KindHuman, Name: "local@lab-a", Origin: "lab-a"}
-	if got := local.String(); got != "human:local@lab-a" {
-		t.Errorf("String %q", got)
-	}
 	if got := (Actor{Kind: KindHuman, Name: "alice"}).String(); got != "human:alice" {
 		t.Errorf("String %q", got)
 	}

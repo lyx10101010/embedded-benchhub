@@ -75,10 +75,47 @@ type Server struct {
 }
 
 // Handler returns the root HTTP handler.
-func (s *Server) Handler() http.Handler {
-	mux := http.NewServeMux()
-	api := http.NewServeMux()
+func (s *Server) Handler() http.Handler { return s.handler(nil) }
 
+// router is where routes are registered: an http.ServeMux, or one that
+// also tells each pattern to a test.
+type router interface {
+	Handle(pattern string, h http.Handler)
+	HandleFunc(pattern string, h func(http.ResponseWriter, *http.Request))
+}
+
+// notingMux is an http.ServeMux that tells note every pattern registered.
+type notingMux struct {
+	*http.ServeMux
+	note func(pattern string)
+}
+
+func (m notingMux) Handle(pattern string, h http.Handler) {
+	m.note(pattern)
+	m.ServeMux.Handle(pattern, h)
+}
+
+func (m notingMux) HandleFunc(pattern string, h func(http.ResponseWriter, *http.Request)) {
+	m.note(pattern)
+	m.ServeMux.HandleFunc(pattern, h)
+}
+
+// handler is Handler; note, when set, is told every route's pattern, so a
+// test can walk all of them.
+func (s *Server) handler(note func(pattern string)) http.Handler {
+	mux, api := http.NewServeMux(), http.NewServeMux()
+	var root, apiRoutes router = mux, api
+	if note != nil {
+		root, apiRoutes = notingMux{mux, note}, notingMux{api, note}
+	}
+	s.routes(root, apiRoutes)
+	mux.Handle("/api/", s.Auth.Middleware(s.forward(api)))
+	return stripMeshHeaders(s.headers(mux))
+}
+
+// routes registers the routes: those of the API on api, which is served
+// to signed-in callers only, and the others on root.
+func (s *Server) routes(root, api router) {
 	api.HandleFunc("GET /api/v1/whoami", s.whoami)
 	api.HandleFunc("POST /api/v1/logout", s.logout)
 	api.HandleFunc("GET /api/v1/ports", s.ports)
@@ -97,29 +134,27 @@ func (s *Server) Handler() http.Handler {
 		})
 	}
 
-	mux.Handle("/api/", s.Auth.Middleware(s.forward(api)))
 	// Signing in is how a browser gets its credentials.
-	mux.HandleFunc("POST /api/v1/login", s.login)
+	root.HandleFunc("POST /api/v1/login", s.login)
 	if s.Setup != nil {
 		// So is creating the first administrator, while nobody can.
-		mux.HandleFunc("GET /api/v1/setup", s.setupNeeded)
-		mux.HandleFunc("POST /api/v1/setup", s.setup)
+		root.HandleFunc("GET /api/v1/setup", s.setupNeeded)
+		root.HandleFunc("POST /api/v1/setup", s.setup)
 	}
 	// Browsers authenticate the WebSocket with a ticket, not a header.
-	mux.HandleFunc("GET /ws/targets/{target}/consoles/{console}", s.websocket)
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+	root.HandleFunc("GET /ws/targets/{target}/consoles/{console}", s.websocket)
+	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("ok\n"))
 	})
 	if s.MeshLink != nil {
-		mux.Handle("GET /mesh/v1/link", s.MeshLink)
+		root.Handle("GET /mesh/v1/link", s.MeshLink)
 	}
 	if s.MCP != nil {
-		mux.Handle("/mcp", s.MCP)
+		root.Handle("/mcp", s.MCP)
 	}
 	if s.Web != nil {
-		mux.Handle("/", s.Web)
+		root.Handle("/", s.Web)
 	}
-	return stripMeshHeaders(s.headers(mux))
 }
 
 // targetRoutes registers the routes of one board: its status, control,
@@ -127,7 +162,7 @@ func (s *Server) Handler() http.Handler {
 // transfers. The public port and MeshHandler both have exactly these,
 // with the same handlers, so every access and control check is the same
 // for a user of another hub as for one of this hub.
-func (s *Server) targetRoutes(api *http.ServeMux) {
+func (s *Server) targetRoutes(api router) {
 	api.HandleFunc("GET /api/v1/targets/{target}", s.getTarget)
 	api.HandleFunc("POST /api/v1/targets/{target}/control/acquire", s.acquire)
 	api.HandleFunc("POST /api/v1/targets/{target}/control/release", s.release)

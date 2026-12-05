@@ -2,8 +2,9 @@
 //
 // A missing configuration is not an error: LoadOrCreate writes a default one
 // with no users and no devices, so the program works the first time it is
-// started on the bench machine, whose browser needs no login. Devices and settings changed in the web UI are written
-// back with Save.
+// started: the first administrator is created with the setup code it
+// prints. Devices and settings changed in the web UI are written back with
+// Save.
 package config
 
 import (
@@ -67,8 +68,7 @@ type Config struct {
 	// whether a newer release exists. Empty means on. benchhub never
 	// installs a release on its own.
 	UpdateCheck string `yaml:"update_check,omitempty"`
-	// Users are the people and agents who may use the bench, besides the
-	// browser on the bench machine.
+	// Users are the people and agents who may use the bench.
 	Users []User `yaml:"users"`
 	// Targets are the boards (devices) on this bench.
 	Targets []Target `yaml:"targets"`

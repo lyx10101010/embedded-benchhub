@@ -81,8 +81,7 @@ func TestLoginStoresCredential(t *testing.T) {
 			t.Fatalf("directory mode: %v, %v", st, err)
 		}
 	}
-	// The stored session is used: the board is taken as alice, not as
-	// the bench machine's local administrator.
+	// The stored session is used: the board is taken as alice.
 	if code, out, errOut := b.runAs(cred, "", nil, "take", "board-01"); code != exitOK || !strings.Contains(out, "human alice") {
 		t.Fatalf("take with the stored sign-in: %d %q %q", code, out, errOut)
 	}
@@ -189,7 +188,7 @@ func TestTokenOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The stored credential alone: used, and said to be stale when the
-	// server refuses it, rather than falling back to the local header.
+	// server refuses it.
 	code, _, errOut := b.runAs(cred, "", nil, "list")
 	if code != exitError || !strings.Contains(errOut, "the saved sign-in for "+b.url+" is no longer valid; run benchhub login") {
 		t.Fatalf("stored only: %d %q", code, errOut)
@@ -208,13 +207,14 @@ func TestTokenOrder(t *testing.T) {
 	if code != exitError || strings.Contains(errOut, "saved sign-in") || !strings.Contains(errOut, "run benchhub login (or set BENCHHUB_TOKEN)") {
 		t.Fatalf("env: %d %q", code, errOut)
 	}
-	// Another hub's credential is not sent here.
+	// Another hub's credential is not sent here: without one of its own
+	// the command is told to sign in.
 	other := filepath.Join(t.TempDir(), "credentials.json")
 	if err := client.SaveCredential(other, "http://127.0.0.1:1", client.Credential{Token: "bhs_stale"}); err != nil {
 		t.Fatal(err)
 	}
-	if code, _, errOut := b.runAs(other, "", nil, "list"); code != exitOK {
-		t.Fatalf("a credential for another hub changed this one: %d %q", code, errOut)
+	if code, _, errOut := b.runAs(other, "", nil, "list"); code != exitError || strings.Contains(errOut, "saved sign-in") || !strings.Contains(errOut, "run benchhub login (or set BENCHHUB_TOKEN)") {
+		t.Fatalf("a credential for another hub: %d %q", code, errOut)
 	}
 }
 

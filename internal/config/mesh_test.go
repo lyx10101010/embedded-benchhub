@@ -25,7 +25,7 @@ const (
 // twoLinks is a valid mesh of lab-a with links to lab-b and lab-c.
 func twoLinks() *Mesh {
 	return &Mesh{Name: "lab-a", Key: NewMeshKey(), Links: []Link{
-		{ID: idB, Name: "lab-b", Address: "192.0.2.20:7300", Users: []string{"alice", "local@lab-b"}},
+		{ID: idB, Name: "lab-b", Address: "192.0.2.20:7300", Users: []string{"alice", "bob"}},
 		{ID: idC},
 	}}
 }
@@ -114,7 +114,7 @@ func TestMeshIdentityKept(t *testing.T) {
 }
 
 func TestCheckMeshUser(t *testing.T) {
-	for _, ok := range []string{"alice", "local@lab-b"} {
+	for _, ok := range []string{"alice", "bob"} {
 		if err := CheckMeshUser(ok); err != nil {
 			t.Errorf("%q refused: %v", ok, err)
 		}
@@ -186,5 +186,19 @@ func TestMeshIgnoreDropsOldestWhenFull(t *testing.T) {
 	}
 	if err := meshConfig(&Mesh{Name: "lab-a", Key: NewMeshKey(), Ignored: m.Ignored}).CheckMesh(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// local@<hub> named the person at another hub's bench machine, who needed
+// no login there. Nobody is that any more, so a link that still lists one
+// is refused with a message saying why.
+func TestLinkUsersRefuseLocalAt(t *testing.T) {
+	const want = "local@lab-b is gone: users sign in by name now"
+	if err := CheckMeshUser("local@lab-b"); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("CheckMeshUser: %v", err)
+	}
+	_, err := meshConfig(&Mesh{Name: "lab-a", Links: []Link{{ID: idB, Users: []string{"alice", "local@lab-b"}}}}).normalize()
+	if err == nil || !strings.Contains(err.Error(), want) || !strings.HasPrefix(err.Error(), "mesh: ") {
+		t.Fatalf("a link with local@lab-b: %v", err)
 	}
 }

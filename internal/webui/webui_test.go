@@ -324,6 +324,22 @@ func TestPageAlwaysSignsIn(t *testing.T) {
 	if strings.Contains(js, `? "USER" :`) {
 		t.Error("the SSH hint falls back to a placeholder user name")
 	}
+	// The person at another hub's bench machine (local@<hub>) is gone.
+	for name, src := range map[string]string{"app.js": js, "index.html": string(page)} {
+		if strings.Contains(src, "local@") {
+			t.Errorf("%s still knows local@<hub>", name)
+		}
+	}
+	// Only a finished setup sends the person to sign in; any other
+	// conflict is shown in the setup dialog. The code goes with the
+	// passwords.
+	setup := funcBody(t, js, "onSetup")
+	if strings.Contains(setup, "409") || !strings.Contains(setup, `err.code === "setup_done"`) {
+		t.Errorf("onSetup must treat only the code setup_done as already set up: %s", setup)
+	}
+	if !regexp.MustCompile(`if \(err\.code === "setup_done"\) \{[^}]*"setup-code"`).MatchString(setup) {
+		t.Error("onSetup must clear #setup-code when setup is already done")
+	}
 }
 
 // TestSetupDialog checks the first-run dialog and the boot order: a token

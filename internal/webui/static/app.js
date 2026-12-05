@@ -542,10 +542,9 @@
     try {
       credential = (await api("POST", "/api/v1/setup", { code, name, password })).token;
     } catch (err) {
-      if (err.status === 409 || err.code === "setup_done") {
+      if (err.code === "setup_done") {
         // Someone else finished the setup first: sign in instead.
-        $("setup-pass").value = "";
-        $("setup-pass2").value = "";
+        for (const id of ["setup-code", "setup-pass", "setup-pass2"]) $(id).value = "";
         return askLogin("An administrator already exists. Sign in with your user name and password.");
       }
       return askSetup("", err.message);
@@ -4541,17 +4540,12 @@
   // who holds a console the user may not watch.
   const SOMEONE = { kind: "", name: "" };
 
-  // isMe says actor a is the user, on a board of hub (another hub's name,
-  // "" for this hub's own; the shown board's when left out). A board of
-  // another hub knows the user with this hub as origin, and this bench's
-  // browser as local@<this hub>; a plain "local" there is the person at
-  // that hub's bench machine.
-  function isMe(a, hub = currentTarget()?.hub) {
+  // isMe says actor a is the user. A board of another hub knows the user
+  // with this hub as origin.
+  function isMe(a) {
     if (!a || !a.name) return false;
     const self = state.self;
-    if (self && state.hub && a.origin === state.hub &&
-        (a.name === self.name || (self.name === "local" && a.name === "local@" + state.hub))) return true;
-    if (hub && a.name === "local") return false;
+    if (self && state.hub && a.origin === state.hub && a.name === self.name) return true;
     const same = (x) => !!x && a.name === x.name && a.kind === x.kind;
     return same(state.you) || (same(self) && !a.origin);
   }
@@ -4622,16 +4616,16 @@
   function controlText(ctl, hub = currentTarget()?.hub) {
     const holders = holdersOf(ctl);
     if (!holders.length) return "Nobody has control";
-    if (ctl.state === "human" || ctl.state === "agent") return `${isMe(holders[0], hub) ? "You have" : who(holders[0], hub) + " has"} the whole board`;
+    if (ctl.state === "human" || ctl.state === "agent") return `${isMe(holders[0]) ? "You have" : who(holders[0], hub) + " has"} the whole board`;
     return (ctl.consoles || []).filter((c) => c.state !== "free")
-      .map((c) => `${isMe(c.holder, hub) ? "You have" : who(c.holder || SOMEONE, hub) + " has"} ${c.name}`).join("; ");
+      .map((c) => `${isMe(c.holder) ? "You have" : who(c.holder || SOMEONE, hub) + " has"} ${c.name}`).join("; ");
   }
 
   // holderLabel is the short text of a control pill: Free, You, or the
   // holder.
   function holderLabel(h, hub = currentTarget()?.hub) {
     if (!h) return "Free";
-    if (isMe(h, hub)) return "You";
+    if (isMe(h)) return "You";
     return h.kind === "agent" ? `AI: ${actorName(h)}` : shortName(h, hub);
   }
 
@@ -4703,9 +4697,10 @@
     return !!t && t.your_level === "view";
   }
 
-  // who names actor a in a sentence, on a board of hub as for isMe. A user
-  // of another hub is name@hub, and local@<hub> is the person at that
-  // hub's bench machine, as is a plain "local" on a board of hub.
+  // who names actor a in a sentence, on a board of hub (another hub's
+  // name, "" for this hub's own; the shown board's when left out). A user
+  // of another hub is name@hub. "local" is the person at the board's bench
+  // machine on its loopback GDB port, who needs no login there.
   function who(a, hub = currentTarget()?.hub) {
     if (!a) return "Nobody";
     if (!a.name) return "Someone";
@@ -4722,17 +4717,16 @@
     return actorName(a);
   }
 
-  // benchOf says whose bench machine actor a is: "" for this hub's, a
-  // hub's name for another's, or null when a is not a bench browser.
+  // benchOf says whose bench machine actor a, the person on a GDB port,
+  // is at: "" for this hub's, a hub's name for another's, or null when a
+  // is someone else.
   function benchOf(a, hub) {
-    if (a.name.startsWith("local@")) return a.name.slice("local@".length);
-    if (a.name === "local") return hub || "";
-    return null;
+    return a.name === "local" && !a.origin ? hub || "" : null;
   }
 
   // actorName is a's name, with @hub for a user of another hub.
   function actorName(a) {
-    return a.origin && !a.name.endsWith("@" + a.origin) ? `${a.name}@${a.origin}` : a.name;
+    return a.origin ? `${a.name}@${a.origin}` : a.name;
   }
 
   function typeKey(data) {

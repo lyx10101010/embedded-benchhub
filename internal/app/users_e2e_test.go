@@ -399,8 +399,8 @@ func TestRemovedUserLosesTokenSessionsAndControl(t *testing.T) {
 	}
 }
 
-// An administrator over the network cannot lock themselves out; the
-// browser on the bench PC can do it for them.
+// An administrator cannot lock themselves out; another administrator can
+// do it for them.
 func TestAdminCannotRemoveSelf(t *testing.T) {
 	b := newDisconnectedBench(t)
 	if code, body := b.admin("POST", "/api/v1/admin/users", map[string]any{"name": "root", "admin": true, "password": "correct horse"}); code != http.StatusCreated {
@@ -422,13 +422,13 @@ func TestAdminCannotRemoveSelf(t *testing.T) {
 		t.Fatalf("root removes watcher: %d %v", code, body)
 	}
 	if code, body := b.admin("PATCH", "/api/v1/admin/users/root", map[string]any{"admin": false}); code != 200 || body["admin"] != false {
-		t.Fatalf("local drops root's admin: %d %v", code, body)
+		t.Fatalf("ada drops root's admin: %d %v", code, body)
 	}
 	if code, _ := b.rest("GET", "/api/v1/admin/settings", session, nil); code != http.StatusForbidden {
 		t.Fatalf("root's session after losing admin: %d", code)
 	}
 	if code, body := b.admin("DELETE", "/api/v1/admin/users/root", nil); code != http.StatusNoContent {
-		t.Fatalf("local removes root: %d %v", code, body)
+		t.Fatalf("ada removes root: %d %v", code, body)
 	}
 }
 

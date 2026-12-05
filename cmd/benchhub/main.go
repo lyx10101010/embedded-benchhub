@@ -304,7 +304,7 @@ func runServe(args []string) error {
 	} else {
 		fmt.Printf("  config  %s\n", cfg.Path)
 	}
-	fmt.Printf("  open    %s   (this machine, no token needed)\n", local)
+	fmt.Printf("  open    %s   (this machine)\n", local)
 	for i, ad := range st.Addresses {
 		if i == 3 {
 			fmt.Printf("          and %d more addresses (see Connect AI & people in the web UI)\n", len(st.Addresses)-3)

@@ -19,16 +19,18 @@ func TestPageWatch(t *testing.T) {
 			return false
 		}
 	}
-	req := func(remote, host string, header bool) {
+	req := func(remote, host string, browser bool) {
 		r := httptest.NewRequest("GET", "/api/v1/targets", nil)
 		r.RemoteAddr, r.Host = remote, host
-		if header {
-			r.Header.Set(auth.LocalHeader, "1")
+		if browser {
+			r.Header.Set("Sec-Fetch-Site", "same-origin")
 		}
+		// The old header of the bench browser makes no difference.
+		r.Header.Set(auth.LocalHeader, "1")
 		h.ServeHTTP(httptest.NewRecorder(), r)
 	}
 	// Not a page on this machine: another computer, an agent or script
-	// here (no header), or a page reached under another name.
+	// here (no browser), or a page reached under another name.
 	req("192.0.2.7:5000", "localhost:7300", true)
 	req("127.0.0.1:5000", "localhost:7300", false)
 	req("127.0.0.1:5000", "bench.example:7300", true)

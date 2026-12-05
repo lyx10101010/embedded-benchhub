@@ -2,7 +2,6 @@ package auth
 
 import (
 	"errors"
-	"strings"
 	"sync"
 	"time"
 
@@ -16,21 +15,18 @@ import (
 var ErrBadClaim = errors.New("this hub does not accept that user from another hub")
 
 // Remote returns the principal of a user who signed in on the hub origin
-// and arrived here over the mesh. name is a user name, or local@<origin>
-// for the browser on that hub's bench machine; local and benchhub are
-// never accepted. kind is "human" or "agent", as the other hub claims it,
-// but a user of the same name on this hub decides the kind, so another
-// hub cannot pass an agent off as a person. Admin and BLE are never set:
+// and arrived here over the mesh. name is a user name; local, benchhub and
+// local@<hub>, which named the person at another hub's bench machine
+// before everyone signed in, are never accepted. kind is "human" or
+// "agent", as the other hub claims it, but a user of the same name on this
+// hub decides the kind, so another hub cannot pass an agent off as a
+// person. Admin and BLE are never set:
 // they are rights on the hub that granted them.
 func (a *Auth) Remote(name, kind, origin string) (Principal, error) {
 	if config.CheckHubName(origin) != nil {
 		return Principal{}, ErrBadClaim
 	}
-	if hub, ok := strings.CutPrefix(name, LocalName+"@"); ok {
-		if hub != origin {
-			return Principal{}, ErrBadClaim
-		}
-	} else if config.CheckUserName(name) != nil {
+	if config.CheckUserName(name) != nil {
 		return Principal{}, ErrBadClaim
 	}
 	k := target.Kind(kind)

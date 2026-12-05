@@ -47,8 +47,8 @@ func closedAddr(t *testing.T) string {
 	return addr
 }
 
-// meshJSON sends a request as the local administrator (secret "") or with
-// a token, checks the status and decodes the reply.
+// meshJSON sends a request as the administrator ada, checks the status
+// and decodes the reply.
 func meshJSON(t *testing.T, b *bench, method, path string, body any, want int) (map[string]any, string) {
 	t.Helper()
 	code, raw := b.do(method, path, "", body)
@@ -239,6 +239,13 @@ func TestMeshAdminLinks(t *testing.T) {
 	}
 	if l, ok := savedMesh(t, b).LinkByID(idB); !ok || l.Address != addr || strings.Join(l.Users, ",") != "alice,watcher" {
 		t.Fatalf("saved: %+v", l)
+	}
+	// The person at another hub's bench machine is nobody special any
+	// more.
+	_, raw = meshJSON(t, b, "POST", "/api/v1/admin/mesh/links",
+		map[string]any{"id": idC, "users": []string{"local@lab-c"}}, http.StatusBadRequest)
+	if !strings.Contains(raw, "local@lab-c is gone: users sign in by name now") {
+		t.Fatalf("a link for local@lab-c: %s", raw)
 	}
 	// One without an address waits to be dialed.
 	out, _ = meshJSON(t, b, "POST", "/api/v1/admin/mesh/links", map[string]any{"id": idC}, http.StatusCreated)

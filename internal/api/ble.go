@@ -33,7 +33,7 @@ func (noBluetooth) Unwrap() error { return target.ErrForbidden }
 // Bluetooth permission, and agents also need the owner's leave, as for
 // the MCP tools.
 // Without Bluetooth on this system they answer ble_unsupported.
-func (s *Server) bleRoutes(mux *http.ServeMux) {
+func (s *Server) bleRoutes(mux router) {
 	handle := func(pattern string, h http.HandlerFunc) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			switch {

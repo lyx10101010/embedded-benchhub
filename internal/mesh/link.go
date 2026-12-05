@@ -99,7 +99,7 @@ func yamuxConfig() *yamux.Config {
 
 // Addr is the address of a hub at the other end of a stream. It is no IP
 // address, so a request that came over the mesh is never taken for one
-// from the bench machine.
+// from this machine (auth.IsLocal).
 type Addr struct{ Hub string }
 
 // Network returns "mesh".

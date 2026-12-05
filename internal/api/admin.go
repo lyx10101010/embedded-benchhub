@@ -18,12 +18,11 @@ type Manager interface {
 	// AddUser creates a user with a new token.
 	AddUser(u UserUpdate) (UserInfo, error)
 	// UpdateUser changes a user on behalf of by. An administrator may not
-	// remove their own administrator flag (target.ErrForbidden), unless
-	// by is the local administrator.
+	// remove their own administrator flag (target.ErrForbidden).
 	UpdateUser(by auth.Principal, name string, u UserUpdate) (UserInfo, error)
 	// RemoveUser deletes a user and the user's grants, and releases the
 	// control the user holds. An administrator may not remove themselves
-	// (target.ErrForbidden), unless by is the local administrator.
+	// (target.ErrForbidden).
 	RemoveUser(by auth.Principal, name string) error
 	// RotateUserToken gives a user a new token; the old one stops working.
 	RotateUserToken(name string) (UserInfo, error)
@@ -231,7 +230,7 @@ type SettingsUpdate struct {
 	UpdateCheck *bool `json:"update_check,omitempty"`
 }
 
-func (s *Server) adminRoutes(mux *http.ServeMux) {
+func (s *Server) adminRoutes(mux router) {
 	admin := func(pattern string, h http.HandlerFunc) {
 		mux.Handle(pattern, auth.RequireAdmin(h))
 	}

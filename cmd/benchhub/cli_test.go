@@ -108,7 +108,7 @@ func newCLIBench(t *testing.T, setup ...func(*config.Config)) *cliBench {
 	return &cliBench{t: t, url: srv.URL, dev: dev}
 }
 
-// run runs one client command; token "" is the bench machine itself.
+// run runs one client command with token; "" sends no credential at all.
 func (b *cliBench) run(token string, args ...string) (code int, stdout, stderr string) {
 	b.t.Helper()
 	var out, errOut syncBuffer
@@ -136,7 +136,7 @@ func (b *cliBench) waitShell() {
 func TestClientCommands(t *testing.T) {
 	b := newCLIBench(t)
 
-	code, out, _ := b.run("", "list")
+	code, out, _ := b.run(viewerToken, "list")
 	if code != exitOK || !strings.Contains(out, "board-01") || !strings.Contains(out, "uart0") {
 		t.Fatalf("list: %d %q", code, out)
 	}
@@ -151,6 +151,11 @@ func TestClientCommands(t *testing.T) {
 	}
 	if code, _, errOut := b.run(viewerToken, "take", "board-01"); code != exitRefused {
 		t.Fatalf("watch-only token took control: %d %q", code, errOut)
+	}
+	// No credential: the bench machine is nobody special, and is told to
+	// sign in.
+	if code, out, errOut := b.run("", "list"); code != exitError || out != "" || !strings.Contains(errOut, "run benchhub login (or set BENCHHUB_TOKEN)") {
+		t.Fatalf("list without a credential: %d %q %q", code, out, errOut)
 	}
 	if code, _, errOut := b.run("wrong-token", "list"); code != exitError || !strings.Contains(errOut, "BENCHHUB_TOKEN") {
 		t.Fatalf("wrong token: %d %q", code, errOut)
@@ -375,10 +380,10 @@ func TestFlashCommand(t *testing.T) {
 	b := newCLIBench(t, func(cfg *config.Config) {
 		cfg.Targets[0].Consoles[0].Flash = &config.Flash{Tool: config.FlashEsptool, Program: prog}
 	})
-	if code, _, errOut := b.run("", "connect", "board-01"); code != exitOK {
+	if code, _, errOut := b.run(humanToken, "connect", "board-01"); code != exitOK {
 		t.Fatalf("connect: %d %q", code, errOut)
 	}
-	b.run("", "release", "board-01")
+	b.run(humanToken, "release", "board-01")
 	boot, appBin := filepath.Join(t.TempDir(), "bootloader.bin"), filepath.Join(t.TempDir(), "app.bin")
 	for f, data := range map[string]string{boot: "BOOT", appBin: "APP"} {
 		if err := os.WriteFile(f, []byte(data), 0o644); err != nil {

@@ -17,8 +17,6 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-
-	"github.com/lyx10101010/embedded-benchhub/internal/auth"
 )
 
 // Client is a connection to one benchhub.
@@ -26,8 +24,7 @@ type Client struct {
 	// URL is the server's address, for example http://localhost:7300.
 	URL string
 	// Token is a session (from Login), personal or share-link token.
-	// Without one the client asks as the bench machine itself, which the
-	// server accepts only over loopback.
+	// Without one the server refuses every request but Login.
 	Token string
 	// HTTP is the client used for requests (default: one without proxies,
 	// because a bench is on the local network).
@@ -154,8 +151,6 @@ func (c *Client) http() *http.Client {
 func (c *Client) authorize(h http.Header) {
 	if c.Token != "" {
 		h.Set("Authorization", "Bearer "+c.Token)
-	} else {
-		h.Set(auth.LocalHeader, "1")
 	}
 }
 

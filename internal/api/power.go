@@ -7,7 +7,7 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
 
-func (s *Server) powerRoutes(mux *http.ServeMux) {
+func (s *Server) powerRoutes(mux router) {
 	p := "/api/v1/targets/{target}/power"
 	mux.HandleFunc("GET "+p, s.powerStatus)
 	mux.HandleFunc("POST "+p+"/on", func(w http.ResponseWriter, r *http.Request) { s.powerSet(w, r, true) })

@@ -70,12 +70,11 @@ func (a *App) AddUser(u api.UserUpdate) (api.UserInfo, error) {
 }
 
 // UpdateUser changes a user. Name and kind stay: they are part of who the
-// user is in logs and grants. An administrator other than the local one
-// may not drop their own admin flag, so nobody locks the last remote
-// administrator out by accident.
+// user is in logs and grants. An administrator may not drop their own
+// admin flag, so nobody locks the last administrator out by accident.
 func (a *App) UpdateUser(by auth.Principal, name string, u api.UserUpdate) (api.UserInfo, error) {
 	if isSelf(by, name) && u.Admin != nil && !*u.Admin {
-		return api.UserInfo{}, fmt.Errorf("%w: you cannot take away your own administrator rights; another administrator, or the browser on the bench PC, can", target.ErrForbidden)
+		return api.UserInfo{}, fmt.Errorf("%w: you cannot take away your own administrator rights; another administrator can", target.ErrForbidden)
 	}
 	hash, err := passwordHash(u.Password)
 	if err != nil {
@@ -102,7 +101,7 @@ func (a *App) UpdateUser(by auth.Principal, name string, u api.UserUpdate) (api.
 // board is released.
 func (a *App) RemoveUser(by auth.Principal, name string) error {
 	if isSelf(by, name) {
-		return fmt.Errorf("%w: you cannot remove yourself; another administrator, or the browser on the bench PC, can", target.ErrForbidden)
+		return fmt.Errorf("%w: you cannot remove yourself; another administrator can", target.ErrForbidden)
 	}
 	var gone target.Actor
 	_, err := a.changeUsers(func(c *config.Config) error {
@@ -184,10 +183,9 @@ func (a *App) SetUserGrants(name string, g api.UserGrants) (api.UserGrants, erro
 	return grantsOf(next, name), nil
 }
 
-// isSelf says by is the user name, signed in over the network. The local
-// administrator is nobody's account: its name is reserved.
+// isSelf says by is the user name.
 func isSelf(by auth.Principal, name string) bool {
-	return by.Name == name && !by.Same(auth.LocalAdmin().Actor)
+	return by.Name == name
 }
 
 // passwordHash hashes a new password; nil means no change and "" removes

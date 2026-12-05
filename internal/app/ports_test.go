@@ -457,7 +457,7 @@ func TestListenAddressChangesInSettings(t *testing.T) {
 	local := fmt.Sprintf("127.0.0.1:%d", port)
 
 	// Every network, on the same port: the bench machine's browser still
-	// reaches it and stays the administrator.
+	// reaches it.
 	code, st, body := b.admin(port, "PATCH", "/api/v1/admin/settings", map[string]any{"host": "0.0.0.0"})
 	if code != 200 || st.Host != "0.0.0.0" || st.Listen != fmt.Sprintf("0.0.0.0:%d", port) || st.LocalOnly {
 		t.Fatalf("every network: %d %s", code, body)
@@ -515,9 +515,8 @@ func lanIP(t *testing.T) string {
 	return ""
 }
 
-// On one LAN address only, benchhub also listens on 127.0.0.1: the browser
-// on the bench machine is the administrator only there, and would
-// otherwise lose Settings.
+// On one LAN address only, benchhub also listens on 127.0.0.1, so the
+// address the launcher opens on the bench machine keeps working.
 func TestALANAddressKeepsThisMachinesBrowser(t *testing.T) {
 	ip := lanIP(t)
 	b := newServedBench(t, "127.0.0.1:0", "")

@@ -21,7 +21,7 @@ func operatesAnyConsole(t *target.Target, a target.Actor) bool {
 	return false
 }
 
-func (s *Server) transferRoutes(mux *http.ServeMux) {
+func (s *Server) transferRoutes(mux router) {
 	mux.HandleFunc("POST /api/v1/targets/{target}/files", s.upload)
 	mux.HandleFunc("POST /api/v1/targets/{target}/consoles/{console}/send", s.sendFile)
 	mux.HandleFunc("POST /api/v1/targets/{target}/consoles/{console}/flash", s.serialFlash)

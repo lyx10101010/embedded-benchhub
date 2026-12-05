@@ -42,13 +42,9 @@ func TestLookupAndMiddleware(t *testing.T) {
 		{"basic scheme", "10.0.0.5:4000", "10.0.0.1:7300", "Basic human-secret-123456", "", "", 401, ""},
 		{"wrong token", "10.0.0.5:4000", "10.0.0.1:7300", "Bearer nope", "", "", 401, ""},
 		{"token", "10.0.0.5:4000", "10.0.0.1:7300", "Bearer human-secret-123456", "", "", 200, "me"},
-		{"local admin", "127.0.0.1:4000", "localhost:7300", "", "1", "", 200, "local+admin"},
-		{"local admin ipv6", "[::1]:4000", "[::1]:7300", "", "1", "http://[::1]:7300", 200, "local+admin"},
-		{"local without header (cross-site form)", "127.0.0.1:4000", "localhost:7300", "", "", "", 401, ""},
-		{"DNS rebinding", "127.0.0.1:4000", "evil.example:7300", "", "1", "", 401, ""},
-		{"other origin", "127.0.0.1:4000", "localhost:7300", "", "1", "http://evil.example", 401, ""},
-		{"LAN with local header", "10.0.0.5:4000", "localhost:7300", "", "1", "", 401, ""},
-		{"local with token is not admin", "127.0.0.1:4000", "localhost:7300", "Bearer human-secret-123456", "1", "", 200, "me"},
+		{"this machine without a credential", "127.0.0.1:4000", "localhost:7300", "", "", "", 401, ""},
+		{"LAN with the old local header", "10.0.0.5:4000", "localhost:7300", "", "1", "", 401, ""},
+		{"this machine with a token is that user", "127.0.0.1:4000", "localhost:7300", "Bearer human-secret-123456", "1", "", 200, "me"},
 	} {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest("GET", "/", nil)
@@ -69,6 +65,37 @@ func TestLookupAndMiddleware(t *testing.T) {
 	}
 }
 
+// The header with which the bench machine's browser used to be the
+// administrator grants nothing, even with every check it used to pass:
+// a loopback peer, a loopback Host and no other origin.
+func TestLocalHeaderGrantsNothing(t *testing.T) {
+	a := New([]User{{Name: "me", Kind: target.KindHuman, Admin: true, Token: "human-secret-123456"}})
+	h := a.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }))
+	for _, c := range []struct{ remote, host, origin string }{
+		{"127.0.0.1:4000", "localhost:7300", ""},
+		{"127.0.0.1:4000", "127.0.0.1:7300", "http://127.0.0.1:7300"},
+		{"[::1]:4000", "[::1]:7300", "http://[::1]:7300"},
+	} {
+		req := httptest.NewRequest("GET", "/api/v1/whoami", nil)
+		req.RemoteAddr, req.Host = c.remote, c.host
+		req.Header.Set(LocalHeader, "1")
+		if c.origin != "" {
+			req.Header.Set("Origin", c.origin)
+		}
+		if !IsLocal(req) {
+			t.Fatalf("%+v: not a request from this machine, the test proves nothing", c)
+		}
+		if p, ok := a.FromRequest(req); ok {
+			t.Errorf("%+v: FromRequest = %+v", c, p)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("%+v: %d %s", c, rec.Code, rec.Body)
+		}
+	}
+}
+
 func TestRequireAdmin(t *testing.T) {
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
 	h := RequireAdmin(ok)
@@ -76,7 +103,6 @@ func TestRequireAdmin(t *testing.T) {
 		p      Principal
 		status int
 	}{
-		{LocalAdmin(), 204},
 		{Principal{Actor: target.Actor{Kind: target.KindHuman, Name: "alice", Admin: true}}, 204},
 		{Principal{Actor: target.Actor{Kind: target.KindHuman, Name: "share"}}, 403},
 		{Principal{Actor: target.Actor{Kind: target.KindAgent, Name: "agent"}}, 403},
@@ -399,7 +425,7 @@ func TestBLEFromAdmin(t *testing.T) {
 
 func TestTicketsAreSingleUseAndExpire(t *testing.T) {
 	a := New(nil)
-	me := LocalAdmin()
+	me := Principal{Actor: target.Actor{Kind: target.KindHuman, Name: "me", Admin: true}, BLE: true}
 	id := a.IssueTicket(me)
 	if got, ok := a.RedeemTicket(id); !ok || got != me {
 		t.Fatalf("redeem = %+v %v", got, ok)
@@ -419,8 +445,8 @@ func TestTicketsAreSingleUseAndExpire(t *testing.T) {
 }
 
 // Current answers who a principal is now: a demoted administrator is no
-// longer one, a removed user is nobody, and the local administrator and
-// benchhub itself are not users at all.
+// longer one, a removed user is nobody, and the person on the loopback GDB
+// port and benchhub itself are not users at all.
 func TestCurrentFollowsUserChanges(t *testing.T) {
 	a := New([]User{{Name: "root", Kind: target.KindHuman, Admin: true, Token: "root-secret-0123456"}})
 	root, _ := a.Lookup("root-secret-0123456")
@@ -446,7 +472,7 @@ func TestCurrentFollowsUserChanges(t *testing.T) {
 		t.Fatalf("root after removal = %+v, still there", now)
 	}
 	if now, ok := a.Current(LocalAdmin()); !ok || now != LocalAdmin() {
-		t.Fatalf("local administrator = %+v %v", now, ok)
+		t.Fatalf("the person on a GDB port = %+v %v", now, ok)
 	}
 	self := Principal{Actor: target.Actor{Kind: target.KindHuman, Name: SystemName, Admin: true}}
 	if now, ok := a.Current(self); !ok || now != self {

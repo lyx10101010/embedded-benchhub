@@ -163,9 +163,8 @@ func (a *App) webAddrLocked() string {
 }
 
 // openWeb opens the web port at addr. On one LAN address it also opens the
-// same port on 127.0.0.1: the browser on the bench machine is the
-// administrator only over loopback (auth.IsLocal), and must keep its way to
-// Settings.
+// same port on 127.0.0.1, so http://localhost:<port>/, the address the
+// launcher opens on this machine, keeps working.
 func openWeb(addr string) (*trackedListener, error) {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {

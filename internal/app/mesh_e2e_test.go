@@ -261,7 +261,7 @@ func bootShell(t *testing.T, b *bench) {
 }
 
 // setMeshLevel gives users of other hubs level on b's board-01, as the
-// device editor does on the bench machine.
+// device editor does.
 func setMeshLevel(t *testing.T, b *bench, level string) {
 	t.Helper()
 	code, raw := b.do("GET", "/api/v1/admin/targets/board-01", "", nil)

@@ -98,8 +98,8 @@ func TestUpdateToTheLatestRelease(t *testing.T) {
 	}
 }
 
-// TestUpdateIsRefused covers the denial paths: only administrators (the
-// bench PC's own browser or an admin user) may check or install, a
+// TestUpdateIsRefused covers the denial paths: only administrators may
+// check or install, a
 // development build and a release that fails its checksum are not
 // installed, and nothing restarts then.
 func TestUpdateIsRefused(t *testing.T) {

@@ -120,7 +120,7 @@ func TestLoginPasswordStaysOnTheBench(t *testing.T) {
 		t.Fatalf("no shell: %d %v", code, body)
 	}
 	admin := "/api/v1/admin/targets/board-01"
-	// Only the bench machine reads device settings at all.
+	// Only an administrator reads device settings at all.
 	if code, _ := b.rest("GET", admin, humanSecret, nil); code != http.StatusForbidden {
 		t.Fatalf("a token read the device settings: %d", code)
 	}

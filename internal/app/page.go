@@ -17,11 +17,13 @@ type pageWatch struct {
 func newPageWatch() *pageWatch { return &pageWatch{seen: make(chan struct{})} }
 
 // wrap passes every request on to next and notes the ones a local page
-// makes: those carry the header only a page served by benchhub can set, and
-// come from this machine. Agents and command-line clients use tokens.
+// makes: those come from this machine, addressed to it by a loopback name,
+// and from a browser, which says where a request comes from in
+// Sec-Fetch-Site; agents and command-line clients do not send it. Whether
+// the page is signed in does not matter: noticing grants nothing.
 func (p *pageWatch) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get(auth.LocalHeader) != "" && auth.IsLocal(r) {
+		if r.Header.Get("Sec-Fetch-Site") != "" && auth.IsLocal(r) {
 			p.once.Do(func() { close(p.seen) })
 		}
 		next.ServeHTTP(w, r)

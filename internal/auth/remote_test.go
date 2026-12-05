@@ -60,14 +60,15 @@ func TestRemotePrincipal(t *testing.T) {
 	}
 }
 
-func TestRemoteLocalIsNotAdmin(t *testing.T) {
+// The person at another hub's bench machine is no longer anyone special:
+// local@<hub> is refused like any other name that is no user name, also
+// from the hub it names.
+func TestRemoteRefusesLocalAtHub(t *testing.T) {
 	a := New(meshUsers())
-	p, err := a.Remote("local@lab-a", "human", "lab-a")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p.Name != "local@lab-a" || p.Admin || p.BLE || p.Origin != "lab-a" {
-		t.Fatalf("the bench browser of lab-a: %+v", p)
+	for _, origin := range []string{"lab-a", "lab-b"} {
+		if p, err := a.Remote("local@lab-a", "human", origin); !errors.Is(err, ErrBadClaim) {
+			t.Errorf("Remote(local@lab-a) from %s = %+v, %v; want ErrBadClaim", origin, p, err)
+		}
 	}
 }
 

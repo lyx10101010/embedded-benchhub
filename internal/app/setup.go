@@ -25,7 +25,6 @@ const sessionsFile = "sessions.json"
 
 // setupNeededIn says no user of c can sign in to the page as an
 // administrator: there is no person with the admin flag and a password.
-// The browser on the bench machine does not count.
 func setupNeededIn(c *config.Config) bool {
 	for _, u := range c.Users {
 		if u.Admin && u.Kind == config.KindHuman && u.PasswordHash != "" {
