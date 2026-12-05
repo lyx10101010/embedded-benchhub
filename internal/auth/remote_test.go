@@ -172,3 +172,32 @@ func TestLinkTurnRefusalIsLogged(t *testing.T) {
 		t.Fatalf("log %q", log)
 	}
 }
+
+// A neighbour's claim is kept with the principal: when the local user of
+// that name, who decided the kind, goes away, the kind falls back to what
+// was claimed, not to what the local user was.
+func TestCurrentFallsBackToTheClaimedKind(t *testing.T) {
+	users := []User{{Name: "carl", Kind: target.KindHuman, Token: "carl-token-0123456789"}}
+	a := New(users)
+	p, err := a.Remote("carl", "agent", "lab-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Kind != target.KindHuman {
+		t.Fatalf("carl claimed agent while a human carl is here: %+v", p)
+	}
+	now, ok := a.Current(p)
+	if !ok || now.Kind != target.KindHuman {
+		t.Fatalf("Current while human carl is here = %+v, %v", now, ok)
+	}
+	a.SetUsers(nil)
+	now, ok = a.Current(now)
+	if !ok || now.Kind != target.KindAgent || now.Name != "carl" || now.Origin != "lab-a" {
+		t.Fatalf("Current after human carl was removed = %+v, %v; want the claimed agent", now, ok)
+	}
+	// And back: a local human of that name decides again.
+	a.SetUsers(users)
+	if now, ok = a.Current(now); !ok || now.Kind != target.KindHuman {
+		t.Fatalf("Current after human carl came back = %+v, %v", now, ok)
+	}
+}

@@ -42,7 +42,7 @@ func (a *Auth) Remote(name, kind, origin string) (Principal, error) {
 		k = u.Kind
 	}
 	a.mu.RUnlock()
-	return Principal{Actor: target.Actor{Kind: k, Name: name, Origin: origin}}, nil
+	return Principal{Actor: target.Actor{Kind: k, Name: name, Origin: origin}, claimed: target.Kind(kind)}, nil
 }
 
 // LinkTurn waits for the turn of a link handshake from the address from
