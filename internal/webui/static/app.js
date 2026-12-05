@@ -74,7 +74,11 @@
     freshToken: null, // {name, token, why}: a token just made, shown once on its user's page
     settingsTab: "general", // the settings page's tab
     mesh: null, // this hub's place in the mesh, as Settings → Mesh loaded it
-    meshEdit: null, // the link the link form changes: its hub, "" for a new one, null while closed
+    meshEdit: null, // the ID of the link the edit form changes, null while it is closed
+    meshAt: 0, // when the mesh was last asked for (ms), for the slow poll
+    meshBusy: false, // an ask for the mesh is on its way
+    meshAdd: null, // a hub being added, so that its button cannot be pressed twice
+    meshRequest: null, // the request the accept dialog is about
     agents: [], // agent users, for the Connect page
     hostKey: "",
     page: "", // the page shown, as in PAGES
@@ -337,9 +341,11 @@
     e.preventDefault();
     saveLink();
   });
-  $("mesh-link-add").onclick = () => openLinkForm(null);
+  $("mesh-link-add").onclick = openAddHub;
   $("ml-save").onclick = saveLink;
   $("ml-cancel").onclick = closeLinkForm;
+  $("mesh-add-form").addEventListener("submit", onAddHub);
+  $("mesh-accept-form").addEventListener("submit", onAcceptRequest);
   $("settings-cancel").onclick = () => {
     // Back to the settings as saved.
     state.dirty = false;
@@ -525,29 +531,29 @@
   // checks a personal token. Either is kept under TOKEN_KEY.
   async function onLogin(e) {
     e.preventDefault();
-    let secret;
+    let credential;
     state.mode = "token";
     state.token = "";
     if (!$("login-token").hidden) {
-      secret = $("token").value.trim();
-      const m = secret.match(/[#&?]token=([^&\s]+)/);
-      if (m) secret = decodeURIComponent(m[1]);
-      if (!secret) return askLogin("Enter your token.");
+      credential = $("token").value.trim();
+      const m = credential.match(/[#&?]token=([^&\s]+)/);
+      if (m) credential = decodeURIComponent(m[1]);
+      if (!credential) return askLogin("Enter your token.");
     } else {
       const name = $("login-name").value.trim();
       const password = $("login-pass").value;
       if (!name || !password) return askLogin("Enter your user name and password.");
       try {
-        secret = (await api("POST", "/api/v1/login", { name, password })).token;
+        credential = (await api("POST", "/api/v1/login", { name, password })).token;
       } catch (err) {
         $("login-pass").value = "";
         return askLogin(err.message);
       }
     }
-    state.token = secret;
+    state.token = credential;
     try {
       const me = await api("GET", "/api/v1/whoami");
-      saveToken(secret);
+      saveToken(credential);
       $("login-pass").value = "";
       $("token").value = "";
       if (state.you) {
@@ -678,7 +684,6 @@
     // is left.
     if (!path.startsWith("/users/")) hideToken();
     if (page !== "connect") hideAgentToken();
-    if (page !== "settings") hideMeshSecret();
     // The editor of a new device is part of Add device, but sits on the
     // Devices page with the editor of the others.
     showPage(page, page === "add" && parts[1] === "device" ? "devices" : page);
@@ -771,7 +776,7 @@
     if (down && down.name === state.current && !state.targets.some((t) => t.name === down.name)) {
       state.targets.push({ ...down.board, linkDown: true });
     }
-    if (state.page === "settings" && state.settingsTab === "mesh" && state.mesh && !$("settings-form").hidden) loadMesh();
+    if (state.admin) pollMesh();
     if (retry) {
       retry.terminate();
       retry = null;
@@ -823,8 +828,8 @@
   // seconds.
   function reloadIfUpdated() {
     if (!state.newVersion || state.inflight || state.dirty || document.querySelector("dialog[open]")) return false;
-    // A secret or token shown once would be lost for good.
-    if (!$("mesh-secret").hidden || !$("users-token").hidden) return false;
+    // A token shown once would be lost for good.
+    if (!$("users-token").hidden) return false;
     location.reload();
     return true;
   }
@@ -2769,8 +2774,12 @@
     const box = el("div", "boards-box");
     box.appendChild(el("p", "hint", "What this user may do on each device. \"default\" is the device's level for users without a grant."));
     if (u.admin) box.appendChild(el("p", "hint", "An administrator may do everything on every board. These grants apply once that changes."));
+    // The hubs this one reaches grant their boards themselves.
+    const hubs = el("p", "hint boards-hubs");
+    hubs.hidden = true;
+    fillOtherHubsNote(hubs);
     if (!state.boards.length) {
-      box.appendChild(el("p", "hint", "No devices yet."));
+      box.append(el("p", "hint", "No devices yet."), hubs);
       return box;
     }
     const table = el("table", "grid-table");
@@ -2792,8 +2801,25 @@
       rows.appendChild(row);
     }
     table.appendChild(rows);
-    box.appendChild(table);
+    box.append(table, hubs);
     return box;
+  }
+
+  // fillOtherHubsNote says in p which hubs this one reaches, whose boards
+  // are granted on those hubs and not in the table above; p stays hidden
+  // when this hub reaches none.
+  async function fillOtherHubsNote(p) {
+    let m;
+    try {
+      m = await api("GET", "/api/v1/admin/mesh");
+    } catch (_) {
+      return;
+    }
+    // A name two hubs claim is no hub whose boards are listed.
+    const names = [...new Set((m.hubs || []).filter((h) => h.name && !h.conflict && h.name !== m.name).map((h) => h.name))].sort();
+    if (!names.length || !p.isConnected) return;
+    p.textContent = `Boards of other hubs are granted on those hubs: ${names.join(", ")}.`;
+    p.hidden = false;
   }
 
   // saveBoards saves the grants of user name as the Boards table rows show
@@ -3329,22 +3355,29 @@
 
   // ---- Settings → Mesh ----------------------------------------------------------
   //
-  // This hub's name and holder grace are settings like the others, saved
-  // by Save. Each link, to another hub's ID, has buttons of its own.
+  // This hub's name, discovery switch and holder grace are settings like the
+  // others, saved by Save. A request to link and each linked hub have
+  // buttons of their own. Hubs are told apart by their ID, the hash of
+  // their key; a name is only what the hub calls itself.
 
   // HUB_NAME is what a hub may be called.
   const HUB_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
-  // LINK_STATES words a link's state, with the chip's class.
+  // LINK_STATES words a link's state, with the chip's class. A pending link
+  // is not a failure: the other hub has not answered yet.
   const LINK_STATES = {
-    connected: ["Connected", "ok"],
-    connecting: ["Connecting", "wait"],
-    pending: ["Waiting for the other hub to accept", "wait"],
-    listening: ["Waiting to be dialed", "wait"],
-    unreachable: ["Unreachable", "bad"],
-    refused: ["Refused", "bad"],
-    off: ["Off", ""],
+    connected: () => ["Connected", "ok"],
+    connecting: () => ["Connecting", "wait"],
+    pending: (l) => [`Waiting for ${linkName(l)} to accept this hub`, "wait"],
+    listening: () => ["Waiting to be dialed", "wait"],
+    unreachable: () => ["Unreachable", "bad"],
+    refused: () => ["Refused", "bad"],
+    off: () => ["Off", ""],
   };
+
+  // MESH_SLOW_POLL is how often the mesh is asked for while the Settings
+  // page is not open, so that the tab's dot still shows a request.
+  const MESH_SLOW_POLL = 30 * 1000;
 
   // HUB_ID is a hub ID as a person writes it: 32 hex digits, which may be
   // grouped with dashes or spaces.
@@ -3361,15 +3394,26 @@
     return (id || "").replace(/(.{4})(?=.)/g, "$1-");
   }
 
+  // shortID is the start of a hub ID, to name a hub that has not said its
+  // name yet.
+  function shortID(id) {
+    return (id || "").slice(0, 8);
+  }
+
+  // hubLabel names a hub by what it called itself, or by its short ID.
+  function hubLabel(name, id) {
+    return name || shortID(id);
+  }
+
   // linkName names a link's hub: the name it presented, or the start of
   // its ID before first contact.
   function linkName(l) {
-    return l.name || (l.id || "").slice(0, 8);
+    return hubLabel(l.name, l.id);
   }
 
   // fillMesh shows m, from GET or PUT /api/v1/admin/mesh, on the Mesh tab,
-  // its name and holder grace in the fields; or m.error, when it could not
-  // be loaded.
+  // its name, discovery switch and holder grace in the fields; or m.error,
+  // when it could not be loaded.
   function fillMesh(m) {
     $("mesh-error").hidden = !m.error;
     $("mesh-error").textContent = m.error ? `The mesh settings could not be loaded: ${m.error}` : "";
@@ -3377,6 +3421,12 @@
     $("s-mesh-name").value = m.name || "";
     $("s-mesh-id").textContent = groupedID(m.id);
     $("s-mesh-id").parentElement.hidden = !m.id;
+    $("s-mesh-discovery").checked = !!m.discovery;
+    const host = state.settings?.host || "";
+    const lan = !(host === "127.0.0.1" || host === "::1" || host === "localhost" || host.startsWith("127."));
+    $("s-mesh-discovery-note").textContent = lan
+      ? "Other hubs on the same network then list this one under Nearby hubs. It only helps to find a hub: nothing links until both sides add each other."
+      : "This hub listens on this computer only, so nothing is announced. Choose another address on the Network tab to be found.";
     const grace = m.holder_grace || "2m";
     const sel = $("s-mesh-grace");
     if (![...sel.options].some((o) => o.value === grace)) sel.appendChild(new Option(grace, grace));
@@ -3385,11 +3435,14 @@
     if (state.mesh) {
       renderMesh(m);
       loadMeshActivity();
+    } else {
+      setMeshDot(0);
     }
   }
 
-  // meshToSave returns the change of this hub's name and holder grace to
-  // save, {} for none, or null when it is refused or not confirmed.
+  // meshToSave returns the change of this hub's name, discovery switch and
+  // holder grace to save, {} for none, or null when it is refused or not
+  // confirmed.
   function meshToSave() {
     const m = state.mesh;
     if (!m) return {};
@@ -3404,24 +3457,49 @@
       out.name = name;
     }
     if ($("s-mesh-grace").value !== m.holder_grace) out.holder_grace = $("s-mesh-grace").value;
+    if ($("s-mesh-discovery").checked !== !!m.discovery) out.discovery = $("s-mesh-discovery").checked;
     return out;
   }
 
-  // loadMesh shows the links' and hubs' state now, leaving the fields as
-  // they are: the page asks every few seconds while the tab is shown.
-  async function loadMesh() {
+  // pollMesh asks for the mesh now and then, from the page's poll: every
+  // few seconds while the Settings page is open, slowly otherwise, so that
+  // a request to link shows as a dot on the Settings tab.
+  function pollMesh() {
+    const here = state.page === "settings" && !$("settings-form").hidden;
+    if (state.meshBusy || (!here && Date.now() - state.meshAt < MESH_SLOW_POLL)) return;
+    state.meshBusy = true;
+    loadMesh(here && state.settingsTab === "mesh").finally(() => (state.meshBusy = false));
+  }
+
+  // loadMesh shows the links', requests' and hubs' state now, leaving the
+  // fields as they are, and the activity too when withActivity is set.
+  async function loadMesh(withActivity = true) {
+    let m;
     try {
-      const m = await api("GET", "/api/v1/admin/mesh");
-      if (!state.mesh) return;
-      state.mesh = m;
-      renderMesh(m);
+      m = await api("GET", "/api/v1/admin/mesh");
     } catch (_) {
       return;
     }
-    loadMeshActivity();
+    state.meshAt = Date.now();
+    setMeshDot((m.pending || []).length);
+    // Until Settings has been opened, only the dot is wanted.
+    if (!state.mesh) return;
+    state.mesh = m;
+    renderMesh(m);
+    if (withActivity) loadMeshActivity();
   }
 
-  // renderMesh shows the links and the hubs reached.
+  // setMeshDot shows a dot on the Settings tab, and on its Mesh tab, while n
+  // hubs wait for an administrator to add or ignore them.
+  function setMeshDot(n) {
+    const title = n === 1 ? "A hub asks to link with this one" : `${n} hubs ask to link with this one`;
+    for (const id of ["settings-dot", "s-mesh-dot"]) {
+      $(id).hidden = !n;
+      $(id).title = n ? title : "";
+    }
+  }
+
+  // renderMesh shows the requests, the links and the hubs reached.
   function renderMesh(m) {
     const links = m.links || [];
     $("mesh-links-table").hidden = !links.length;
@@ -3430,7 +3508,80 @@
     const up = links.filter((l) => l.state === "connected").length;
     $("s-mesh-count").textContent = links.length ? `${up}/${links.length}` : "";
     $("s-mesh-count").title = links.length ? `${up} of ${links.length} links connected` : "";
+    const pending = m.pending || [];
+    setMeshDot(pending.length);
+    showNodes($("mesh-requests"), pending.map(requestCard));
     renderMeshHubs(m);
+    if ($("mesh-add-dialog").open) renderNearby();
+  }
+
+  // requestCard is the card of a hub that asked to link with this one: who
+  // it is, where it came from, and Add and Ignore.
+  function requestCard(r) {
+    const card = el("div", "mesh-request");
+    const info = el("div", "info");
+    info.append(el("strong", "", `${hubLabel(r.name, r.id)} wants to link with this hub`));
+    const meta = el("div", "meta");
+    if (r.address) meta.append(el("span", "mono", r.address));
+    meta.append(el("span", "mono", `ID ${groupedID(r.id)}`));
+    info.append(meta);
+    const buttons = el("div", "buttons");
+    const button = (text, cls, onclick) => {
+      const b = el("button", "btn small" + cls, text);
+      b.type = "button";
+      b.onclick = onclick;
+      return b;
+    };
+    const copyID = button("Copy ID", "", () => copy(groupedID(r.id), copyID));
+    buttons.append(button("Add", " primary", () => openAcceptRequest(r)), button("Ignore", "", () => ignoreRequest(r)), copyID);
+    card.append(info, buttons);
+    return card;
+  }
+
+  // openAcceptRequest asks for the confirmation of adding request r.
+  function openAcceptRequest(r) {
+    state.meshRequest = r.id;
+    $("mq-title").textContent = `Add ${hubLabel(r.name, r.id)}?`;
+    $("mq-id").textContent = groupedID(r.id);
+    $("mq-address").hidden = !r.address;
+    $("mq-address").textContent = r.address ? `It asked from ${r.address}.` : "";
+    $("mq-users").value = "";
+    $("mq-error").hidden = true;
+    $("mq-go").disabled = false;
+    $("mesh-accept-dialog").showModal();
+    $("mq-users").focus();
+  }
+
+  // onAcceptRequest adds the hub of the request the dialog shows: a link
+  // to it, which comes up within a few seconds.
+  async function onAcceptRequest(e) {
+    e.preventDefault();
+    const id = state.meshRequest;
+    if (!id) return;
+    const r = ((state.mesh && state.mesh.pending) || []).find((x) => x.id === id);
+    const users = $("mq-users").value.split(",").map((u) => u.trim()).filter(Boolean);
+    $("mq-go").disabled = true;
+    try {
+      await api("POST", `/api/v1/admin/mesh/pending/${encodeURIComponent(id)}/accept`, { users });
+    } catch (err) {
+      $("mq-go").disabled = false;
+      return formError("mq-error", err.message);
+    }
+    $("mesh-accept-dialog").close();
+    toast(`Added ${r ? hubLabel(r.name, id) : shortID(id)}`);
+    loadMesh();
+  }
+
+  // ignoreRequest drops a request and refuses the hub from now on; adding
+  // it by its ID undoes that.
+  async function ignoreRequest(r) {
+    try {
+      await api("POST", `/api/v1/admin/mesh/pending/${encodeURIComponent(r.id)}/ignore`);
+    } catch (err) {
+      return toast(err.message, "error");
+    }
+    toast(`Ignoring ${hubLabel(r.name, r.id)}. To link it later, add it by its ID.`);
+    loadMesh();
   }
 
   // linkRow is a link's row: the hub, where it is dialed, its state with
@@ -3438,16 +3589,19 @@
   // buttons.
   function linkRow(l) {
     const tr = el("tr");
-    const hub = el("td", "mono", linkName(l));
-    hub.title = groupedID(l.id);
+    const hub = el("td", "hub-cell");
+    hub.title = `ID ${groupedID(l.id)}`;
+    hub.append(el("span", "mono", linkName(l)));
+    if (l.version) hub.append(el("small", "", l.version));
     tr.append(hub);
-    tr.append(el("td", l.address ? "mono" : "no", l.address || "waits to be dialed"));
-    const [word, cls] = LINK_STATES[l.state] || [l.state, ""];
+    tr.append(el("td", l.address ? "mono" : "no", l.address || "dynamic"));
+    const [word, cls] = (LINK_STATES[l.state] || (() => [l.state, ""]))(l);
     const st = el("td", "link-state");
     st.append(el("span", "chip " + cls, word));
     // A zero time is "not yet".
     if (l.since && !l.since.startsWith("0001-")) st.append(el("small", "", ` since ${new Date(l.since).toLocaleString()}`));
-    if (l.error) st.append(el("small", "link-error", l.error));
+    // Only a refusal or a failure is red; waiting is no failure.
+    if (l.error) st.append(el("small", l.state === "refused" || l.state === "unreachable" ? "link-error" : "", l.error));
     tr.append(st);
     const users = l.users || [];
     tr.append(el("td", users.length ? "" : "no", users.length ? users.join(", ") : "everyone"));
@@ -3471,7 +3625,7 @@
   function renderMeshHubs(m) {
     const hubs = (m.hubs || []).slice().sort((a, b) => (b.conflict ? 1 : 0) - (a.conflict ? 1 : 0));
     if (!hubs.length) {
-      showNodes($("mesh-hubs"), [el("div", "mesh-none", m.name ? "No other hub is reached." : "This hub is in no mesh: give it a name, then add a link.")]);
+      showNodes($("mesh-hubs"), [el("div", "mesh-none", m.name ? "No other hub is reached." : "This hub is in no mesh: give it a name, then add a hub.")]);
     } else {
       showNodes($("mesh-hubs"), hubs.map((h) => {
         const row = el("div", "mesh-hub" + (h.conflict ? " conflict" : ""));
@@ -3482,7 +3636,7 @@
         if (h.conflict) {
           const claims = el("div", "claims");
           claims.append(el("span", "chip bad", "Two hubs have this name"));
-          for (const c of h.claims || []) claims.append(el("span", "mono", `ID ${c.id} ${c.via ? "via " + c.via : "(this hub)"}`));
+          for (const c of h.claims || []) claims.append(el("span", "mono", `ID ${groupedID(c.id)} ${c.via ? "via " + c.via : "(this hub)"}`));
           row.append(claims);
         }
         return row;
@@ -3507,47 +3661,99 @@
     showNodes($("mesh-activity"), items.length ? items : [el("li", "empty-line", "Nothing yet.")]);
   }
 
-  // openLinkForm opens the link form for link l, or for a new link.
+  // openAddHub opens the dialog that adds a hub: one heard on the local
+  // network, or any hub by its ID.
+  function openAddHub() {
+    $("ma-id").value = "";
+    $("ma-address").value = "";
+    $("ma-error").hidden = true;
+    $("ma-go").disabled = false;
+    state.meshAdd = null;
+    renderNearby();
+    $("mesh-add-dialog").showModal();
+    $("ma-id").focus();
+  }
+
+  // renderNearby lists the hubs heard on the local network that are not
+  // linked yet; a click on one adds it, at the address it was heard at.
+  function renderNearby() {
+    const m = state.mesh || {};
+    const nearby = (m.nearby || []).filter((h) => !h.linked && h.id !== m.id);
+    if (!nearby.length) {
+      showNodes($("mesh-nearby"), [el("div", "mesh-none", m.discovery
+        ? "No other hub was heard on the local network. Add one by its ID below."
+        : "Discovery is off, so no nearby hubs are listed. Turn on \"Show this hub to other hubs on the local network\" and save, or add a hub by its ID below.")]);
+      return;
+    }
+    showNodes($("mesh-nearby"), nearby.map((h) => {
+      const row = el("div", "mesh-nearby-row");
+      row.append(el("span", "mono hub", hubLabel(h.name, h.id)), el("span", "mono path", h.address), el("span", "mono id", shortID(h.id)));
+      const b = el("button", "btn small primary", "Add");
+      b.type = "button";
+      b.onclick = () => addHub(h.id, h.address, hubLabel(h.name, h.id));
+      row.append(b);
+      return row;
+    }));
+  }
+
+  // onAddHub adds the hub whose ID, and address if any, the dialog holds.
+  async function onAddHub(e) {
+    e.preventDefault();
+    const id = hubIDOf($("ma-id").value);
+    if (!id) return formError("ma-error", "Enter the other hub's ID: 32 hex digits, as its Settings → Mesh shows it.");
+    if (state.mesh && id === state.mesh.id) return formError("ma-error", "That is this hub's own ID.");
+    await addHub(id, $("ma-address").value.trim(), shortID(id));
+  }
+
+  // addHub links to hub id, which then shows the request to the other
+  // side's administrator.
+  async function addHub(id, address, label) {
+    if (state.meshAdd) return;
+    state.meshAdd = id;
+    $("ma-go").disabled = true;
+    try {
+      await api("POST", "/api/v1/admin/mesh/links", address ? { id, address } : { id });
+    } catch (err) {
+      state.meshAdd = null;
+      $("ma-go").disabled = false;
+      return formError("ma-error", err.message);
+    }
+    state.meshAdd = null;
+    $("mesh-add-dialog").close();
+    toast(`Added ${label}. It shows a request to add this hub.`);
+    loadMesh();
+  }
+
+  // openLinkForm opens the form that changes link l.
   function openLinkForm(l) {
-    state.meshEdit = l ? l.id : "";
-    $("ml-title").textContent = l ? `Link to ${linkName(l)}` : "New link";
-    $("ml-hub").value = l ? groupedID(l.id) : "";
-    $("ml-hub").readOnly = !!l;
-    $("ml-address").value = (l && l.address) || "";
-    $("ml-users").value = ((l && l.users) || []).join(", ");
-    $("ml-off").checked = !!(l && l.off);
-    $("ml-save").textContent = l ? "Save link" : "Add link";
+    state.meshEdit = l.id;
+    $("ml-title").textContent = `Link to ${linkName(l)}`;
+    $("ml-id").textContent = `ID ${groupedID(l.id)}`;
+    $("ml-address").value = l.address || "";
+    $("ml-users").value = (l.users || []).join(", ");
+    $("ml-off").checked = !!l.off;
     $("ml-error").hidden = true;
     $("mesh-link-form").hidden = false;
-    $("mesh-link-add").hidden = true;
-    (l ? $("ml-address") : $("ml-hub")).focus();
+    $("ml-address").focus();
   }
 
   function closeLinkForm() {
     state.meshEdit = null;
     $("mesh-link-form").hidden = true;
-    $("mesh-link-add").hidden = false;
   }
 
-  // saveLink adds the link in the form, or saves the one it changes.
+  // saveLink saves the link the form changes.
   async function saveLink() {
-    const editing = state.meshEdit;
-    if (editing === null) return;
-    const id = hubIDOf($("ml-hub").value);
-    if (!id) return formError("ml-error", "Enter the other hub's ID: 32 hex digits, as its Settings → Mesh shows it.");
+    const id = state.meshEdit;
+    if (!id) return;
     const body = {
       address: $("ml-address").value.trim(),
       users: $("ml-users").value.split(",").map((u) => u.trim()).filter(Boolean),
       off: $("ml-off").checked,
     };
     try {
-      if (editing) {
-        await api("PUT", `/api/v1/admin/mesh/links/${encodeURIComponent(editing)}`, body);
-        toast("Saved the link");
-      } else {
-        await api("POST", "/api/v1/admin/mesh/links", { id, ...body });
-        toast(`Added a link to hub ${id.slice(0, 8)}`);
-      }
+      await api("PUT", `/api/v1/admin/mesh/links/${encodeURIComponent(id)}`, body);
+      toast("Saved the link");
     } catch (err) {
       return formError("ml-error", err.message);
     }
@@ -3566,12 +3772,6 @@
     }
     if (state.meshEdit === l.id) closeLinkForm();
     loadMesh();
-  }
-
-  // hideMeshSecret takes a shown secret out of the page.
-  function hideMeshSecret() {
-    $("mesh-secret-value").textContent = "";
-    $("mesh-secret").hidden = true;
   }
 
   // ---- version and updates ---------------------------------------------------

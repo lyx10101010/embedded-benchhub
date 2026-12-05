@@ -520,7 +520,8 @@ func TestAddDeviceIsATab(t *testing.T) {
 }
 
 // TestDialogsBecamePages checks that only the sign-in, memory, send-file
-// and flash dialogs are left, that the version button leads administrators
+// and flash dialogs are left, besides the two that link hubs (Add a hub,
+// and the confirmation of adding a request, which must show the hub's ID), that the version button leads administrators
 // to About & updates, that closing the browser tab with unsaved changes
 // asks first, and that a failure to list the serial ports is not taken for
 // a bench without ports.
@@ -539,7 +540,7 @@ func TestDialogsBecamePages(t *testing.T) {
 	for _, m := range regexp.MustCompile(`<dialog id="([a-z-]+)"`).FindAllStringSubmatch(page, -1) {
 		dialogs = append(dialogs, m[1])
 	}
-	if got, want := strings.Join(dialogs, " "), "memory-dialog send-dialog flash-dialog login"; got != want {
+	if got, want := strings.Join(dialogs, " "), "memory-dialog send-dialog flash-dialog login mesh-add-dialog mesh-accept-dialog"; got != want {
 		t.Errorf("dialogs are %q, want %q", got, want)
 	}
 	connect := pageSection(t, page, "connect")
@@ -808,8 +809,8 @@ func TestControlPerPane(t *testing.T) {
 }
 
 // TestMeshPage checks that the page knows the mesh: Settings → Mesh with
-// the hub's name, its links, a secret shown once, the hubs it reaches and
-// the mesh activity; boards of other hubs, whose settings are on their own
+// the hub's name and ID, requests to link, its links, the add dialogs, the
+// hubs it reaches and the mesh activity; boards of other hubs, whose settings are on their own
 // hub; the level of users of other hubs in the access editor; and the
 // banner of a pane whose link went down.
 func TestMeshPage(t *testing.T) {
@@ -822,7 +823,7 @@ func TestMeshPage(t *testing.T) {
 		return string(data)
 	}
 	page, js := read("index.html"), read("app.js")
-	for _, want := range []string{`data-tab="mesh"`, `id="s-mesh-name"`, `id="mesh-links"`, `id="mesh-link-add"`, `id="mesh-secret"`,
+	for _, want := range []string{`data-tab="mesh"`, `id="s-mesh-name"`, `id="mesh-links"`, `id="mesh-link-add"`,
 		`id="mesh-hubs"`, `id="mesh-activity"`, `id="remote-note"`, `id="d-access-mesh"`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("index.html lacks %s", want)
@@ -846,8 +847,8 @@ func TestMeshPage(t *testing.T) {
 
 // TestRemoteBoardsLeaveNothingLocal checks that a board of another hub
 // offers nothing that acts on this machine (its settings button, the
-// command that attaches GDB to a local port), and that a link's secret,
-// shown once, leaves the page with Settings and keeps a reload away.
+// command that attaches GDB to a local port), and that an update does not
+// reload the page over a token shown once.
 func TestRemoteBoardsLeaveNothingLocal(t *testing.T) {
 	data, err := files.ReadFile("static/app.js")
 	if err != nil {
@@ -860,13 +861,90 @@ func TestRemoteBoardsLeaveNothingLocal(t *testing.T) {
 	if !strings.Contains(funcBody(t, js, "renderHeader"), `$("edit-device").hidden = !state.admin || !!t.hub;`) {
 		t.Error("a board of another hub offers its settings button")
 	}
-	if !strings.Contains(funcBody(t, js, "route"), `if (page !== "settings") hideMeshSecret();`) {
-		t.Error("leaving Settings leaves a link's secret in the page")
+	if !strings.Contains(funcBody(t, js, "reloadIfUpdated"), `!$("users-token").hidden`) {
+		t.Error("an update reloads the page over a token shown once")
 	}
-	if !strings.Contains(funcBody(t, js, "hideMeshSecret"), `$("mesh-secret-value").textContent = "";`) {
-		t.Error("hideMeshSecret does not empty #mesh-secret-value")
+}
+
+// TestMeshPageHasNoSecret checks that links use hub IDs: neither the page
+// nor the script has an element, function or word about a shared secret.
+func TestMeshPageHasNoSecret(t *testing.T) {
+	for _, name := range []string{"index.html", "app.js", "app.css"} {
+		data, err := files.ReadFile("static/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i := strings.Index(strings.ToLower(string(data)), "secret"); i >= 0 {
+			t.Errorf("%s still says %q", name, string(data)[max(0, i-30):i+30])
+		}
 	}
-	if !strings.Contains(funcBody(t, js, "reloadIfUpdated"), `!$("mesh-secret").hidden`) {
-		t.Error("an update reloads the page over a link's secret shown once")
+}
+
+// TestMeshLinkingPage checks the elements of the flow that links two hubs:
+// the discovery switch and the ID with its Copy button on This hub, the
+// requests' box, the Add a hub dialog with its nearby list, the dialog
+// that confirms adding a request, the Settings tab's dot, the polling that
+// feeds it for administrators only, and the note on a user's Boards.
+func TestMeshLinkingPage(t *testing.T) {
+	read := func(name string) string {
+		t.Helper()
+		data, err := files.ReadFile("static/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	page, js := read("index.html"), read("app.js")
+	mesh := pageSection(t, page, "settings")
+	for _, id := range []string{"s-mesh-discovery", "s-mesh-id", "s-mesh-id-copy", "mesh-requests", "mesh-links", "mesh-link-add", "ml-address", "ml-users"} {
+		if !strings.Contains(mesh, `id="`+id+`"`) {
+			t.Errorf("Settings → Mesh lacks #%s", id)
+		}
+	}
+	if !strings.Contains(mesh, `id="settings-dot"`) && !strings.Contains(page, `id="settings-dot"`) {
+		t.Error("the Settings tab has no dot for requests")
+	}
+	add := regexp.MustCompile(`(?s)<dialog id="mesh-add-dialog".*?</dialog>`).FindString(page)
+	for _, id := range []string{"mesh-nearby", "ma-id", "ma-address", "ma-go", "ma-error"} {
+		if !strings.Contains(add, `id="`+id+`"`) {
+			t.Errorf("the Add a hub dialog lacks #%s", id)
+		}
+	}
+	accept := regexp.MustCompile(`(?s)<dialog id="mesh-accept-dialog".*?</dialog>`).FindString(page)
+	for _, id := range []string{"mq-id", "mq-users", "mq-go", "mq-error"} {
+		if !strings.Contains(accept, `id="`+id+`"`) {
+			t.Errorf("the dialog that adds a request lacks #%s", id)
+		}
+	}
+	// The warning is the plan's, word for word.
+	if !strings.Contains(accept, "A grant to a user name applies to whoever this hub says is that user; limit the users if you do not trust its owner with all of them.") {
+		t.Error("the dialog that adds a request lacks the warning about users")
+	}
+	if !strings.Contains(accept, "Settings → Mesh") {
+		t.Error("the dialog that adds a request does not say where to compare the ID")
+	}
+	for _, want := range []string{"/pending/", "/accept", "/ignore", "/api/v1/admin/mesh/links", "Waiting for ${linkName(l)} to accept this hub", "Boards of other hubs are granted on those hubs: "} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js lacks %q", want)
+		}
+	}
+	if !strings.Contains(funcBody(t, js, "refreshTargets"), "if (state.admin) pollMesh();") {
+		t.Error("only administrators poll the mesh for requests")
+	}
+	if !strings.Contains(funcBody(t, js, "pollMesh"), "MESH_SLOW_POLL") {
+		t.Error("the mesh is polled as fast outside Settings as in it")
+	}
+	if !strings.Contains(funcBody(t, js, "meshToSave"), "out.discovery") {
+		t.Error("the discovery switch is not saved")
+	}
+	for _, id := range []string{"mesh-requests", "mesh-links", "mesh-nearby", "mesh-hubs", "mesh-activity"} {
+		if !regexp.MustCompile(`showNodes\(\$\("` + id + `"\)`).MatchString(js) {
+			t.Errorf("#%s is drawn again on every poll without showNodes", id)
+		}
+	}
+	for _, bad := range []string{"innerHTML", "insertAdjacentHTML", "outerHTML"} {
+		if strings.Contains(js, bad) {
+			t.Errorf("app.js uses %s", bad)
+		}
 	}
 }

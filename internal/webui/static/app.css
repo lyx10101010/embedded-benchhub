@@ -903,9 +903,9 @@ body:has(.page:not([hidden]) > form:not([hidden]) > .page-foot:not([hidden])) .t
 .chip.ok { color: var(--ok); background: var(--human-soft); }
 .chip.wait { color: var(--agent); background: var(--agent-soft); }
 .chip.bad { color: var(--danger); background: var(--danger-soft); }
-.mesh-id { display: inline-block; margin-left: 4px; }
-.mesh-id code { font-size: var(--fs-xs); color: var(--faint); }
-.mesh-links .mono, .mesh-hub .mono { font-family: var(--mono); }
+.mesh-id { font-family: var(--mono); letter-spacing: .02em; }
+.mesh-links .mono, .mesh-hub .mono, .mesh-nearby-row .mono { font-family: var(--mono); }
+.mesh-links .hub-cell small { display: block; color: var(--muted); font-size: var(--fs-sm); }
 .mesh-links td { vertical-align: top; }
 .mesh-links .link-state { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
 .mesh-links .link-state small { color: var(--muted); font-size: var(--fs-sm); }
@@ -934,3 +934,28 @@ body:has(.page:not([hidden]) > form:not([hidden]) > .page-foot:not([hidden])) .t
 #mesh-version-note { margin: 4px 0; font-size: var(--fs-md); }
 .mesh-activity { max-height: 280px; margin-top: 4px; padding: 4px; border: 1px solid var(--line); border-radius: 8px; }
 #mesh-link-add { margin-top: 8px; }
+
+/* A hub that asks to link waits for an administrator: amber like a pending link. */
+.mesh-requests:not(:empty) { margin-bottom: 10px; }
+.mesh-request {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; align-items: center;
+  margin-bottom: 6px; padding: 10px 12px; border-radius: 8px; background: var(--agent-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--agent) 25%, transparent);
+}
+.mesh-request .info { display: grid; gap: 2px; min-width: 0; }
+.mesh-request .meta { display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--fg-2); font-size: var(--fs-sm); word-break: break-all; }
+.mesh-request .buttons { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.mesh-nearby-row {
+  display: grid; grid-template-columns: minmax(80px, auto) minmax(0, 1fr) auto auto; gap: 4px 14px; align-items: center;
+  padding: 7px 10px; font-size: var(--fs-md);
+}
+.mesh-nearby-row + .mesh-nearby-row { border-top: 1px solid var(--line-2); }
+.mesh-nearby-row .hub { font-weight: 600; color: var(--fg); }
+.mesh-nearby-row .path, .mesh-nearby-row .id { color: var(--muted); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dialog .dialog-sub { margin: 10px 0 4px; font-size: var(--fs-xs); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.dialog .dialog-sub:first-child { margin-top: 0; }
+.dialog .copy-box .mesh-id { font-size: var(--fs-md); }
+.tabs .req-dot { display: inline-block; width: 7px; height: 7px; margin-left: 4px; border-radius: 50%; background: var(--agent); vertical-align: middle; }
+.tabs .req-dot[hidden] { display: none; }
+.d-tabs .on-dot.wait { background: var(--agent); }
+.boards-hubs { margin-top: 8px; }

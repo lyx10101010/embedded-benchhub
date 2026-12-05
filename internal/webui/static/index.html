@@ -22,7 +22,7 @@
       <a role="tab" href="#/add" data-page="add" aria-selected="false" hidden>Add device</a>
       <a role="tab" href="#/users" data-page="users" aria-selected="false" hidden>Users</a>
       <a role="tab" href="#/connect" data-page="connect" aria-selected="false" hidden>Connect</a>
-      <a role="tab" href="#/settings" data-page="settings" aria-selected="false" hidden>Settings</a>
+      <a role="tab" href="#/settings" data-page="settings" aria-selected="false" hidden>Settings <i class="req-dot" id="settings-dot" hidden></i></a>
       <a role="tab" href="#/bluetooth" data-page="bluetooth" id="open-ble" aria-selected="false" hidden>Bluetooth <span id="ble-count" class="badge" hidden></span></a>
     </nav>
     <div class="top-tools">
@@ -726,7 +726,7 @@
           <button type="button" role="tab" data-tab="general" aria-selected="true">General</button>
           <button type="button" role="tab" data-tab="network" aria-selected="false">Network <i class="on-dot" id="s-ssh-on" hidden></i></button>
           <button type="button" role="tab" data-tab="tools" aria-selected="false">AI tools <span class="count" id="s-tools-badge"></span></button>
-          <button type="button" role="tab" data-tab="mesh" aria-selected="false">Mesh <span class="count" id="s-mesh-count"></span></button>
+          <button type="button" role="tab" data-tab="mesh" aria-selected="false">Mesh <span class="count" id="s-mesh-count"></span> <i class="on-dot wait" id="s-mesh-dot" hidden></i></button>
           <button type="button" role="tab" data-tab="about" aria-selected="false">About &amp; updates <i class="on-dot accent" id="s-update-on" title="A newer release is available" hidden></i></button>
         </div>
         <div class="d-panels card">
@@ -787,11 +787,12 @@
         </section>
         <section class="d-panel" id="s-panel-mesh" role="tabpanel" hidden>
           <p id="mesh-error" class="form-error" hidden></p>
+          <div id="mesh-requests" class="mesh-requests"></div>
           <h3>This hub</h3>
           <div class="grid2">
             <label class="field"><span>Name in the mesh</span>
               <input id="s-mesh-name" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="lab-a">
-              <small>Lower-case letters, digits and '-'. Other hubs know this hub by it; renaming it closes every link. <span class="mesh-id">ID <code id="s-mesh-id"></code></span></small></label>
+              <small>Lower-case letters, digits and '-'. Other hubs show this name; renaming it closes every link, and they come back by themselves.</small></label>
             <label class="field"><span>Keep control of users of an unreachable hub for</span>
               <select id="s-mesh-grace">
                 <option value="0s">No time: release it at once</option>
@@ -801,37 +802,38 @@
               </select>
               <small>A link can drop for a moment; control held over it is kept this long.</small></label>
           </div>
-          <h3>Links</h3>
+          <div class="field">
+            <span>ID</span>
+            <div class="copy-box"><code id="s-mesh-id" class="mesh-id"></code><button id="s-mesh-id-copy" type="button" class="btn small" data-copy="s-mesh-id">Copy</button></div>
+            <small>The other hub's administrator adds this hub by its ID, or this hub appears in their nearby list.</small>
+          </div>
+          <div class="field">
+            <label class="check"><input type="checkbox" id="s-mesh-discovery"> <span>Show this hub to other hubs on the local network</span></label>
+            <small id="s-mesh-discovery-note">Other hubs on the same network then list this one under Nearby hubs. It only helps to find a hub: nothing links until both sides add each other.</small>
+          </div>
+          <h3>Linked hubs</h3>
           <p class="hint">A link joins this hub to one other hub. Boards of every hub the links reach show as hub/board. Link only hubs whose owners you trust with the users you let through.</p>
           <table id="mesh-links-table" class="grid-table mesh-links">
             <thead><tr><th>Hub</th><th>Address</th><th>State</th><th>Users</th><th></th></tr></thead>
             <tbody id="mesh-links"></tbody>
           </table>
-          <p id="mesh-links-none" class="hint" hidden>No links yet.</p>
-          <div id="mesh-secret" class="token-box" hidden>
-            <p id="mesh-secret-text" class="hint"></p>
-            <div class="copy-box"><code id="mesh-secret-value"></code><button id="mesh-secret-copy" type="button" class="btn small" data-copy="mesh-secret-value">Copy</button></div>
-          </div>
+          <p id="mesh-links-none" class="hint" hidden>No hub is linked yet.</p>
           <div id="mesh-link-form" class="mesh-link-form" hidden>
-            <h3 id="ml-title">New link</h3>
+            <h3 id="ml-title">Link</h3>
+            <p id="ml-id" class="hint mono"></p>
             <div class="grid2">
-              <label class="field"><span>Other hub's ID</span>
-                <input id="ml-hub" maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="3f9c-0e12-…">
-                <small>As that hub shows it in its Settings → Mesh. That hub adds this one too.</small></label>
               <label class="field"><span>Its address</span>
                 <input id="ml-address" autocomplete="off" spellcheck="false" placeholder="host:7300">
-                <small>Its web page's host and port. Empty: this hub waits for the other to dial.</small></label>
-            </div>
-            <div class="grid2">
+                <small>Its web page's host and port. Empty: this hub waits for the other to dial, or finds it on the local network.</small></label>
               <label class="field"><span>Users it may speak for here</span>
                 <input id="ml-users" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Everyone">
                 <small>User names, separated by commas; local@&lt;hub&gt; is the person at that hub's bench machine. Empty: every user.</small></label>
             </div>
             <label class="check"><input type="checkbox" id="ml-off"> <span>Keep the link down for now</span></label>
             <p id="ml-error" class="form-error" hidden></p>
-            <div class="row"><button id="ml-save" type="button" class="btn primary">Add link</button><button id="ml-cancel" type="button" class="btn">Cancel</button></div>
+            <div class="row"><button id="ml-save" type="button" class="btn primary">Save link</button><button id="ml-cancel" type="button" class="btn">Cancel</button></div>
           </div>
-          <div class="row"><button id="mesh-link-add" type="button" class="btn small">Add a link</button></div>
+          <div class="row"><button id="mesh-link-add" type="button" class="btn small">Add a hub</button></div>
           <h3>Hubs reached</h3>
           <p id="mesh-version-note" class="notice" hidden></p>
           <div id="mesh-hubs" class="mesh-list"></div>
@@ -991,6 +993,45 @@
         <button id="login-mode" type="button" class="link-btn">Use a token instead</button>
       </div>
       <footer><div class="spacer"></div><button type="submit" class="btn primary">Sign in</button></footer>
+    </form>
+  </dialog>
+
+  <!-- Link to another hub: one that was heard on the local network, or by its ID -->
+  <dialog id="mesh-add-dialog" class="dialog">
+    <form id="mesh-add-form" method="dialog" novalidate>
+      <header><h2>Add a hub</h2></header>
+      <div class="dialog-body">
+        <h3 class="dialog-sub">Nearby hubs</h3>
+        <div id="mesh-nearby" class="mesh-list"></div>
+        <h3 class="dialog-sub">Or by its ID</h3>
+        <label class="field"><span>Hub ID</span>
+          <input id="ma-id" maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="3f9c-0e12-…">
+          <small>As that hub shows it in its Settings → Mesh.</small></label>
+        <label class="field"><span>Address (optional)</span>
+          <input id="ma-address" autocomplete="off" spellcheck="false" placeholder="host:7300">
+          <small>Its web page's host and port, for a hub on another subnet or a VPN.</small></label>
+        <p class="hint">That hub shows a request to add this one. Until it accepts, the link says it is waiting.</p>
+        <p id="ma-error" class="form-error" hidden></p>
+      </div>
+      <footer><div class="spacer"></div><button type="button" class="btn" data-close>Cancel</button><button id="ma-go" type="submit" class="btn primary">Add hub</button></footer>
+    </form>
+  </dialog>
+
+  <!-- A hub asked to link with this one -->
+  <dialog id="mesh-accept-dialog" class="dialog">
+    <form id="mesh-accept-form" method="dialog" novalidate>
+      <header><h2 id="mq-title">Add this hub?</h2></header>
+      <div class="dialog-body">
+        <p>Compare this ID with the one in that hub's Settings → Mesh before you add it:</p>
+        <div class="copy-box"><code id="mq-id" class="mesh-id"></code><button id="mq-copy" type="button" class="btn small" data-copy="mq-id">Copy</button></div>
+        <p id="mq-address" class="hint" hidden></p>
+        <label class="field"><span>Users it may speak for here</span>
+          <input id="mq-users" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Everyone">
+          <small>User names, separated by commas. Empty: every user.</small></label>
+        <p class="notice">A grant to a user name applies to whoever this hub says is that user; limit the users if you do not trust its owner with all of them.</p>
+        <p id="mq-error" class="form-error" hidden></p>
+      </div>
+      <footer><div class="spacer"></div><button type="button" class="btn" data-close>Cancel</button><button id="mq-go" type="submit" class="btn primary">Add</button></footer>
     </form>
   </dialog>
 
