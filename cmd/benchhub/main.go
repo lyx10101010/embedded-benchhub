@@ -48,12 +48,15 @@ Usage:
                          list users, change a password, give a user a new
                          token, remove a user. These edit the file, so
                          stop benchhub first (list may run any time).
-  benchhub mesh name NAME
-                         name this hub in a mesh of hubs; links need it.
+  benchhub mesh [name NAME]
+                         print this hub's name and ID, which other hubs
+                         link to, or name this hub in a mesh of hubs.
+                         Printing may run any time; naming edits the
+                         file, so stop benchhub first.
   benchhub link add HUB-ID [--address host:port] [--users a,b]
-                         link this hub to another, by the ID that hub
-                         shows, so its boards can be used here as
-                         HUB/BOARD. The other hub adds this one too.
+                         link this hub to the hub with that ID, so its
+                         boards can be used here as HUB/BOARD. That hub
+                         then shows a request to add this one.
   benchhub link list | rm NAME|HUB-ID
                          list the links, or remove one. Like user, these
                          edit the file: stop benchhub first (list may run

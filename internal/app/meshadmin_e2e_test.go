@@ -17,8 +17,10 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/lyx10101010/embedded-benchhub/internal/api"
 	"github.com/lyx10101010/embedded-benchhub/internal/auth"
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
+	"github.com/lyx10101010/embedded-benchhub/internal/mesh"
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
 
@@ -88,9 +90,11 @@ var meshAdminRoutes = []struct {
 	{"POST", "/api/v1/admin/mesh/links", map[string]any{"id": idB}},
 	{"PUT", "/api/v1/admin/mesh/links/lab-b", map[string]any{"off": true}},
 	{"DELETE", "/api/v1/admin/mesh/links/lab-b", nil},
+	{"POST", "/api/v1/admin/mesh/pending/" + idB + "/accept", map[string]any{"users": []string{"alice"}}},
+	{"POST", "/api/v1/admin/mesh/pending/" + idB + "/ignore", nil},
 }
 
-func TestMeshAdminNeedsAdmin(t *testing.T) {
+func TestMeshAdminRequiresAdmin(t *testing.T) {
 	b := newDisconnectedBench(t)
 	for _, r := range meshAdminRoutes {
 		for _, secret := range []string{humanSecret, agentSecret} {
@@ -155,8 +159,6 @@ func TestMeshAdminRefusals(t *testing.T) {
 			t.Fatalf("%s %s %v: %d %s, want %d with %q", method, path, body, code, raw, want, wantText)
 		}
 	}
-	// No links without this hub's name.
-	bad("POST", "/api/v1/admin/mesh/links", map[string]any{"id": idB}, http.StatusBadRequest, "mesh.name")
 	bad("PUT", "/api/v1/admin/mesh", map[string]any{"name": "Lab A"}, http.StatusBadRequest, "hub name")
 	bad("PUT", "/api/v1/admin/mesh", map[string]any{"name": "lab.a"}, http.StatusBadRequest, "hub name")
 	bad("PUT", "/api/v1/admin/mesh", map[string]any{"holder_grace": "soon"}, http.StatusBadRequest, "holder_grace")
@@ -187,6 +189,7 @@ func TestMeshAdminRefusals(t *testing.T) {
 	bad("POST", "/api/v1/admin/mesh/links", map[string]any{"id": config.FormatHubID(idB)}, http.StatusBadRequest, config.FormatHubID(idB))
 	bad("PUT", "/api/v1/admin/mesh/links/"+idB, map[string]any{"id": idC}, http.StatusBadRequest, "cannot change")
 	bad("PUT", "/api/v1/admin/mesh", map[string]any{"name": ""}, http.StatusBadRequest, "mesh.name")
+	bad("PUT", "/api/v1/admin/mesh", map[string]any{"discovery": "yes"}, http.StatusBadRequest, "invalid JSON")
 
 	bad("PUT", "/api/v1/admin/mesh/links/lab-x", map[string]any{"off": true}, http.StatusNotFound, "lab-x")
 	bad("DELETE", "/api/v1/admin/mesh/links/lab-x", nil, http.StatusNotFound, "lab-x")
@@ -463,5 +466,271 @@ func TestIgnoreRequest(t *testing.T) {
 	}
 	if err := b.app.IgnoreRequest(idA); !errors.Is(err, target.ErrUnknown) {
 		t.Fatalf("ignoring it again: %v", err)
+	}
+}
+
+// The mesh section of a hub that never had one gets a key and a name
+// the first time any change makes it, whichever change that is.
+func TestMeshChangeGivesIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		do   func(b *bench)
+	}{
+		{"discovery", func(b *bench) {
+			meshJSON(t, b, "PUT", "/api/v1/admin/mesh", map[string]any{"discovery": false}, http.StatusOK)
+		}},
+		{"grace", func(b *bench) {
+			meshJSON(t, b, "PUT", "/api/v1/admin/mesh", map[string]any{"holder_grace": "1m"}, http.StatusOK)
+		}},
+		{"link", func(b *bench) {
+			meshJSON(t, b, "POST", "/api/v1/admin/mesh/links", map[string]any{"id": idB}, http.StatusCreated)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newDisconnectedBench(t)
+			if m := savedMesh(t, b); m.Key != "" {
+				t.Fatalf("a bench with a mesh already: %+v", m)
+			}
+			tc.do(b)
+			m := savedMesh(t, b)
+			if _, id, err := m.Identity(); err != nil || !hexID.MatchString(id) {
+				t.Fatalf("saved mesh has no usable key: %v", err)
+			}
+			if err := config.CheckHubName(m.Name); err != nil {
+				t.Fatalf("saved mesh name %q: %v", m.Name, err)
+			}
+			if b.app.node.ID() == "" {
+				t.Fatal("the node has no ID")
+			}
+		})
+	}
+}
+
+func TestMeshDiscoverySetting(t *testing.T) {
+	b := newDisconnectedBench(t)
+	out, _ := meshJSON(t, b, "GET", "/api/v1/admin/mesh", nil, http.StatusOK)
+	if out["discovery"] != true {
+		t.Fatalf("discovery is on unless turned off: %v", out["discovery"])
+	}
+	out, _ = meshJSON(t, b, "PUT", "/api/v1/admin/mesh", map[string]any{"discovery": false}, http.StatusOK)
+	if out["discovery"] != false {
+		t.Fatalf("PUT discovery false: %v", out["discovery"])
+	}
+	if m := savedMesh(t, b); m.Discovery == nil || *m.Discovery || m.DiscoveryOn() {
+		t.Fatalf("saved: %+v", m)
+	}
+	// A change of something else leaves it as it is.
+	out, _ = meshJSON(t, b, "PUT", "/api/v1/admin/mesh", map[string]any{"holder_grace": "1m"}, http.StatusOK)
+	if out["discovery"] != false {
+		t.Fatalf("discovery changed by another setting: %v", out["discovery"])
+	}
+	out, _ = meshJSON(t, b, "PUT", "/api/v1/admin/mesh", map[string]any{"discovery": true}, http.StatusOK)
+	if out["discovery"] != true || !savedMesh(t, b).DiscoveryOn() {
+		t.Fatalf("PUT discovery true: %v", out["discovery"])
+	}
+}
+
+func TestMeshInfoHasNoKey(t *testing.T) {
+	_, b, idA := requestingPair(t)
+	key := savedMesh(t, b).Key
+	if key == "" {
+		t.Fatal("lab-b has no key")
+	}
+	out, raw := meshJSON(t, b, "GET", "/api/v1/admin/mesh", nil, http.StatusOK)
+	for _, bad := range []string{key, `"key"`, `"seed"`, `"secret"`} {
+		if strings.Contains(raw, bad) {
+			t.Fatalf("GET shows %s: %s", bad, raw)
+		}
+	}
+	pending, _ := out["pending"].([]any)
+	if len(pending) != 1 {
+		t.Fatalf("pending: %s", raw)
+	}
+	p, _ := pending[0].(map[string]any)
+	if p["id"] != idA || p["name"] != "lab-a" || p["address"] == "" || p["first"] == nil || p["last"] == nil {
+		t.Fatalf("pending request: %v", p)
+	}
+	nearby, ok := out["nearby"].([]any)
+	if !ok || len(nearby) != 0 {
+		t.Fatalf("nearby must be an empty list: %s", raw)
+	}
+	for _, k := range []string{"id", "discovery", "holder_grace", "links", "hubs"} {
+		if _, ok := out[k]; !ok {
+			t.Fatalf("GET lacks %q: %s", k, raw)
+		}
+	}
+	// Other answers carry no key either.
+	_, raw = meshJSON(t, b, "PUT", "/api/v1/admin/mesh", map[string]any{"holder_grace": "1m"}, http.StatusOK)
+	if strings.Contains(raw, key) {
+		t.Fatalf("PUT shows the key: %s", raw)
+	}
+}
+
+// Nearby hubs are listed once each, at the address heard last, and say
+// whether a link to them exists.
+func TestNearbyInfo(t *testing.T) {
+	now := time.Now()
+	heard := []mesh.Nearby{
+		{ID: idB, Name: "lab-b", Address: "192.0.2.20:7300", Version: "v1", Seen: now.Add(-30 * time.Second)},
+		{ID: idB, Name: "lab-b", Address: "198.51.100.20:7300", Version: "v1", Seen: now.Add(-5 * time.Second)},
+		{ID: idC, Name: "lab-c", Address: "192.0.2.30:7300", Seen: now},
+	}
+	m := &config.Mesh{Links: []config.Link{{ID: idC}}}
+	got := nearbyInfo(heard, m)
+	want := []api.NearbyHub{
+		{ID: idB, Name: "lab-b", Address: "198.51.100.20:7300", Version: "v1"},
+		{ID: idC, Name: "lab-c", Address: "192.0.2.30:7300", Linked: true},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("nearby: %+v, want %+v", got, want)
+	}
+	if got := nearbyInfo(nil, m); got == nil || len(got) != 0 {
+		t.Fatalf("no hubs heard: %#v", got)
+	}
+}
+
+func TestAcceptUnknownRequest404(t *testing.T) {
+	b := newDisconnectedBench(t)
+	meshJSON(t, b, "PUT", "/api/v1/admin/mesh", map[string]any{"name": "lab-a"}, http.StatusOK)
+	for _, path := range []string{"accept", "ignore"} {
+		code, raw := b.do("POST", "/api/v1/admin/mesh/pending/"+config.FormatHubID(idB)+"/"+path, "", nil)
+		if code != http.StatusNotFound || !strings.Contains(raw, config.FormatHubID(idB)) {
+			t.Errorf("%s of a hub that never asked: %d %s", path, code, raw)
+		}
+	}
+	if m := savedMesh(t, b); len(m.Links) != 0 || len(m.Ignored) != 0 {
+		t.Fatalf("a refused request changed the file: %+v", m)
+	}
+}
+
+func TestMalformedID400(t *testing.T) {
+	_, b, _ := requestingPair(t)
+	before := savedMesh(t, b)
+	key := before.Key
+	// Neither an ID nor a hub name: "abc" would be a name, which the link
+	// routes take and find nothing for.
+	for _, id := range []string{"ZZZZ", "A_B", key} {
+		for _, r := range []struct{ method, path string }{
+			{"POST", "/api/v1/admin/mesh/pending/" + id + "/accept"},
+			{"POST", "/api/v1/admin/mesh/pending/" + id + "/ignore"},
+			{"PUT", "/api/v1/admin/mesh/links/" + id},
+			{"DELETE", "/api/v1/admin/mesh/links/" + id},
+		} {
+			code, raw := b.do(r.method, r.path, "", map[string]any{})
+			if code != http.StatusBadRequest || !strings.Contains(raw, "hub ID") || strings.Contains(raw, key) {
+				t.Errorf("%s %s: %d %s, want 400 about the hub ID", r.method, r.path, code, raw)
+			}
+		}
+		code, raw := b.do("POST", "/api/v1/admin/mesh/links", "", map[string]any{"id": id})
+		if code != http.StatusBadRequest || strings.Contains(raw, key) {
+			t.Errorf("POST links %q: %d %s", id, code, raw)
+		}
+	}
+	if m := savedMesh(t, b); len(m.Links) != 0 || len(m.Ignored) != 0 {
+		t.Fatalf("a refused request changed the file: %+v", m)
+	}
+	if len(b.app.node.Pending()) != 1 {
+		t.Fatal("the request went")
+	}
+}
+
+func TestAcceptRequestOverREST(t *testing.T) {
+	a, b, idA := requestingPair(t)
+	// Users that do not exist are refused, and the request stays.
+	code, raw := b.do("POST", "/api/v1/admin/mesh/pending/"+config.FormatHubID(idA)+"/accept", "", map[string]any{"users": []string{"no body"}})
+	if code != http.StatusBadRequest || !strings.Contains(raw, "users") {
+		t.Fatalf("accept with bad users: %d %s", code, raw)
+	}
+	if len(b.app.node.Pending()) != 1 || len(savedMesh(t, b).Links) != 0 {
+		t.Fatal("a refused accept changed something")
+	}
+	// An unknown field is refused, not ignored.
+	if code, raw := b.do("POST", "/api/v1/admin/mesh/pending/"+idA+"/accept", "", map[string]any{"secret": "x"}); code != http.StatusBadRequest || !strings.Contains(raw, "unknown field") {
+		t.Fatalf("accept with an unknown field: %d %s", code, raw)
+	}
+	// No body at all adds the link for every user.
+	out, raw := meshJSON(t, b, "POST", "/api/v1/admin/mesh/pending/"+strings.ToUpper(config.FormatHubID(idA))+"/accept", nil, http.StatusOK)
+	if out["id"] != idA || out["name"] != "lab-a" || out["state"] == "" || strings.Contains(raw, "users") {
+		t.Fatalf("accept: %s", raw)
+	}
+	if l, ok := savedMesh(t, b).LinkByID(idA); !ok || len(l.Users) != 0 {
+		t.Fatalf("saved: %+v", l)
+	}
+	waitUntil(t, 10*time.Second, "both connected", func() bool {
+		return linkState(a.app, "lab-b") == "connected" && linkState(b.app, "lab-a") == "connected"
+	})
+	if out, _ := meshJSON(t, b, "GET", "/api/v1/admin/mesh", nil, http.StatusOK); len(out["pending"].([]any)) != 0 {
+		t.Fatalf("pending after accept: %v", out["pending"])
+	}
+}
+
+func TestIgnoreStopsRequests(t *testing.T) {
+	a, b, idA := requestingPair(t)
+	if code, raw := b.do("POST", "/api/v1/admin/mesh/pending/"+config.FormatHubID(idA)+"/ignore", "", nil); code != http.StatusNoContent {
+		t.Fatalf("ignore: %d %s", code, raw)
+	}
+	if m := savedMesh(t, b); len(m.Ignored) != 1 || m.Ignored[0] != idA || len(m.Links) != 0 {
+		t.Fatalf("saved: %+v", m)
+	}
+	waitUntil(t, 10*time.Second, "lab-a refused", func() bool {
+		for _, l := range a.app.node.Links() {
+			if l.State == "refused" {
+				return true
+			}
+		}
+		return false
+	})
+	if reqs := b.app.node.Pending(); len(reqs) != 0 {
+		t.Fatalf("an ignored hub left a request: %+v", reqs)
+	}
+	if out, _ := meshJSON(t, b, "GET", "/api/v1/admin/mesh", nil, http.StatusOK); len(out["pending"].([]any)) != 0 {
+		t.Fatalf("pending after ignore: %v", out["pending"])
+	}
+	// The same request is gone for good: ignoring it again is a 404.
+	if code, _ := b.do("POST", "/api/v1/admin/mesh/pending/"+idA+"/ignore", "", nil); code != http.StatusNotFound {
+		t.Fatalf("ignoring twice: %d", code)
+	}
+}
+
+// Adding a hub by hand that was ignored lifts the ignore, and the link
+// comes up.
+func TestAddIgnoredIDUnignores(t *testing.T) {
+	a, b, idA := requestingPair(t)
+	if err := b.app.IgnoreRequest(idA); err != nil {
+		t.Fatal(err)
+	}
+	if m := savedMesh(t, b); len(m.Ignored) != 1 {
+		t.Fatalf("not ignored: %+v", m)
+	}
+	meshJSON(t, b, "POST", "/api/v1/admin/mesh/links", map[string]any{"id": config.FormatHubID(idA)}, http.StatusCreated)
+	m := savedMesh(t, b)
+	if len(m.Ignored) != 0 {
+		t.Fatalf("still ignored: %+v", m.Ignored)
+	}
+	if _, ok := m.LinkByID(idA); !ok {
+		t.Fatalf("no link: %+v", m)
+	}
+	waitUntil(t, 15*time.Second, "both connected", func() bool {
+		return linkState(a.app, "lab-b") == "connected" && linkState(b.app, "lab-a") == "connected"
+	})
+}
+
+// Links are found by ID, or by name when the name is unambiguous.
+func TestLinkRoutesTakeIDOrName(t *testing.T) {
+	b := newDisconnectedBench(t)
+	meshJSON(t, b, "PUT", "/api/v1/admin/mesh", map[string]any{"name": "lab-a"}, http.StatusOK)
+	meshJSON(t, b, "POST", "/api/v1/admin/mesh/links", map[string]any{"id": idB}, http.StatusCreated)
+	code, raw := b.do("PUT", "/api/v1/admin/mesh/links/"+idC, "", map[string]any{"off": true})
+	if code != http.StatusNotFound {
+		t.Fatalf("a well-formed ID that is not linked: %d %s", code, raw)
+	}
+	code, raw = b.do("DELETE", "/api/v1/admin/mesh/links/lab-x", "", nil)
+	if code != http.StatusNotFound {
+		t.Fatalf("a name that is not linked: %d %s", code, raw)
+	}
+	// Garbage that is neither is malformed, whatever the method.
+	code, raw = b.do("DELETE", "/api/v1/admin/mesh/links/Not%20A%20Hub", "", nil)
+	if code != http.StatusBadRequest {
+		t.Fatalf("neither an ID nor a name: %d %s", code, raw)
 	}
 }

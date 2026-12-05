@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -13,8 +14,10 @@ import (
 )
 
 const meshUsage = `usage:
+  benchhub mesh
   benchhub mesh name NAME
-Every command takes -config FILE.
+mesh prints this hub's name and ID, which other hubs link to. Every
+command takes -config FILE.
 `
 
 const linkUsage = `usage:
@@ -27,13 +30,13 @@ Every command takes -config FILE.
 // errNoName refuses a link on a hub that has no name in the mesh yet.
 var errNoName = errors.New("set this hub's name first: benchhub mesh name <name>")
 
-// runMesh is the "benchhub mesh" command: it sets this hub's name in the
-// mesh in the configuration file. It returns the exit code.
+// runMesh is the "benchhub mesh" command: it prints this hub's name and
+// ID, and sets its name in the mesh, in the configuration file. It
+// returns the exit code.
 func runMesh(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	c := &linkCmd{userCmd{stdin: stdin, stdout: stdout, stderr: stderr, running: runningMesh}, "mesh", meshUsage}
-	if len(args) == 0 {
-		fmt.Fprint(stderr, meshUsage)
-		return exitUsage
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") && args[0] != "-h" && args[0] != "--help" {
+		return c.show(args)
 	}
 	switch sub := args[0]; sub {
 	case "name":
@@ -126,6 +129,50 @@ func (c *linkCmd) named(path string) (*config.Config, error) {
 	return cfg, nil
 }
 
+// show prints this hub's name and ID. A file that has no identity yet
+// gets one first, so that the ID printed is the one the hub will use;
+// that is an edit, which is refused while benchhub serves the file.
+// Printing what is saved is always allowed.
+func (c *linkCmd) show(args []string) int {
+	fs := flag.NewFlagSet("mesh", flag.ContinueOnError)
+	fs.SetOutput(c.stderr)
+	path := fs.String("config", defaultConfigPath(), "configuration file (created if missing)")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitOK
+		}
+		return exitUsage
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(c.stderr, "benchhub: mesh takes no arguments\n\n%s", c.usage)
+		return exitUsage
+	}
+	var cfg *config.Config
+	var err error
+	if _, statErr := os.Stat(*path); errors.Is(statErr, os.ErrNotExist) {
+		cfg, err = c.open(*path, true)
+	} else {
+		cfg, err = config.Load(*path)
+	}
+	if err != nil {
+		return c.fail(err)
+	}
+	if cfg.EnsureMeshIdentity() {
+		if serverRunning(cfg) {
+			return c.fail(errors.New(c.running))
+		}
+		if err := c.saveMesh(cfg); err != nil {
+			return c.fail(err)
+		}
+	}
+	_, id, err := cfg.Mesh.Identity()
+	if err != nil {
+		return c.fail(err)
+	}
+	fmt.Fprintf(c.stdout, "name: %s\nid: %s\n", cfg.Mesh.Name, config.FormatHubID(id))
+	return exitOK
+}
+
 func (c *linkCmd) name(args []string) int {
 	fs := flag.NewFlagSet("name", flag.ContinueOnError)
 	path := fs.String("config", defaultConfigPath(), "configuration file (created if missing)")
@@ -209,10 +256,10 @@ func (c *linkCmd) list(args []string) int {
 			name = "-"
 		}
 		if address == "" {
-			address = "-"
+			address = "dynamic"
 		}
 		if users == "" {
-			users = "(all)"
+			users = "everyone"
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", config.FormatHubID(l.ID), name, address, users, yesNo(l.Off))
 	}

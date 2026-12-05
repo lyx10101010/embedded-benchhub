@@ -1,6 +1,10 @@
 package api
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"time"
 
@@ -16,8 +20,9 @@ type MeshManager interface {
 	// Mesh describes this hub's place in the mesh: its name and ID, its
 	// links and their state, and the hubs it reaches.
 	Mesh() MeshInfo
-	// UpdateMesh renames this hub or changes its holder grace. Renaming
-	// closes every link, which MeshInfo.Notice then says.
+	// UpdateMesh renames this hub or changes its holder grace or its
+	// discovery switch. Renaming closes every link, which MeshInfo.Notice
+	// then says.
 	UpdateMesh(u MeshUpdate) (MeshInfo, error)
 	// AddLink adds a link to the hub with the ID l.ID.
 	AddLink(l LinkUpdate) (LinkInfo, error)
@@ -27,6 +32,13 @@ type MeshManager interface {
 	// RemoveLink removes a link, named by its hub's ID or name, and
 	// closes it.
 	RemoveLink(link string) error
+	// AcceptRequest links the hub that asked to link with this one,
+	// named by its ID, for the given users (none: all). A hub that did
+	// not ask, or whose request expired, is target.ErrUnknown.
+	AcceptRequest(id string, users []string) (LinkInfo, error)
+	// IgnoreRequest drops the request of the hub with this ID and
+	// refuses it from now on.
+	IgnoreRequest(id string) error
 	// MeshActivity is the recent mesh activity: links up and down,
 	// refused handshakes and claims, names in conflict.
 	MeshActivity() []target.Event
@@ -38,16 +50,49 @@ type MeshInfo struct {
 	Name string `json:"name"`
 	// ID is this hub's ID, which other hubs link to.
 	ID string `json:"id"`
+	// Discovery is whether this hub announces itself on the local network
+	// and listens for others.
+	Discovery bool `json:"discovery"`
 	// HolderGrace is how long control held by users of an unreachable
 	// hub is kept, as a Go duration.
 	HolderGrace string     `json:"holder_grace"`
 	Links       []LinkInfo `json:"links"`
+	// Pending are the hubs that asked to link with this one and wait for
+	// an administrator to add or ignore them.
+	Pending []PendingInfo `json:"pending"`
+	// Nearby are the hubs heard on the local network, one entry each.
+	Nearby []NearbyHub `json:"nearby"`
 	// Hubs are the hubs this one reaches, and names in conflict, with
 	// the competing claims.
 	Hubs []Hub `json:"hubs"`
 	// Notice says what a change did besides what was asked, such as
 	// closing every link on a rename.
 	Notice string `json:"notice,omitempty"`
+}
+
+// PendingInfo is a hub that asked to link with this one.
+type PendingInfo struct {
+	// ID is the hub's ID, from the key it showed.
+	ID string `json:"id"`
+	// Name is the name it presented.
+	Name string `json:"name"`
+	// Address is where it said its web port is; empty when it said none.
+	Address string `json:"address,omitempty"`
+	// First and Last are when it asked first and last.
+	First time.Time `json:"first"`
+	Last  time.Time `json:"last"`
+}
+
+// NearbyHub is a hub heard on the local network. Only a hint: its ID is
+// whatever it announced, and a link to it still checks its key.
+type NearbyHub struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Address is where it was heard last, with the web port it announced.
+	Address string `json:"address"`
+	Version string `json:"version,omitempty"`
+	// Linked is whether this hub has a link to that ID already.
+	Linked bool `json:"linked"`
 }
 
 // LinkInfo is one link as administrators see it.
@@ -91,6 +136,33 @@ type MeshUpdate struct {
 	Name *string `json:"name,omitempty"`
 	// HolderGrace is a Go duration; "" is the default.
 	HolderGrace *string `json:"holder_grace,omitempty"`
+	// Discovery turns on or off announcing this hub on the local network
+	// and listening for others.
+	Discovery *bool `json:"discovery,omitempty"`
+}
+
+// LinkAccept is the body of accepting a request. It may be left out.
+type LinkAccept struct {
+	// Users are the users the new hub may speak for here; empty is all.
+	Users []string `json:"users,omitempty"`
+}
+
+// decodeOptional is decode for a body that may be empty.
+func decodeOptional(r *http.Request, v any) error {
+	r.Body = http.MaxBytesReader(nil, r.Body, 1<<20)
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		return errors.New("invalid JSON body: " + err.Error())
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return errors.New("invalid JSON body: " + err.Error())
+	}
+	return nil
 }
 
 // meshAdminRoutes administer this hub's links. They are on the public
@@ -144,6 +216,22 @@ func (s *Server) meshAdminRoutes(admin func(string, http.HandlerFunc)) {
 	})
 	admin("DELETE /api/v1/admin/mesh/links/{link}", func(w http.ResponseWriter, r *http.Request) {
 		if err := m.RemoveLink(r.PathValue("link")); err != nil {
+			writeErr(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	admin("POST /api/v1/admin/mesh/pending/{id}/accept", func(w http.ResponseWriter, r *http.Request) {
+		var a LinkAccept
+		if err := decodeOptional(r, &a); err != nil {
+			writeErr(w, err)
+			return
+		}
+		out, err := m.AcceptRequest(r.PathValue("id"), a.Users)
+		reply(w, http.StatusOK, out, err)
+	})
+	admin("POST /api/v1/admin/mesh/pending/{id}/ignore", func(w http.ResponseWriter, r *http.Request) {
+		if err := m.IgnoreRequest(r.PathValue("id")); err != nil {
 			writeErr(w, err)
 			return
 		}

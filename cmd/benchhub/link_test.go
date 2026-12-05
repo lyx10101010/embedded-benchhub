@@ -71,7 +71,7 @@ func TestLinkCommands(t *testing.T) {
 	if code != exitOK || strings.Contains(out+errOut, key) {
 		t.Fatalf("list: exit %d, %q, %q", code, out, errOut)
 	}
-	for _, want := range []string{"ID", "NAME", "ADDRESS", "USERS", "OFF", grouped, "192.0.2.20:7300", "alice,claude", "(all)"} {
+	for _, want := range []string{"ID", "NAME", "ADDRESS", "USERS", "OFF", grouped, "192.0.2.20:7300", "alice,claude", "everyone", "dynamic"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("list lacks %q: %q", want, out)
 		}
@@ -113,7 +113,9 @@ func TestMeshNameRefusals(t *testing.T) {
 	if load(t, path).Mesh != nil {
 		t.Fatal("a refused name was saved")
 	}
-	for _, args := range [][]string{{}, {"bogus"}, {"name", "-config", path}, {"name", "a", "b", "-config", path}} {
+	// mesh with no arguments prints, so it is not here: it would read the
+	// default configuration file.
+	for _, args := range [][]string{{"bogus"}, {"name", "-config", path}, {"name", "a", "b", "-config", path}, {"-config", path, "extra"}} {
 		if code, _, _ := meshCmd("", args...); code != exitUsage {
 			t.Errorf("mesh %q: exit %d, want %d", args, code, exitUsage)
 		}
@@ -166,5 +168,167 @@ func TestLinkRefusesWhileTheServerRuns(t *testing.T) {
 	// Listing is safe.
 	if code, out, errOut := link("", "list", "-config", path); code != exitOK || !strings.Contains(out, config.FormatHubID(idB)) {
 		t.Fatalf("list while running: exit %d, %q, %q", code, out, errOut)
+	}
+}
+
+func TestMeshPrintsStableID(t *testing.T) {
+	path := userConfig(t, "")
+	if load(t, path).Mesh != nil {
+		t.Fatal("the test config has a mesh already")
+	}
+	code, out, errOut := meshCmd("", "-config", path)
+	if code != exitOK || errOut != "" {
+		t.Fatalf("mesh: exit %d, %q, %q", code, out, errOut)
+	}
+	m := load(t, path).Mesh
+	if m == nil || m.Key == "" || m.Name == "" {
+		t.Fatalf("the identity was not saved: %+v", m)
+	}
+	_, id, err := m.Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "name: " + m.Name + "\nid: " + config.FormatHubID(id) + "\n"
+	if out != want {
+		t.Fatalf("mesh printed %q, want %q", out, want)
+	}
+	if strings.Contains(out+errOut, m.Key) {
+		t.Fatal("mesh printed the key")
+	}
+	// The ID is the same the next time, and after a rename.
+	if _, again, _ := meshCmd("", "-config", path); again != out {
+		t.Fatalf("mesh printed %q the second time", again)
+	}
+	if code, _, errOut := meshCmd("", "name", "lab-a", "-config", path); code != exitOK {
+		t.Fatalf("mesh name: %q", errOut)
+	}
+	_, renamed, _ := meshCmd("", "-config", path)
+	if want := "name: lab-a\nid: " + config.FormatHubID(id) + "\n"; renamed != want {
+		t.Fatalf("after a rename: %q, want %q", renamed, want)
+	}
+	// A file that does not exist yet is made, as by mesh name.
+	missing := filepath.Join(t.TempDir(), "new", "benchhub.yaml")
+	if code, out, errOut := meshCmd("", "-config", missing); code != exitOK || !strings.HasPrefix(out, "name: ") {
+		t.Fatalf("mesh on a new file: exit %d, %q, %q", code, out, errOut)
+	}
+	if m := load(t, missing).Mesh; m == nil || m.Key == "" {
+		t.Fatalf("a new file has no identity: %+v", m)
+	}
+	// Arguments other than name are refused.
+	if code, _, _ := meshCmd("", "bogus"); code != exitUsage {
+		t.Fatalf("mesh bogus: exit %d", code)
+	}
+}
+
+// While benchhub serves the file, mesh prints what is saved, and refuses
+// only when printing would mean saving an identity that is not there: the
+// running hub would overwrite it, with another key.
+func TestMeshWhileTheServerRuns(t *testing.T) {
+	path := userConfig(t, "")
+	c := load(t, path)
+	c.Listen = healthServer(t)
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := meshCmd("", "-config", path)
+	if code != exitError || out != "" || !strings.Contains(errOut, "benchhub is running with this configuration") {
+		t.Fatalf("mesh without an identity while running: exit %d, %q, %q", code, out, errOut)
+	}
+	if load(t, path).Mesh != nil {
+		t.Fatal("a refused mesh wrote the file")
+	}
+	// Once the hub has its identity, which it saves when it starts,
+	// printing is always allowed.
+	c = load(t, path)
+	c.EnsureMeshIdentity()
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	_, id, _ := c.Mesh.Identity()
+	code, out, errOut = meshCmd("", "-config", path)
+	if code != exitOK || out != "name: "+c.Mesh.Name+"\nid: "+config.FormatHubID(id)+"\n" {
+		t.Fatalf("mesh while running: exit %d, %q, %q", code, out, errOut)
+	}
+}
+
+func TestLinkAddByID(t *testing.T) {
+	path := userConfig(t, "")
+	if code, _, errOut := meshCmd("", "name", "lab-a", "-config", path); code != exitOK {
+		t.Fatalf("mesh name: %q", errOut)
+	}
+	// The ID as shown by the other hub, in capitals and with spaces.
+	spelled := strings.ToUpper(strings.ReplaceAll(config.FormatHubID(idB), "-", " "))
+	code, out, errOut := link("", "add", spelled, "--users", "alice, claude,alice,", "--address", "192.0.2.20:7300", "-config", path)
+	if code != exitOK || out != "link to hub "+config.FormatHubID(idB)+" added\n" {
+		t.Fatalf("add: exit %d, %q, %q", code, out, errOut)
+	}
+	l, ok := load(t, path).Mesh.LinkByID(idB)
+	if !ok || l.ID != idB || l.Name != "" || l.Address != "192.0.2.20:7300" || strings.Join(l.Users, ",") != "alice,claude" {
+		t.Fatalf("saved: %+v", l)
+	}
+	// The ID may come after the flags, and the link needs nothing else.
+	if code, _, errOut := link("", "add", "-config", path, idC); code != exitOK {
+		t.Fatalf("add with the ID last: exit %d, %q", code, errOut)
+	}
+	if l, _ := load(t, path).Mesh.LinkByID(idC); l == nil || l.Address != "" || len(l.Users) != 0 {
+		t.Fatalf("a link with only an ID: %+v", l)
+	}
+	// Refusals: not an ID, a duplicate, and this hub's own ID.
+	_, own, _ := load(t, path).Mesh.Identity()
+	for arg, want := range map[string]string{
+		"lab-b": "hub ID", config.FormatHubID(idB): "already a link", own: "own ID",
+	} {
+		if code, _, errOut := link("", "add", arg, "-config", path); code != exitError || !strings.Contains(errOut, want) {
+			t.Errorf("add %q: exit %d, %q, want %q", arg, code, errOut, want)
+		}
+	}
+	if n := len(load(t, path).Mesh.Links); n != 2 {
+		t.Fatalf("%d links saved", n)
+	}
+}
+
+func TestLinkRmAmbiguousName(t *testing.T) {
+	path := userConfig(t, "")
+	if code, _, errOut := meshCmd("", "name", "lab-a", "-config", path); code != exitOK {
+		t.Fatalf("mesh name: %q", errOut)
+	}
+	// Two hubs that present the same name, as the names are learned and
+	// nothing makes them unique.
+	c := load(t, path)
+	c.Mesh.Links = []config.Link{{ID: idB, Name: "lab-x"}, {ID: idC, Name: "lab-x"}}
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := link("", "rm", "lab-x", "-config", path)
+	if code != exitError || out != "" || !strings.Contains(errOut, "more than one link") || !strings.Contains(errOut, "hub ID") {
+		t.Fatalf("rm of a shared name: exit %d, %q, %q", code, out, errOut)
+	}
+	if n := len(load(t, path).Mesh.Links); n != 2 {
+		t.Fatalf("a refused rm left %d links", n)
+	}
+	// The ID names one of them.
+	if code, out, errOut := link("", "rm", config.FormatHubID(idC), "-config", path); code != exitOK || out != "link to hub "+config.FormatHubID(idC)+" removed\n" {
+		t.Fatalf("rm by ID: exit %d, %q, %q", code, out, errOut)
+	}
+	if links := load(t, path).Mesh.Links; len(links) != 1 || links[0].ID != idB {
+		t.Fatalf("saved: %+v", links)
+	}
+	// Now the name is unique, and removes the other.
+	if code, _, errOut := link("", "rm", "lab-x", "-config", path); code != exitOK {
+		t.Fatalf("rm by name: %q", errOut)
+	}
+}
+
+// Nothing in the help of the mesh commands speaks of a secret.
+func TestMeshHelpHasNoSecret(t *testing.T) {
+	_, a, _ := meshCmd("", "help")
+	_, b, _ := link("", "help")
+	for _, text := range []string{a, b, meshUsage, linkUsage} {
+		if strings.Contains(strings.ToLower(text), "secret") {
+			t.Fatalf("help mentions a secret: %s", text)
+		}
+	}
+	if !strings.Contains(a, "benchhub mesh\n") && !strings.Contains(a, "benchhub mesh ") {
+		t.Fatalf("mesh help lacks the bare command: %s", a)
 	}
 }

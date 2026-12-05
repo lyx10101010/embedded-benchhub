@@ -43,9 +43,11 @@ func (a *App) meshInfo(m *config.Mesh) api.MeshInfo {
 		_, id, _ = m.Identity()
 	}
 	info := api.MeshInfo{
-		Name: m.Name, ID: id, HolderGrace: graceText(grace),
-		Links: make([]api.LinkInfo, 0, len(m.Links)),
-		Hubs:  meshRemote{a.node}.Hubs(),
+		Name: m.Name, ID: id, HolderGrace: graceText(grace), Discovery: m.DiscoveryOn(),
+		Links:   make([]api.LinkInfo, 0, len(m.Links)),
+		Hubs:    meshRemote{a.node}.Hubs(),
+		Pending: pendingInfo(a.node.Pending()),
+		Nearby:  nearbyInfo(a.node.Nearby(), m),
 	}
 	status := map[string]mesh.LinkStatus{}
 	for _, s := range a.node.Links() {
@@ -55,6 +57,35 @@ func (a *App) meshInfo(m *config.Mesh) api.MeshInfo {
 		info.Links = append(info.Links, linkInfo(l, status[l.ID]))
 	}
 	return info
+}
+
+// pendingInfo is the link requests as administrators see them, oldest
+// first.
+func pendingInfo(reqs []mesh.Request) []api.PendingInfo {
+	out := make([]api.PendingInfo, 0, len(reqs))
+	for _, r := range reqs {
+		out = append(out, api.PendingInfo{ID: r.ID, Name: r.Name, Address: r.Address, First: r.First, Last: r.Last})
+	}
+	return out
+}
+
+// nearbyInfo is the hubs heard on the LAN, one entry per ID: a hub heard
+// at two addresses (two interfaces, or a moved lease) shows the address
+// heard last. Linked says whether m has a link to the ID.
+func nearbyInfo(heard []mesh.Nearby, m *config.Mesh) []api.NearbyHub {
+	latest := map[string]mesh.Nearby{}
+	for _, h := range heard {
+		if cur, ok := latest[h.ID]; !ok || h.Seen.After(cur.Seen) {
+			latest[h.ID] = h
+		}
+	}
+	out := make([]api.NearbyHub, 0, len(latest))
+	for _, h := range latest {
+		_, linked := m.LinkByID(h.ID)
+		out = append(out, api.NearbyHub{ID: h.ID, Name: h.Name, Address: h.Address, Version: h.Version, Linked: linked})
+	}
+	slices.SortFunc(out, func(a, b api.NearbyHub) int { return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID)) })
+	return out
 }
 
 // linkInfo is the link l in state st.
@@ -93,7 +124,14 @@ func (a *App) savedLink(m *config.Mesh, id string) api.LinkInfo {
 // findLink finds the link a person means by link, its hub's ID or name.
 // None is target.ErrUnknown; a name two links present is errConfig.
 func findLink(m *config.Mesh, link string) (*config.Link, error) {
-	l, err := m.FindLink(strings.TrimSpace(link))
+	link = strings.TrimSpace(link)
+	// Something that is neither is malformed, not merely unknown. The
+	// error says what an ID looks like and never shows text that is not
+	// hex, in case a key was pasted.
+	if _, err := config.ParseHubID(link); err != nil && config.CheckHubName(link) != nil {
+		return nil, errConfig{err}
+	}
+	l, err := m.FindLink(link)
 	switch {
 	case errors.Is(err, config.ErrNoLink):
 		return nil, fmt.Errorf("%w: %w", target.ErrUnknown, err)
@@ -103,8 +141,9 @@ func findLink(m *config.Mesh, link string) (*config.Link, error) {
 	return l, nil
 }
 
-// UpdateMesh renames this hub or changes its holder grace. A rename
-// closes every link: the other hubs route by this hub's name.
+// UpdateMesh renames this hub or changes its holder grace or discovery
+// switch. A rename closes every link: the other hubs route by this
+// hub's name.
 func (a *App) UpdateMesh(u api.MeshUpdate) (api.MeshInfo, error) {
 	var renamed bool
 	var from string
@@ -115,6 +154,10 @@ func (a *App) UpdateMesh(u api.MeshUpdate) (api.MeshInfo, error) {
 		}
 		if u.HolderGrace != nil {
 			c.Mesh.HolderGrace = strings.TrimSpace(*u.HolderGrace)
+		}
+		if u.Discovery != nil {
+			on := *u.Discovery
+			c.Mesh.Discovery = &on
 		}
 		renamed = from != "" && c.Mesh.Name != from && len(c.Mesh.Links) > 0
 		return nil
@@ -163,6 +206,9 @@ func (a *App) AddLink(u api.LinkUpdate) (api.LinkInfo, error) {
 			return errConfig{fmt.Errorf("there is already a link to hub %s", config.FormatHubID(id))}
 		}
 		c.Mesh.Links = append(c.Mesh.Links, nl)
+		// Adding a hub by hand is a decision, which lifts an earlier
+		// "ignore".
+		c.Mesh.Ignored = slices.DeleteFunc(c.Mesh.Ignored, func(i string) bool { return i == id })
 		return nil
 	})
 	if err != nil {
@@ -351,16 +397,13 @@ func (a *App) applyMesh(change func(*config.Config) error) (*config.Mesh, error)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	next := a.cfg.Clone()
-	if next.Mesh == nil {
-		next.Mesh = &config.Mesh{}
-	}
+	// A hub made without LoadOrCreate, as in tests, gets its section, key
+	// and name on its first mesh change. Before the change, so that a
+	// change sees the identity the hub will have, and one that renames
+	// the hub to nothing is not undone.
+	next.EnsureMeshIdentity()
 	if err := change(next); err != nil {
 		return nil, err
-	}
-	// A hub made without LoadOrCreate, as in tests, gets its key on its
-	// first mesh change.
-	if strings.TrimSpace(next.Mesh.Key) == "" {
-		next.Mesh.Key = config.NewMeshKey()
 	}
 	// CheckMesh's errors never show the key.
 	if err := next.CheckMesh(); err != nil {
