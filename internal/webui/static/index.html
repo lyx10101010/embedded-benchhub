@@ -973,7 +973,27 @@
     </form>
   </dialog>
 
-  <!-- Remote sign-in -->
+  <!-- First run: create the first administrator with the setup code -->
+  <dialog id="setup" class="dialog">
+    <form id="setup-form" method="dialog" novalidate>
+      <header><h2>Create the first administrator</h2></header>
+      <div class="dialog-body">
+        <label class="field"><span>Setup code</span>
+          <input id="setup-code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABCD-EFGH-JKMN">
+          <small>The setup code was printed by benchhub when it started, and is in setup-code.txt next to its config.</small></label>
+        <label class="field"><span>Name</span>
+          <input id="setup-name" type="text" autocomplete="username" autocapitalize="none" spellcheck="false"></label>
+        <label class="field"><span>Password</span>
+          <input id="setup-pass" type="password" autocomplete="new-password"></label>
+        <label class="field"><span>Repeat password</span>
+          <input id="setup-pass2" type="password" autocomplete="new-password"></label>
+        <p id="setup-error" class="form-error" hidden></p>
+      </div>
+      <footer><div class="spacer"></div><button type="submit" class="btn primary">Create administrator</button></footer>
+    </form>
+  </dialog>
+
+  <!-- Sign-in -->
   <dialog id="login" class="dialog">
     <form id="login-form" method="dialog" novalidate>
       <header><h2>Sign in to this bench</h2></header>

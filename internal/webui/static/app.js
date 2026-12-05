@@ -1,14 +1,16 @@
 // benchhub web UI.
 //
-// The browser on the bench machine is the administrator and needs no token
-// (requests carry X-Benchhub-Local). Others sign in with their user name and
-// password, or with their personal token, which a link may carry in the URL
-// fragment. Console output streams over a WebSocket as
+// Every page signs in: with a user name and password, or with a personal
+// token, which a link may carry in the URL fragment. A bench with no
+// administrator yet shows the setup dialog first, which takes the setup
+// code benchhub printed. Console output streams over a WebSocket as
 // binary frames; control changes and timeline events arrive as JSON.
 (function () {
   "use strict";
 
   const TOKEN_KEY = "benchhub.token";
+  // MIN_PASSWORD is the shortest password the server takes; it checks too.
+  const MIN_PASSWORD = 8;
   const $ = (id) => document.getElementById(id);
 
   // Replies the terminal emulator generates on its own (cursor position,
@@ -35,8 +37,7 @@
   };
 
   const state = {
-    mode: "local", // "local" (bench machine) or "token" (a session or personal token)
-    token: "",
+    token: "", // the session or personal token every request carries
     you: null,
     self: null, // the user as whoami named them; you follows each stream's hello
     hub: "", // this hub's name in the mesh; "" when it is in none
@@ -299,6 +300,7 @@
   document.querySelectorAll("[data-close]").forEach((b) => (b.onclick = () => b.closest("dialog").close()));
   document.querySelectorAll("[data-copy]").forEach((b) => (b.onclick = () => copy($(b.dataset.copy).textContent, b)));
   $("login-form").addEventListener("submit", onLogin);
+  $("setup-form").addEventListener("submit", onSetup);
   $("login-mode").onclick = () => setLoginMode($("login-token").hidden ? "token" : "password");
   $("sign-out").onclick = signOut;
   $("connect-agent").onchange = renderConnect;
@@ -466,33 +468,35 @@
 
   // ---- startup & auth -------------------------------------------------------
 
-  // boot picks who we are. A token in the URL wins; otherwise the bench
-  // machine's own browser is the administrator, even if it once stored a
-  // token; otherwise a stored session or token; otherwise ask.
+  // boot picks who we are. A token in the URL wins; otherwise a stored
+  // session or token; otherwise the setup dialog if the bench has no
+  // administrator yet, or else the sign-in dialog. A setup code in the URL
+  // (from the page the launcher opens) is kept for the setup dialog and
+  // taken out of the address at once.
   async function boot() {
-    const fromHash = new URLSearchParams(location.hash.slice(1)).get("token");
-    if (fromHash) {
-      saveToken(fromHash);
-      history.replaceState(null, "", location.pathname);
-    } else {
-      state.mode = "local";
-      try {
-        return start(await api("GET", "/api/v1/whoami"));
-      } catch (err) {
-        if (err.status !== 401) return fatal(err);
-      }
-    }
+    const params = new URLSearchParams(location.hash.slice(1));
+    const fromHash = params.get("token");
+    const setupCode = params.get("setup") || "";
+    if (fromHash) saveToken(fromHash);
+    if (fromHash || setupCode) history.replaceState(null, "", location.pathname + location.search);
     const stored = loadToken();
     if (stored) {
-      state.mode = "token";
       state.token = stored;
       try {
         return start(await api("GET", "/api/v1/whoami"));
       } catch (err) {
         if (err.status !== 401) return fatal(err);
+        state.token = "";
         saveToken("");
       }
     }
+    let needed;
+    try {
+      needed = (await api("GET", "/api/v1/setup")).needed;
+    } catch (err) {
+      return fatal(err);
+    }
+    if (needed) return askSetup(setupCode, "");
     askLogin(stored ? "Your sign-in has ended. Sign in again." : "");
   }
 
@@ -505,10 +509,58 @@
   }
 
   function askLogin(message) {
+    if ($("setup").open) $("setup").close();
     $("login-error").hidden = !message;
     $("login-error").textContent = message || "";
     if (!$("login").open) $("login").showModal();
     loginFocus();
+  }
+
+  // askSetup opens the dialog that creates the first administrator, with
+  // the setup code filled in when the page came with one.
+  function askSetup(code, message) {
+    if (code) $("setup-code").value = code;
+    $("setup-error").hidden = !message;
+    $("setup-error").textContent = message || "";
+    if (!$("setup").open) $("setup").showModal();
+    if (!$("setup-code").value) $("setup-code").focus();
+    else if (!$("setup-name").value) $("setup-name").focus();
+    else $("setup-pass").focus();
+  }
+
+  // onSetup creates the first administrator with the setup code, which
+  // signs the page in as them. The server checks everything again.
+  async function onSetup(e) {
+    e.preventDefault();
+    const code = $("setup-code").value.trim();
+    const name = $("setup-name").value.trim();
+    const password = $("setup-pass").value;
+    if (!code || !name || !password) return askSetup("", "Enter the setup code, a user name and a password.");
+    if (password.length < MIN_PASSWORD) return askSetup("", `The password needs at least ${MIN_PASSWORD} characters.`);
+    if (password !== $("setup-pass2").value) return askSetup("", "The two passwords are not the same.");
+    let credential;
+    try {
+      credential = (await api("POST", "/api/v1/setup", { code, name, password })).token;
+    } catch (err) {
+      if (err.status === 409 || err.code === "setup_done") {
+        // Someone else finished the setup first: sign in instead.
+        $("setup-pass").value = "";
+        $("setup-pass2").value = "";
+        return askLogin("An administrator already exists. Sign in with your user name and password.");
+      }
+      return askSetup("", err.message);
+    }
+    state.token = credential;
+    try {
+      const me = await api("GET", "/api/v1/whoami");
+      saveToken(credential);
+      for (const id of ["setup-code", "setup-pass", "setup-pass2"]) $(id).value = "";
+      $("setup").close();
+      start(me);
+    } catch (err) {
+      state.token = "";
+      askSetup("", err.message);
+    }
   }
 
   // setLoginMode switches the sign-in dialog between a user name and
@@ -533,7 +585,6 @@
   async function onLogin(e) {
     e.preventDefault();
     let credential;
-    state.mode = "token";
     state.token = "";
     if (!$("login-token").hidden) {
       credential = $("token").value.trim();
@@ -594,10 +645,11 @@
     state.ble.allowed = !!me.ble;
     state.version = me.version;
     document.querySelectorAll(".admin-only").forEach((n) => (n.hidden = !state.admin));
-    const local = state.mode === "local";
-    $("whoami").textContent = local ? `This machine · ${me.version}` : `Signed in as ${me.actor.name}`;
-    $("whoami").title = local ? "" : `${me.actor.name} (${me.actor.kind}${state.admin ? ", administrator" : ""}) · ${me.version}`;
-    $("sign-out").hidden = local;
+    $("whoami").textContent = `Signed in as ${me.actor.name}`;
+    $("whoami").title = `${me.actor.name} (${me.actor.kind}${state.admin ? ", administrator" : ""}) · ${me.version}`;
+    // Hidden until here so that the sign-in and setup dialogs open over a
+    // bar with nothing to sign out of; whoever is signed in can always.
+    $("sign-out").hidden = false;
     await refreshTargets();
     if (state.admin) {
       loadUpdate();
@@ -1614,7 +1666,7 @@
     renderHeader();
     $("no-devices-text").textContent = state.admin
       ? "Add a board from the Add device tab."
-      : "Devices are added from the browser on the bench machine.";
+      : "Ask an administrator to add devices.";
     $("no-devices-add").hidden = !state.admin;
   }
 
@@ -2663,7 +2715,7 @@
   }
 
   function isYou(u) {
-    return state.mode !== "local" && !!state.you && state.you.name === u.name;
+    return !!state.you && state.you.name === u.name;
   }
 
   // renderUsers draws a row per user that leads to the user's page.
@@ -3017,8 +3069,7 @@
     if (sshUp) {
       const host = new URL(a.base).hostname;
       const device = (currentTarget() && !currentTarget().hub && state.current) || localTargets()[0]?.name || "DEVICE";
-      const user = state.mode === "local" ? "USER" : state.you.name;
-      $("ssh-command").textContent = `ssh -p ${st.ssh_port} ${user}+${device}@${host}`;
+      $("ssh-command").textContent = `ssh -p ${st.ssh_port} ${state.you.name}+${device}@${host}`;
     }
   }
 
@@ -5113,8 +5164,7 @@
 
   async function api(method, path, body, signal) {
     const headers = {};
-    if (state.mode === "local") headers["X-Benchhub-Local"] = "1";
-    else if (state.token) headers.Authorization = "Bearer " + state.token;
+    if (state.token) headers.Authorization = "Bearer " + state.token;
     const raw = body instanceof Blob;
     if (body !== undefined) headers["Content-Type"] = raw ? "application/octet-stream" : "application/json";
     if (method !== "GET") state.inflight++;
@@ -5132,10 +5182,11 @@
         data = await res.json();
       } catch (_) {}
     }
-    if (res.status === 401 && state.mode !== "local" && state.you && path !== "/api/v1/login") {
+    if (res.status === 401 && state.you && path !== "/api/v1/login" && path !== "/api/v1/setup") {
       // The session ended: signed out elsewhere, the user was removed, or
       // benchhub restarted (sessions live in memory). Loading the page
-      // again finds the stored session refused and asks to sign in. An
+      // again finds the stored session refused and asks to sign in (or to
+      // set up, if the bench has no administrator any more). An
       // editor with unsaved changes is not lost that way: the sign-in
       // dialog opens over it, and what was asked fails, to be tried again
       // once signed in. Before start (state.you unset), and for a sign-in,

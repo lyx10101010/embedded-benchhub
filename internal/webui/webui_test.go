@@ -291,6 +291,95 @@ func TestSignInWithUsers(t *testing.T) {
 	}
 }
 
+// TestPageAlwaysSignsIn checks that the page has no passwordless mode:
+// it never sends X-Benchhub-Local, has no "local" mode or "This machine"
+// label, shows Sign out whoever is signed in, and names the signed-in user
+// where it used to special-case the bench machine.
+func TestPageAlwaysSignsIn(t *testing.T) {
+	page, err := files.ReadFile("static/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := files.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(data)
+	for _, gone := range []string{"X-Benchhub-Local", "state.mode", "This machine", `mode: "local"`} {
+		if strings.Contains(js, gone) {
+			t.Errorf("app.js still has %q", gone)
+		}
+	}
+	if !regexp.MustCompile(`<button id="sign-out"`).MatchString(string(page)) {
+		t.Error("index.html lacks #sign-out")
+	}
+	// Sign out starts hidden, until someone is signed in, and is then
+	// shown for everyone: no condition on who they are.
+	if got := strings.Count(js, `$("sign-out").hidden`); got != 1 || !strings.Contains(funcBody(t, js, "start"), `$("sign-out").hidden = false;`) {
+		t.Error("start() must show Sign out unconditionally, and nothing else may touch its hidden state")
+	}
+	if got := funcBody(t, js, "isYou"); strings.Contains(got, "local") {
+		t.Errorf("isYou special-cases local: %s", got)
+	}
+	if strings.Contains(js, `? "USER" :`) {
+		t.Error("the SSH hint falls back to a placeholder user name")
+	}
+}
+
+// TestSetupDialog checks the first-run dialog and the boot order: a token
+// in the address, then a stored credential, then setup if the hub asks for
+// it, then the sign-in dialog. The setup code from #setup= fills the
+// dialog and is taken out of the address.
+func TestSetupDialog(t *testing.T) {
+	data, err := files.ReadFile("static/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(data)
+	data, err = files.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(data)
+	start := strings.Index(page, `<dialog id="setup"`)
+	if start < 0 {
+		t.Fatal("index.html has no setup dialog")
+	}
+	setup, _, _ := strings.Cut(page[start:], "</dialog>")
+	for _, id := range []string{"setup-form", "setup-code", "setup-name", "setup-pass", "setup-pass2", "setup-error"} {
+		if !strings.Contains(setup, `id="`+id+`"`) {
+			t.Errorf("the setup dialog lacks #%s", id)
+		}
+	}
+	for _, want := range []string{"Create the first administrator", "setup-code.txt"} {
+		if !strings.Contains(setup, want) {
+			t.Errorf("the setup dialog does not say %q", want)
+		}
+	}
+	boot := funcBody(t, js, "boot")
+	order := []string{`get("token")`, "loadToken()", `"/api/v1/setup"`, "askSetup(", "askLogin("}
+	last := -1
+	for _, want := range order {
+		at := strings.Index(boot, want)
+		if at < 0 || at < last {
+			t.Errorf("boot() lacks %q, or has it out of order", want)
+			continue
+		}
+		last = at
+	}
+	for _, want := range []string{`get("setup")`, "history.replaceState"} {
+		if !strings.Contains(boot, want) {
+			t.Errorf("boot() lacks %q", want)
+		}
+	}
+	on := funcBody(t, js, "onSetup")
+	for _, want := range []string{`"/api/v1/setup"`, "MIN_PASSWORD", "setup_done", "askLogin("} {
+		if !strings.Contains(on, want) {
+			t.Errorf("onSetup lacks %q", want)
+		}
+	}
+}
+
 // TestUsersAndGrants checks that administrators manage users on the Users
 // tab, each on a page of its own, and grants from both sides with one row
 // renderer: per board on the user's page and per user on the device
@@ -540,7 +629,7 @@ func TestDialogsBecamePages(t *testing.T) {
 	for _, m := range regexp.MustCompile(`<dialog id="([a-z-]+)"`).FindAllStringSubmatch(page, -1) {
 		dialogs = append(dialogs, m[1])
 	}
-	if got, want := strings.Join(dialogs, " "), "memory-dialog send-dialog flash-dialog login mesh-add-dialog mesh-accept-dialog"; got != want {
+	if got, want := strings.Join(dialogs, " "), "memory-dialog send-dialog flash-dialog setup login mesh-add-dialog mesh-accept-dialog"; got != want {
 		t.Errorf("dialogs are %q, want %q", got, want)
 	}
 	connect := pageSection(t, page, "connect")
@@ -671,7 +760,7 @@ func TestUnsavedWorkOutlivesASignOut(t *testing.T) {
 	js := string(data)
 	api := funcBody(t, js, "api")
 	for _, want := range []string{
-		`if (res.status === 401 && state.mode !== "local" && state.you && path !== "/api/v1/login") {`,
+		`if (res.status === 401 && state.you && path !== "/api/v1/login" && path !== "/api/v1/setup") {`,
 		"if (!state.dirty) {\n        location.reload();",
 		`if (!$("login").open) askLogin(SIGNED_OUT);`,
 		"const err = new Error(SIGNED_OUT);",
