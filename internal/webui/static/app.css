@@ -515,6 +515,11 @@ a.btn { text-decoration: none; }
 .dialog::backdrop { background: var(--backdrop); backdrop-filter: blur(2px); }
 .dialog form { display: flex; flex-direction: column; max-height: calc(100vh - 48px); }
 .dialog header { padding: 14px 16px 4px; }
+.dialog header:has(.dialog-lang) { display: flex; align-items: center; gap: 12px; }
+.dialog-lang { margin-left: auto; display: flex; gap: 2px; font-size: var(--fs-md); }
+.dialog-lang button { border: 0; background: none; color: var(--muted); padding: 2px 6px; border-radius: 6px; cursor: pointer; font: inherit; }
+.dialog-lang button:hover { background: var(--hover); color: var(--fg); }
+.dialog-lang button[aria-pressed="true"] { color: var(--fg); font-weight: 600; }
 .dialog h2 { margin: 0; font-size: var(--fs-title); font-weight: 650; }
 .dialog-body { padding: 6px 16px 13px; overflow-y: auto; }
 .dialog footer { display: flex; gap: 6px; align-items: center; padding: 10px 16px; border-top: 1px solid var(--line-2); background: var(--card-2); }

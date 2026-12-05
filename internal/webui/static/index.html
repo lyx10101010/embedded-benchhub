@@ -987,7 +987,13 @@
   <!-- First run: create the first administrator with the setup code -->
   <dialog id="setup" class="dialog">
     <form id="setup-form" method="dialog" novalidate>
-      <header><h2>Create the first administrator</h2></header>
+      <header><h2>Create the first administrator</h2>
+        <!-- The top bar's language menu is behind this dialog. -->
+        <div class="dialog-lang" role="group" aria-label="Language">
+          <button type="button" data-lang="en" aria-pressed="false"><span lang="en" data-i18n-skip>English</span></button>
+          <button type="button" data-lang="zh-CN" aria-pressed="false"><span lang="zh-CN">&#x4E2D;&#x6587;</span></button>
+        </div>
+      </header>
       <div class="dialog-body">
         <label class="field"><span>Setup code</span>
           <input id="setup-code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABCD-EFGH-JKMN">
@@ -1007,7 +1013,13 @@
   <!-- Sign-in -->
   <dialog id="login" class="dialog">
     <form id="login-form" method="dialog" novalidate>
-      <header><h2>Sign in to this bench</h2></header>
+      <header><h2>Sign in to this bench</h2>
+        <!-- The top bar's language menu is behind this dialog. -->
+        <div class="dialog-lang" role="group" aria-label="Language">
+          <button type="button" data-lang="en" aria-pressed="false"><span lang="en" data-i18n-skip>English</span></button>
+          <button type="button" data-lang="zh-CN" aria-pressed="false"><span lang="zh-CN">&#x4E2D;&#x6587;</span></button>
+        </div>
+      </header>
       <div class="dialog-body">
         <div id="login-password">
           <label class="field"><span>User name</span>

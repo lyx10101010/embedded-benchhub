@@ -577,7 +577,7 @@ func TestDeviceEditorIsAPage(t *testing.T) {
 			t.Errorf("#%s is not in the editor's footer", id)
 		}
 	}
-	for _, want := range []string{`confirm("Discard your changes?")`, "state.dirty ||", "if (!leaveOk()) return setAddress(prev);"} {
+	for _, want := range []string{`confirm(t("Discard your changes?"))`, "state.dirty ||", "if (!leaveOk()) return setAddress(prev);"} {
 		if !strings.Contains(js, want) {
 			t.Errorf("app.js lacks %q", want)
 		}
@@ -712,7 +712,7 @@ func TestSplitConsoles(t *testing.T) {
 	page, js, css := read("index.html"), read("app.js"), read("app.css")
 
 	var layouts []string
-	for _, m := range regexp.MustCompile(`\{ id: "([^"]+)", panes: (\d), label: "[^"]+" \}`).FindAllStringSubmatch(js, -1) {
+	for _, m := range regexp.MustCompile(`\{ id: "([^"]+)", panes: (\d), label: tKey\("[^"]+"\) \}`).FindAllStringSubmatch(js, -1) {
 		layouts = append(layouts, m[1]+":"+m[2])
 		if m[1] != "1" && !strings.Contains(css, `.panes[data-layout="`+m[1]+`"]`) {
 			t.Errorf("app.css does not lay out the panes for layout %q", m[1])
@@ -799,7 +799,7 @@ func TestUnsavedWorkOutlivesASignOut(t *testing.T) {
 	save := funcBody(t, js, "onSaveUser")
 	for _, want := range []string{
 		"if (!editing || state.profileDirty) {",
-		"Profile saved; Boards not saved: ${err.message}",
+		`t("Profile saved; Boards not saved: {error}", { error: err.message })`,
 		"state.dirty = state.boardsDirty;",
 	} {
 		if !strings.Contains(save, want) {
@@ -965,10 +965,10 @@ func TestRemoteBoardsLeaveNothingLocal(t *testing.T) {
 		t.Fatal(err)
 	}
 	js := string(data)
-	if !strings.Contains(funcBody(t, js, "renderProbe"), `gdb.hidden = !p.gdb_port || viewer || !!t.hub;`) {
+	if !strings.Contains(funcBody(t, js, "renderProbe"), `gdb.hidden = !p.gdb_port || viewer || !!tg.hub;`) {
 		t.Error("a board of another hub offers a GDB command for a port on this machine")
 	}
-	if !strings.Contains(funcBody(t, js, "renderHeader"), `$("edit-device").hidden = !state.admin || !!t.hub;`) {
+	if !strings.Contains(funcBody(t, js, "renderHeader"), `$("edit-device").hidden = !state.admin || !!tg.hub;`) {
 		t.Error("a board of another hub offers its settings button")
 	}
 	if !strings.Contains(funcBody(t, js, "reloadIfUpdated"), `!$("users-token").hidden`) {
@@ -1033,7 +1033,7 @@ func TestMeshLinkingPage(t *testing.T) {
 	if !strings.Contains(accept, "Settings → Mesh") {
 		t.Error("the dialog that adds a request does not say where to compare the ID")
 	}
-	for _, want := range []string{"/pending/", "/accept", "/ignore", "/api/v1/admin/mesh/links", "Waiting for ${linkName(l)} to accept this hub", "Boards of other hubs are granted on those hubs: "} {
+	for _, want := range []string{"/pending/", "/accept", "/ignore", "/api/v1/admin/mesh/links", "Waiting for {hub} to accept this hub", "Boards of other hubs are granted on those hubs: {hubs}."} {
 		if !strings.Contains(js, want) {
 			t.Errorf("app.js lacks %q", want)
 		}
@@ -1085,7 +1085,7 @@ func TestMeshAddIsConfirmed(t *testing.T) {
 	if !strings.Contains(funcBody(t, js, "onAddHub"), "openConfirmAdd(") {
 		t.Error("adding a hub by its ID does not open the confirmation")
 	}
-	confirmAdd := funcBody(t, js, "openConfirmAdd")
+	confirmAdd := funcBody(t, js, "openConfirmAdd") + funcBody(t, js, "renderConfirmAdd")
 	for _, want := range []string{`"mesh-accept-dialog"`, "groupedID(", `"mq-users"`} {
 		if !strings.Contains(confirmAdd, want) {
 			t.Errorf("openConfirmAdd lacks %s", want)
@@ -1264,34 +1264,400 @@ var untranslated = map[string]bool{
 	"SEGGER J-Link": true, "ST-Link": true, "CMSIS-DAP / DAPLink": true,
 	"interface/ftdi/esp32_devkitj_v1.cfg": true, "target/stm32f4x.cfg": true, "nRF54L10_M33": true,
 	"SWD": true, "JTAG": true, "1 MHz": true, "4 MHz": true, "8 MHz": true, "12 MHz": true, "kHz": true,
-	"transport select swd": true, "J-Link Commander": true, "nrfutil (Nordic)": true,
-	"alice": true, "ssh-ed25519 AAAA… alice@laptop": true, "claude-laptop": true, "lab-a": true, "host:7300": true,
+	"J-Link Commander": true, "nrfutil (Nordic)": true,
+	"alice": true, "claude-laptop": true, "lab-a": true, "host:7300": true,
 	"Kermit (U-Boot loadb)": true, "YMODEM (U-Boot loady)": true, "0x0": true, "0x8000": true, "0x10000": true,
 	"ABCD-EFGH-JKMN": true, "bh_…": true, "3f9c-0e12-…": true, "ID": true, "Shell": true,
 }
 
-// tLiterals returns the string literals app.js passes to t() as the text
-// to look up, and fails on a template literal there: its text would never
-// be a key.
-func tLiterals(t *testing.T, js string) []string {
+// jsToken is a token of app.js as the i18n tests see it: a string or
+// template literal (kind '"' or '`', with text its value; a template's
+// text is its literal parts, ${…} left out), an identifier or number
+// (kind 'a'), or a punctuation character (kind its character).
+// Comments and regular expressions are left out.
+type jsToken struct {
+	kind  byte
+	text  string
+	start int
+}
+
+// jsTokens splits js into tokens. It knows enough JavaScript for app.js:
+// a '/' starts a regular expression where an expression may start.
+func jsTokens(t *testing.T, js string) []jsToken {
 	t.Helper()
-	if m := regexp.MustCompile("(?:^|[^\\w$.])t\\(\\s*`").FindString(js); m != "" {
-		t.Errorf("app.js passes a template literal to t(); use {placeholders}: %q", m)
+	var out []jsToken
+	// tmpl holds, for each template literal open around a ${…}, the brace
+	// depth at which its ${ was opened.
+	var tmpl []int
+	depth := 0
+	isWord := func(c byte) bool {
+		return c == '_' || c == '$' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 	}
-	var out []string
-	for _, m := range regexp.MustCompile(`(?:^|[^\w$.])t\(\s*("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')`).FindAllStringSubmatch(js, -1) {
-		lit := m[1]
-		if lit[0] == '\'' {
-			lit = `"` + strings.ReplaceAll(strings.ReplaceAll(lit[1:len(lit)-1], `\'`, `'`), `"`, `\"`) + `"`
+	regexAllowed := func() bool {
+		if len(out) == 0 {
+			return true
 		}
-		s, err := strconv.Unquote(lit)
-		if err != nil {
-			t.Errorf("app.js: cannot read t(%s): %v", m[1], err)
-			continue
+		last := out[len(out)-1]
+		switch last.kind {
+		case 'a':
+			return last.text == "return" || last.text == "typeof" || last.text == "case"
+		case '"', '`', ')', ']', '}':
+			return false
 		}
-		out = append(out, s)
+		return true
+	}
+	// template reads a template literal's text from i (after ` or }) to
+	// its end or to a ${, and returns where it stopped.
+	template := func(i, start int, text *strings.Builder) (int, bool) {
+		for i < len(js) {
+			switch {
+			case js[i] == '\\':
+				i += 2
+			case js[i] == '`':
+				return i + 1, true
+			case js[i] == '$' && i+1 < len(js) && js[i+1] == '{':
+				return i + 2, false
+			default:
+				text.WriteByte(js[i])
+				i++
+			}
+		}
+		t.Fatalf("app.js: template literal at %d does not end", start)
+		return i, true
+	}
+	for i := 0; i < len(js); {
+		c := js[i]
+		switch {
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
+			i++
+		case strings.HasPrefix(js[i:], "//"):
+			for i < len(js) && js[i] != '\n' {
+				i++
+			}
+		case strings.HasPrefix(js[i:], "/*"):
+			end := strings.Index(js[i+2:], "*/")
+			if end < 0 {
+				t.Fatal("app.js: a comment does not end")
+			}
+			i += end + 4
+		case c == '"' || c == '\'':
+			j := i + 1
+			for j < len(js) && js[j] != c {
+				if js[j] == '\\' {
+					j++
+				}
+				if js[j] == '\n' {
+					t.Fatalf("app.js: string at %d does not end on its line", i)
+				}
+				j++
+			}
+			lit := js[i : j+1]
+			if c == '\'' {
+				lit = `"` + strings.ReplaceAll(strings.ReplaceAll(lit[1:len(lit)-1], `\'`, `'`), `"`, `\"`) + `"`
+			}
+			v, err := strconv.Unquote(lit)
+			if err != nil {
+				v = lit // a JavaScript escape Go does not know; still a string
+			}
+			out = append(out, jsToken{'"', v, i})
+			i = j + 1
+		case c == '`':
+			var text strings.Builder
+			j, done := template(i+1, i, &text)
+			out = append(out, jsToken{'`', text.String(), i})
+			if !done {
+				tmpl = append(tmpl, depth)
+				depth++
+			}
+			i = j
+		case c == '}' && len(tmpl) > 0 && tmpl[len(tmpl)-1] == depth-1:
+			// The end of a ${…}: the template goes on, as part of the same
+			// literal's text.
+			depth--
+			tmpl = tmpl[:len(tmpl)-1]
+			var text strings.Builder
+			j, done := template(i+1, i, &text)
+			for k := len(out) - 1; k >= 0; k-- {
+				if out[k].kind == '`' {
+					// The innermost open template is the last one started
+					// before this ${ whose text is still open; app.js does
+					// not nest templates, so the last template token is it.
+					out[k].text += text.String()
+					break
+				}
+			}
+			if !done {
+				tmpl = append(tmpl, depth)
+				depth++
+			}
+			i = j
+		case c == '/' && regexAllowed():
+			j, class := i+1, false
+			for j < len(js) && (class || js[j] != '/') {
+				switch js[j] {
+				case '\\':
+					j++
+				case '[':
+					class = true
+				case ']':
+					class = false
+				case '\n':
+					t.Fatalf("app.js: regular expression at %d does not end on its line", i)
+				}
+				j++
+			}
+			j++
+			for j < len(js) && isWord(js[j]) {
+				j++
+			}
+			i = j
+		case isWord(c):
+			j := i
+			for j < len(js) && isWord(js[j]) {
+				j++
+			}
+			out = append(out, jsToken{'a', js[i:j], i})
+			i = j
+		default:
+			if c == '{' {
+				depth++
+			} else if c == '}' {
+				depth--
+			}
+			out = append(out, jsToken{c, string(c), i})
+			i++
+		}
 	}
 	return out
+}
+
+// jsArgs returns the arguments of the call whose '(' is toks[open], as
+// token ranges [from, to), and the index of its ')'.
+func jsArgs(toks []jsToken, open int) ([][2]int, int) {
+	var args [][2]int
+	depth, from := 0, open+1
+	for i := open; i < len(toks); i++ {
+		switch toks[i].kind {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+			if depth == 0 {
+				if i > from {
+					args = append(args, [2]int{from, i})
+				}
+				return args, i
+			}
+		case ',':
+			if depth == 1 {
+				args = append(args, [2]int{from, i})
+				from = i + 1
+			}
+		}
+	}
+	return args, len(toks)
+}
+
+// jsExprEnd returns where the expression starting at toks[from] ends: at a
+// ';' or ',' outside brackets, or at the bracket that closes around it.
+func jsExprEnd(toks []jsToken, from int) int {
+	depth := 0
+	for i := from; i < len(toks); i++ {
+		switch toks[i].kind {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			if depth == 0 {
+				return i
+			}
+			depth--
+		case ';', ',':
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return len(toks)
+}
+
+// i18nCalls finds app.js's calls of t() and tKey(). keys are the string
+// literals in their first argument, which are the texts looked up; in
+// marks the tokens of those arguments. A template literal there is an
+// error, and so is an argument without a literal unless it is one of
+// tVariables.
+func i18nCalls(t *testing.T, js string, toks []jsToken) (keys []string, in map[int]bool) {
+	t.Helper()
+	in = map[int]bool{}
+	for i := 0; i+1 < len(toks); i++ {
+		if toks[i].kind != 'a' || toks[i].text != "t" && toks[i].text != "tKey" || toks[i+1].kind != '(' {
+			continue
+		}
+		if i > 0 && (toks[i-1].kind == '.' || toks[i-1].kind == 'a' && toks[i-1].text == "function") {
+			continue
+		}
+		args, _ := jsArgs(toks, i+1)
+		if len(args) == 0 {
+			t.Errorf("app.js calls %s() without a text", toks[i].text)
+			continue
+		}
+		a := args[0]
+		lits := 0
+		for k := a[0]; k < a[1]; k++ {
+			in[k] = true
+			switch toks[k].kind {
+			case '`':
+				t.Errorf("app.js passes a template literal to %s(); use {placeholders}: `%s`", toks[i].text, toks[k].text)
+			case '"':
+				lits++
+				keys = append(keys, toks[k].text)
+			}
+		}
+		if lits == 0 {
+			if expr := strings.TrimSpace(js[toks[a[0]].start:toks[a[1]].start]); !tVariables[expr] {
+				t.Errorf("app.js passes %s to %s(): pass the text itself, or add the expression to tVariables once its values are all keys", expr, toks[i].text)
+			}
+		}
+	}
+	return keys, in
+}
+
+// tVariables are the expressions app.js may pass to t() that are not
+// literals. Each holds a text that is a key: a tKey() literal, or text
+// index.html shows (which TestChineseCoversThePage covers).
+var tVariables = map[string]bool{
+	"en":                  true, // translatePage: index.html's own text
+	"s":                   true, // tKey's own parameter
+	"g.down":              true, // hubGroups: tKey literals
+	"SIGNED_OUT":          true,
+	"NOT_WATCHABLE":       true,
+	"b.dataset.title":     true, // a button's title as index.html wrote it (staticAttr)
+	"PROBE_BUSY[p.busy]":  true,
+	"LEVEL_WORDS[l]":      true,
+	"why":                 true, // showToken: tKey literals
+	"l.label":             true, // LAYOUTS: tKey literals
+	"TOOL_GROUPS[g.name]": true,
+	"DEFAULT_OFF_WHY[g.name] || DEFAULT_OFF_WHY.flash": true,
+	"flash.dataset.title":                              true, // as b.dataset.title
+	"one":                                              true, // consoleError: tKey literals
+	"several":                                          true, // consoleError: tKey literals
+}
+
+// i18nSinks are where app.js turns text into something people read: an
+// assignment to one of the properties (".textContent ="), or arguments of
+// a call (name → which arguments, counted from 0; -1 for all).
+var (
+	i18nProps    = map[string]bool{"textContent": true, "title": true, "placeholder": true, "label": true, "ariaLabel": true}
+	i18nCallArgs = map[string][]int{
+		"toast": {0}, "confirm": {0}, "prompt": {0}, "alert": {0},
+		"formError": {1}, "deviceError": {1}, "askLogin": {0}, "askSetup": {1},
+		"Option": {0}, "el": {2}, "append": {-1}, "prepend": {-1}, "createTextNode": {0},
+		"probeAction": {2, 3}, "powerAction": {1, 2},
+	}
+	// i18nKeys are object keys whose string values are shown.
+	i18nKeys = map[string]bool{"label": true, "title": true, "text": true, "hint": true}
+)
+
+// i18nShown are the strings app.js shows as they are, in every language:
+// symbols, product names, protocol words, and placeholders of the forms
+// "{name}" that are filled from data.
+var i18nShown = map[string]bool{
+	"": true, "benchhub": true, "SSH": true, "+ SSH": true, "GDB :": true, "?": true, "▾": true, "1": true,
+	"ID ": true, " dBm": true,
+	// commands to copy, filled with addresses, names and tokens
+	`claude mcp add --transport http benchhub  --header "Authorization: Bearer "`: true, "ssh -p  +@": true,
+}
+
+// TestPageTextIsTranslated checks every place app.js writes text people
+// read (i18nProps, i18nCallArgs, i18nKeys): a string literal there is
+// either in a t() or tKey() call or on i18nShown, and a template literal
+// has no words in its own text. So `x.textContent = "Some English"` fails.
+// It also checks that nothing in app.js shadows t, which would turn a t()
+// call into a call of something else.
+func TestPageTextIsTranslated(t *testing.T) {
+	data, err := files.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(data)
+	toks := jsTokens(t, js)
+	_, translated := i18nCalls(t, js, toks)
+	words := regexp.MustCompile(`[A-Za-z]{2,}`)
+	line := func(k int) int { return strings.Count(js[:toks[k].start], "\n") + 1 }
+	// match pairs each opening bracket with its closing one.
+	match := map[int]int{}
+	var open []int
+	for k, tok := range toks {
+		switch tok.kind {
+		case '(', '[', '{':
+			open = append(open, k)
+		case ')', ']', '}':
+			if len(open) > 0 {
+				match[open[len(open)-1]] = k
+				open = open[:len(open)-1]
+			}
+		}
+	}
+	keyword := map[string]bool{"return": true, "typeof": true, "in": true, "of": true, "case": true}
+	isOp := func(k int, c byte) bool { return k >= 0 && k < len(toks) && toks[k].kind == c }
+	// check looks at the strings between from and to that become the
+	// text: not the arguments of a call or an index inside (a call that
+	// shows text is a sink of its own), nor a side of a comparison.
+	check := func(from, to int, where string) {
+		for k := from; k < to; k++ {
+			tok := toks[k]
+			if (tok.kind == '(' || tok.kind == '[') && k > from {
+				prev := toks[k-1]
+				if prev.kind == ')' || prev.kind == ']' || prev.kind == 'a' && !keyword[prev.text] {
+					k = match[k]
+					continue
+				}
+			}
+			if translated[k] {
+				continue
+			}
+			compared := isOp(k-1, '=') && (isOp(k-2, '=') || isOp(k-2, '!')) || isOp(k+1, '=') && isOp(k+2, '=') || isOp(k+1, '!') && isOp(k+2, '=')
+			if compared {
+				continue
+			}
+			if tok.kind == '"' && !i18nShown[tok.text] && words.MatchString(tok.text) {
+				t.Errorf("app.js:%d: %s shows %q without t()", line(k), where, tok.text)
+			}
+			if tok.kind == '`' && !i18nShown[tok.text] && words.MatchString(tok.text) {
+				t.Errorf("app.js:%d: %s shows the template `%s` without t()", line(k), where, tok.text)
+			}
+		}
+	}
+	for i := 0; i+1 < len(toks); i++ {
+		tok := toks[i]
+		if tok.kind != 'a' {
+			continue
+		}
+		switch {
+		case i18nProps[tok.text] && i > 0 && toks[i-1].kind == '.' && toks[i+1].kind == '=' && (i+2 >= len(toks) || toks[i+2].kind != '='):
+			check(i+2, jsExprEnd(toks, i+2), "."+tok.text)
+		case i18nKeys[tok.text] && toks[i+1].kind == ':' && i > 0 && (toks[i-1].kind == '{' || toks[i-1].kind == ','):
+			check(i+2, jsExprEnd(toks, i+2), tok.text+":")
+		case tok.text == "setAttribute" && toks[i+1].kind == '(':
+			args, _ := jsArgs(toks, i+1)
+			if len(args) == 2 && toks[args[0][0]].kind == '"' && (toks[args[0][0]].text == "title" || toks[args[0][0]].text == "aria-label" || toks[args[0][0]].text == "placeholder") {
+				check(args[1][0], args[1][1], "setAttribute")
+			}
+		case i18nCallArgs[tok.text] != nil && toks[i+1].kind == '(' && !(i > 0 && toks[i-1].kind == 'a' && toks[i-1].text == "function"):
+			args, _ := jsArgs(toks, i+1)
+			for n, a := range args {
+				for _, want := range i18nCallArgs[tok.text] {
+					if want == n || want == -1 {
+						check(a[0], a[1], tok.text+"()")
+					}
+				}
+			}
+		}
+	}
+	for _, re := range []string{`\b(?:const|let|var)\s+t\b`, `\(\s*t\s*\)\s*=>`, `[(,]\s*t\s*[,)][^;\n]*=>`, `\bt\s*=>`, `\bfunction\s*\w*\s*\(\s*(?:[^)]*,\s*)?t\s*[,)=]`, `\bfor\s*\(\s*(?:const|let|var)\s+t\s+of\b`} {
+		if m := regexp.MustCompile(re).FindString(js); m != "" {
+			t.Errorf("app.js shadows t, the translation function: %q", m)
+		}
+	}
 }
 
 // TestChineseCoversThePage checks the zh-CN table against the page: every
@@ -1314,16 +1680,24 @@ func TestChineseCoversThePage(t *testing.T) {
 	}
 	letter := regexp.MustCompile(`[A-Za-z]`)
 	used := map[string]bool{}
+	shown := map[string]bool{}
 	for _, s := range pageTexts(t, page) {
 		used[s] = true
+		shown[s] = true
 		if letter.MatchString(s) && !untranslated[s] && zh[s] == "" {
 			t.Errorf("index.html shows %q, which has no zh-CN translation", s)
 		}
 	}
-	for _, s := range tLiterals(t, js) {
+	keys, _ := i18nCalls(t, js, jsTokens(t, js))
+	for _, s := range keys {
 		used[s] = true
 		if zh[s] == "" {
 			t.Errorf("app.js translates %q, which has no zh-CN translation", s)
+		}
+	}
+	for s := range untranslated {
+		if !shown[s] {
+			t.Errorf("%q is listed as untranslated, but index.html does not show it", s)
 		}
 	}
 	placeholder := regexp.MustCompile(`\{[A-Za-z_][A-Za-z0-9_]*\}`)
@@ -1373,6 +1747,20 @@ func TestLanguageSwitch(t *testing.T) {
 	}
 	if strings.Index(page, `id="lang-btn"`) > strings.Index(page, `id="sign-out"`) || strings.Index(page, `id="lang-btn"`) < strings.Index(page, `id="theme-btn"`) {
 		t.Error("the language menu is not next to the theme menu")
+	}
+	// The sign-in and setup dialogs cover the top bar, so each offers the
+	// languages itself, kept and applied as the menu's are.
+	for _, id := range []string{"login", "setup"} {
+		d, _, _ := strings.Cut(page[max(0, strings.Index(page, `<dialog id="`+id+`"`)):], "</dialog>")
+		if !strings.Contains(d, `class="dialog-lang"`) || !strings.Contains(d, `data-lang="en"`) || !strings.Contains(d, `data-lang="zh-CN"`) {
+			t.Errorf("the %s dialog offers no choice of language", id)
+		}
+	}
+	if !strings.Contains(js, `".dialog-lang [data-lang]"`) || !strings.Contains(js, "chooseLanguage(b.dataset.lang)") {
+		t.Error("the dialogs' language buttons do not choose the language")
+	}
+	if !strings.Contains(funcBody(t, js, "switchLanguage"), "renderDialogMessages();") {
+		t.Error("switching the language leaves the dialogs' messages in the old language")
 	}
 	if !strings.Contains(js, `"benchhub.lang"`) {
 		t.Error("app.js does not keep the language under benchhub.lang")

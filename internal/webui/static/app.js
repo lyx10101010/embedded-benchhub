@@ -72,7 +72,7 @@
     boardsDirty: false, // the user page's Boards table has changes not saved yet
     profileDirty: false, // the user page's profile fields have changes not saved yet
     editingUser: "", // the user on the user page; "" for a new one
-    freshToken: null, // {name, token, why}: a token just made, shown once on its user's page
+    freshToken: null, // {name, token, agent}: a token just made, shown once on its user's page
     settingsTab: "general", // the settings page's tab
     mesh: null, // this hub's place in the mesh, as Settings → Mesh loaded it
     meshEdit: null, // the ID of the link the edit form changes, null while it is closed
@@ -166,7 +166,7 @@
   // The device's name in the header switches devices, which is the only
   // way to do it while the device list is hidden.
   popupMenu($("device-switch"), $("device-menu"), (box) => {
-    box.replaceChildren(...state.targets.map((t) => deviceButton(t, "menuitem")));
+    box.replaceChildren(...state.targets.map((tg) => deviceButton(tg, "menuitem")));
     return box.querySelector('[aria-current="true"]');
   });
   // The layout menu offers no more panes than consoles the user may watch.
@@ -176,7 +176,7 @@
       b.type = "button";
       b.setAttribute("role", "menuitemradio");
       b.setAttribute("aria-checked", String(l.id === state.layout));
-      b.append(layoutIcon(l.id), l.label);
+      b.append(layoutIcon(l.id), t(l.label));
       b.onclick = () => setLayout(l.id);
       return b;
     }));
@@ -211,22 +211,28 @@
   registerPage();
   applyLanguage();
   popupMenu($("lang-btn"), $("lang-switch"), (box) => box.querySelector('[aria-checked="true"]'));
-  for (const b of $("lang-switch").querySelectorAll("[data-lang]")) {
-    b.onclick = () => {
-      try {
-        if (b.dataset.lang === "auto") localStorage.removeItem(LANG_KEY);
-        else localStorage.setItem(LANG_KEY, b.dataset.lang);
-      } catch (_) {
-        // Storage blocked: the choice holds until the page reloads.
-        langOverride = b.dataset.lang;
-      }
-      switchLanguage();
-    };
+  // The sign-in and setup dialogs offer the languages too: the top bar's
+  // menu is behind them.
+  for (const b of document.querySelectorAll("#lang-switch [data-lang], .dialog-lang [data-lang]")) {
+    b.onclick = () => chooseLanguage(b.dataset.lang);
   }
   // Auto follows the browser when its languages change.
   window.addEventListener("languagechange", () => {
     if (langChoice() === "auto") switchLanguage();
   });
+
+  // chooseLanguage keeps choice ("auto", "en" or a language I18N has) in
+  // this browser and switches the page to it.
+  function chooseLanguage(choice) {
+    try {
+      if (choice === "auto") localStorage.removeItem(LANG_KEY);
+      else localStorage.setItem(LANG_KEY, choice);
+    } catch (_) {
+      // Storage blocked: the choice holds until the page reloads.
+      langOverride = choice;
+    }
+    switchLanguage();
+  }
 
   // langChoice is the language chosen in this browser: "auto", "en" or a
   // language I18N has.
@@ -260,21 +266,50 @@
     for (const b of $("lang-switch").querySelectorAll("[data-lang]")) {
       b.setAttribute("aria-checked", String(b.dataset.lang === choice));
     }
+    for (const b of document.querySelectorAll(".dialog-lang [data-lang]")) {
+      b.setAttribute("aria-pressed", String(b.dataset.lang === lang));
+    }
   }
 
   // switchLanguage applies a new choice and draws again, from what the page
-  // already has, the parts app.js writes. Forms keep what was typed; text a
-  // form or panel wrote itself follows when it is next drawn.
+  // already has and without asking the server, everything app.js wrote
+  // that is shown: the dialogs, the top bar, the device list and header,
+  // and the open page. Forms keep what was typed, and the console panes
+  // and their terminals stay as they are. Toasts already shown, and log
+  // lines, keep their language.
   function switchLanguage() {
     applyLanguage();
+    renderDialogMessages();
     if (!state.you) return;
+    renderWhoami();
     renderTabs();
     renderDeviceList();
     renderHeader();
-    if (state.editor) return;
-    if (state.page === "devices") renderDeviceRows();
-    else if (state.page === "add") renderAddPorts();
-    else if (state.page === "users") renderUsers();
+    if (!$("no-devices").hidden) renderNoDevices();
+    if ($("send-dialog").open) {
+      setSending(!!state.sendAbort);
+      sendEstimate();
+    }
+    if ($("flash-dialog").open) setFlashing(!!state.flashAbort);
+    if (state.page === "devices" || state.page === "add") {
+      if (state.editor) renderDeviceEditor();
+      else if (state.page === "devices") renderDeviceRows();
+      else renderAddPorts();
+    } else if (state.page === "users") {
+      if (state.editor) renderUserPage();
+      else renderUsers();
+    } else if (state.page === "connect") {
+      if (state.settings && !$("page-connect").hidden) {
+        fillAgents($("connect-agent").value);
+        renderConnect();
+      }
+    } else if (state.page === "settings") {
+      renderSettingsText();
+    } else if (state.page === "bluetooth") {
+      renderBLECount();
+      renderBLEConns();
+      if (state.ble.open) renderBLEDetail(state.ble.open);
+    }
   }
 
   // t translates s, an English text, into the page's language and fills in
@@ -283,6 +318,20 @@
     let out = I18N[lang]?.[s] || s;
     if (vars) out = out.replace(/\{(\w+)\}/g, (m, k) => (Object.hasOwn(vars, k) ? String(vars[k]) : m));
     return out;
+  }
+
+  // tKey marks s as English text that t() translates where it is shown:
+  // for tables and constants that are made once, while the language may
+  // change later. The Go tests read its literals as keys.
+  function tKey(s) {
+    return s;
+  }
+
+  // staticAttr is attribute a of e as index.html wrote it, in English,
+  // even when translatePage has translated it.
+  function staticAttr(e, a) {
+    const s = staticAttrs.find(([x, y]) => x === e && y === a);
+    return s ? s[2] : e.getAttribute(a) || "";
   }
 
   // isKey says whether some language translates s.
@@ -520,8 +569,8 @@
     await loadPorts();
     fillPorts(sel === "__other" ? $("f-port").value.trim() : sel);
   };
-  for (const t of $("d-tabs").children) t.onclick = () => showDeviceTab(t.dataset.tab);
-  for (const t of $("s-tabs").children) t.onclick = () => showSettingsTab(t.dataset.tab);
+  for (const tg of $("d-tabs").children) tg.onclick = () => showDeviceTab(tg.dataset.tab);
+  for (const tg of $("s-tabs").children) tg.onclick = () => showSettingsTab(tg.dataset.tab);
   $("f-cremove").onclick = () => {
     markDirty();
     removeConsole();
@@ -533,7 +582,7 @@
   $("f-cname").oninput = () => {
     // The tab follows the name as it is typed.
     const tab = $("f-consoles").querySelectorAll(".sub-tab")[state.conIndex];
-    if (tab) tab.querySelector("b").textContent = $("f-cname").value.trim() || "(no name)";
+    if (tab) tab.querySelector("b").textContent = $("f-cname").value.trim() || t("(no name)");
   };
   $("f-baud-select").onchange = () => ($("f-baud").hidden = $("f-baud-select").value !== "custom");
   $("f-prompt-preset").onchange = () => {
@@ -558,13 +607,13 @@
   $("offline-connect").onclick = () => connectDevice(false);
   $("memory-form").addEventListener("submit", onReadMemory);
   setupDrop();
-  $("probe-reset").onclick = () => probeAction("reset", {}, "Reset");
-  $("probe-halt").onclick = () => probeAction("halt", undefined, "Halted");
-  $("probe-go").onclick = () => probeAction("go", undefined, "Running");
+  $("probe-reset").onclick = () => probeAction("reset", {}, t("Reset"));
+  $("probe-halt").onclick = () => probeAction("halt", undefined, t("Halted"));
+  $("probe-go").onclick = () => probeAction("go", undefined, t("Running"));
   $("probe-erase").onclick = () => {
-    const t = currentTarget();
-    if (t && confirm(`Erase the whole chip of ${t.name}? The firmware will be gone until you flash it again.`)) {
-      probeAction("erase", undefined, "Chip erased", "Erasing…");
+    const tg = currentTarget();
+    if (tg && confirm(t("Erase the whole chip of {name}? The firmware will be gone until you flash it again.", { name: tg.name }))) {
+      probeAction("erase", undefined, t("Chip erased"), t("Erasing…"));
     }
   };
   $("send-file").onclick = () => openSend();
@@ -603,18 +652,18 @@
   $("f-power").onchange = syncPowerFields;
   $("f-pdriver").onchange = syncPowerFields;
   $("power-cycle").onclick = () => {
-    const t = currentTarget();
-    if (t && confirm(`Turn ${t.name} off and on again? Whatever runs on it stops at once, like pulling the plug.`)) {
-      powerAction("cycle", "Power cycled", "Cycling…");
+    const tg = currentTarget();
+    if (tg && confirm(t("Turn {name} off and on again? Whatever runs on it stops at once, like pulling the plug.", { name: tg.name }))) {
+      powerAction("cycle", t("Power cycled"), t("Cycling…"));
     }
   };
   $("power-off").onclick = () => {
-    const t = currentTarget();
-    if (t && confirm(`Turn ${t.name} off? It stays off until someone turns it on again.`)) {
-      powerAction("off", "Power off", "Turning off…");
+    const tg = currentTarget();
+    if (tg && confirm(t("Turn {name} off? It stays off until someone turns it on again.", { name: tg.name }))) {
+      powerAction("off", t("Power off"), t("Turning off…"));
     }
   };
-  $("power-on").onclick = () => powerAction("on", "Power on", "Turning on…");
+  $("power-on").onclick = () => powerAction("on", t("Power on"), t("Turning on…"));
   $("f-hostkey-forget").onclick = () => {
     markDirty();
     state.hostKey = "";
@@ -654,21 +703,39 @@
       return fatal(err);
     }
     if (needed) return askSetup(setupCode, "");
-    askLogin(stored ? "Your sign-in has ended. Sign in again." : "");
+    askLogin(stored ? () => t("Your sign-in has ended. Sign in again.") : "");
   }
 
   // SIGNED_OUT says why the sign-in dialog opened over unsaved changes,
   // and why what was asked failed.
-  const SIGNED_OUT = "Your sign-in has ended. Sign in again to keep your changes, then try again.";
+  const SIGNED_OUT = tKey("Your sign-in has ended. Sign in again to keep your changes, then try again.");
 
   function fatal(err) {
-    toast("Cannot reach benchhub: " + err.message, "error");
+    toast(t("Cannot reach benchhub: {error}", { error: err.message }), "error");
+  }
+
+  // dialogMessage is what the sign-in and setup dialogs say, as given to
+  // askLogin and askSetup: a text, such as the server's error, or a
+  // function that gives the page's own text in the current language, so
+  // that a language switch can draw it again.
+  const dialogMessage = { login: "", setup: "" };
+
+  // renderDialogMessages shows dialogMessage in the sign-in and setup
+  // dialogs, and the sign-in dialog's switch between password and token.
+  function renderDialogMessages() {
+    for (const which of ["login", "setup"]) {
+      const m = dialogMessage[which];
+      const text = typeof m === "function" ? m() : m || "";
+      $(which + "-error").hidden = !text;
+      $(which + "-error").textContent = text;
+    }
+    $("login-mode").textContent = $("login-token").hidden ? t("Use a token instead") : t("Use a user name and password instead");
   }
 
   function askLogin(message) {
     if ($("setup").open) $("setup").close();
-    $("login-error").hidden = !message;
-    $("login-error").textContent = message || "";
+    dialogMessage.login = message;
+    renderDialogMessages();
     if (!$("login").open) $("login").showModal();
     loginFocus();
   }
@@ -677,8 +744,8 @@
   // the setup code filled in when the page came with one.
   function askSetup(code, message) {
     if (code) $("setup-code").value = code;
-    $("setup-error").hidden = !message;
-    $("setup-error").textContent = message || "";
+    dialogMessage.setup = message;
+    renderDialogMessages();
     if (!$("setup").open) $("setup").showModal();
     if (!$("setup-code").value) $("setup-code").focus();
     else if (!$("setup-name").value) $("setup-name").focus();
@@ -692,9 +759,9 @@
     const code = $("setup-code").value.trim();
     const name = $("setup-name").value.trim();
     const password = $("setup-pass").value;
-    if (!code || !name || !password) return askSetup("", "Enter the setup code, a user name and a password.");
-    if (password.length < MIN_PASSWORD) return askSetup("", `The password needs at least ${MIN_PASSWORD} characters.`);
-    if (password !== $("setup-pass2").value) return askSetup("", "The two passwords are not the same.");
+    if (!code || !name || !password) return askSetup("", () => t("Enter the setup code, a user name and a password."));
+    if (password.length < MIN_PASSWORD) return askSetup("", () => t("The password needs at least {n} characters.", { n: MIN_PASSWORD }));
+    if (password !== $("setup-pass2").value) return askSetup("", () => t("The two passwords are not the same."));
     let credential;
     try {
       credential = (await api("POST", "/api/v1/setup", { code, name, password })).token;
@@ -702,7 +769,7 @@
       if (err.code === "setup_done") {
         // Someone else finished the setup first: sign in instead.
         for (const id of ["setup-code", "setup-pass", "setup-pass2"]) $(id).value = "";
-        return askLogin("An administrator already exists. Sign in with your user name and password.");
+        return askLogin(() => t("An administrator already exists. Sign in with your user name and password."));
       }
       return askSetup("", err.message);
     }
@@ -725,8 +792,8 @@
     const token = mode === "token";
     $("login-password").hidden = token;
     $("login-token").hidden = !token;
-    $("login-mode").textContent = token ? "Use a user name and password instead" : "Use a token instead";
-    $("login-error").hidden = true;
+    dialogMessage.login = "";
+    renderDialogMessages();
     loginFocus();
   }
 
@@ -746,11 +813,11 @@
       credential = $("token").value.trim();
       const m = credential.match(/[#&?]token=([^&\s]+)/);
       if (m) credential = decodeURIComponent(m[1]);
-      if (!credential) return askLogin("Enter your token.");
+      if (!credential) return askLogin(() => t("Enter your token."));
     } else {
       const name = $("login-name").value.trim();
       const password = $("login-pass").value;
-      if (!name || !password) return askLogin("Enter your user name and password.");
+      if (!name || !password) return askLogin(() => t("Enter your user name and password."));
       try {
         credential = (await api("POST", "/api/v1/login", { name, password })).token;
       } catch (err) {
@@ -772,13 +839,13 @@
           return location.reload();
         }
         $("login").close();
-        return toast("Signed in again. Your changes are still here; save them again.");
+        return toast(t("Signed in again. Your changes are still here; save them again."));
       }
       $("login").close();
       start(me);
     } catch (err) {
       state.token = "";
-      askLogin(err.status === 401 ? "That token was not accepted." : err.message);
+      askLogin(err.status === 401 ? () => t("That token was not accepted.") : err.message);
     }
   }
 
@@ -801,8 +868,7 @@
     state.ble.allowed = !!me.ble;
     state.version = me.version;
     document.querySelectorAll(".admin-only").forEach((n) => (n.hidden = !state.admin));
-    $("whoami").textContent = `Signed in as ${me.actor.name}`;
-    $("whoami").title = `${me.actor.name} (${me.actor.kind}${state.admin ? ", administrator" : ""}) · ${me.version}`;
+    renderWhoami();
     // Hidden until here so that the sign-in and setup dialogs open over a
     // bar with nothing to sign out of; whoever is signed in can always.
     $("sign-out").hidden = false;
@@ -822,6 +888,21 @@
     });
     // A reload put off for an open dialog happens when it closes.
     document.addEventListener("close", () => setTimeout(reloadIfUpdated), true);
+  }
+
+  // renderWhoami shows who is signed in, in the top bar.
+  function renderWhoami() {
+    const me = state.self;
+    if (!me) return;
+    $("whoami").textContent = t("Signed in as {name}", { name: me.name });
+    const vars = { name: me.name, kind: kindWord(me.kind), version: state.version };
+    $("whoami").title = state.admin ? t("{name} ({kind}, administrator) · {version}", vars) : t("{name} ({kind}) · {version}", vars);
+  }
+
+  // kindWord names a kind of user ("human" or "agent"): a person or an
+  // agent.
+  function kindWord(kind) {
+    return kind === "agent" ? t("agent") : t("person");
   }
 
   // ---- pages and addresses ----------------------------------------------------
@@ -898,7 +979,7 @@
     showPage(page, page === "add" && parts[1] === "device" ? "devices" : page);
     if (page === "console") {
       const name = safeDecode(parts[1] || "");
-      const named = state.targets.some((t) => t.name === name) && name;
+      const named = state.targets.some((tg) => tg.name === name) && name;
       select(named || (currentTarget() ? state.current : state.targets[0]?.name));
     } else if (page === "devices") {
       showDevices(parts);
@@ -917,7 +998,7 @@
   // unsaved, or the user agrees to drop it.
   function leaveOk() {
     if (!state.dirty) return true;
-    if (!confirm("Discard your changes?")) return false;
+    if (!confirm(t("Discard your changes?"))) return false;
     state.dirty = false;
     return true;
   }
@@ -982,7 +1063,7 @@
     // The board shown stays while the link to its hub is down, so that its
     // panes can say so and connect again once the link is back.
     const down = state.linkDown;
-    if (down && down.name === state.current && !state.targets.some((t) => t.name === down.name)) {
+    if (down && down.name === state.current && !state.targets.some((tg) => tg.name === down.name)) {
       state.targets.push({ ...down.board, linkDown: true });
     }
     if (state.admin) pollMesh();
@@ -1044,21 +1125,21 @@
   }
 
   function currentTarget() {
-    return state.targets.find((t) => t.name === state.current);
+    return state.targets.find((tg) => tg.name === state.current);
   }
 
   function renderDeviceList() {
     // Without devices the list stays empty: the console page says so. A
     // bench that reaches no other hub lists its devices without heads.
     const groups = hubGroups();
-    showNodes($("device-list"), !groups.some((g) => g.hub) ? state.targets.map((t) => deviceButton(t))
-      : groups.flatMap((g) => [groupHead(g, "dev-group"), ...g.boards.map((t) => deviceButton(t))]));
+    showNodes($("device-list"), !groups.some((g) => g.hub) ? state.targets.map((tg) => deviceButton(tg))
+      : groups.flatMap((g) => [groupHead(g, "dev-group"), ...g.boards.map((tg) => deviceButton(tg))]));
   }
 
   // localTargets are this hub's own boards: the ones it sets up, grants
   // access to and opens ports for.
   function localTargets() {
-    return state.targets.filter((t) => !t.hub);
+    return state.targets.filter((tg) => !tg.hub);
   }
 
   // hubGroups sorts the boards by hub: this hub's first, then one group per
@@ -1073,17 +1154,17 @@
       if (!g) groups.push((g = { hub, path: [], boards: [], down: "", error: "" }));
       return g;
     };
-    for (const t of state.targets) {
-      const g = of(t.hub || "");
-      g.boards.push(t);
-      if (t.path) g.path = t.path;
-      if (t.linkDown) g.down ||= "link down";
+    for (const tg of state.targets) {
+      const g = of(tg.hub || "");
+      g.boards.push(tg);
+      if (tg.path) g.path = tg.path;
+      if (tg.linkDown) g.down ||= tKey("link down");
     }
     for (const h of state.hubs) {
       if (h.state === "ok") continue;
       const g = of(h.name);
       if (h.path && h.path.length) g.path = h.path;
-      g.down = h.state === "conflict" ? "two hubs have this name" : "not answering";
+      g.down = h.state === "conflict" ? tKey("two hubs have this name") : tKey("not answering");
       g.error = h.error || "";
     }
     return groups.filter((g) => g.hub || g.boards.length);
@@ -1094,12 +1175,12 @@
   function groupHead(g, cls) {
     const head = el("div", cls + (g.down ? " off" : ""));
     if (!g.hub) {
-      head.append(el("span", "hub", state.hub || "This hub"), el("span", "hops", "this hub"));
+      head.append(el("span", "hub", state.hub || t("This hub")), el("span", "hops", t("this hub")));
       return head;
     }
     const n = g.path.length;
-    head.append(el("span", "hub", g.hub), el("span", "hops", g.down || (n === 1 ? "1 hop" : `${n} hops`)));
-    head.title = g.down ? g.error || `${g.hub}: ${g.down}` : [state.hub, ...g.path].filter(Boolean).join(" → ");
+    head.append(el("span", "hub", g.hub), el("span", "hops", g.down ? t(g.down) : n === 1 ? t("1 hop") : t("{n} hops", { n })));
+    head.title = g.down ? g.error || `${g.hub}: ${t(g.down)}` : [state.hub, ...g.path].filter(Boolean).join(" → ");
     return head;
   }
 
@@ -1121,19 +1202,19 @@
   }
 
   // deviceButton is a device's row in the list and in the header's menu.
-  function deviceButton(t, role) {
+  function deviceButton(tg, role) {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "device";
     if (role) b.setAttribute("role", role);
-    b.setAttribute("aria-current", String(t.name === state.current));
-    const p = t.probe;
-    const real = t.consoles.filter((x) => x.driver !== "rtt" && mayWatch(x));
+    b.setAttribute("aria-current", String(tg.name === state.current));
+    const p = tg.probe;
+    const real = tg.consoles.filter((x) => x.driver !== "rtt" && mayWatch(x));
     const more = real.length > 1 ? ` +${real.length - 1}` : "";
     const sub = [real[0] && connectionText(real[0], false) + more, p && probeName(p) + " " + p.device].filter(Boolean).join(" · ");
-    b.append(deviceDot(t).dot, el("span", "name", t.name), controlBadge(t.control, t.hub || ""), el("span", "sub", sub));
+    b.append(deviceDot(tg).dot, el("span", "name", tg.name), controlBadge(tg.control, tg.hub || ""), el("span", "sub", sub));
     b.onclick = () => {
-      select(t.name);
+      select(tg.name);
       $("app").classList.remove("nav-open");
       focusTerm();
     };
@@ -1144,24 +1225,24 @@
   // its title and the status as a short word for the Devices page. The dot
   // is green when one of the device's consoles is open, or its probe is
   // ready when it has no console.
-  function deviceDot(t) {
-    if (t.linkDown) {
+  function deviceDot(tg) {
+    if (tg.linkDown) {
       const dot = el("span", "dot off");
-      dot.title = `The link to ${t.hub} is down`;
-      return { dot, word: "Link down" };
+      dot.title = t("The link to {hub} is down", { hub: tg.hub });
+      return { dot, word: t("Link down") };
     }
-    const c = t.consoles[0];
-    const p = t.probe;
-    const open = t.consoles.filter((x) => x.connected);
+    const c = tg.consoles[0];
+    const p = tg.probe;
+    const open = tg.consoles.filter((x) => x.connected);
     const ok = c ? open.length > 0 : p && p.state === "ready";
     // While a port is still being opened, the device is on its way, not
     // failing.
-    const waiting = c && !open.length && t.connected && PORT_WAITING.has(c.state);
-    const dot = el("span", "dot" + (!t.connected ? " off" : ok ? " ok" : waiting ? " wait" : ""));
-    dot.title = !t.connected ? "Disconnected"
-      : c ? (open.length ? (open.length === t.consoles.length ? "Port open" : `Open: ${open.map((x) => x.name).join(", ")}`) : portLabel(c).title || portLabel(c).text)
-        : ok ? "Probe connected" : (p && p.last_error) || "Probe not connected";
-    const word = !t.connected ? "Disconnected" : ok ? "Connected" : waiting ? "Opening…" : c ? "Port not open" : "Probe not connected";
+    const waiting = c && !open.length && tg.connected && PORT_WAITING.has(c.state);
+    const dot = el("span", "dot" + (!tg.connected ? " off" : ok ? " ok" : waiting ? " wait" : ""));
+    dot.title = !tg.connected ? t("Disconnected")
+      : c ? (open.length ? (open.length === tg.consoles.length ? t("Port open") : t("Open: {names}", { names: open.map((x) => x.name).join(", ") })) : portLabel(c).title || portLabel(c).text)
+        : ok ? t("Probe connected") : (p && p.last_error) || t("Probe not connected");
+    const word = !tg.connected ? t("Disconnected") : ok ? t("Connected") : waiting ? t("Opening…") : c ? t("Port not open") : t("Probe not connected");
     return { dot, word };
   }
 
@@ -1170,7 +1251,7 @@
   function renderDeviceRows() {
     const box = $("devices-rows");
     if (!state.targets.length) {
-      showNodes(box, [el("div", "dev-none", "No devices yet. Add one from the Add device tab.")]);
+      showNodes(box, [el("div", "dev-none", t("No devices yet. Add one from the Add device tab."))]);
       return;
     }
     const groups = hubGroups();
@@ -1180,23 +1261,23 @@
 
   // deviceRow is a device's row on the Devices page. A board of another
   // hub leads to a page that says where its settings are.
-  function deviceRow(t) {
+  function deviceRow(tg) {
     const row = el("a", "dev-row");
-    row.href = `#/devices/${encodeURIComponent(t.name)}/general`;
-    const { dot, word } = deviceDot(t);
+    row.href = `#/devices/${encodeURIComponent(tg.name)}/general`;
+    const { dot, word } = deviceDot(tg);
     const sub = el("span", "dev-sub");
-    sub.append(dot, el("span", "", [word, t.description].filter(Boolean).join(" · ")));
+    sub.append(dot, el("span", "", [word, tg.description].filter(Boolean).join(" · ")));
     const text = el("span", "dev-text");
-    text.append(el("span", "dev-name", t.name), sub);
+    text.append(el("span", "dev-name", tg.name), sub);
     const cons = el("span", "dev-cons");
-    for (const c of t.consoles) {
+    for (const c of tg.consoles) {
       const chip = el("span", "chip");
-      chip.append(el("b", "", c.name), " " + c.driver);
+      chip.append(el("b", "", c.name), " " + driverWord(c.driver));
       chip.title = connectionText(c, true);
       cons.appendChild(chip);
     }
-    if (!t.consoles.length) cons.appendChild(el("span", "chip", "no console"));
-    const ctl = controlBadge(t.control, t.hub || "");
+    if (!tg.consoles.length) cons.appendChild(el("span", "chip", t("no console")));
+    const ctl = controlBadge(tg.control, tg.hub || "");
     const chev = svgIcon("M6 3.5l4.5 4.5L6 12.5");
     chev.classList.add("chev");
     row.append(text, cons, ctl, chev);
@@ -1215,11 +1296,17 @@
     return svg;
   }
 
+  // driverWord names how a console is reached, as the Devices page shows
+  // it: the protocol, or a serial port.
+  function driverWord(driver) {
+    return driver === "serial" ? t("serial") : driver;
+  }
+
   // connectionText describes how a console is reached.
   function connectionText(c, long) {
     if (c.driver === "ssh") return "ssh " + c.port;
     if (c.driver === "rtt") return c.port;
-    return [c.port, c.baud && (long ? c.baud + " baud" : c.baud)].filter(Boolean).join(" · ");
+    return [c.port, c.baud && (long ? t("{baud} baud", { baud: c.baud }) : c.baud)].filter(Boolean).join(" · ");
   }
 
   // controlBadge sums up who holds a device: Free, the holder when one
@@ -1229,9 +1316,9 @@
     const b = el("span", "badge");
     const holders = holdersOf(ctl);
     if (!holders.length) {
-      b.textContent = "Free";
+      b.textContent = t("Free");
     } else if (holders.length > 1) {
-      b.textContent = "Shared";
+      b.textContent = t("Shared");
       b.classList.add("partial");
     } else {
       b.textContent = holderLabel(holders[0], hub);
@@ -1287,8 +1374,8 @@
   }
 
   function renderHeader() {
-    const t = currentTarget();
-    const has = !!t;
+    const tg = currentTarget();
+    const has = !!tg;
     $("control-cluster").hidden = !has;
     $("key-cluster").hidden = !has;
     $("view-cluster").hidden = !has;
@@ -1301,29 +1388,29 @@
       $("device-meta").textContent = "";
       return;
     }
-    const c = currentConsole(t) || {};
+    const c = currentConsole(tg) || {};
     // A board of another hub is set up there.
-    $("edit-device").hidden = !state.admin || !!t.hub;
-    $("device-name").textContent = t.name;
+    $("edit-device").hidden = !state.admin || !!tg.hub;
+    $("device-name").textContent = tg.name;
     $("device-meta").textContent = connectionText(c, true);
-    $("key-cluster").hidden = !t.consoles.length;
+    $("key-cluster").hidden = !tg.consoles.length;
     // Several panes show their ports' states themselves.
-    $("port-state").hidden = !t.consoles.length || !t.connected || state.panes.length > 1;
+    $("port-state").hidden = !tg.consoles.length || !tg.connected || state.panes.length > 1;
     $("break").hidden = c.driver === "rtt";
     $("send-file").hidden = c.driver !== "serial";
     $("flash-chip").hidden = !c.flasher;
-    if (t.consoles.length) setPort(c);
-    renderConnection(t);
-    setControl(t.control, true);
-    renderSubBar(t);
-    renderPanes(t);
+    if (tg.consoles.length) setPort(c);
+    renderConnection(tg);
+    setControl(tg.control, true);
+    renderSubBar(tg);
+    renderPanes(tg);
   }
 
   // currentConsole is the console in the focused pane: the one chosen, or
   // else the first the user may watch.
-  function currentConsole(t) {
-    if (!t) return null;
-    return t.consoles.find((c) => c.name === focusedPane()?.console) || t.consoles.find(mayWatch) || null;
+  function currentConsole(tg) {
+    if (!tg) return null;
+    return tg.consoles.find((c) => c.name === focusedPane()?.console) || tg.consoles.find(mayWatch) || null;
   }
 
   // mayWatch says the user may watch console c. The server refuses the
@@ -1332,18 +1419,18 @@
     return !!c && c.your_level !== "none";
   }
 
-  const NOT_WATCHABLE = "You may not watch this console";
+  const NOT_WATCHABLE = tKey("You may not watch this console");
 
   // renderSubBar shows console tabs (when a device has several and one
   // pane shows them: several panes have a picker each), the layout menu, and
   // the debug probe's state and actions.
-  function renderSubBar(t) {
+  function renderSubBar(tg) {
     const tabs = $("console-tabs");
     tabs.replaceChildren();
     tabs.hidden = state.panes.length > 1;
-    if (t.consoles.length > 1 && !tabs.hidden) {
-      const cur = currentConsole(t);
-      for (const c of t.consoles) {
+    if (tg.consoles.length > 1 && !tabs.hidden) {
+      const cur = currentConsole(tg);
+      for (const c of tg.consoles) {
         const b = el("button", "", c.name);
         b.type = "button";
         b.setAttribute("role", "tab");
@@ -1352,7 +1439,7 @@
         if (!mayWatch(c)) {
           // aria-disabled rather than disabled, so the title still shows.
           b.setAttribute("aria-disabled", "true");
-          b.title = NOT_WATCHABLE;
+          b.title = t(NOT_WATCHABLE);
         }
         b.onclick = () => {
           const pane = state.panes[0];
@@ -1363,35 +1450,35 @@
         tabs.appendChild(b);
       }
     }
-    const offered = layoutsFor(t);
+    const offered = layoutsFor(tg);
     $("layout-wrap").hidden = offered.length < 2 || narrow.matches;
     $("layout-btn").replaceChildren(layoutIcon(state.layout), el("span", "caret", "▾"));
-    const p = t.probe;
+    const p = tg.probe;
     $("probe-box").hidden = !p;
-    $("power-box").hidden = !t.power;
-    $("sub-bar").hidden = !p && !t.power && t.consoles.length < 2;
-    if (p) renderProbe(t, p);
-    if (t.power) renderPower(t, t.power);
+    $("power-box").hidden = !tg.power;
+    $("sub-bar").hidden = !p && !tg.power && tg.consoles.length < 2;
+    if (p) renderProbe(tg, p);
+    if (tg.power) renderPower(tg, tg.power);
     fitSoon();
   }
 
-  function renderPower(t, p) {
-    $("power-label").title = `${p.where || "relay"} · ${p.driver === "hid" ? "USB HID relay" : "serial relay"}`;
+  function renderPower(tg, p) {
+    $("power-label").title = `${p.where || t("relay")} · ${p.driver === "hid" ? t("USB HID relay") : t("serial relay")}`;
     const pill = $("power-state");
     let text, cls, title = "";
     if (state.powerBusy) {
       text = state.powerBusy;
       cls = "busy";
     } else if (p.state === "on") {
-      text = "On";
+      text = t("On");
       cls = "ok";
     } else if (p.state === "off") {
-      text = "Off";
+      text = t("Off");
       cls = "bad";
     } else {
-      text = "Unknown";
+      text = t("Unknown");
       cls = "";
-      title = "This relay cannot be read back, and benchhub has not switched it since it started. The board is most likely on.";
+      title = t("This relay cannot be read back, and benchhub has not switched it since it started. The board is most likely on.");
     }
     pill.className = "pill " + cls;
     pill.textContent = text;
@@ -1399,29 +1486,29 @@
     $("power-error").hidden = !p.last_error;
     $("power-error").textContent = p.last_error || "";
     $("power-error").title = p.last_error || "";
-    $("power-actions").hidden = readOnly(t);
-    const blocked = othersText() || (!t.connected ? "Connect the device first" : "");
+    $("power-actions").hidden = readOnly(tg);
+    const blocked = othersText() || (!tg.connected ? t("Connect the device first") : "");
     for (const id of ["power-cycle", "power-off", "power-on"]) {
       const b = $(id);
       b.disabled = !!blocked || !!state.powerBusy;
-      b.dataset.title ??= b.title;
-      b.title = blocked || b.dataset.title;
+      b.dataset.title ??= staticAttr(b, "title");
+      b.title = blocked || t(b.dataset.title);
     }
     $("power-on").hidden = p.state === "on";
     $("power-off").hidden = p.state === "off";
     $("power-cycle").hidden = p.state === "off";
-    offerBoard($("power-take"), t);
+    offerBoard($("power-take"), tg);
   }
 
   // powerAction switches the board's supply. It needs the whole board,
   // which people take on the fly when nobody else holds any part of it.
   async function powerAction(op, done, busy) {
-    const t = currentTarget();
-    if (!t || !t.power) return;
+    const tg = currentTarget();
+    if (!tg || !tg.power) return;
     state.powerBusy = busy;
-    renderPower(t, t.power);
+    renderPower(tg, tg.power);
     try {
-      await api("POST", `/api/v1/targets/${encodeURIComponent(t.name)}/power/${op}`);
+      await api("POST", `/api/v1/targets/${encodeURIComponent(tg.name)}/power/${op}`);
       toast(done);
     } catch (err) {
       toast(err.message, "error");
@@ -1431,38 +1518,41 @@
     }
   }
 
+  // PROBE_BUSY names what a probe is busy with, as the server reports it.
+  const PROBE_BUSY = { flashing: tKey("Flashing…"), erasing: tKey("Erasing…") };
+
   // probeName is what the probe's software is called.
   function probeName(p) {
     return p.driver === "openocd" ? "OpenOCD" : "J-Link";
   }
 
-  function renderProbe(t, p) {
+  function renderProbe(tg, p) {
     const label = $("probe-label");
     label.replaceChildren(probeName(p) + " ", el("b", "", p.device));
-    label.title = [p.interface, p.serial && "S/N " + p.serial, p.software, p.flasher && "Flashes with " + p.flasher]
+    label.title = [p.interface, p.serial && t("S/N {serial}", { serial: p.serial }), p.software, p.flasher && t("Flashes with {flasher}", { flasher: p.flasher })]
       .filter(Boolean).join(" · ");
     const pill = $("probe-state");
     let text, cls, title = "";
     if (state.probeBusy || p.busy) {
-      text = state.probeBusy || p.busy.charAt(0).toUpperCase() + p.busy.slice(1) + "…";
+      text = state.probeBusy || (PROBE_BUSY[p.busy] ? t(PROBE_BUSY[p.busy]) : p.busy.charAt(0).toUpperCase() + p.busy.slice(1) + "…");
       cls = "busy";
     } else if (p.debugger) {
-      text = "Debugging";
+      text = t("Debugging");
       cls = "halted";
-      title = `${p.debugger} has a debugger attached.`;
-    } else if (!t.connected || p.state === "disconnected") {
-      text = "Disconnected";
+      title = t("{who} has a debugger attached.", { who: p.debugger });
+    } else if (!tg.connected || p.state === "disconnected") {
+      text = t("Disconnected");
       cls = "";
-      title = "Connect the device to use the probe. While disconnected, other programs may use it.";
+      title = t("Connect the device to use the probe. While disconnected, other programs may use it.");
     } else if (p.state === "ready") {
-      text = p.run === "halted" ? "Halted" : p.run === "running" ? "Running" : "Connected";
+      text = p.run === "halted" ? t("Halted") : p.run === "running" ? t("Running") : t("Connected");
       cls = p.run === "halted" ? "halted" : "ok";
     } else if (p.state === "error") {
-      text = "Not connected";
+      text = t("Not connected");
       cls = "bad";
       title = p.last_error || "";
     } else {
-      text = "Connecting…";
+      text = t("Connecting…");
       cls = "busy";
     }
     pill.className = "pill " + cls;
@@ -1471,49 +1561,49 @@
     $("probe-error").hidden = p.state !== "error" || !p.last_error;
     $("probe-error").textContent = p.last_error || "";
     $("probe-error").title = p.last_error || "";
-    const viewer = readOnly(t);
+    const viewer = readOnly(tg);
     $("probe-actions").hidden = viewer;
     const blocked = othersText();
     const ready = p.state === "ready" && !state.probeBusy && !p.busy && !p.debugger;
     for (const id of ["probe-flash", "probe-reset", "probe-halt", "probe-go", "probe-erase"]) {
       const b = $(id);
       b.disabled = !ready || !!blocked;
-      b.dataset.title ??= b.title;
-      b.title = blocked || (!t.connected ? "Connect the device first" : p.debugger ? "A debugger is attached" : !ready ? "The probe is not ready" : b.dataset.title);
+      b.dataset.title ??= staticAttr(b, "title");
+      b.title = blocked || (!tg.connected ? t("Connect the device first") : p.debugger ? t("A debugger is attached") : !ready ? t("The probe is not ready") : t(b.dataset.title));
     }
     $("probe-halt").hidden = p.run === "halted";
     $("probe-go").hidden = p.run !== "halted";
-    offerBoard($("probe-take"), t);
+    offerBoard($("probe-take"), tg);
     $("probe-memory").disabled = p.state !== "ready" || !!p.debugger;
     // A person's own GDB attaches to this port; clicking copies the command.
     const gdb = $("probe-gdb");
     // GDB attaches on the probe's own PC: the port of another hub's board
     // is a port there, and here it may be one of this hub's boards.
-    gdb.hidden = !p.gdb_port || viewer || !!t.hub;
+    gdb.hidden = !p.gdb_port || viewer || !!tg.hub;
     if (p.gdb_port) {
-      gdb.textContent = p.debugger ? "Debugger attached" : `GDB :${p.gdb_port}`;
+      gdb.textContent = p.debugger ? t("Debugger attached") : "GDB :" + p.gdb_port;
       gdb.title = p.debugger
-        ? `${p.debugger} has a debugger attached. benchhub and agents get the probe back when it disconnects.`
-        : `Attach your own GDB: target remote localhost:${p.gdb_port} (click to copy). ` +
-          `From another computer, tunnel through benchhub's SSH server first: ssh -p <ssh port> -N -L ${p.gdb_port}:gdb:1 ${t.name}@<this PC>. ` +
-          "Attaching takes the whole board, and is refused while anyone else holds part of it; agents cannot use the probe meanwhile.";
+        ? t("{who} has a debugger attached. benchhub and agents get the probe back when it disconnects.", { who: p.debugger })
+        : t("Attach your own GDB: target remote localhost:{port} (click to copy).", { port: p.gdb_port }) + " " +
+          t("From another computer, tunnel through benchhub's SSH server first: {command}.", { command: `ssh -p <ssh port> -N -L ${p.gdb_port}:gdb:1 ${tg.name}@<this PC>` }) + " " +
+          t("Attaching takes the whole board, and is refused while anyone else holds part of it; agents cannot use the probe meanwhile.");
       gdb.onclick = () => copy(`target remote localhost:${p.gdb_port}`, gdb);
     }
   }
 
-  function probePath(t) {
-    return `/api/v1/targets/${encodeURIComponent(t.name)}/probe`;
+  function probePath(tg) {
+    return `/api/v1/targets/${encodeURIComponent(tg.name)}/probe`;
   }
 
   // probeAction runs a probe operation. It needs the whole board, which
   // people take on the fly when nobody else holds any part of it.
   async function probeAction(op, body, done, busy) {
-    const t = currentTarget();
-    if (!t || !t.probe) return;
-    state.probeBusy = busy || "Working…";
-    renderProbe(t, t.probe);
+    const tg = currentTarget();
+    if (!tg || !tg.probe) return;
+    state.probeBusy = busy || t("Working…");
+    renderProbe(tg, tg.probe);
     try {
-      await api("POST", `${probePath(t)}/${op}`, body);
+      await api("POST", `${probePath(tg)}/${op}`, body);
       toast(done);
     } catch (err) {
       toast(err.message, "error");
@@ -1540,15 +1630,15 @@
     const hint = $("drop-hint");
     // A board with a debug probe is flashed; one with only a serial console
     // gets the file through its bootloader.
-    const serialOnly = (t) => !t.probe && (currentConsole(t) || {}).driver === "serial";
+    const serialOnly = (tg) => !tg.probe && (currentConsole(tg) || {}).driver === "serial";
     $("stage").addEventListener("dragover", (e) => {
-      const t = currentTarget();
-      if (!t || !(t.probe || serialOnly(t)) || readOnly(t) || !e.dataTransfer.types.includes("Files")) return;
+      const tg = currentTarget();
+      if (!tg || !(tg.probe || serialOnly(tg)) || readOnly(tg) || !e.dataTransfer.types.includes("Files")) return;
       e.preventDefault();
       e.dataTransfer.dropEffect = "copy";
-      hint.textContent = t.probe
-        ? "Drop the firmware to flash it (.hex, .elf, .bin or .srec)"
-        : "Drop the file to send it to the bootloader over this console";
+      hint.textContent = tg.probe
+        ? t("Drop the firmware to flash it (.hex, .elf, .bin or .srec)")
+        : t("Drop the file to send it to the bootloader over this console");
       hint.hidden = false;
     });
     hint.addEventListener("dragleave", () => (hint.hidden = true));
@@ -1556,12 +1646,12 @@
       e.preventDefault();
       hint.hidden = true;
       const file = e.dataTransfer.files[0];
-      const t = currentTarget();
-      if (file && t && serialOnly(t)) return openSend(e.dataTransfer.files);
-      if (!file || !t || !t.probe) return;
-      if (!FIRMWARE.test(file.name)) return toast(`${file.name} is not a firmware file (.hex, .elf, .bin or .srec)`, "error");
+      const tg = currentTarget();
+      if (file && tg && serialOnly(tg)) return openSend(e.dataTransfer.files);
+      if (!file || !tg || !tg.probe) return;
+      if (!FIRMWARE.test(file.name)) return toast(t("{file} is not a firmware file (.hex, .elf, .bin or .srec)", { file: file.name }), "error");
       if ($("probe-flash").disabled) return toast($("probe-flash").title, "error");
-      if (!confirm(`Flash ${file.name} to ${t.name}?`)) return;
+      if (!confirm(t("Flash {file} to {name}?", { file: file.name, name: tg.name }))) return;
       flashFile(file);
     });
   }
@@ -1589,30 +1679,30 @@
     p.hidden = !file || !c.baud;
     if (p.hidden) return;
     const secs = Math.ceil((file.size * 11.5) / c.baud);
-    const time = secs < 90 ? `${secs} s` : `${Math.round(secs / 60)} min`;
-    p.textContent = `${file.name}: ${file.size.toLocaleString()} bytes, about ${time} at ${c.baud} baud.`;
+    const time = secs < 90 ? t("{n} s", { n: secs }) : t("{n} min", { n: Math.round(secs / 60) });
+    p.textContent = t("{file}: {bytes} bytes, about {time} at {baud} baud.", { file: file.name, bytes: file.size.toLocaleString(), time, baud: c.baud });
   }
 
   function setSending(on) {
     for (const id of ["s-file", "s-protocol", "s-command", "s-go"]) $(id).disabled = on;
-    $("s-cancel").textContent = on ? "Stop" : "Close";
+    $("s-cancel").textContent = on ? t("Stop") : t("Close");
   }
 
   async function onSendFile(e) {
     e.preventDefault();
-    const t = currentTarget();
-    const c = currentConsole(t);
+    const tg = currentTarget();
+    const c = currentConsole(tg);
     const file = $("s-file").files[0];
-    if (!t || !c || !file || state.sendAbort) return;
+    if (!tg || !c || !file || state.sendAbort) return;
     $("send-error").hidden = true;
     const abort = (state.sendAbort = new AbortController());
     setSending(true);
     const status = $("s-status");
     status.hidden = false;
-    status.textContent = "Uploading to benchhub…";
+    status.textContent = t("Uploading to benchhub…");
     $("s-bar").style.width = "0";
     $("s-progress").hidden = false;
-    const base = `/api/v1/targets/${encodeURIComponent(t.name)}`;
+    const base = `/api/v1/targets/${encodeURIComponent(tg.name)}`;
     // The transfer is one long request; the progress comes from the
     // device's status.
     const poll = setInterval(async () => {
@@ -1621,20 +1711,24 @@
         const tr = (now.consoles.find((x) => x.name === c.name) || {}).transfer;
         if (!tr || !tr.total) return;
         $("s-bar").style.width = `${(tr.sent * 100) / tr.total}%`;
-        status.textContent = `${tr.sent.toLocaleString()} of ${tr.total.toLocaleString()} bytes`;
+        status.textContent = t("{sent} of {total} bytes", { sent: tr.sent.toLocaleString(), total: tr.total.toLocaleString() });
       } catch (_) {}
     }, 1000);
     try {
       const up = await api("POST", `${base}/files?name=${encodeURIComponent(file.name)}`, file, abort.signal);
-      status.textContent = "Waiting for the device…";
+      status.textContent = t("Waiting for the device…");
       const r = await api("POST", `${base}/consoles/${encodeURIComponent(c.name)}/send`,
         { protocol: $("s-protocol").value, file_id: up.id, command: $("s-command").value.trim() }, abort.signal);
       $("s-bar").style.width = "100%";
-      status.textContent = `Sent ${r.bytes.toLocaleString()} bytes in ${r.seconds < 10 ? r.seconds.toFixed(1) : Math.round(r.seconds)} s (${Math.round(r.bytes / Math.max(r.seconds, 0.001)).toLocaleString()} bytes/s).`;
-      toast(`Sent ${file.name}`);
+      status.textContent = t("Sent {bytes} bytes in {seconds} s ({rate} bytes/s).", {
+        bytes: r.bytes.toLocaleString(),
+        seconds: r.seconds < 10 ? r.seconds.toFixed(1) : Math.round(r.seconds),
+        rate: Math.round(r.bytes / Math.max(r.seconds, 0.001)).toLocaleString(),
+      });
+      toast(t("Sent {file}", { file: file.name }));
     } catch (err) {
       status.hidden = true;
-      formError("send-error", err.name === "AbortError" ? "Stopped. The bootloader was told to give up; press Enter in the terminal to see its prompt." : err.message);
+      formError("send-error", err.name === "AbortError" ? t("Stopped. The bootloader was told to give up; press Enter in the terminal to see its prompt.") : err.message);
     } finally {
       clearInterval(poll);
       state.sendAbort = null;
@@ -1653,14 +1747,14 @@
   function setFlashing(on) {
     for (const el of $("flash-form").querySelectorAll("input")) el.disabled = on;
     $("fl-go").disabled = on;
-    $("fl-cancel").textContent = on ? "Stop" : "Close";
+    $("fl-cancel").textContent = on ? t("Stop") : t("Close");
   }
 
   async function onFlash(e) {
     e.preventDefault();
-    const t = currentTarget();
-    const c = currentConsole(t);
-    if (!t || !c || state.flashAbort) return;
+    const tg = currentTarget();
+    const c = currentConsole(tg);
+    if (!tg || !c || state.flashAbort) return;
     $("flash-error").hidden = true;
     $("fl-log").hidden = true;
     const rows = [];
@@ -1668,33 +1762,33 @@
       const file = row.querySelector(".fl-file").files[0];
       const addr = row.querySelector(".fl-addr").value.trim();
       if (!file) continue;
-      if (!/^(0x[0-9a-f]+|\d+)$/i.test(addr)) return formError("flash-error", `Give ${file.name} its flash offset, for example 0x10000.`);
+      if (!/^(0x[0-9a-f]+|\d+)$/i.test(addr)) return formError("flash-error", t("Give {file} its flash offset, for example 0x10000.", { file: file.name }));
       rows.push({ file, addr });
     }
     const eraseAll = $("fl-erase").checked;
-    if (!rows.length && !eraseAll) return formError("flash-error", "Choose at least one file.");
-    if (eraseAll && !confirm(`Erase the whole flash of ${t.name} first? Everything stored on the chip is lost.`)) return;
+    if (!rows.length && !eraseAll) return formError("flash-error", t("Choose at least one file."));
+    if (eraseAll && !confirm(t("Erase the whole flash of {name} first? Everything stored on the chip is lost.", { name: tg.name }))) return;
     const abort = (state.flashAbort = new AbortController());
     setFlashing(true);
     const status = $("fl-status");
     status.hidden = false;
-    const base = `/api/v1/targets/${encodeURIComponent(t.name)}`;
+    const base = `/api/v1/targets/${encodeURIComponent(tg.name)}`;
     try {
       const files = [];
       for (const r of rows) {
-        status.textContent = `Uploading ${r.file.name} to benchhub…`;
+        status.textContent = t("Uploading {file} to benchhub…", { file: r.file.name });
         const up = await api("POST", `${base}/files?name=${encodeURIComponent(r.file.name)}`, r.file, abort.signal);
         files.push({ file_id: up.id, address: r.addr });
       }
-      status.textContent = `Running ${c.flasher}… the console is closed meanwhile.`;
+      status.textContent = t("Running {tool}… the console is closed meanwhile.", { tool: c.flasher });
       const res = await api("POST", `${base}/consoles/${encodeURIComponent(c.name)}/flash`, { files, erase_all: eraseAll }, abort.signal);
-      status.textContent = res.reset ? "Done. The chip was reset; its output is in the terminal." : `Done, but the chip was not reset: ${res.reset_note}`;
+      status.textContent = res.reset ? t("Done. The chip was reset; its output is in the terminal.") : t("Done, but the chip was not reset: {why}", { why: res.reset_note });
       showFlashLog(res.log);
-      toast(rows.length ? "Flashed" : "Flash erased");
+      toast(rows.length ? t("Flashed") : t("Flash erased"));
     } catch (err) {
       status.hidden = true;
       showFlashLog(err.partial);
-      formError("flash-error", err.name === "AbortError" ? "Stopped. The chip may hold half an image: flash it again." : err.message);
+      formError("flash-error", err.name === "AbortError" ? t("Stopped. The chip may hold half an image: flash it again.") : err.message);
     } finally {
       state.flashAbort = null;
       setFlashing(false);
@@ -1715,12 +1809,12 @@
 
   async function onReadMemory(e) {
     e.preventDefault();
-    const t = currentTarget();
-    if (!t || !t.probe) return;
+    const tg = currentTarget();
+    if (!tg || !tg.probe) return;
     $("memory-error").hidden = true;
     const q = new URLSearchParams({ address: $("m-address").value.trim(), length: $("m-length").value });
     try {
-      const r = await api("GET", `${probePath(t)}/memory?${q}`);
+      const r = await api("GET", `${probePath(tg)}/memory?${q}`);
       $("m-dump").textContent = r.dump;
       $("m-dump").hidden = false;
     } catch (err) {
@@ -1729,22 +1823,22 @@
   }
 
   async function flashFile(file) {
-    const t = currentTarget();
-    if (!t || !t.probe) return;
+    const tg = currentTarget();
+    if (!tg || !tg.probe) return;
     let address;
     if (/\.bin$/i.test(file.name)) {
-      address = prompt(`${file.name} is a raw binary. Load address:`, "0x0");
+      address = prompt(t("{file} is a raw binary. Load address:", { file: file.name }), "0x0");
       if (address === null) return;
       address = address.trim();
     }
-    state.probeBusy = "Uploading…";
-    renderProbe(t, t.probe);
+    state.probeBusy = t("Uploading…");
+    renderProbe(tg, tg.probe);
     try {
-      const up = await api("POST", `${probePath(t)}/files?name=${encodeURIComponent(file.name)}`, file);
-      state.probeBusy = "Flashing…";
-      renderProbe(t, t.probe);
-      await api("POST", `${probePath(t)}/flash`, { file_id: up.id, address });
-      toast(`Flashed ${file.name}`);
+      const up = await api("POST", `${probePath(tg)}/files?name=${encodeURIComponent(file.name)}`, file);
+      state.probeBusy = t("Flashing…");
+      renderProbe(tg, tg.probe);
+      await api("POST", `${probePath(tg)}/flash`, { file_id: up.id, address });
+      toast(t("Flashed {file}", { file: file.name }));
     } catch (err) {
       toast(err.message, "error");
     } finally {
@@ -1755,17 +1849,17 @@
 
   // renderConnection shows the Connect / Disconnect button and, for a
   // disconnected device, a notice over the terminal.
-  function renderConnection(t) {
-    const viewer = readOnly(t);
+  function renderConnection(tg) {
+    const viewer = readOnly(tg);
     const btn = $("conn");
     btn.hidden = viewer;
     btn.disabled = !!state.connBusy;
-    btn.textContent = state.connBusy || (t.connected ? "Disconnect" : "Connect");
-    btn.className = "btn" + (t.connected ? "" : " primary");
-    btn.title = t.connected
-      ? "Close this device's ports so another device profile or program can use them"
-      : "Open this device's ports: " + [...t.consoles.filter((c) => c.driver !== "rtt").map((c) => connectionText(c, false)), t.probe && "the J-Link"].filter(Boolean).join(", ");
-    $("offline-hint").hidden = t.connected || !t.consoles.length;
+    btn.textContent = state.connBusy || (tg.connected ? t("Disconnect") : t("Connect"));
+    btn.className = "btn" + (tg.connected ? "" : " primary");
+    btn.title = tg.connected
+      ? t("Close this device's ports so another device profile or program can use them")
+      : t("Open this device's ports: {ports}", { ports: [...tg.consoles.filter((c) => c.driver !== "rtt").map((c) => connectionText(c, false)), tg.probe && probeName(tg.probe)].filter(Boolean).join(", ") });
+    $("offline-hint").hidden = tg.connected || !tg.consoles.length;
     $("offline-connect").hidden = viewer;
     $("offline-connect").disabled = !!state.connBusy;
   }
@@ -1773,19 +1867,21 @@
   // connectDevice opens the current device's ports. When another device
   // profile uses the same serial port or J-Link, it offers to switch.
   async function connectDevice(takeOver) {
-    const t = currentTarget();
-    if (!t) return;
-    state.connBusy = "Connecting…";
-    renderConnection(t);
+    const tg = currentTarget();
+    if (!tg) return;
+    state.connBusy = t("Connecting…");
+    renderConnection(tg);
     let retry = false;
     try {
-      await api("POST", `/api/v1/targets/${encodeURIComponent(t.name)}/connect`, takeOver ? { take_over: true } : undefined);
+      await api("POST", `/api/v1/targets/${encodeURIComponent(tg.name)}/connect`, takeOver ? { take_over: true } : undefined);
     } catch (err) {
       if (err.code === "in_use" && !takeOver) {
         state.connBusy = "";
-        renderConnection(t);
+        renderConnection(tg);
         // A device the user may not see is not named: "another device".
-        retry = confirm(`${err.message.split(";")[0]}.\n\nDisconnect ${err.device || "the other device"} and connect ${t.name}?`);
+        retry = confirm(err.message.split(";")[0] + ".\n\n" + (err.device
+          ? t("Disconnect {other} and connect {name}?", { other: err.device, name: tg.name })
+          : t("Disconnect the other device and connect {name}?", { name: tg.name })));
       } else {
         toast(err.message, "error");
       }
@@ -1798,12 +1894,12 @@
   }
 
   async function disconnectDevice() {
-    const t = currentTarget();
-    if (!t) return;
-    state.connBusy = "Disconnecting…";
-    renderConnection(t);
+    const tg = currentTarget();
+    if (!tg) return;
+    state.connBusy = t("Disconnecting…");
+    renderConnection(tg);
     try {
-      await api("POST", `/api/v1/targets/${encodeURIComponent(t.name)}/disconnect`);
+      await api("POST", `/api/v1/targets/${encodeURIComponent(tg.name)}/disconnect`);
     } catch (err) {
       toast(err.message, "error");
     } finally {
@@ -1821,8 +1917,8 @@
     $("focus-hint").hidden = true;
     renderHeader();
     $("no-devices-text").textContent = state.admin
-      ? "Add a board from the Add device tab."
-      : "Ask an administrator to add devices.";
+      ? t("Add a board from the Add device tab.")
+      : t("Ask an administrator to add devices.");
     $("no-devices-add").hidden = !state.admin;
   }
 
@@ -1831,10 +1927,7 @@
   // renderAddPage asks the bench for its serial ports and shows them as
   // cards. Ports seen before stay shown while it asks again.
   async function renderAddPage() {
-    if (!state.ports) {
-      state.portsError = "";
-      showNodes($("add-ports"), [el("div", "add-none", "Looking for serial ports…")]);
-    }
+    if (!state.ports) state.portsError = "";
     renderAddPorts();
     await loadPorts();
     renderAddPorts();
@@ -1847,17 +1940,18 @@
   function renderAddPorts() {
     const ports = state.ports;
     if (!ports) {
-      if (state.portsError) {
-        showNodes($("add-ports"), [el("div", "add-none error", `Could not list the serial ports: ${state.portsError}. Click Refresh to try again, or add the port by name from an empty device.`)]);
-      }
+      // Not listed yet, or the listing failed.
+      showNodes($("add-ports"), [state.portsError
+        ? el("div", "add-none error", t("Could not list the serial ports: {error}. Click Refresh to try again, or add the port by name from an empty device.", { error: state.portsError }))
+        : el("div", "add-none", t("Looking for serial ports…"))]);
       return;
     }
     const used = {};
-    for (const t of localTargets()) {
-      for (const c of t.consoles) if (c.driver === "serial") (used[c.port] ||= []).push(t.name);
+    for (const tg of localTargets()) {
+      for (const c of tg.consoles) if (c.driver === "serial") (used[c.port] ||= []).push(tg.name);
     }
     if (!ports.length) {
-      showNodes($("add-ports"), [el("div", "add-none", "No serial ports found. Plug in your USB-serial adapter and refresh, or add the port by name from an empty device.")]);
+      showNodes($("add-ports"), [el("div", "add-none", t("No serial ports found. Plug in your USB-serial adapter and refresh, or add the port by name from an empty device."))]);
       return;
     }
     showNodes($("add-ports"), ports.map((p) => {
@@ -1870,8 +1964,8 @@
       if (used[p.name]) {
         const tick = el("span", "add-tick");
         tick.appendChild(svgIcon("M3.5 8.5l3 3 6-7"));
-        card.append(tick, el("span", "add-used", "Used by " + used[p.name].join(", ")));
-        card.title = "A device uses this port already; another can share it.";
+        card.append(tick, el("span", "add-used", t("Used by {names}", { names: used[p.name].join(", ") })));
+        card.title = t("A device uses this port already; another can share it.");
       }
       card.onclick = () => newDevice({ port: p.name });
       return card;
@@ -1882,8 +1976,8 @@
     const bits = [];
     if (p.product) bits.push(p.product);
     if (p.is_usb && p.vid) bits.push(`${p.vid}:${p.pid}`);
-    if (p.is_usb && p.serial_number) bits.push(`SN ${p.serial_number}`);
-    if (!bits.length) bits.push(p.is_usb ? "USB serial" : "serial port");
+    if (p.is_usb && p.serial_number) bits.push(t("S/N {serial}", { serial: p.serial_number }));
+    if (!bits.length) bits.push(p.is_usb ? t("USB serial") : t("serial port"));
     return bits.join(" · ");
   }
 
@@ -1962,8 +2056,8 @@
   // remoteHub is the hub of board name when it is another hub's, else "".
   // Names of this hub's boards have no '/'.
   function remoteHub(name) {
-    const t = state.targets.find((x) => x.name === name);
-    if (t) return t.hub || "";
+    const tg = state.targets.find((x) => x.name === name);
+    if (tg) return tg.hub || "";
     const i = name.indexOf("/");
     return i > 0 ? name.slice(0, i) : "";
   }
@@ -1979,10 +2073,8 @@
     $("device-form").hidden = true;
     state.editing = name;
     $("device-error").hidden = true;
-    $("device-page-title").textContent = name || "New device";
     $("device-open-console").hidden = !name;
     $("device-open-console").href = "#" + consolePath(name);
-    $("device-save").textContent = name ? "Save" : "Add device";
     $("device-delete").hidden = !name;
     for (const d of $("device-form").querySelectorAll("details")) d.open = false;
     state.consoles = [];
@@ -1990,7 +2082,7 @@
     // and leads to its console.
     const remote = name ? remoteHub(name) : "";
     $("remote-note").hidden = !remote;
-    $("remote-note").textContent = remote ? `This board's settings are on ${remote}.` : "";
+    renderDeviceTitle();
     $("d-tabs").hidden = $("d-panels").hidden = !!remote;
     $("device-form").querySelector(".page-foot").hidden = !!remote;
     if (remote) {
@@ -2075,6 +2167,35 @@
     if (!name && state.deviceTab === "general") $("f-name").select();
   }
 
+  // renderDeviceTitle writes the device editor's title, Save button and,
+  // for another hub's board, where its settings are.
+  function renderDeviceTitle() {
+    const name = state.editing;
+    const remote = name ? remoteHub(name) : "";
+    $("device-page-title").textContent = name || t("New device");
+    $("device-save").textContent = name ? t("Save") : t("Add device");
+    $("remote-note").textContent = remote ? t("This board's settings are on {hub}.", { hub: remote }) : "";
+  }
+
+  // renderDeviceEditor draws again, in the page's language, what app.js
+  // wrote in the open device editor; the fields keep what was typed.
+  function renderDeviceEditor() {
+    renderDeviceTitle();
+    // While the device loads there is nothing else drawn yet.
+    if ($("device-form").hidden) return;
+    if (!state.editing || !remoteHub(state.editing)) {
+      storeConsole();
+      renderConsoleList();
+      syncLoginFields();
+      syncUsb();
+      syncPasswordHints();
+      const c = state.consoles[state.conIndex];
+      if (state.ports && c && c.driver !== "ssh") fillPorts(c.port);
+      if (!$("power-fields").hidden) loadRelays();
+      renderAccess(true);
+    }
+  }
+
   // ---- the consoles of the device being edited --------------------------------
   //
   // state.consoles holds one settings object per console; the form shows
@@ -2084,9 +2205,9 @@
   // showTab selects one tab of a tab bar and shows its page, the element
   // whose id is prefix followed by the tab's name.
   function showTab(bar, prefix, name) {
-    for (const t of $(bar).children) {
-      t.setAttribute("aria-selected", String(t.dataset.tab === name));
-      $(prefix + t.dataset.tab).hidden = t.dataset.tab !== name;
+    for (const tg of $(bar).children) {
+      tg.setAttribute("aria-selected", String(tg.dataset.tab === name));
+      $(prefix + tg.dataset.tab).hidden = tg.dataset.tab !== name;
     }
   }
 
@@ -2127,22 +2248,22 @@
       tab.type = "button";
       tab.setAttribute("role", "tab");
       tab.setAttribute("aria-selected", String(i === state.conIndex));
-      tab.append(el("b", "", c.name || "(no name)"), el("span", "", c.driver === "ssh" ? "SSH" : "Serial"));
-      tab.title = c.driver === "ssh" ? `${c.user || "?"}@${c.address || "?"}` : `${c.port || "no port yet"}${c.baud ? " · " + c.baud + " baud" : ""}`;
+      tab.append(el("b", "", c.name || t("(no name)")), el("span", "", c.driver === "ssh" ? "SSH" : t("Serial")));
+      tab.title = c.driver === "ssh" ? `${c.user || "?"}@${c.address || "?"}` : [c.port || t("no port yet"), c.baud && t("{baud} baud", { baud: c.baud })].filter(Boolean).join(" · ");
       if (i === 0 && state.consoles.length > 1) {
         const first = el("i", "", "1");
-        first.title = "The first console: agents and the page use it unless another is named";
+        first.title = t("The first console: agents and the page use it unless another is named");
         tab.prepend(first);
       }
       tab.onclick = () => showConsole(i);
       box.appendChild(tab);
     });
     box.appendChild(el("span", "spacer"));
-    for (const [driver, label] of [["serial", "+ Serial"], ["ssh", "+ SSH"]]) {
+    for (const [driver, label] of [["serial", t("+ Serial")], ["ssh", "+ SSH"]]) {
       const add = el("button", "sub-add", label);
       add.type = "button";
       add.dataset.add = driver;
-      add.title = driver === "ssh" ? "Add a shell over the network" : "Add a serial console";
+      add.title = driver === "ssh" ? t("Add a shell over the network") : t("Add a serial console");
       add.onclick = () => {
         markDirty();
         storeConsole();
@@ -2213,7 +2334,7 @@
     $("f-lpwprompt").value = (lg && lg.password_prompt) || "";
     $("f-lwake").value = (lg && lg.wake_prompt) || "";
     $("f-lpw").value = (lg && lg.password) || "";
-    $("f-lpw").placeholder = lg && lg.password_set ? "Saved — leave empty to keep it" : "";
+    $("f-lpw").dataset.saved = lg && lg.password_set ? "1" : "";
     $("f-lnopw").checked = !!lg && !!lg.password_prompt && !lg.password_set && !lg.password;
     const fl = c.flash;
     $("f-ftool").value = (fl && fl.tool) || "";
@@ -2224,7 +2345,8 @@
     $("f-address").value = c.address || "";
     $("f-user").value = c.user || "";
     $("f-password").value = c.password || "";
-    $("f-password").placeholder = c.password_set ? "Saved — leave empty to keep it" : "";
+    $("f-password").dataset.saved = c.password_set ? "1" : "";
+    syncPasswordHints();
     $("f-keyfile").value = c.key_file || "";
     state.hostKey = c.host_key || "";
     $("f-hostkey").textContent = state.hostKey;
@@ -2236,6 +2358,14 @@
     $("login-box").open = false;
     setDriver(c.driver || "serial");
     fillPorts(c.port);
+  }
+
+  // syncPasswordHints says in the password fields of a console with a
+  // saved password that leaving them empty keeps it.
+  function syncPasswordHints() {
+    for (const id of ["f-lpw", "f-password"]) {
+      $(id).placeholder = $(id).dataset.saved ? t("Saved — leave empty to keep it") : "";
+    }
   }
 
   // formToConsole returns the settings the console editor shows, on top of
@@ -2272,7 +2402,7 @@
       stop_bits: $("f-stopbits").value,
     });
     if ($("f-login").checked) {
-      const saved = $("f-lpw").placeholder !== "";
+      const saved = !!$("f-lpw").dataset.saved;
       const none = $("f-lnopw").checked;
       c.login = {
         wake_prompt: $("f-lwake").value.trim(),
@@ -2292,25 +2422,28 @@
 
   // consoleError says what is missing in a console's settings, or "".
   function consoleError(c, all) {
-    const who = all.length > 1 ? `Console ${c.name || "(no name)"}: ` : "";
-    if (!c.name) return "Give the console a name, for example uart0.";
+    // what says what is missing, for one console or for one of several.
+    const what = (one, several) => (all.length > 1 ? t(several, { name: c.name || t("(no name)") }) : t(one));
+    if (!c.name) return t("Give the console a name, for example uart0.");
     // Point at the later of two consoles with one name: the one just added or renamed.
-    if (all.findIndex((x) => x.name === c.name) !== all.indexOf(c)) return `Two consoles are named ${c.name}. Give each its own name.`;
+    if (all.findIndex((x) => x.name === c.name) !== all.indexOf(c)) return t("Two consoles are named {name}. Give each its own name.", { name: c.name });
     if (c.driver === "ssh") {
-      if (!c.address) return who + "enter the board's address.";
-      if (!c.user) return who + "enter the user to log in as.";
+      if (!c.address) return what(tKey("Enter the board's address."), tKey("Console {name}: enter the board's address."));
+      if (!c.user) return what(tKey("Enter the user to log in as."), tKey("Console {name}: enter the user to log in as."));
       return "";
     }
-    if (!c.port) return who + "choose or type a serial port.";
-    if (!(c.baud > 0)) return who + "enter a baud rate.";
-    if (all.findIndex((x) => x.driver !== "ssh" && x.port === c.port) !== all.indexOf(c)) return `Two consoles use ${c.port}. A serial port serves one console.`;
+    if (!c.port) return what(tKey("Choose or type a serial port."), tKey("Console {name}: choose or type a serial port."));
+    if (!(c.baud > 0)) return what(tKey("Enter a baud rate."), tKey("Console {name}: enter a baud rate."));
+    if (all.findIndex((x) => x.driver !== "ssh" && x.port === c.port) !== all.indexOf(c)) return t("Two consoles use {port}. A serial port serves one console.", { port: c.port });
     const l = c.login;
     if (l) {
       if (!l.wake_prompt && !l.user_prompt && !l.password_prompt) {
-        return who + 'automatic login: say what the console shows when it asks, for example "login: $".';
+        return what(tKey('Automatic login: say what the console shows when it asks, for example "login: $".'),
+          tKey('Console {name}: automatic login: say what the console shows when it asks, for example "login: $".'));
       }
       if (l.password_prompt && !l.password && !l.password_set && !$("f-lnopw").checked && c === all[state.conIndex]) {
-        return who + 'automatic login: enter the password, or tick "No password".';
+        return what(tKey('Automatic login: enter the password, or tick "No password".'),
+          tKey('Console {name}: automatic login: enter the password, or tick "No password".'));
       }
     }
     return "";
@@ -2335,7 +2468,7 @@
   function syncFlashFields() {
     const tool = $("f-ftool").value;
     for (const el of $("flash-box").querySelectorAll(".ftool-on")) el.hidden = !tool;
-    $("flash-summary").textContent = tool ? `${tool}${$("f-fchip").value.trim() ? ", " + $("f-fchip").value.trim() : ""}` : "off";
+    $("flash-summary").textContent = tool ? `${tool}${$("f-fchip").value.trim() ? ", " + $("f-fchip").value.trim() : ""}` : t("off");
   }
 
   function syncLoginFields() {
@@ -2347,8 +2480,8 @@
     $("login-fields").hidden = !on;
     $("f-lpw").disabled = $("f-lnopw").checked;
     // The folded section says in a line what it does.
-    const parts = [$("f-luser").value.trim() && `as ${$("f-luser").value.trim()}`, $("f-lwake").value.trim() && "presses Enter first"].filter(Boolean);
-    $("login-summary").textContent = on ? `on${parts.length ? ": " + parts.join(", ") : ""}` : "off";
+    const parts = [$("f-luser").value.trim() && t("as {user}", { user: $("f-luser").value.trim() }), $("f-lwake").value.trim() && t("presses Enter first")].filter(Boolean);
+    $("login-summary").textContent = !on ? t("off") : parts.length ? t("on: {what}", { what: parts.join(", ") }) : t("on");
   }
 
   function syncPowerFields() {
@@ -2383,8 +2516,8 @@
       serials.appendChild(o);
     }
     $("f-pserial-hint").textContent = boards.length
-      ? `Plugged in: ${boards.map((b) => b.serial).join(", ")}. Only needed with several relay boards.`
-      : "No USB HID relay is plugged in right now. Only needed with several relay boards.";
+      ? t("Plugged in: {serials}. Only needed with several relay boards.", { serials: boards.map((b) => b.serial).join(", ") })
+      : t("No USB HID relay is plugged in right now. Only needed with several relay boards.");
   }
 
   function syncProbeFields() {
@@ -2411,7 +2544,7 @@
   function suggestName() {
     for (let i = 1; ; i++) {
       const n = `board-${String(i).padStart(2, "0")}`;
-      if (!state.targets.some((t) => t.name === n)) return n;
+      if (!state.targets.some((tg) => tg.name === n)) return n;
     }
   }
 
@@ -2434,13 +2567,13 @@
     const sel = $("f-port-select");
     const ports = state.ports || [];
     const used = {};
-    for (const t of localTargets()) for (const c of t.consoles) if (t.name !== state.editing) used[c.port] = t.name;
+    for (const tg of localTargets()) for (const c of tg.consoles) if (tg.name !== state.editing) used[c.port] = tg.name;
     sel.replaceChildren();
     for (const p of ports) {
-      const label = `${p.name} — ${portDescription(p)}${used[p.name] ? ` (used by ${used[p.name]})` : ""}`;
+      const label = `${p.name} — ${portDescription(p)}` + (used[p.name] ? " " + t("(used by {name})", { name: used[p.name] }) : "");
       sel.appendChild(new Option(label, p.name));
     }
-    sel.appendChild(new Option(ports.length ? "Other port…" : "Type the port name…", "__other"));
+    sel.appendChild(new Option(ports.length ? t("Other port…") : t("Type the port name…"), "__other"));
     $("f-port").value = "";
     if (selected && ports.some((p) => p.name === selected)) {
       sel.value = selected;
@@ -2482,13 +2615,13 @@
     if (!u) return;
     $("f-usb-row").hidden = !u.serial;
     $("f-usb").checked = state.followUsb;
-    $("f-usb-text").textContent = `Find this adapter by its USB serial number (${u.serial}), even when its port name changes`;
+    $("f-usb-text").textContent = t("Find this adapter by its USB serial number ({serial}), even when its port name changes", { serial: u.serial });
     const hint = !u.serial
-      ? "This adapter has no USB serial number, so benchhub finds it by its port name, which can change when you plug it in elsewhere."
+      ? t("This adapter has no USB serial number, so benchhub finds it by its port name, which can change when you plug it in elsewhere.")
       : u.twins
-        ? "Another port has the same serial number, so the port name still decides between them."
+        ? t("Another port has the same serial number, so the port name still decides between them.")
         : u.away
-          ? "This adapter is not plugged in right now."
+          ? t("This adapter is not plugged in right now.")
           : "";
     $("f-usb-hint").textContent = hint;
     $("f-usb-hint").hidden = !hint;
@@ -2526,8 +2659,8 @@
         rtt_address: $("f-jrttaddr").value.trim(),
         gdb_port: Number($("f-jgdb").value) || 0,
       };
-      if (!body.probe.target) return deviceError("probe", "Enter the chip's OpenOCD script, for example target/stm32f4x.cfg.");
-      if ($("f-oadapter").value === "custom" && !adapter) return deviceError("probe", "Enter the adapter's OpenOCD script, or choose one from the list.");
+      if (!body.probe.target) return deviceError("probe", t("Enter the chip's OpenOCD script, for example target/stm32f4x.cfg."));
+      if ($("f-oadapter").value === "custom" && !adapter) return deviceError("probe", t("Enter the adapter's OpenOCD script, or choose one from the list."));
     } else if ($("f-probe").checked) {
       const speed = $("f-jspeed").value === "custom" ? Number($("f-jspeed-custom").value) : Number($("f-jspeed").value);
       body.probe = {
@@ -2543,8 +2676,8 @@
         nrfutil: $("f-nrfutil").value.trim(),
         gdb_port: Number($("f-jgdb").value) || 0,
       };
-      if (!body.probe.device) return deviceError("probe", "Enter the target chip's J-Link name, for example nRF54L10_M33.");
-      if (!(speed > 0)) return deviceError("probe", "Enter the J-Link speed in kHz.");
+      if (!body.probe.device) return deviceError("probe", t("Enter the target chip's J-Link name, for example nRF54L10_M33."));
+      if (!(speed > 0)) return deviceError("probe", t("Enter the J-Link speed in kHz."));
     }
     if ($("f-power").checked) {
       const hid = $("f-pdriver").value === "hid";
@@ -2556,25 +2689,26 @@
         contact: $("f-pcontact").value,
         cycle_ms: Number($("f-pcycle").value),
       };
-      if (!hid && !body.power.port) return deviceError("power", "Enter the relay board's serial port.");
+      if (!hid && !body.power.port) return deviceError("power", t("Enter the relay board's serial port."));
     }
-    if (!body.name) return formError("device-error", "Give the device a name.");
-    if (!body.consoles.length && !body.probe) return deviceError("consoles", "Add a console, or turn on the debug probe in its tab.");
+    if (!body.name) return formError("device-error", t("Give the device a name."));
+    if (!body.consoles.length && !body.probe) return deviceError("consoles", t("Add a console, or turn on the debug probe in its tab."));
     // Access is always sent: the server keeps the old access only for an
     // editor that leaves it out, and this one shows it.
     body.access = accessToSave();
-    if (!body.access) return deviceError("access", "Enter a user name in every grant, or remove the grant.");
+    if (!body.access) return deviceError("access", t("Enter a user name in every grant, or remove the grant."));
     if (state.editing) body.access_revision = state.accessRevision;
     for (const c of body.consoles) {
       if (c.driver === "ssh" && !c.password && !c.key_file && !c.password_set &&
-          !confirm(`No password or key file is set for ${c.name}. benchhub will log in as ${c.user} without one, which works only if the board allows it.\n\nSave anyway?`)) return;
+          !confirm(t("No password or key file is set for {name}. benchhub will log in as {user} without one, which works only if the board allows it.", { name: c.name, user: c.user }) +
+            "\n\n" + t("Save anyway?"))) return;
     }
     try {
       const was = state.editing;
       const saved = was
         ? await api("PUT", `/api/v1/admin/targets/${encodeURIComponent(was)}`, body)
         : await api("POST", "/api/v1/admin/targets", body);
-      toast(was ? `Saved ${saved.name}` : `Added ${saved.name}. Open its console and click Connect.`);
+      toast(was ? t("Saved {name}", { name: saved.name }) : t("Added {name}. Open its console and click Connect.", { name: saved.name }));
       // The split layout remembered for the device follows its new name.
       if (was && was !== saved.name) {
         const panes = recall(panesKey(was));
@@ -2601,10 +2735,10 @@
 
   async function onDeleteDevice() {
     const name = state.editing;
-    if (!name || !confirm(`Delete ${name}? Its session logs stay on disk.`)) return;
+    if (!name || !confirm(t("Delete {name}? Its session logs stay on disk.", { name }))) return;
     try {
       await api("DELETE", `/api/v1/admin/targets/${encodeURIComponent(name)}`);
-      toast(`Deleted ${name}`);
+      toast(t("Deleted {name}", { name }));
       state.dirty = false;
       state.editor = null;
       // Drops the device from the console too, if it was shown there.
@@ -2620,6 +2754,13 @@
 
   // LEVELS are the access levels, lowest first.
   const LEVELS = ["none", "view", "operate", "manage"];
+  // LEVEL_WORDS name the levels where they are shown.
+  const LEVEL_WORDS = { none: tKey("none"), view: tKey("view"), operate: tKey("operate"), manage: tKey("manage") };
+
+  // levelWord names a level, as the page shows it.
+  function levelWord(l) {
+    return LEVEL_WORDS[l] ? t(LEVEL_WORDS[l]) : l;
+  }
 
   // grantRow draws one grant as a table row: whom or what it is for, a
   // level and the consoles it is limited to. A user's page shows one per
@@ -2640,9 +2781,9 @@
     who.append(o.first);
     const level = document.createElement("select");
     level.className = "grant-level";
-    level.setAttribute("aria-label", "Level");
-    if (o.defaultLevel) level.appendChild(new Option(`default (${o.defaultLevel})`, ""));
-    for (const l of LEVELS) level.appendChild(new Option(l, l));
+    level.setAttribute("aria-label", t("Level"));
+    if (o.defaultLevel) level.appendChild(new Option(t("default ({level})", { level: levelWord(o.defaultLevel) }), ""));
+    for (const l of LEVELS) level.appendChild(new Option(levelWord(l), l));
     level.value = o.level || (o.defaultLevel ? "" : "view");
     const manage = level.querySelector('option[value="manage"]');
     // A manage an agent already has stays visible, so that the server's
@@ -2652,7 +2793,7 @@
 
     const cons = el("td", "grant-consoles");
     const box = el("div", "con-checks");
-    box.title = "Tick consoles to limit the grant to them; none ticked means the whole board.";
+    box.title = t("Tick consoles to limit the grant to them; none ticked means the whole board.");
     const picked = o.picked || [];
     const known = o.consoles.map((c) => c.key);
     // A console the board no longer has stays listed: the server refuses
@@ -2666,10 +2807,10 @@
       cb.value = c.key;
       cb.checked = picked.includes(c.key);
       row.append(cb, el("span", "", c.name));
-      if (c.gone) row.title = "This device has no such console";
+      if (c.gone) row.title = t("This device has no such console");
       box.appendChild(row);
     }
-    if (!all.length) box.appendChild(el("span", "none", "no consoles"));
+    if (!all.length) box.appendChild(el("span", "none", t("no consoles")));
     const syncConsoles = () => {
       for (const cb of box.querySelectorAll("input")) cb.disabled = !level.value;
     };
@@ -2682,7 +2823,7 @@
     tr.append(who, lv, cons);
     if (o.remove) {
       const td = el("td", "actions");
-      const rm = el("button", "btn small", "Remove");
+      const rm = el("button", "btn small", t("Remove"));
       rm.type = "button";
       rm.onclick = () => {
         tr.remove();
@@ -2729,7 +2870,7 @@
       consoles: (g.consoles || []).map((n) => SAVED + n),
     }));
     const list = $("f-users");
-    list.replaceChildren(...state.users.map((u) => new Option(u.kind === "agent" ? "agent" : "person", u.name)));
+    list.replaceChildren(...state.users.map((u) => new Option(kindWord(u.kind), u.name)));
     $("f-grants").replaceChildren();
     renderAccess(false);
   }
@@ -2754,12 +2895,12 @@
     const input = document.createElement("input");
     input.className = "grant-user";
     input.setAttribute("list", "f-users");
-    input.setAttribute("aria-label", "User");
+    input.setAttribute("aria-label", t("User"));
     input.autocomplete = "off";
     input.spellcheck = false;
-    input.placeholder = "user name";
+    input.placeholder = t("user name");
     input.value = g.user;
-    const note = el("small", "grant-note", "not a user on this bench");
+    const note = el("small", "grant-note", t("not a user on this bench"));
     who.append(input, note);
     const row = grantRow({ first: who, level: g.level, consoles: cons, picked: g.consoles, prefix: SAVED, remove: () => {
       markDirty();
@@ -2858,13 +2999,13 @@
   // user's Boards table shows, from the board's settings.
   function loadBoards() {
     return Promise.all(
-      localTargets().map(async (t) => {
+      localTargets().map(async (tg) => {
         try {
-          const cfg = await api("GET", `/api/v1/admin/targets/${encodeURIComponent(t.name)}`);
+          const cfg = await api("GET", `/api/v1/admin/targets/${encodeURIComponent(tg.name)}`);
           const rtt = !!cfg.probe && cfg.probe.rtt !== false;
-          return { name: t.name, default: (cfg.access && cfg.access.default) || "view", consoles: boardConsoles(cfg.consoles || [], rtt) };
+          return { name: tg.name, default: (cfg.access && cfg.access.default) || "view", consoles: boardConsoles(cfg.consoles || [], rtt) };
         } catch (_) {
-          return { name: t.name, default: "view", consoles: boardConsoles(t.consoles, false) };
+          return { name: tg.name, default: "view", consoles: boardConsoles(tg.consoles, false) };
         }
       }),
     );
@@ -2878,7 +3019,7 @@
   function renderUsers() {
     const box = $("users-rows");
     if (!state.users.length) {
-      box.replaceChildren(el("div", "dev-none", "No users yet. Add one for each person and each AI agent."));
+      box.replaceChildren(el("div", "dev-none", t("No users yet. Add one for each person and each AI agent.")));
       return;
     }
     box.replaceChildren(...state.users.map((u) => {
@@ -2887,14 +3028,14 @@
       row.href = `#/users/${encodeURIComponent(u.name)}`;
       row.dataset.user = u.name;
       const name = el("span", "dev-name", u.name);
-      if (isYou(u)) name.appendChild(el("span", "you", " (you)"));
+      if (isYou(u)) name.appendChild(el("span", "you", " " + t("(you)")));
       const text = el("span", "dev-text");
-      text.append(name, el("span", "dev-sub", agent ? "Signs in with its token" : u.has_password ? "Signs in with a password or token" : "Signs in with a token"));
+      text.append(name, el("span", "dev-sub", agent ? t("Signs in with its token") : u.has_password ? t("Signs in with a password or token") : t("Signs in with a token")));
       const chips = el("span", "dev-cons");
-      chips.appendChild(el("span", "chip " + (agent ? "agent" : "human"), agent ? "agent" : "person"));
-      if (u.admin) chips.appendChild(el("span", "chip accent", "admin"));
-      if (u.ble) chips.appendChild(el("span", "chip", "Bluetooth"));
-      if (u.has_password) chips.appendChild(el("span", "chip", "password set"));
+      chips.appendChild(el("span", "chip " + (agent ? "agent" : "human"), kindWord(u.kind)));
+      if (u.admin) chips.appendChild(el("span", "chip accent", t("admin")));
+      if (u.ble) chips.appendChild(el("span", "chip", t("Bluetooth")));
+      if (u.has_password) chips.appendChild(el("span", "chip", t("password set")));
       const chev = svgIcon("M6 3.5l4.5 4.5L6 12.5");
       chev.classList.add("chev");
       row.append(text, chips, chev);
@@ -2922,7 +3063,7 @@
       if (moot()) return;
       state.users = users || [];
       u = name ? state.users.find((x) => x.name === name) : null;
-      if (name && !u) throw new Error(`There is no user called ${name}.`);
+      if (name && !u) throw new Error(t("There is no user called {name}.", { name }));
       state.userGrants = grants.grants || [];
       state.userGrantsRevision = grants.revision;
       state.boards = boards;
@@ -2934,14 +3075,7 @@
     state.editingUser = name || "";
     state.boardsDirty = false;
     state.profileDirty = false;
-    $("user-page-title").textContent = name || "New user";
-    if (u && isYou(u)) $("user-page-title").appendChild(el("span", "you", " (you)"));
-    $("user-page-kind").hidden = !u;
-    if (u) {
-      $("user-page-kind").textContent = u.kind === "agent" ? "agent" : "person";
-      $("user-page-kind").className = "chip " + (u.kind === "agent" ? "agent" : "human");
-    }
-    $("user-save").textContent = u ? "Save" : "Add user";
+    renderUserTitle(u);
     $("u-name-field").hidden = !!u;
     $("u-name").value = "";
     $("u-kind").value = u ? u.kind : "human";
@@ -2956,7 +3090,7 @@
     // A token is shown once: on the page that follows its making.
     const fresh = state.freshToken;
     state.freshToken = null;
-    if (u && fresh && fresh.name === u.name) showToken(u, fresh.token, fresh.why);
+    if (u && fresh && fresh.name === u.name) showToken(u, fresh.token, fresh.agent ? tKey("Added {name}. This is its token.") : tKey("Added {name}. This is their token."));
     else hideToken();
     $("user-token-section").hidden = !u;
     $("user-boards-section").hidden = !u;
@@ -2966,6 +3100,35 @@
     if (!u) $("u-name").focus();
   }
 
+  // renderUserTitle writes the user page's title, kind and Save button for
+  // user u, null for a new one.
+  function renderUserTitle(u) {
+    $("user-page-title").textContent = u ? u.name : t("New user");
+    if (u && isYou(u)) $("user-page-title").appendChild(el("span", "you", " " + t("(you)")));
+    $("user-page-kind").hidden = !u;
+    if (u) {
+      $("user-page-kind").textContent = kindWord(u.kind);
+      $("user-page-kind").className = "chip " + (u.kind === "agent" ? "agent" : "human");
+    }
+    $("user-save").textContent = u ? t("Save") : t("Add user");
+  }
+
+  // renderUserPage draws again, in the page's language, what app.js wrote
+  // on the open user page. The fields, and the Boards table's choices,
+  // keep what was picked.
+  function renderUserPage() {
+    const u = state.editingUser ? state.users.find((x) => x.name === state.editingUser) : null;
+    if ($("user-form").hidden || (state.editingUser && !u)) return;
+    renderUserTitle(u);
+    syncPasswordHint(u);
+    renderTokenText();
+    const rows = $("user-boards").querySelector("tbody");
+    if (u && $("user-boards").firstChild) {
+      const picked = rows ? [...rows.children].map((r) => ({ target: r.dataset.target, ...r.read() })).filter((g) => g.level) : state.userGrants;
+      $("user-boards").replaceChildren(boardsTable(u, picked));
+    }
+  }
+
   // showPasswordState empties the password fields and says whether user u
   // (null for a new one) has a password.
   function showPasswordState(u) {
@@ -2973,31 +3136,38 @@
     $("u-password").disabled = false;
     $("u-password-clear").checked = false;
     $("u-password-clear-row").hidden = !(u && u.has_password);
-    $("u-password-hint").textContent = u && u.has_password
-      ? "Leave it empty to keep the password."
-      : "To sign in with a name and password. Without one, the person signs in with the token.";
+    syncPasswordHint(u);
   }
 
-  // boardsTable is a user's Boards table: a level and consoles per board.
-  function boardsTable(u) {
+  // syncPasswordHint says under the password field what leaving it empty
+  // does for user u.
+  function syncPasswordHint(u) {
+    $("u-password-hint").textContent = u && u.has_password
+      ? t("Leave it empty to keep the password.")
+      : t("To sign in with a name and password. Without one, the person signs in with the token.");
+  }
+
+  // boardsTable is a user's Boards table: a level and consoles per board,
+  // as grants say.
+  function boardsTable(u, grants = state.userGrants) {
     const box = el("div", "boards-box");
-    box.appendChild(el("p", "hint", "What this user may do on each device. \"default\" is the device's level for users without a grant."));
-    if (u.admin) box.appendChild(el("p", "hint", "An administrator may do everything on every board. These grants apply once that changes."));
+    box.appendChild(el("p", "hint", t("What this user may do on each device. \"default\" is the device's level for users without a grant.")));
+    if (u.admin) box.appendChild(el("p", "hint", t("An administrator may do everything on every board. These grants apply once that changes.")));
     // The hubs this one reaches grant their boards themselves.
     const hubs = el("p", "hint boards-hubs");
     hubs.hidden = true;
     fillOtherHubsNote(hubs);
     if (!state.boards.length) {
-      box.append(el("p", "hint", "No devices yet."), hubs);
+      box.append(el("p", "hint", t("No devices yet.")), hubs);
       return box;
     }
     const table = el("table", "grid-table");
     const head = el("tr");
-    for (const h of ["Board", "Level", "Consoles"]) head.appendChild(el("th", "", h));
+    for (const h of [t("Board"), t("Level"), t("Consoles")]) head.appendChild(el("th", "", h));
     table.appendChild(el("thead")).appendChild(head);
     const rows = el("tbody");
     for (const b of state.boards) {
-      const g = state.userGrants.find((x) => x.target === b.name);
+      const g = grants.find((x) => x.target === b.name);
       const row = grantRow({
         first: el("span", "mono", b.name),
         level: g ? g.level : "",
@@ -3027,7 +3197,7 @@
     // A name two hubs claim is no hub whose boards are listed.
     const names = [...new Set((m.hubs || []).filter((h) => h.name && !h.conflict && h.name !== m.name).map((h) => h.name))].sort();
     if (!names.length || !p.isConnected) return;
-    p.textContent = `Boards of other hubs are granted on those hubs: ${names.join(", ")}.`;
+    p.textContent = t("Boards of other hubs are granted on those hubs: {hubs}.", { hubs: names.join(", ") });
     p.hidden = false;
   }
 
@@ -3051,15 +3221,28 @@
 
   // showToken shows a user's token on their page, to copy and hand to its
   // owner.
+  // why is English, a key of t() with {name} for the user's name.
+  let tokenShown = null;
   function showToken(u, token, why) {
-    $("users-token-text").textContent = `${why} Copy it now and give it to ${u.kind === "agent" ? "whoever sets up the agent" : u.name}:`;
+    tokenShown = { u, why };
+    renderTokenText();
     $("users-token-value").textContent = token;
     $("users-token").hidden = false;
+  }
+
+  // renderTokenText says above the shown token whose it is.
+  function renderTokenText() {
+    if (!tokenShown) return;
+    const { u, why } = tokenShown;
+    $("users-token-text").textContent = t(why, { name: u.name }) + " " + (u.kind === "agent"
+      ? t("Copy it now and give it to whoever sets up the agent:")
+      : t("Copy it now and give it to {name}:", { name: u.name }));
   }
 
   // hideToken hides the token box and takes the token out of the page, so
   // that it is not left behind in a hidden element.
   function hideToken() {
+    tokenShown = null;
     $("users-token").hidden = true;
     $("users-token-text").textContent = "";
     $("users-token-value").textContent = "";
@@ -3067,14 +3250,14 @@
 
   async function newToken(name) {
     $("user-error").hidden = true;
-    if (!name || !confirm(`Make a new token for ${name}? Wherever the old one is used, it stops working.`)) return;
+    if (!name || !confirm(t("Make a new token for {name}? Wherever the old one is used, it stops working.", { name }))) return;
     const btn = $("user-token-new");
     btn.disabled = true;
     try {
       const out = await api("POST", `/api/v1/admin/users/${encodeURIComponent(name)}/token`);
       state.users = state.users.map((u) => (u.name === name ? out : u));
-      showToken(out, out.token, `New token for ${name}.`);
-      toast(`New token for ${name} made`);
+      showToken(out, out.token, tKey("New token for {name}."));
+      toast(t("New token for {name} made", { name }));
     } catch (err) {
       formError("user-error", err.message);
     } finally {
@@ -3084,13 +3267,13 @@
 
   async function deleteUser(name) {
     $("user-delete-error").hidden = true;
-    if (!name || !confirm(`Delete ${name}? Their grants go too, and any control they hold is released.`)) return;
+    if (!name || !confirm(t("Delete {name}? Their grants go too, and any control they hold is released.", { name }))) return;
     try {
       await api("DELETE", `/api/v1/admin/users/${encodeURIComponent(name)}`);
     } catch (err) {
       return formError("user-delete-error", err.message);
     }
-    toast(`Deleted ${name}`);
+    toast(t("Deleted {name}", { name }));
     state.dirty = false;
     state.editor = null;
     go("/users", true);
@@ -3127,7 +3310,7 @@
     if (!editing) {
       body.name = $("u-name").value.trim();
       body.kind = $("u-kind").value;
-      if (!body.name) return formError("user-error", "Enter a name.");
+      if (!body.name) return formError("user-error", t("Enter a name."));
     }
     const btn = $("user-save");
     btn.disabled = true;
@@ -3143,8 +3326,8 @@
       }
       const name = saved ? saved.name : editing;
       if (editing && state.boardsDirty) await saveBoards(editing, $("user-boards").querySelector("tbody"));
-      if (editing) toast(`Saved ${name}`);
-      else state.freshToken = { name, token: saved.token, why: `Added ${name}. This is ${agent ? "its" : "their"} token.` };
+      if (editing) toast(t("Saved {name}", { name }));
+      else state.freshToken = { name, token: saved.token, agent };
       state.dirty = false;
       state.editor = null;
       go(`/users/${encodeURIComponent(name)}`, true);
@@ -3153,7 +3336,7 @@
       // The profile is saved; what is left unsaved is the Boards table.
       state.users = state.users.map((x) => (x.name === saved.name ? saved : x));
       state.dirty = state.boardsDirty;
-      formError("user-error", `Profile saved; Boards not saved: ${err.message}`);
+      formError("user-error", t("Profile saved; Boards not saved: {error}", { error: err.message }));
     } finally {
       btn.disabled = false;
     }
@@ -3190,7 +3373,7 @@
   // fillAgents lists the agent users, then "New agent…", and picks one.
   function fillAgents(pick) {
     const sel = $("connect-agent");
-    sel.replaceChildren(...state.agents.map((u) => new Option(u.name, u.name)), new Option("New agent…", NEW_AGENT));
+    sel.replaceChildren(...state.agents.map((u) => new Option(u.name, u.name)), new Option(t("New agent…"), NEW_AGENT));
     sel.value = state.agents.some((u) => u.name === pick) ? pick : NEW_AGENT;
   }
 
@@ -3220,8 +3403,8 @@
     $("ssh-block").hidden = !sshUp;
     $("ssh-off").hidden = sshUp;
     $("ssh-off-text").textContent = st.ssh
-      ? `The SSH server is not running: ${st.ssh_error}. Choose another port in Settings, on the Network tab.`
-      : "SSH is off. To let people use PuTTY or ssh, turn it on in Settings, on the Network tab.";
+      ? t("The SSH server is not running: {error}. Choose another port in Settings, on the Network tab.", { error: st.ssh_error })
+      : t("SSH is off. To let people use PuTTY or ssh, turn it on in Settings, on the Network tab.");
     if (sshUp) {
       const host = new URL(a.base).hostname;
       const device = (currentTarget() && !currentTarget().hub && state.current) || localTargets()[0]?.name || "DEVICE";
@@ -3246,14 +3429,14 @@
     box.replaceChildren();
     // Only this hub's boards: a board of another hub is granted there.
     const boards = localTargets();
-    if (!boards.length) box.appendChild(el("span", "none", "No devices yet. Add a device first, or give access later."));
-    for (const t of boards) {
+    if (!boards.length) box.appendChild(el("span", "none", t("No devices yet. Add a device first, or give access later.")));
+    for (const tg of boards) {
       const row = el("label", "check");
       const cb = document.createElement("input");
       cb.type = "checkbox";
-      cb.value = t.name;
-      cb.checked = ticked.has(t.name);
-      row.append(cb, el("span", "", t.name));
+      cb.value = tg.name;
+      cb.checked = ticked.has(tg.name);
+      row.append(cb, el("span", "", tg.name));
       box.appendChild(row);
     }
     $("new-agent-error").hidden = true;
@@ -3262,7 +3445,7 @@
   // createAgent makes an agent user and lets it operate the ticked boards.
   async function createAgent() {
     const name = $("new-agent-name").value.trim();
-    if (!name) return formError("new-agent-error", "Enter a name for the agent.");
+    if (!name) return formError("new-agent-error", t("Enter a name for the agent."));
     const boards = [...$("new-agent-boards").querySelectorAll("input:checked")].map((cb) => cb.value);
     const btn = $("new-agent-create");
     btn.disabled = true;
@@ -3283,13 +3466,13 @@
           await api("PUT", path, { grants: [...kept, ...boards.map((target) => ({ target, level: "operate" }))], revision });
         }
       } catch (err) {
-        toast(`Agent "${name}" was created, but its boards were not saved: ${err.message}`, "error");
+        toast(t("Agent \"{name}\" was created, but its boards were not saved: {error}", { name, error: err.message }), "error");
       }
       $("new-agent-name").value = "";
       $("new-agent-boards").replaceChildren();
       fillAgents(agent.name);
       renderConnect();
-      toast(`Agent "${name}" created`);
+      toast(t("Agent \"{name}\" created", { name }));
     } finally {
       btn.disabled = false;
     }
@@ -3299,12 +3482,12 @@
   // working at once.
   async function rotateAgentToken() {
     const name = $("connect-agent").value;
-    if (!confirm(`Make a new token for agent "${name}"? Wherever the old one is set up, it stops working.`)) return;
+    if (!confirm(t("Make a new token for agent \"{name}\"? Wherever the old one is set up, it stops working.", { name }))) return;
     try {
       const agent = await api("POST", `/api/v1/admin/users/${encodeURIComponent(name)}/token`);
       state.agents = state.agents.map((u) => (u.name === name ? agent : u));
       renderConnect();
-      toast(`New token for "${name}" created`);
+      toast(t("New token for \"{name}\" created", { name }));
     } catch (err) {
       toast(err.message, "error");
     }
@@ -3363,8 +3546,7 @@
     $("s-ssh-port").value = st.ssh_port || "";
     $("s-update-check").checked = !!st.update_check;
     syncSSHFields();
-    $("s-ssh-error").textContent = st.ssh && st.ssh_error ? `The SSH server is not running: ${st.ssh_error}` : "";
-    $("s-ssh-error").hidden = !$("s-ssh-error").textContent;
+    renderSSHError();
     renderToolGroups(st.mcp_tools || []);
     $("s-listen").textContent = listenText(st);
     $("s-config").textContent = st.config_path;
@@ -3373,11 +3555,44 @@
     showSettingsTab(state.settingsTab);
   }
 
+  // renderSSHError says on the Network tab that the SSH server is not
+  // running, as the settings last loaded or saved say.
+  function renderSSHError() {
+    const st = state.settings || {};
+    $("s-ssh-error").textContent = st.ssh && st.ssh_error ? t("The SSH server is not running: {error}", { error: st.ssh_error }) : "";
+    $("s-ssh-error").hidden = !$("s-ssh-error").textContent;
+  }
+
+  // renderSettingsText draws again, in the page's language, what app.js
+  // wrote on the open Settings page. The fields keep what was chosen.
+  function renderSettingsText() {
+    const st = state.settings;
+    if (!st || $("settings-form").hidden) return;
+    for (const sel of [$("s-idle"), $("s-agent-idle")]) {
+      for (const o of sel.querySelectorAll("option[data-minutes]")) o.text = t("{n} minutes", { n: o.value });
+    }
+    const host = $("s-host").value;
+    fillHosts(st);
+    $("s-host").value = host;
+    if (!$("s-ssh-error").hidden) renderSSHError();
+    syncSSHFields();
+    const off = toolsOff();
+    renderToolGroups((st.mcp_tools || []).map((g) => ({ ...g, on: !off.includes(g.name) })));
+    $("s-listen").textContent = listenText(st);
+    if (!$("ab-check").disabled) $("ab-check").textContent = t("Check for updates");
+    if (state.update) renderUpdate(state.update);
+    renderMeshText();
+  }
+
   // fillIdle shows an idle time (a Go duration) in a select of minutes,
   // adding an option for a time the select does not offer.
   function fillIdle(sel, duration) {
     const minutes = Math.round(durationSeconds(duration) / 60);
-    if (![...sel.options].some((o) => o.value === String(minutes))) sel.appendChild(new Option(`${minutes} minutes`, String(minutes)));
+    if (![...sel.options].some((o) => o.value === String(minutes))) {
+      const o = new Option(t("{n} minutes", { n: minutes }), String(minutes));
+      o.dataset.minutes = "1";
+      sel.appendChild(o);
+    }
     sel.value = String(minutes);
   }
 
@@ -3385,8 +3600,11 @@
   // this computer only, or one of its LAN addresses.
   function fillHosts(st) {
     const sel = $("s-host");
-    sel.replaceChildren(new Option("Every network (0.0.0.0)", "0.0.0.0"), new Option("This computer only (127.0.0.1)", "127.0.0.1"));
-    for (const a of st.lan_addresses || []) sel.appendChild(new Option(`${a.ip} only${a.interface ? ` (${a.interface})` : ""}`, a.ip));
+    sel.replaceChildren(new Option(t("Every network ({address})", { address: "0.0.0.0" }), "0.0.0.0"),
+      new Option(t("This computer only ({address})", { address: "127.0.0.1" }), "127.0.0.1"));
+    for (const a of st.lan_addresses || []) {
+      sel.appendChild(new Option(a.interface ? t("{ip} only ({interface})", { ip: a.ip, interface: a.interface }) : t("{ip} only", { ip: a.ip }), a.ip));
+    }
     if (st.host && ![...sel.options].some((o) => o.value === st.host)) sel.appendChild(new Option(st.host, st.host));
     sel.value = st.host || "0.0.0.0";
   }
@@ -3400,7 +3618,7 @@
   function listenText(st) {
     const h = st.host || "";
     const local = !h || h === "0.0.0.0" || h === "::" || h === "localhost" || h.startsWith("127.") || h === "::1";
-    return local ? st.listen : `${st.listen} and 127.0.0.1:${st.port}`;
+    return local ? st.listen : t("{address} and {local}", { address: st.listen, local: "127.0.0.1:" + st.port });
   }
 
   // showSettingsTab shows one tab of the settings, as SETTINGS_TABS name
@@ -3442,23 +3660,23 @@
     const broken = on && !!state.settings?.ssh && !!state.settings?.ssh_error;
     dot.hidden = !on;
     dot.classList.toggle("bad", broken);
-    dot.title = broken ? "The SSH server is not running" : "SSH is on";
+    dot.title = broken ? t("The SSH server is not running") : t("SSH is on");
   }
 
   const TOOL_GROUPS = {
-    line: "Serial line: break, DTR/RTS, baud rate",
-    transfer: "Send files to a bootloader over the console",
-    serial_flash: "Flash over the serial port (esptool)",
-    probe: "Debug probe: reset, halt, memory, registers",
-    flash: "Flash through the debug probe: program and erase",
-    power: "Power switch (USB relay)",
-    ble: "Bluetooth LE: scan and connect to any nearby device, read, write, notifications",
-    log: "Session log",
+    line: tKey("Serial line: break, DTR/RTS, baud rate"),
+    transfer: tKey("Send files to a bootloader over the console"),
+    serial_flash: tKey("Flash over the serial port (esptool)"),
+    probe: tKey("Debug probe: reset, halt, memory, registers"),
+    flash: tKey("Flash through the debug probe: program and erase"),
+    power: tKey("Power switch (USB relay)"),
+    ble: tKey("Bluetooth LE: scan and connect to any nearby device, read, write, notifications"),
+    log: tKey("Session log"),
   };
   const BASE_TOOLS = 11;
   const DEFAULT_OFF_WHY = {
-    flash: "Off unless you turn it on: what these tools write to a chip is not undone by a reset.",
-    ble: "Off unless you turn it on: agents can reach every device in range, not only your boards.",
+    flash: tKey("Off unless you turn it on: what these tools write to a chip is not undone by a reset."),
+    ble: tKey("Off unless you turn it on: agents can reach every device in range, not only your boards."),
   };
 
   // renderToolGroups shows one box per group of MCP tools. A group for
@@ -3475,10 +3693,10 @@
       cb.dataset.group = g.name;
       if (g.default_off) cb.dataset.defaultOff = "1";
       cb.onchange = () => countTools(groups);
-      row.append(cb, el("span", "", TOOL_GROUPS[g.name] || g.name));
+      row.append(cb, el("span", "", TOOL_GROUPS[g.name] ? t(TOOL_GROUPS[g.name]) : g.name));
       row.append(el("small", "", g.tools.join(", ")));
-      if (g.default_off) row.append(el("small", "why", DEFAULT_OFF_WHY[g.name] || DEFAULT_OFF_WHY.flash));
-      if (!g.available) row.append(el("small", "why", `Not offered now: ${g.why}.`));
+      if (g.default_off) row.append(el("small", "why", t(DEFAULT_OFF_WHY[g.name] || DEFAULT_OFF_WHY.flash)));
+      if (!g.available) row.append(el("small", "why", t("Not offered now: {why}.", { why: g.why })));
       box.appendChild(row);
     }
     countTools(groups);
@@ -3497,9 +3715,9 @@
     const off = toolsOff();
     const n = groups.filter((g) => g.available && !off.includes(g.name)).reduce((sum, g) => sum + g.tools.length, BASE_TOOLS);
     const all = groups.reduce((sum, g) => sum + g.tools.length, BASE_TOOLS);
-    $("s-tools-count").textContent = `Agents are offered ${n} of ${all} tools. An agent that is already connected sees a change when it reconnects.`;
+    $("s-tools-count").textContent = t("Agents are offered {n} of {all} tools. An agent that is already connected sees a change when it reconnects.", { n, all });
     $("s-tools-badge").textContent = `${n}/${all}`;
-    $("s-tools-badge").title = `Agents are offered ${n} of ${all} tools`;
+    $("s-tools-badge").title = t("Agents are offered {n} of {all} tools", { n, all });
   }
 
   async function onSaveSettings(e) {
@@ -3510,14 +3728,17 @@
     const port = Number($("s-port").value);
     const sshPort = Number($("s-ssh-port").value);
     const ssh = $("s-ssh").checked;
-    if (!Number.isInteger(port) || port < 1 || port > 65535) return settingsError("network", "Enter a web page port from 1 to 65535.");
-    if (ssh && (!Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535)) return settingsError("network", "Enter an SSH port from 1 to 65535.");
-    if (ssh && sshPort === port) return settingsError("network", "The SSH port must differ from the web page port.");
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return settingsError("network", t("Enter a web page port from 1 to 65535."));
+    if (ssh && (!Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535)) return settingsError("network", t("Enter an SSH port from 1 to 65535."));
+    if (ssh && sshPort === port) return settingsError("network", t("The SSH port must differ from the web page port."));
     const moving = before.port && port !== before.port;
-    if (moving && !confirm(`Move the web page to port ${port}?\n\nAI agents and people set up with port ${before.port} stop working. Set them up again from the Connect tab.`)) return;
+    if (moving && !confirm(t("Move the web page to port {port}?", { port }) + "\n\n" +
+      t("AI agents and people set up with port {port} stop working. Set them up again from the Connect tab.", { port: before.port }))) return;
     const host = $("s-host").value;
     const rehost = before.host && host !== before.host;
-    if (rehost && host !== "0.0.0.0" && !confirm(`Listen on ${hostLabel(host)}?\n\nAI agents and people who reach benchhub on another address lose their connection.${host === "127.0.0.1" ? " Other computers cannot reach it any more." : ""}`)) return;
+    if (rehost && host !== "0.0.0.0" && !confirm(t("Listen on {address}?", { address: hostLabel(host) }) + "\n\n" +
+      t("AI agents and people who reach benchhub on another address lose their connection.") +
+      (host === "127.0.0.1" ? " " + t("Other computers cannot reach it any more.") : ""))) return;
     const body = {
       idle_release: $("s-idle").value,
       agent_idle_release: $("s-agent-idle").value,
@@ -3554,10 +3775,10 @@
       location.replace(`${location.protocol}//${location.hostname}:${st.port}/${location.hash}`);
       return;
     }
-    if (st.ssh && st.ssh_error) return settingsError("network", `Saved, but the SSH server is not running: ${st.ssh_error}`);
+    if (st.ssh && st.ssh_error) return settingsError("network", t("Saved, but the SSH server is not running: {error}", { error: st.ssh_error }));
     $("settings-error").hidden = true;
     $("s-ssh-error").hidden = true;
-    toast("Settings saved");
+    toast(t("Settings saved"));
     if (state.view === "ble") loadBLEAgents();
   }
 
@@ -3574,13 +3795,13 @@
   // LINK_STATES words a link's state, with the chip's class. A pending link
   // is not a failure: the other hub has not answered yet.
   const LINK_STATES = {
-    connected: () => ["Connected", "ok"],
-    connecting: () => ["Connecting", "wait"],
-    pending: (l) => [`Waiting for ${linkName(l)} to accept this hub`, "wait"],
-    listening: () => ["Waiting to be dialed", "wait"],
-    unreachable: () => ["Unreachable", "bad"],
-    refused: () => ["Refused", "bad"],
-    off: () => ["Off", ""],
+    connected: () => [t("Connected"), "ok"],
+    connecting: () => [t("Connecting"), "wait"],
+    pending: (l) => [t("Waiting for {hub} to accept this hub", { hub: linkName(l) }), "wait"],
+    listening: () => [t("Waiting to be dialed"), "wait"],
+    unreachable: () => [t("Unreachable"), "bad"],
+    refused: () => [t("Refused"), "bad"],
+    off: () => [t("Off"), ""],
   };
 
   // MESH_SLOW_POLL is how often the mesh is asked for while the Settings
@@ -3624,17 +3845,13 @@
   // when it could not be loaded.
   function fillMesh(m) {
     $("mesh-error").hidden = !m.error;
-    $("mesh-error").textContent = m.error ? `The mesh settings could not be loaded: ${m.error}` : "";
+    state.meshError = m.error || "";
     state.mesh = m.error ? null : m;
     $("s-mesh-name").value = m.name || "";
     $("s-mesh-id").textContent = groupedID(m.id);
     $("s-mesh-id").parentElement.hidden = !m.id;
     $("s-mesh-discovery").checked = !!m.discovery;
-    const host = state.settings?.host || "";
-    const lan = !(host === "127.0.0.1" || host === "::1" || host === "localhost" || host.startsWith("127."));
-    $("s-mesh-discovery-note").textContent = lan
-      ? "Other hubs on the same network then list this one under Nearby hubs. It only helps to find a hub: nothing links until both sides add each other."
-      : "This hub listens on this computer only, so nothing is announced. Choose another address on the Network tab to be found.";
+    renderMeshNotes();
     const grace = m.holder_grace || "2m";
     const sel = $("s-mesh-grace");
     if (![...sel.options].some((o) => o.value === grace)) sel.appendChild(new Option(grace, grace));
@@ -3648,6 +3865,33 @@
     }
   }
 
+  // renderMeshNotes writes the Mesh tab's error and the note under the
+  // discovery switch.
+  function renderMeshNotes() {
+    $("mesh-error").textContent = state.meshError ? t("The mesh settings could not be loaded: {error}", { error: state.meshError }) : "";
+    const host = state.settings?.host || "";
+    const lan = !(host === "127.0.0.1" || host === "::1" || host === "localhost" || host.startsWith("127."));
+    $("s-mesh-discovery-note").textContent = lan
+      ? t("Other hubs on the same network then list this one under Nearby hubs. It only helps to find a hub: nothing links until both sides add each other.")
+      : t("This hub listens on this computer only, so nothing is announced. Choose another address on the Network tab to be found.");
+  }
+
+  // renderMeshText draws again, in the page's language, what app.js wrote
+  // on the Mesh tab and in its open form and dialogs.
+  function renderMeshText() {
+    renderMeshNotes();
+    if (!state.mesh) return;
+    renderMesh(state.mesh);
+    loadMeshActivity();
+    const l = (state.mesh.links || []).find((x) => x.id === state.meshEdit);
+    if (l && !$("mesh-link-form").hidden) renderLinkForm(l);
+    if ($("mesh-accept-dialog").open) {
+      const r = (state.mesh.pending || []).find((x) => x.id === state.meshRequest);
+      if (state.meshAddHub) renderConfirmAdd(state.meshAddHub);
+      else if (r) renderAcceptRequest(r);
+    }
+  }
+
   // meshToSave returns the change of this hub's name, discovery switch and
   // holder grace to save, {} for none, or null when it is refused or not
   // confirmed.
@@ -3658,14 +3902,15 @@
     const name = $("s-mesh-name").value.trim();
     if (name !== m.name) {
       if (!name) {
-        settingsError("mesh", "A hub always has a name in the mesh: give it one.");
+        settingsError("mesh", t("A hub always has a name in the mesh: give it one."));
         return null;
       }
       if (!HUB_NAME.test(name)) {
-        settingsError("mesh", "A hub's name has lower-case letters, digits and '-', and starts with a letter or digit.");
+        settingsError("mesh", t("A hub's name has lower-case letters, digits and '-', and starts with a letter or digit."));
         return null;
       }
-      if (m.name && (m.links || []).length && !confirm(`Rename this hub from ${m.name} to ${name}?\n\nEvery link closes and comes back by itself; the other hubs learn the new name.`)) return null;
+      if (m.name && (m.links || []).length && !confirm(t("Rename this hub from {old} to {name}?", { old: m.name, name }) + "\n\n" +
+        t("Every link closes and comes back by itself; the other hubs learn the new name."))) return null;
       out.name = name;
     }
     if ($("s-mesh-grace").value !== m.holder_grace) out.holder_grace = $("s-mesh-grace").value;
@@ -3704,7 +3949,7 @@
   // setMeshDot shows a dot on the Settings tab, and on its Mesh tab, while n
   // hubs wait for an administrator to add or ignore them.
   function setMeshDot(n) {
-    const title = n === 1 ? "A hub asks to link with this one" : `${n} hubs ask to link with this one`;
+    const title = n === 1 ? t("A hub asks to link with this one") : t("{n} hubs ask to link with this one", { n });
     for (const id of ["settings-dot", "s-mesh-dot"]) {
       $(id).hidden = !n;
       $(id).title = n ? title : "";
@@ -3719,7 +3964,7 @@
     showNodes($("mesh-links"), links.map(linkRow));
     const up = links.filter((l) => l.state === "connected").length;
     $("s-mesh-count").textContent = links.length ? `${up}/${links.length}` : "";
-    $("s-mesh-count").title = links.length ? `${up} of ${links.length} links connected` : "";
+    $("s-mesh-count").title = links.length ? t("{up} of {n} links connected", { up, n: links.length }) : "";
     const pending = m.pending || [];
     setMeshDot(pending.length);
     showNodes($("mesh-requests"), pending.map(requestCard));
@@ -3732,10 +3977,10 @@
   function requestCard(r) {
     const card = el("div", "mesh-request");
     const info = el("div", "info");
-    info.append(el("strong", "", `${hubLabel(r.name, r.id)} wants to link with this hub`));
+    info.append(el("strong", "", t("{hub} wants to link with this hub", { hub: hubLabel(r.name, r.id) })));
     const meta = el("div", "meta");
     if (r.address) meta.append(el("span", "mono", r.address));
-    meta.append(el("span", "mono", `ID ${groupedID(r.id)}`));
+    meta.append(el("span", "mono", "ID " + groupedID(r.id)));
     info.append(meta);
     const buttons = el("div", "buttons");
     const button = (text, cls, onclick) => {
@@ -3744,8 +3989,8 @@
       b.onclick = onclick;
       return b;
     };
-    const copyID = button("Copy ID", "", () => copy(groupedID(r.id), copyID));
-    buttons.append(button("Add", " primary", () => openAcceptRequest(r)), button("Ignore", "", () => ignoreRequest(r)), copyID);
+    const copyID = button(t("Copy ID"), "", () => copy(groupedID(r.id), copyID));
+    buttons.append(button(t("Add"), " primary", () => openAcceptRequest(r)), button(t("Ignore"), "", () => ignoreRequest(r)), copyID);
     card.append(info, buttons);
     return card;
   }
@@ -3754,10 +3999,7 @@
   function openAcceptRequest(r) {
     state.meshRequest = r.id;
     state.meshAddHub = null;
-    $("mq-title").textContent = `Add ${hubLabel(r.name, r.id)}?`;
-    $("mq-id").textContent = groupedID(r.id);
-    $("mq-address").hidden = !r.address;
-    $("mq-address").textContent = r.address ? `It asked from ${r.address}.` : "";
+    renderAcceptRequest(r);
     $("mq-warn").hidden = true;
     $("mq-next").hidden = true;
     $("mq-users").value = "";
@@ -3765,6 +4007,14 @@
     $("mq-go").disabled = false;
     $("mesh-accept-dialog").showModal();
     $("mq-users").focus();
+  }
+
+  // renderAcceptRequest writes the accept dialog's text for request r.
+  function renderAcceptRequest(r) {
+    $("mq-title").textContent = t("Add {hub}?", { hub: hubLabel(r.name, r.id) });
+    $("mq-id").textContent = groupedID(r.id);
+    $("mq-address").hidden = !r.address;
+    $("mq-address").textContent = r.address ? t("It asked from {address}.", { address: r.address }) : "";
   }
 
   // onAcceptRequest adds the hub of the request the dialog shows: a link
@@ -3784,7 +4034,7 @@
       return formError("mq-error", err.message);
     }
     $("mesh-accept-dialog").close();
-    toast(`Added ${r ? hubLabel(r.name, id) : shortID(id)}`);
+    toast(t("Added {hub}", { hub: r ? hubLabel(r.name, id) : shortID(id) }));
     loadMesh();
   }
 
@@ -3796,7 +4046,7 @@
     } catch (err) {
       return toast(err.message, "error");
     }
-    toast(`Ignoring ${hubLabel(r.name, r.id)}. To link it later, add it by its ID.`);
+    toast(t("Ignoring {hub}. To link it later, add it by its ID.", { hub: hubLabel(r.name, r.id) }));
     loadMesh();
   }
 
@@ -3806,21 +4056,21 @@
   function linkRow(l) {
     const tr = el("tr");
     const hub = el("td", "hub-cell");
-    hub.title = `ID ${groupedID(l.id)}`;
+    hub.title = "ID " + groupedID(l.id);
     hub.append(el("span", "mono", linkName(l)));
     if (l.version) hub.append(el("small", "", l.version));
     tr.append(hub);
-    tr.append(el("td", l.address ? "mono" : "no", l.address || "dynamic"));
+    tr.append(el("td", l.address ? "mono" : "no", l.address || t("dynamic")));
     const [word, cls] = (LINK_STATES[l.state] || (() => [l.state, ""]))(l);
     const st = el("td", "link-state");
     st.append(el("span", "chip " + cls, word));
     // A zero time is "not yet".
-    if (l.since && !l.since.startsWith("0001-")) st.append(el("small", "", ` since ${new Date(l.since).toLocaleString()}`));
+    if (l.since && !l.since.startsWith("0001-")) st.append(el("small", "", " " + t("since {time}", { time: new Date(l.since).toLocaleString() })));
     // Only a refusal or a failure is red; waiting is no failure.
     if (l.error) st.append(el("small", l.state === "refused" || l.state === "unreachable" ? "link-error" : "", l.error));
     tr.append(st);
     const users = l.users || [];
-    tr.append(el("td", users.length ? "" : "no", users.length ? users.join(", ") : "everyone"));
+    tr.append(el("td", users.length ? "" : "no", users.length ? users.join(", ") : t("everyone")));
     const actions = el("td", "actions");
     const button = (text, cls, onclick) => {
       const b = el("button", "btn small" + cls, text);
@@ -3829,8 +4079,8 @@
       return b;
     };
     actions.append(
-      button("Edit", "", () => openLinkForm(l)),
-      button("Remove", " danger", () => removeLink(l)),
+      button(t("Edit"), "", () => openLinkForm(l)),
+      button(t("Remove"), " danger", () => removeLink(l)),
     );
     tr.append(actions);
     return tr;
@@ -3841,18 +4091,20 @@
   function renderMeshHubs(m) {
     const hubs = (m.hubs || []).slice().sort((a, b) => (b.conflict ? 1 : 0) - (a.conflict ? 1 : 0));
     if (!hubs.length) {
-      showNodes($("mesh-hubs"), [el("div", "mesh-none", m.name ? "No other hub is reached." : "This hub is in no mesh: give it a name, then add a hub.")]);
+      showNodes($("mesh-hubs"), [el("div", "mesh-none", m.name ? t("No other hub is reached.") : t("This hub is in no mesh: give it a name, then add a hub."))]);
     } else {
       showNodes($("mesh-hubs"), hubs.map((h) => {
         const row = el("div", "mesh-hub" + (h.conflict ? " conflict" : ""));
         row.append(el("span", "mono hub", h.name), el("span", "mono path", [m.name, ...(h.path || [])].filter(Boolean).join(" → ")));
         const v = el("span", "version" + (h.version && h.version !== state.version ? " differs" : ""), h.version || "");
-        if (h.version && h.version !== state.version) v.title = `This hub runs ${state.version}`;
+        if (h.version && h.version !== state.version) v.title = t("This hub runs {version}", { version: state.version });
         row.append(v);
         if (h.conflict) {
           const claims = el("div", "claims");
-          claims.append(el("span", "chip bad", "Two hubs have this name"));
-          for (const c of h.claims || []) claims.append(el("span", "mono", `ID ${groupedID(c.id)} ${c.via ? "via " + c.via : "(this hub)"}`));
+          claims.append(el("span", "chip bad", t("Two hubs have this name")));
+          for (const c of h.claims || []) {
+            claims.append(el("span", "mono", "ID " + groupedID(c.id) + " " + (c.via ? t("via {hub}", { hub: c.via }) : t("(this hub)"))));
+          }
           row.append(claims);
         }
         return row;
@@ -3860,9 +4112,11 @@
     }
     const other = hubs.filter((h) => h.version && h.version !== state.version);
     $("mesh-version-note").hidden = !other.length;
-    $("mesh-version-note").textContent = other.length
-      ? `${other.map((h) => h.name).join(", ")} ${other.length === 1 ? "runs" : "run"} another version of benchhub than this hub (${state.version}). They work together, but what one of them lacks is refused; update them to one release.`
-      : "";
+    const vars = { hubs: other.map((h) => h.name).join(", "), version: state.version };
+    $("mesh-version-note").textContent = !other.length ? ""
+      : other.length === 1
+        ? t("{hubs} runs another version of benchhub than this hub ({version}). They work together, but what one of them lacks is refused; update them to one release.", vars)
+        : t("{hubs} run another version of benchhub than this hub ({version}). They work together, but what one of them lacks is refused; update them to one release.", vars);
   }
 
   // loadMeshActivity shows the mesh activity log, newest first.
@@ -3874,7 +4128,7 @@
       return;
     }
     const items = evs.slice(-100).reverse().map((e) => eventItem(e, true));
-    showNodes($("mesh-activity"), items.length ? items : [el("li", "empty-line", "Nothing yet.")]);
+    showNodes($("mesh-activity"), items.length ? items : [el("li", "empty-line", t("Nothing yet."))]);
   }
 
   // openAddHub opens the dialog that adds a hub: one heard on the local
@@ -3899,19 +4153,19 @@
     const nearby = (m.nearby || []).filter((h) => !h.linked && h.id !== m.id);
     if (!nearby.length) {
       showNodes($("mesh-nearby"), [el("div", "mesh-none", m.discovery
-        ? "No other hub was heard on the local network. Add one by its ID below."
-        : "Discovery is off, so no nearby hubs are listed. Turn on \"Show this hub to other hubs on the local network\" and save, or add a hub by its ID below.")]);
+        ? t("No other hub was heard on the local network. Add one by its ID below.")
+        : t("Discovery is off, so no nearby hubs are listed. Turn on \"Show this hub to other hubs on the local network\" and save, or add a hub by its ID below."))]);
       return;
     }
     showNodes($("mesh-nearby"), nearby.map((h) => {
       const shared = nameShared(m, h.name, h.id);
       const row = el("div", "mesh-nearby-row" + (shared ? " shared" : ""));
       row.append(el("span", "mono hub", hubLabel(h.name, h.id)), el("span", "mono path", h.address), el("span", "mono id", shortID(h.id)));
-      const b = el("button", "btn small primary", "Add");
+      const b = el("button", "btn small primary", t("Add"));
       b.type = "button";
       b.onclick = () => openConfirmAdd({ id: h.id, name: h.name, heard: h.address, nearby: true, shared });
       row.append(b);
-      if (shared) row.append(el("small", "shared-name", `Another hub also calls itself ${h.name}: compare its ID before you add it.`));
+      if (shared) row.append(el("small", "shared-name", t("Another hub also calls itself {name}: compare its ID before you add it.", { name: h.name })));
       return row;
     }));
   }
@@ -3929,9 +4183,9 @@
   function onAddHub(e) {
     e.preventDefault();
     const id = hubIDOf($("ma-id").value);
-    if (!id) return formError("ma-error", "Enter the other hub's ID: 32 hex digits, as its Settings → Mesh shows it.");
+    if (!id) return formError("ma-error", t("Enter the other hub's ID: 32 hex digits, as its Settings → Mesh shows it."));
     const m = state.mesh || {};
-    if (id === m.id) return formError("ma-error", "That is this hub's own ID.");
+    if (id === m.id) return formError("ma-error", t("That is this hub's own ID."));
     $("ma-error").hidden = true;
     const heard = (m.nearby || []).find((h) => h.id === id);
     openConfirmAdd({
@@ -3948,19 +4202,7 @@
   function openConfirmAdd(h) {
     state.meshRequest = null;
     state.meshAddHub = h;
-    const label = hubLabel(h.name, h.id);
-    $("mq-title").textContent = `Add ${label}?`;
-    $("mq-id").textContent = groupedID(h.id);
-    $("mq-address").hidden = false;
-    $("mq-address").textContent = h.address
-      ? `This hub dials it at ${h.address}.`
-      : h.nearby
-        ? `Heard on the local network${h.heard ? ` at ${h.heard}` : ""}. Anyone there can announce any name and ID: only the ID you compare tells who it is.`
-        : "No address: this hub waits for it to dial in.";
-    $("mq-warn").hidden = !h.shared;
-    $("mq-warn").textContent = h.shared ? `Another hub also calls itself ${h.name}. Make sure this ID is the one ${h.name} shows in its own Settings → Mesh.` : "";
-    $("mq-next").hidden = false;
-    $("mq-next").textContent = addNext(h, label);
+    renderConfirmAdd(h);
     $("mq-users").value = "";
     $("mq-error").hidden = true;
     $("mq-go").disabled = false;
@@ -3968,13 +4210,31 @@
     $("mq-users").focus();
   }
 
+  // renderConfirmAdd writes the accept dialog's text for adding hub h.
+  function renderConfirmAdd(h) {
+    const label = hubLabel(h.name, h.id);
+    $("mq-title").textContent = t("Add {hub}?", { hub: label });
+    $("mq-id").textContent = groupedID(h.id);
+    $("mq-address").hidden = false;
+    $("mq-address").textContent = h.address
+      ? t("This hub dials it at {address}.", { address: h.address })
+      : h.nearby
+        ? (h.heard ? t("Heard on the local network at {address}.", { address: h.heard }) : t("Heard on the local network.")) + " " +
+          t("Anyone there can announce any name and ID: only the ID you compare tells who it is.")
+        : t("No address: this hub waits for it to dial in.");
+    $("mq-warn").hidden = !h.shared;
+    $("mq-warn").textContent = h.shared ? t("Another hub also calls itself {name}. Make sure this ID is the one {name} shows in its own Settings → Mesh.", { name: h.name }) : "";
+    $("mq-next").hidden = false;
+    $("mq-next").textContent = addNext(h, label);
+  }
+
   // addNext says what happens once hub h, called label, is added: a hub
   // this one can find (an address, or heard nearby) sees a request; for
   // any other, this hub waits to be dialed.
   function addNext(h, label) {
     return h.address || h.nearby
-      ? `${label} will see a request to add this hub; the link comes up once it adds this one.`
-      : `This hub waits for ${label} to add it; give it an address if it is on another network.`;
+      ? t("{hub} will see a request to add this hub; the link comes up once it adds this one.", { hub: label })
+      : t("This hub waits for {hub} to add it; give it an address if it is on another network.", { hub: label });
   }
 
   // addHub links to hub h, with the users it may speak for here. A hub
@@ -3998,21 +4258,26 @@
     $("mesh-accept-dialog").close();
     $("mesh-add-dialog").close();
     const label = hubLabel(h.name, h.id);
-    toast(`Added ${label}. ${addNext(h, label)}`);
+    toast(t("Added {hub}.", { hub: label }) + " " + addNext(h, label));
     loadMesh();
   }
 
   // openLinkForm opens the form that changes link l.
   function openLinkForm(l) {
     state.meshEdit = l.id;
-    $("ml-title").textContent = `Link to ${linkName(l)}`;
-    $("ml-id").textContent = `ID ${groupedID(l.id)}`;
+    renderLinkForm(l);
     $("ml-address").value = l.address || "";
     $("ml-users").value = (l.users || []).join(", ");
     $("ml-off").checked = !!l.off;
     $("ml-error").hidden = true;
     $("mesh-link-form").hidden = false;
     $("ml-address").focus();
+  }
+
+  // renderLinkForm writes the title of the form that changes link l.
+  function renderLinkForm(l) {
+    $("ml-title").textContent = t("Link to {hub}", { hub: linkName(l) });
+    $("ml-id").textContent = "ID " + groupedID(l.id);
   }
 
   function closeLinkForm() {
@@ -4031,7 +4296,7 @@
     };
     try {
       await api("PUT", `/api/v1/admin/mesh/links/${encodeURIComponent(id)}`, body);
-      toast("Saved the link");
+      toast(t("Saved the link"));
     } catch (err) {
       return formError("ml-error", err.message);
     }
@@ -4041,10 +4306,10 @@
 
   async function removeLink(l) {
     const name = linkName(l);
-    if (!confirm(`Remove the link to ${name}? Its boards, and those of hubs reached only through it, go from the list.`)) return;
+    if (!confirm(t("Remove the link to {hub}? Its boards, and those of hubs reached only through it, go from the list.", { hub: name }))) return;
     try {
       await api("DELETE", `/api/v1/admin/mesh/links/${encodeURIComponent(l.id)}`);
-      toast(`Removed the link to ${name}`);
+      toast(t("Removed the link to {hub}", { hub: name }));
     } catch (err) {
       return toast(err.message, "error");
     }
@@ -4092,7 +4357,7 @@
   async function checkUpdate() {
     const b = $("ab-check");
     b.disabled = true;
-    b.textContent = "Checking…";
+    b.textContent = t("Checking…");
     $("ab-error").hidden = true;
     try {
       renderUpdate(await api("POST", "/api/v1/admin/update/check"));
@@ -4100,7 +4365,7 @@
       formError("ab-error", err.message);
     } finally {
       b.disabled = false;
-      b.textContent = "Check for updates";
+      b.textContent = t("Check for updates");
     }
   }
 
@@ -4108,14 +4373,13 @@
     const u = state.update;
     if (!u || !u.can_install) return;
     const ok = confirm(
-      `Update benchhub to ${u.latest}?\n\n` +
-        "benchhub restarts: consoles and agents lose their connection for a few seconds. " +
-        "Devices that are connected now are connected again, and this page reloads by itself.",
+      t("Update benchhub to {version}?", { version: u.latest }) + "\n\n" +
+        t("benchhub restarts: consoles and agents lose their connection for a few seconds. Devices that are connected now are connected again, and this page reloads by itself."),
     );
     if (!ok) return;
     const b = $("ab-install");
     b.disabled = true;
-    b.textContent = "Downloading…";
+    b.textContent = t("Downloading…");
     $("ab-error").hidden = true;
     try {
       renderUpdate(await api("POST", "/api/v1/admin/update/install"));
@@ -4127,7 +4391,7 @@
     }
     // The page reloads once the new version answers, which waits for an
     // editor with unsaved changes.
-    toast(`Updating to ${u.latest}. The page reloads when benchhub is back.`);
+    toast(t("Updating to {version}. The page reloads when benchhub is back.", { version: u.latest }));
   }
 
   // renderUpdate shows an update status on About & updates, and the dots on
@@ -4137,7 +4401,7 @@
     $("update-dot").hidden = !u.can_install;
     $("s-update-on").hidden = !u.can_install;
     $("ab-latest").textContent = u.latest || "–";
-    $("ab-checked").textContent = u.checked ? new Date(u.checked).toLocaleString() : "Not yet";
+    $("ab-checked").textContent = u.checked ? new Date(u.checked).toLocaleString() : t("Not yet");
     const msg = $("ab-message");
     msg.replaceChildren();
     const link = (text) => {
@@ -4148,24 +4412,25 @@
       return a;
     };
     if (u.installing) {
-      msg.append(`Installing ${u.latest}. benchhub restarts in a moment.`);
+      msg.append(t("Installing {version}. benchhub restarts in a moment.", { version: u.latest }));
     } else if (u.error) {
-      msg.append(`Could not reach GitHub: ${u.error}`);
+      msg.append(t("Could not reach GitHub: {error}", { error: u.error }));
     } else if (u.newer && u.can_install) {
-      msg.append(`benchhub ${u.latest} is available. `, link("What's new"));
+      msg.append(t("benchhub {version} is available.", { version: u.latest }) + " ", link(t("What's new")));
     } else if (u.newer || u.why_not) {
-      const why = u.why_not || "This benchhub cannot install it";
-      msg.append(`${why.charAt(0).toUpperCase()}${why.slice(1)}. `);
-      if (u.release_url) msg.append(link(`Release ${u.latest}`));
+      // why_not is the server's, in English.
+      const why = u.why_not;
+      msg.append((why ? `${why.charAt(0).toUpperCase()}${why.slice(1)}.` : t("This benchhub cannot install it.")) + " ");
+      if (u.release_url) msg.append(link(t("Release {version}", { version: u.latest })));
     } else if (u.latest) {
-      msg.append("This is the latest release.");
+      msg.append(t("This is the latest release."));
     } else {
-      msg.append(u.daily ? "benchhub looks for a new release once a day." : "Click Check for updates to look for a new release.");
+      msg.append(u.daily ? t("benchhub looks for a new release once a day.") : t("Click Check for updates to look for a new release."));
     }
     const b = $("ab-install");
     b.hidden = !u.can_install;
     b.disabled = false;
-    b.textContent = `Update to ${u.latest}`;
+    b.textContent = t("Update to {version}", { version: u.latest });
   }
 
   function durationSeconds(s) {
@@ -4189,11 +4454,11 @@
 
   // LAYOUTS are the ways to arrange the panes, in the layout menu's order.
   const LAYOUTS = [
-    { id: "1", panes: 1, label: "One console" },
-    { id: "2-side", panes: 2, label: "Two side by side" },
-    { id: "2-stack", panes: 2, label: "Two stacked" },
-    { id: "3", panes: 3, label: "Three: one left, two right" },
-    { id: "4", panes: 4, label: "Four in a grid" },
+    { id: "1", panes: 1, label: tKey("One console") },
+    { id: "2-side", panes: 2, label: tKey("Two side by side") },
+    { id: "2-stack", panes: 2, label: tKey("Two stacked") },
+    { id: "3", panes: 3, label: tKey("Three: one left, two right") },
+    { id: "4", panes: 4, label: tKey("Four in a grid") },
   ];
 
   function layoutOf(id) {
@@ -4202,8 +4467,8 @@
 
   // layoutsFor lists the layouts offered for device t: none with more panes
   // than consoles the user may watch.
-  function layoutsFor(t) {
-    const n = t ? t.consoles.filter(mayWatch).length : 0;
+  function layoutsFor(tg) {
+    const n = tg ? tg.consoles.filter(mayWatch).length : 0;
     return LAYOUTS.filter((l) => l.panes <= Math.max(1, n));
   }
 
@@ -4234,14 +4499,14 @@
   // the user may watch.
   function openPanes() {
     closePanes();
-    const t = currentTarget();
-    if (!t) return;
+    const tg = currentTarget();
+    if (!tg) return;
     let saved = null;
     try {
-      saved = JSON.parse(recall(panesKey(t.name)));
+      saved = JSON.parse(recall(panesKey(tg.name)));
     } catch (_) {}
     if (!saved || typeof saved !== "object") saved = {};
-    const offered = layoutsFor(t);
+    const offered = layoutsFor(tg);
     let layout = offered.find((l) => l.id === saved.layout);
     if (!layout) {
       const n = Math.min(layoutOf(saved.layout).panes, offered[offered.length - 1].panes);
@@ -4259,15 +4524,15 @@
   // else the first one the user may watch that no other pane shows. Below
   // 760 px only the first pane is shown.
   function applyLayout() {
-    const t = currentTarget();
-    if (!t) return;
+    const tg = currentTarget();
+    if (!tg) return;
     const n = narrow.matches ? 1 : layoutOf(state.layout).panes;
     panesBox.dataset.layout = n === 1 ? "1" : state.layout;
     while (state.panes.length > n) state.panes.pop().close();
     const added = [];
     while (state.panes.length < n) {
       const p = makePane();
-      const c = freeConsole(t, p, state.paneConsoles[state.panes.length - 1]);
+      const c = freeConsole(tg, p, state.paneConsoles[state.panes.length - 1]);
       p.console = c ? c.name : null;
       added.push(p);
     }
@@ -4290,10 +4555,10 @@
   // freeConsole is the console of t that pane p should show: the one called
   // name, if the user may watch it and no other pane shows it, or else the
   // first such console.
-  function freeConsole(t, p, name) {
+  function freeConsole(tg, p, name) {
     const shown = new Set(state.panes.filter((x) => x !== p).map((x) => x.console));
     const free = (c) => mayWatch(c) && !shown.has(c.name);
-    return t.consoles.find((c) => c.name === name && free(c)) || t.consoles.find(free) || null;
+    return tg.consoles.find((c) => c.name === name && free(c)) || tg.consoles.find(free) || null;
   }
 
   // showInPane switches pane p to the console called name.
@@ -4332,30 +4597,30 @@
   // renderPanes updates each pane's header: with several panes, a console
   // picker (a console another pane shows cannot be picked) and the port's
   // state, and an outline on the focused one.
-  function renderPanes(t) {
+  function renderPanes(tg) {
     const several = state.panes.length > 1;
     state.panes.forEach((p, i) => {
       p.head.hidden = !several;
       p.el.classList.toggle("focused", several && i === state.focus);
-      p.el.setAttribute("aria-label", p.console ? `Console ${p.console}` : "Console");
+      p.el.setAttribute("aria-label", p.console ? t("Console {name}", { name: p.console }) : t("Console"));
       if (!several) return;
       const shown = new Set(state.panes.filter((x) => x !== p).map((x) => x.console));
       // Rebuilt only when it changes: a rebuild would close an open list.
-      const key = JSON.stringify([p.console, t.consoles.map((c) => [c.name, mayWatch(c), shown.has(c.name)])]);
+      const key = JSON.stringify([lang, p.console, tg.consoles.map((c) => [c.name, mayWatch(c), shown.has(c.name)])]);
       if (p.pickKey !== key) {
         p.pickKey = key;
-        p.pick.replaceChildren(...t.consoles.map((c) => {
+        p.pick.replaceChildren(...tg.consoles.map((c) => {
           const o = el("option", "", c.name);
           o.value = c.name;
           o.disabled = !mayWatch(c) || shown.has(c.name);
-          o.title = !mayWatch(c) ? NOT_WATCHABLE : shown.has(c.name) ? "Shown in another pane" : connectionText(c, true);
+          o.title = !mayWatch(c) ? t(NOT_WATCHABLE) : shown.has(c.name) ? t("Shown in another pane") : connectionText(c, true);
           o.selected = c.name === p.console;
           return o;
         }));
       }
-      const c = t.consoles.find((x) => x.name === p.console);
+      const c = tg.consoles.find((x) => x.name === p.console);
       p.pick.title = c ? connectionText(c, true) : "";
-      p.port.hidden = !c || !t.connected;
+      p.port.hidden = !c || !tg.connected;
       if (c) p.setPort(c);
       paneControl(p);
     });
@@ -4368,8 +4633,8 @@
     p.ctl.hidden = !name;
     p.ctl.className = "pill pane-control" + (h ? " " + consoleControl(name).state : "");
     p.ctl.textContent = holderLabel(h);
-    p.ctl.title = !h ? `Nobody has control of ${name}. Typing here takes it.`
-      : isMe(h) ? `You have control of ${name}` : `${who(h)} has control of ${name}`;
+    p.ctl.title = !h ? t("Nobody has control of {name}. Typing here takes it.", { name })
+      : isMe(h) ? t("You have control of {name}", { name }) : t("{who} has control of {name}", { who: who(h), name });
   }
 
   // makePane adds a pane to the console page: a terminal with its own
@@ -4397,7 +4662,7 @@
       lastError: "", // the stream's last refusal, shown if it then closes
       pickKey: "",
     };
-    p.pick.setAttribute("aria-label", "Console in this pane");
+    p.pick.setAttribute("aria-label", t("Console in this pane"));
     p.head.append(p.pick, p.port, p.ctl);
     p.body.appendChild(p.box);
     p.el.append(p.head, p.body);
@@ -4425,7 +4690,7 @@
         return;
       }
       if (readOnly(currentTarget())) {
-        showBanner("You may only watch this device.");
+        showBanner(t("You may only watch this device."));
         return;
       }
       // Typing takes this pane's console when it is free (the server does
@@ -4452,8 +4717,8 @@
     p.pick.onchange = () => {
       // Only a console no other pane shows: two streams of one console in
       // one page would only confuse.
-      const t = currentTarget();
-      const c = t && freeConsole(t, p, p.pick.value);
+      const tg = currentTarget();
+      const c = tg && freeConsole(tg, p, p.pick.value);
       if (!c || c.name !== p.pick.value) {
         p.pick.value = p.console;
         return;
@@ -4479,26 +4744,26 @@
     p.connect = async () => {
       p.disconnect();
       const gen = p.gen;
-      const t = currentTarget();
-      if (!t || p.closed) return;
-      if (!t.consoles.length) {
+      const tg = currentTarget();
+      if (!tg || p.closed) return;
+      if (!tg.consoles.length) {
         term.reset();
-        term.write("\x1b[2mThis device has no console. Use the probe controls above.\x1b[0m\r\n");
-        loadEvents(t.name);
+        term.write("\x1b[2m" + t("This device has no console. Use the probe controls above.") + "\x1b[0m\r\n");
+        loadEvents(tg.name);
         return;
       }
       // The stream stays on its console: should the user lose it, the pane
       // says so instead of quietly showing another one.
-      const con = t.consoles.find((c) => c.name === p.console) || freeConsole(t, p);
+      const con = tg.consoles.find((c) => c.name === p.console) || freeConsole(tg, p);
       if (!mayWatch(con)) {
         // Opening it would be refused; asking again and again would not help.
         term.reset();
-        term.write(`\x1b[2m${con ? NOT_WATCHABLE : "You may not watch any console of this device"}.\x1b[0m\r\n`);
+        term.write(`\x1b[2m${con ? t(NOT_WATCHABLE) : t("You may not watch any console of this device")}.\x1b[0m\r\n`);
         return;
       }
       p.closing = false;
       p.connecting = true;
-      const target = t.name;
+      const target = tg.name;
       const consoleName = (p.console = con.name);
       let ticket;
       try {
@@ -4531,7 +4796,7 @@
           // The user may no longer watch this console. That is final:
           // trying again would be refused the same way.
           if (p === focusedPane()) hideBanner();
-          term.write(`\r\n\x1b[33m${p.lastError || NOT_WATCHABLE}\x1b[0m\r\n`);
+          term.write(`\r\n\x1b[33m${p.lastError || t(NOT_WATCHABLE)}\x1b[0m\r\n`);
           p.lastError = "";
           refreshTargets();
           return;
@@ -4614,7 +4879,7 @@
           break;
         case "lost": {
           const where = state.panes.length > 1 ? `${p.console}: ` : "";
-          addEvent({ time: new Date().toISOString(), kind: "lost", detail: `${where}${m.lost} bytes were overwritten before they could be shown` });
+          addEvent({ time: new Date().toISOString(), kind: "lost", detail: where + t("{n} bytes were overwritten before they could be shown", { n: m.lost }) });
           break;
         }
         case "reload":
@@ -4742,14 +5007,20 @@
     const ctl = state.control;
     const cons = ctl.consoles || [];
     const out = cons.filter((c) => c.state !== "free" && !isMe(c.holder)).map((c) => ({ holder: c.holder || SOMEONE, what: c.name }));
-    if (!cons.length && ctl.state !== "free" && !isMe(ctl.holder)) out.push({ holder: ctl.holder || SOMEONE, what: "the board" });
+    if (!cons.length && ctl.state !== "free" && !isMe(ctl.holder)) out.push({ holder: ctl.holder || SOMEONE, what: null });
     return out;
+  }
+
+  // heldText names what h, an entry of othersHolding, holds: a console, or
+  // the board.
+  function heldText(h) {
+    return h.what === null ? t("the board") : h.what;
   }
 
   // othersText says who else holds what of the shown device, for the
   // title of a button that needs the whole board; "" when nobody does.
   function othersText() {
-    return othersHolding().map((h) => `${who(h.holder)} has ${h.what}`).join("; ");
+    return othersHolding().map((h) => t("{who} has {what}", { who: who(h.holder), what: heldText(h) })).join("; ");
   }
 
   // holdersOf lists the actors holding a device, each once. A holder the
@@ -4772,18 +5043,20 @@
   // controlText describes who holds what of a device.
   function controlText(ctl, hub = currentTarget()?.hub) {
     const holders = holdersOf(ctl);
-    if (!holders.length) return "Nobody has control";
-    if (ctl.state === "human" || ctl.state === "agent") return `${isMe(holders[0]) ? "You have" : who(holders[0], hub) + " has"} the whole board`;
+    if (!holders.length) return t("Nobody has control");
+    if (ctl.state === "human" || ctl.state === "agent") {
+      return isMe(holders[0]) ? t("You have the whole board") : t("{who} has the whole board", { who: who(holders[0], hub) });
+    }
     return (ctl.consoles || []).filter((c) => c.state !== "free")
-      .map((c) => `${isMe(c.holder) ? "You have" : who(c.holder || SOMEONE, hub) + " has"} ${c.name}`).join("; ");
+      .map((c) => (isMe(c.holder) ? t("You have {what}", { what: c.name }) : t("{who} has {what}", { who: who(c.holder || SOMEONE, hub), what: c.name }))).join("; ");
   }
 
   // holderLabel is the short text of a control pill: Free, You, or the
   // holder.
   function holderLabel(h, hub = currentTarget()?.hub) {
-    if (!h) return "Free";
-    if (isMe(h)) return "You";
-    return h.kind === "agent" ? `AI: ${actorName(h)}` : shortName(h, hub);
+    if (!h) return t("Free");
+    if (isMe(h)) return t("You");
+    return h.kind === "agent" ? t("AI: {name}", { name: actorName(h) }) : shortName(h, hub);
   }
 
   // managesConsole says the user may take console name of the shown device
@@ -4795,16 +5068,16 @@
 
   // mayTakeBoard says the user may take the whole of board t from those
   // holding parts of it: they manage the board and every console taken.
-  function mayTakeBoard(t) {
-    return !!t && t.your_level === "manage" && othersHolding().every((h) => h.what === "the board" || managesConsole(h.what));
+  function mayTakeBoard(tg) {
+    return !!tg && tg.your_level === "manage" && othersHolding().every((h) => h.what === null || managesConsole(h.what));
   }
 
   // offerBoard shows button b, next to buttons that need the whole board,
   // when someone else holds part of it and the user may take it.
-  function offerBoard(b, t) {
+  function offerBoard(b, tg) {
     const others = othersText();
-    b.hidden = !others || readOnly(t) || !mayTakeBoard(t);
-    b.title = others && `${others}. Take the whole board from them.`;
+    b.hidden = !others || readOnly(tg) || !mayTakeBoard(tg);
+    b.title = others && t("{others}. Take the whole board from them.", { others });
   }
 
   // changeControl takes or releases the focused pane's console (scope
@@ -4818,13 +5091,13 @@
       p.send(scope === "board" ? { type, scope: "board" } : { type });
       return focusTerm();
     }
-    const t = currentTarget();
-    if (!t) return;
-    const c = scope === "board" ? null : currentConsole(t);
+    const tg = currentTarget();
+    if (!tg) return;
+    const c = scope === "board" ? null : currentConsole(tg);
     try {
-      const path = `/api/v1/targets/${encodeURIComponent(t.name)}/control/${type === "take" ? "acquire" : "release"}`;
+      const path = `/api/v1/targets/${encodeURIComponent(tg.name)}/control/${type === "take" ? "acquire" : "release"}`;
       setControl(await api("POST", path, c ? { consoles: [c.name] } : undefined));
-      loadEvents(t.name);
+      loadEvents(tg.name);
     } catch (err) {
       toast(err.message, "error");
     }
@@ -4833,8 +5106,8 @@
   // takeBoard takes the whole board, after asking when someone else loses
   // part of it.
   function takeBoard() {
-    const lost = othersHolding().map((h) => `${who(h.holder)} loses ${h.what}`);
-    if (lost.length && !confirm(`Take the whole board? ${lost.join("; ")}.`)) return;
+    const lost = othersHolding().map((h) => t("{who} loses {what}", { who: who(h.holder), what: heldText(h) }));
+    if (lost.length && !confirm(t("Take the whole board? {lost}.", { lost: lost.join("; ") }))) return;
     changeControl("take", "board");
   }
 
@@ -4843,15 +5116,15 @@
   function refusedKeys(name) {
     const h = name ? consoleHolder(name) : othersHolding()[0]?.holder;
     if (!h || isMe(h)) return false;
-    showBanner(`${who(h)} has control of ${name || "the board"}. Your keys are not sent.`, managesConsole(name));
+    showBanner(t("{who} has control of {name}. Your keys are not sent.", { who: who(h), name: name || t("the board") }), managesConsole(name));
     return true;
   }
 
   // readOnly says the user may only watch board t. The server decides each
   // console on its own: a user who may type on only some consoles of a board
   // gets operate here, and the server refuses the others with its reason.
-  function readOnly(t) {
-    return !!t && t.your_level === "view";
+  function readOnly(tg) {
+    return !!tg && tg.your_level === "view";
   }
 
   // who names actor a in a sentence, on a board of hub (another hub's
@@ -4859,18 +5132,18 @@
   // of another hub is name@hub. "local" is the person at the board's bench
   // machine on its loopback GDB port, who needs no login there.
   function who(a, hub = currentTarget()?.hub) {
-    if (!a) return "Nobody";
-    if (!a.name) return "Someone";
-    if (a.kind === "agent") return `AI agent "${actorName(a)}"`;
+    if (!a) return t("Nobody");
+    if (!a.name) return t("Someone");
+    if (a.kind === "agent") return t("AI agent \"{name}\"", { name: actorName(a) });
     const bench = benchOf(a, hub);
-    if (bench !== null) return bench ? `The person at ${bench}'s bench machine` : "The person at the bench machine";
+    if (bench !== null) return bench ? t("The person at {hub}'s bench machine", { hub: bench }) : t("The person at the bench machine");
     return actorName(a);
   }
 
   function shortName(a, hub = currentTarget()?.hub) {
-    if (!a.name) return "Someone";
+    if (!a.name) return t("Someone");
     const bench = benchOf(a, hub);
-    if (bench !== null) return bench ? `Bench PC (${bench})` : "Bench PC";
+    if (bench !== null) return bench ? t("Bench PC ({hub})", { hub: bench }) : t("Bench PC");
     return actorName(a);
   }
 
@@ -4899,25 +5172,26 @@
   // list (used while rendering it).
   function setControl(c, quiet) {
     state.control = c || { state: "free" };
-    const t = currentTarget();
-    const viewer = readOnly(t);
-    const name = currentConsole(t)?.name || null;
+    const tg = currentTarget();
+    const viewer = readOnly(tg);
+    const name = currentConsole(tg)?.name || null;
     const h = name ? consoleHolder(name) : holdersOf(state.control)[0] || null;
     const pill = $("control");
     pill.className = "pill control";
     if (h) pill.classList.add(name ? consoleControl(name).state : state.control.state);
-    pill.textContent = !h ? "Free" : isMe(h) ? "You have control" : h.kind === "agent" ? `AI: ${actorName(h)}` : `${shortName(h)} has control`;
-    pill.title = !h ? `Nobody has control${name ? " of " + name : ""}. Start typing to take it, or let an AI agent acquire it.`
-      : `${controlText(state.control)}.`;
+    pill.textContent = !h ? t("Free") : isMe(h) ? t("You have control") : h.kind === "agent" ? t("AI: {name}", { name: actorName(h) }) : t("{who} has control", { who: shortName(h) });
+    pill.title = !h
+      ? (name ? t("Nobody has control of {name}. Start typing to take it, or let an AI agent acquire it.", { name }) : t("Nobody has control. Start typing to take it, or let an AI agent acquire it."))
+      : t("{control}.", { control: controlText(state.control) });
     const mine = holdsConsole(name);
     const agent = !!state.you && state.you.kind === "agent";
     $("take").hidden = viewer || mine;
-    $("take").title = name ? `Take control of ${name}` : "Take control of the board";
+    $("take").title = name ? t("Take control of {name}", { name }) : t("Take control of the board");
     // People hand everything they hold to an agent; an agent releases the
     // console it is looking at.
     $("release").hidden = viewer || (agent ? !mine : !holdsAny());
-    $("release").textContent = agent ? "Release" : "Hand to AI";
-    $("release").title = agent ? `Release ${name || "the board"}` : "Release everything you hold on this board, so that an AI agent can take it";
+    $("release").textContent = agent ? t("Release") : t("Hand to AI");
+    $("release").title = agent ? t("Release {name}", { name: name || t("the board") }) : t("Release everything you hold on this board, so that an AI agent can take it");
     $("take-board").hidden = holdsBoard();
     $("release-all").hidden = !holdsAny();
     $("control-more-wrap").hidden = viewer || !name || ($("take-board").hidden && $("release-all").hidden);
@@ -4926,30 +5200,30 @@
     const flash = $("flash-chip");
     const others = othersText();
     flash.disabled = viewer || !!others;
-    flash.dataset.title ??= flash.title;
-    flash.title = others || flash.dataset.title;
+    flash.dataset.title ??= staticAttr(flash, "title");
+    flash.title = others || t(flash.dataset.title);
     const down = linkDownText();
     if (down) {
       showBanner(down);
     } else if (h && !isMe(h) && !viewer) {
-      showBanner(`${who(h)} has control of ${name || "the board"}.`, managesConsole(name));
+      showBanner(t("{who} has control of {name}.", { who: who(h), name: name || t("the board") }), managesConsole(name));
     } else {
       hideBanner();
     }
     for (const p of state.panes) paneControl(p);
-    if (t && !quiet) {
-      t.control = state.control;
+    if (tg && !quiet) {
+      tg.control = state.control;
       renderDeviceList();
     }
-    if (t && t.probe) renderProbe(t, t.probe);
-    if (t && t.power) renderPower(t, t.power);
+    if (tg && tg.probe) renderProbe(tg, tg.probe);
+    if (tg && tg.power) renderPower(tg, tg.power);
   }
 
   // linkDownText says that the link to the shown board's hub is down, while
   // it is; "" otherwise.
   function linkDownText() {
     const d = state.linkDown;
-    return d && d.name === state.current ? `The link to ${d.hub} is down; reconnecting` : "";
+    return d && d.name === state.current ? t("The link to {hub} is down; reconnecting", { hub: d.hub }) : "";
   }
 
   // portLabel says how a console's port is doing (ConsoleStatus.state):
@@ -4961,17 +5235,17 @@
     const err = st.last_error || "";
     switch (st.state || (st.connected ? "open" : "failed")) {
       case "open":
-        return { cls: "ok", text: "Connected", title: "" };
+        return { cls: "ok", text: t("Connected"), title: "" };
       case "connecting":
-        return { cls: "busy", text: "Connecting…", title: err && `Not open yet: ${err}. Still trying.` };
+        return { cls: "busy", text: t("Connecting…"), title: err && t("Not open yet: {error}. Still trying.", { error: err }) };
       case "reconnecting":
-        return { cls: "busy", text: "Reconnecting…", title: err ? `The port was lost: ${err}. Opening it again.` : "The port was lost. Opening it again." };
+        return { cls: "busy", text: t("Reconnecting…"), title: err ? t("The port was lost: {error}. Opening it again.", { error: err }) : t("The port was lost. Opening it again.") };
       case "paused":
-        return { cls: "halted", text: "Paused", title: err ? `${err[0].toUpperCase()}${err.slice(1)}.` : "The port is lent to another program." };
+        return { cls: "halted", text: t("Paused"), title: err ? `${err[0].toUpperCase()}${err.slice(1)}.` : t("The port is lent to another program.") };
       case "closed":
-        return { cls: "bad", text: "Port closed", title: err };
+        return { cls: "bad", text: t("Port closed"), title: err };
       default:
-        return { cls: "bad", text: "Not connected", title: (err || "The port did not open") + ". benchhub keeps trying." };
+        return { cls: "bad", text: t("Not connected"), title: err ? t("{error}. benchhub keeps trying.", { error: err }) : t("The port did not open. benchhub keeps trying.") };
     }
   }
 
@@ -5058,7 +5332,7 @@
     const n = state.ble.conns.length;
     $("ble-count").hidden = !n;
     $("ble-count").textContent = n;
-    $("ble-count").title = `${n} connected`;
+    $("ble-count").title = t("{n} connected", { n });
   }
 
   // openBLEPage starts following the Bluetooth page's connections and
@@ -5124,24 +5398,25 @@
   }
 
   function ownerName(a) {
-    if (isMe(a)) return "you";
-    return a.kind === "agent" ? "AI " + a.name : shortName(a);
+    if (isMe(a)) return t("you");
+    return a.kind === "agent" ? t("AI {name}", { name: a.name }) : shortName(a);
   }
 
-  function ago(t) {
-    const s = Math.max(0, Math.round((Date.now() - new Date(t)) / 1000));
-    if (s < 60) return `${s} s`;
-    if (s < 3600) return `${Math.floor(s / 60)} min`;
-    return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+  // ago says how long ago time was: "12 s", "3 min" or "1 h 5 min".
+  function ago(time) {
+    const s = Math.max(0, Math.round((Date.now() - new Date(time)) / 1000));
+    if (s < 60) return t("{n} s", { n: s });
+    if (s < 3600) return t("{n} min", { n: Math.floor(s / 60) });
+    return t("{h} h {m} min", { h: Math.floor(s / 3600), m: Math.floor((s % 3600) / 60) });
   }
 
   function renderBLEConns() {
     const box = $("ble-conns");
     const conns = state.ble.conns;
     box.replaceChildren();
-    $("ble-conn-count").textContent = conns.length ? `${conns.length} of 4` : "";
+    $("ble-conn-count").textContent = conns.length ? t("{n} of {max}", { n: conns.length, max: 4 }) : "";
     if (!conns.length) {
-      box.appendChild(el("p", "ble-hint", "No device is connected. Agents connect with ble_connect; you can connect from a scan."));
+      box.appendChild(el("p", "ble-hint", t("No device is connected. Agents connect with ble_connect; you can connect from a scan.")));
       if (state.ble.open) closeBLEDetail();
       return;
     }
@@ -5150,21 +5425,21 @@
     for (const c of conns) {
       const row = el("div", "ble-row" + (c.address === state.ble.open ? " picked" : ""));
       const badge = el("span", "badge " + c.owner.kind, ownerName(c.owner));
-      badge.title = `Connected by ${who(c.owner)}`;
-      const subs = c.subscribed && c.subscribed.length ? ` · notifications from ${c.subscribed.length}` : "";
+      badge.title = t("Connected by {who}", { who: who(c.owner) });
+      const subs = c.subscribed && c.subscribed.length ? " · " + t("notifications from {n}", { n: c.subscribed.length }) : "";
       row.append(
-        el("span", "ble-name", c.name || "(no name)"),
+        el("span", "ble-name", c.name || t("(no name)")),
         el("span", "ble-addr", c.address),
         badge,
-        el("span", "ble-meta", `for ${ago(c.since)}, used ${ago(c.last_used)} ago${subs}`),
+        el("span", "ble-meta", t("for {since}, used {used} ago", { since: ago(c.since), used: ago(c.last_used) }) + subs),
       );
       const actions = el("span", "ble-actions");
-      const details = el("button", "btn small", c.address === state.ble.open ? "Hide" : "Details");
+      const details = el("button", "btn small", c.address === state.ble.open ? t("Hide") : t("Details"));
       details.type = "button";
       details.onclick = () => (c.address === state.ble.open ? closeBLEDetail() : openBLEDetail(c.address));
       actions.append(details);
       if (!viewer && (isMe(c.owner) || (state.you && state.you.kind === "human"))) {
-        const off = el("button", "btn small danger", "Disconnect");
+        const off = el("button", "btn small danger", t("Disconnect"));
         off.type = "button";
         off.onclick = () => disconnectBLE(c);
         actions.append(off);
@@ -5175,10 +5450,10 @@
   }
 
   async function disconnectBLE(c) {
-    if (!isMe(c.owner) && !confirm(`Disconnect ${c.name || c.address}? ${who(c.owner)} connected to it and is told who ended it.`)) return;
+    if (!isMe(c.owner) && !confirm(t("Disconnect {device}? {who} connected to it and is told who ended it.", { device: c.name || c.address, who: who(c.owner) }))) return;
     try {
       await api("POST", `/api/v1/ble/devices/${encodeURIComponent(c.address)}/disconnect`);
-      toast("Disconnected");
+      toast(t("Disconnected"));
     } catch (err) {
       toast(err.message, "error");
     }
@@ -5191,7 +5466,7 @@
     const note = $("ble-scan-note");
     const box = $("ble-found");
     btn.disabled = true;
-    note.textContent = "Listening for 5 seconds…";
+    note.textContent = t("Listening for {n} seconds…", { n: 5 });
     const q = new URLSearchParams({ seconds: "5" });
     const name = $("ble-filter").value.trim();
     if (name) q.set("name", name);
@@ -5203,14 +5478,14 @@
         const row = el("div", "ble-row");
         const svc = (adv.services || []).length;
         row.append(
-          el("span", "ble-name", adv.name || "(no name)"),
+          el("span", "ble-name", adv.name || t("(no name)")),
           el("span", "ble-addr", adv.address),
-          el("span", "ble-rssi", `${adv.rssi} dBm`),
-          el("span", "ble-meta", svc ? `advertises ${(adv.services || []).join(", ")}` : ""),
+          el("span", "ble-rssi", adv.rssi + " dBm"),
+          el("span", "ble-meta", svc ? t("advertises {services}", { services: (adv.services || []).join(", ") }) : ""),
         );
         const actions = el("span", "ble-actions");
         if (!viewer) {
-          const b = el("button", "btn small", "Connect");
+          const b = el("button", "btn small", t("Connect"));
           b.type = "button";
           b.onclick = () => connectBLE(adv.address, b);
           actions.append(b);
@@ -5219,8 +5494,8 @@
         box.appendChild(row);
       }
       note.textContent = found.length
-        ? `${found.length} found, strongest first. A connected device usually stops advertising.`
-        : name ? `Nothing whose name contains "${name}" is advertising nearby.` : "Nothing is advertising nearby.";
+        ? t("{n} found, strongest first. A connected device usually stops advertising.", { n: found.length })
+        : name ? t("Nothing whose name contains \"{name}\" is advertising nearby.", { name }) : t("Nothing is advertising nearby.");
     } catch (err) {
       note.textContent = err.message;
     } finally {
@@ -5232,7 +5507,7 @@
     btn.disabled = true;
     try {
       await api("POST", "/api/v1/ble/connect", { address });
-      toast(`Connected to ${address}`);
+      toast(t("Connected to {address}", { address }));
       state.ble.open = address;
     } catch (err) {
       toast(err.message, "error");
@@ -5267,7 +5542,7 @@
     }
     if (state.ble.open !== address) return;
     $("ble-detail").hidden = false;
-    $("ble-detail-title").textContent = `${st.name || "(no name)"} · ${st.address}`;
+    $("ble-detail-title").textContent = `${st.name || t("(no name)")} · ${st.address}`;
     const svcBox = $("ble-services");
     // Keep values read a moment ago.
     const shown = {};
@@ -5275,21 +5550,21 @@
     svcBox.replaceChildren();
     for (const svc of st.services || []) {
       const block = el("div", "ble-svc");
-      block.append(el("div", "ble-svc-id", "Service " + svc.uuid));
+      block.append(el("div", "ble-svc-id", t("Service {uuid}", { uuid: svc.uuid })));
       for (const ch of svc.characteristics) {
         const line = el("div", "ble-char");
-        const props = ch.properties && ch.properties.length ? ch.properties.join(", ") : "properties not reported";
+        const props = ch.properties && ch.properties.length ? ch.properties.join(", ") : t("properties not reported");
         line.append(el("span", "ble-addr", ch.uuid), el("span", "ble-meta", props));
         const key = svc.uuid + "/" + ch.uuid;
         const value = el("span", "ble-value", shown[key] || "");
         value.dataset.value = key;
         if (!ch.properties || !ch.properties.length || ch.properties.includes("read")) {
-          const b = el("button", "btn small", "Read");
+          const b = el("button", "btn small", t("Read"));
           b.type = "button";
           b.onclick = async () => {
             try {
               const v = await api("GET", `${path}/read?service=${encodeURIComponent(svc.uuid)}&characteristic=${encodeURIComponent(ch.uuid)}`);
-              value.textContent = v.text !== undefined ? `"${v.text}" (${v.hex})` : v.hex || "(empty)";
+              value.textContent = v.text !== undefined ? `"${v.text}" (${v.hex})` : v.hex || t("(empty)");
             } catch (err) {
               value.textContent = err.message;
             }
@@ -5303,7 +5578,7 @@
     }
     const list = $("ble-notes");
     list.replaceChildren();
-    if (!notes.items.length) list.appendChild(el("li", "ble-hint", "None yet. Notifications arrive after someone subscribes to a characteristic."));
+    if (!notes.items.length) list.appendChild(el("li", "ble-hint", t("None yet. Notifications arrive after someone subscribes to a characteristic.")));
     for (const n of notes.items.slice().reverse()) {
       const li = el("li");
       li.append(el("span", "ble-meta", new Date(n.time).toLocaleTimeString()), el("span", "ble-addr", n.characteristic), el("span", "ble-value", n.text !== undefined ? `"${n.text}"` : n.hex));
@@ -5375,9 +5650,9 @@
   }
 
   function toast(msg, kind) {
-    const t = el("div", "toast" + (kind ? " " + kind : ""), msg);
-    $("toasts").appendChild(t);
-    setTimeout(() => t.remove(), kind === "error" ? 7000 : 3500);
+    const tg = el("div", "toast" + (kind ? " " + kind : ""), msg);
+    $("toasts").appendChild(tg);
+    setTimeout(() => tg.remove(), kind === "error" ? 7000 : 3500);
   }
 
   async function copy(text, button) {
@@ -5400,9 +5675,12 @@
       } catch (_) {}
       ta.remove();
     }
-    const old = button.textContent;
-    button.textContent = ok ? "Copied" : "Select and copy";
-    setTimeout(() => (button.textContent = old), 1500);
+    // The button's own text node is changed rather than replaced, so that
+    // a static label stays the page's to translate.
+    const node = button.childNodes.length === 1 && button.firstChild.nodeType === Node.TEXT_NODE ? button.firstChild : button;
+    const old = node.textContent;
+    node.textContent = ok ? t("Copied") : t("Select and copy");
+    setTimeout(() => (node.textContent = old), 1500);
   }
 
   // fitSoon fits every pane's terminal to its pane once the page is laid
