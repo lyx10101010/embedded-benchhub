@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -395,7 +396,7 @@ func (s *Server) attach(ctx context.Context, ch ssh.Channel, device string, p au
 			evs, evCh := t.Events().Since(lastSeq)
 			for _, e := range evs {
 				lastSeq = e.Seq
-				if e.Kind == "control" && e.Actor != nil && !e.Actor.Same(me) && strings.HasPrefix(e.Detail, "took control from "+me.String()) {
+				if e.Kind == "control" && e.Actor != nil && !e.Actor.Same(me) && tookFrom(e.Detail, me, console.Name()) {
 					wmu.Lock()
 					s.notice(ch, "%s took control", e.Actor.Name)
 					wmu.Unlock()
@@ -563,4 +564,23 @@ func latest(t *target.Target) (target.Event, int64) {
 	}
 	e := evs[len(evs)-1]
 	return e, e.Seq
+}
+
+// tookFrom reports whether a control event's detail, "took control of
+// <what> from <holders>", says console or the whole board was taken from
+// me.
+func tookFrom(detail string, me target.Actor, console string) bool {
+	rest, ok := strings.CutPrefix(detail, "took control of ")
+	if !ok {
+		return false
+	}
+	i := strings.LastIndex(rest, " from ")
+	if i < 0 {
+		return false
+	}
+	what, from := rest[:i], rest[i+len(" from "):]
+	if !slices.Contains(strings.Split(from, ", "), me.String()) {
+		return false
+	}
+	return what == "the whole board" || slices.Contains(strings.Split(what, ", "), console)
 }

@@ -299,6 +299,45 @@ func TestPersonTypesAndUsesTheMenu(t *testing.T) {
 	}
 }
 
+// A person typing over SSH is told when a manager takes their console.
+func TestSSHNoticeWhenConsoleTaken(t *testing.T) {
+	b := newBench(t)
+	me, err := b.login("board", humanTok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	me.waitFor("ready")
+	me.send("ls\r")
+	me.waitFor("ok")
+	if !b.tg.Holds(target.Actor{Kind: target.KindHuman, Name: "share"}, "uart0") {
+		t.Fatalf("typing did not take uart0: %+v", b.tg.Control())
+	}
+	if _, err := b.tg.Acquire(target.Actor{Kind: target.KindHuman, Name: "alice"}, []string{"uart0"}); err != nil {
+		t.Fatal(err)
+	}
+	me.waitFor("alice took control")
+}
+
+// Only an event that takes this console, or the whole board, from me is
+// a notice for me.
+func TestTookFrom(t *testing.T) {
+	me := target.Actor{Kind: target.KindHuman, Name: "share"}
+	for detail, want := range map[string]bool{
+		"took control of the whole board from human:share":       true,
+		"took control of uart0 from human:share":                 true,
+		"took control of shell, uart0 from agent:x, human:share": true,
+		"took control of shell from human:share":                 false,
+		"took control of uart0 from agent:x":                     false,
+		"took control of uart0 from human:sharer":                false,
+		"acquired control of uart0":                              false,
+		"control released: access changed":                       false,
+	} {
+		if got := tookFrom(detail, me, "uart0"); got != want {
+			t.Errorf("%q: %v, want %v", detail, got, want)
+		}
+	}
+}
+
 func TestWatchOnlyAndBadLogins(t *testing.T) {
 	b := newBench(t)
 	v, err := b.login("board/uart0", viewerTok)
