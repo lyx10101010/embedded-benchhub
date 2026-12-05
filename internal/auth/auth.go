@@ -115,8 +115,15 @@ func (a *Auth) Changed() <-chan struct{} {
 // Current returns p as its user is configured now: a connection that
 // authenticated a while ago must not keep rights the user has lost since.
 // The local administrator and benchhub itself are not users and stay as
-// they are. ok is false when the user no longer exists.
+// they are. ok is false when the user no longer exists. A user of
+// another hub need not be a user here: Remote is applied again, against
+// the current users, so the kind follows this hub's user of that name and
+// Admin and BLE stay off.
 func (a *Auth) Current(p Principal) (Principal, bool) {
+	if p.Origin != "" {
+		now, err := a.Remote(p.Name, string(p.Kind), p.Origin)
+		return now, err == nil
+	}
 	if p.Name == LocalName || p.Name == SystemName {
 		return p, true
 	}

@@ -1,0 +1,147 @@
+package auth
+
+import (
+	"bytes"
+	"errors"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/target"
+)
+
+// meshUsers are this hub's users in the mesh tests: an agent and an
+// administrator who may use Bluetooth.
+func meshUsers() []User {
+	return []User{
+		{Name: "claude", Kind: target.KindAgent, Token: "claude-token-0123456789"},
+		{Name: "boss", Kind: target.KindHuman, Admin: true, BLE: true, Token: "boss-token-0123456789"},
+	}
+}
+
+func TestRemotePrincipal(t *testing.T) {
+	a := New(meshUsers())
+	refused := []struct{ name, kind, origin string }{
+		{LocalName, "human", "lab-a"},
+		{SystemName, "human", "lab-a"},
+		{"Bad Name", "human", "lab-a"},
+		{"", "human", "lab-a"},
+		{"local@lab-x", "human", "lab-a"},
+		{"local@", "human", "lab-a"},
+		{"alice@lab-a", "human", "lab-a"},
+		{"alice", "human", "LAB"},
+		{"alice", "human", ""},
+		{"alice", "robot", "lab-a"},
+		{"alice", "", "lab-a"},
+		{"claude", "Agent", "lab-a"},
+	}
+	for _, c := range refused {
+		if p, err := a.Remote(c.name, c.kind, c.origin); !errors.Is(err, ErrBadClaim) {
+			t.Errorf("Remote(%q, %q, %q) = %+v, %v; want ErrBadClaim", c.name, c.kind, c.origin, p, err)
+		}
+	}
+
+	p, err := a.Remote("claude", "human", "lab-a")
+	if err != nil || p.Kind != target.KindAgent || p.Name != "claude" || p.Origin != "lab-a" {
+		t.Errorf("claude claimed human: %+v, %v; want this hub's agent", p, err)
+	}
+	p, err = a.Remote("boss", "human", "lab-a")
+	if err != nil || p.Admin || p.BLE || p.Origin != "lab-a" || p.Kind != target.KindHuman {
+		t.Errorf("boss: %+v, %v; want a plain human from lab-a", p, err)
+	}
+	p, err = a.Remote("dora", "agent", "lab-a")
+	if err != nil || p.Kind != target.KindAgent || p.Name != "dora" || p.Origin != "lab-a" {
+		t.Errorf("dora: %+v, %v", p, err)
+	}
+	p, err = a.Remote("erin", "human", "lab-a")
+	if err != nil || p.Kind != target.KindHuman || p.Admin || p.BLE {
+		t.Errorf("erin: %+v, %v", p, err)
+	}
+}
+
+func TestRemoteLocalIsNotAdmin(t *testing.T) {
+	a := New(meshUsers())
+	p, err := a.Remote("local@lab-a", "human", "lab-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Name != "local@lab-a" || p.Admin || p.BLE || p.Origin != "lab-a" {
+		t.Fatalf("the bench browser of lab-a: %+v", p)
+	}
+}
+
+func TestCurrentKeepsRemotePrincipals(t *testing.T) {
+	a := New(meshUsers())
+	boss, err := a.Remote("boss", "human", "lab-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A principal that claims more than Remote gives is cut back too.
+	boss.Admin, boss.BLE = true, true
+	if now, ok := a.Current(boss); !ok || now.Admin || now.BLE || now.Origin != "lab-a" || now.Name != "boss" {
+		t.Fatalf("Current of remote boss = %+v, %v", now, ok)
+	}
+
+	claude, err := a.Remote("claude", "agent", "lab-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	users := meshUsers()
+	users[0].Kind = target.KindHuman
+	a.SetUsers(users)
+	if now, ok := a.Current(claude); !ok || now.Kind != target.KindHuman || now.Origin != "lab-a" {
+		t.Fatalf("Current of remote claude after it became a human = %+v, %v", now, ok)
+	}
+
+	dora, err := a.Remote("dora", "agent", "lab-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if now, ok := a.Current(dora); !ok || now.Name != "dora" || now.Kind != target.KindAgent || now.Origin != "lab-a" {
+		t.Fatalf("Current of remote dora = %+v, %v", now, ok)
+	}
+
+	forged := Principal{Actor: target.Actor{Kind: target.KindHuman, Name: LocalName, Admin: true, Origin: "lab-a"}, BLE: true}
+	if now, ok := a.Current(forged); ok {
+		t.Fatalf("Current of a remote %q = %+v, still there", LocalName, now)
+	}
+}
+
+func TestLinkTurnThrottles(t *testing.T) {
+	a := New(nil)
+	a.SetLoginBackoff(50*time.Millisecond, 50*time.Millisecond)
+	done, err := a.LinkTurn("192.0.2.7", "lab-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done(false)
+	start := time.Now()
+	done, err = a.LinkTurn("192.0.2.7", "lab-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if waited := time.Since(start); waited < 40*time.Millisecond {
+		t.Fatalf("the turn after a failure came after %v", waited)
+	}
+	done(true)
+}
+
+func TestLinkTurnRefusalIsLogged(t *testing.T) {
+	a := New(nil)
+	var buf bytes.Buffer
+	a.SetLogger(slog.New(slog.NewTextHandler(&buf, nil)))
+	a.SetLoginBackoff(time.Minute, time.Minute)
+	done, err := a.LinkTurn("192.0.2.8", "lab-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done(false)
+	// The next turn is a minute away, past the longest wait.
+	if _, err := a.LinkTurn("192.0.2.8", "lab-b"); !errors.Is(err, ErrTooManyAttempts) {
+		t.Fatalf("second turn: %v, want ErrTooManyAttempts", err)
+	}
+	if log := buf.String(); !strings.Contains(log, "via=mesh") || !strings.Contains(log, "lab-b") {
+		t.Fatalf("log %q", log)
+	}
+}

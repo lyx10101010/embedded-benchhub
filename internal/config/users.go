@@ -43,13 +43,17 @@ type User struct {
 	BLE bool `yaml:"ble,omitempty" json:"ble"`
 }
 
-// Access is who may do what on a board. A board without it lets everyone
-// watch and nobody else do more, as if Default were view.
+// Access is who may do what on a board. A board without it lets this
+// hub's users watch and nobody else do more, as if Default were view,
+// and hides it from users of other hubs.
 type Access struct {
-	// Default is the level of users without a grant: none, view, operate
-	// or manage. Empty means view.
-	Default string  `yaml:"default,omitempty" json:"default,omitempty"`
-	Grants  []Grant `yaml:"grants,omitempty" json:"grants,omitempty"`
+	// Default is the level of this hub's users without a grant: none,
+	// view, operate or manage. Empty means view.
+	Default string `yaml:"default,omitempty" json:"default,omitempty"`
+	// Mesh is the level of users of other hubs without a grant. Empty
+	// means none.
+	Mesh   string  `yaml:"mesh,omitempty" json:"mesh,omitempty"`
+	Grants []Grant `yaml:"grants,omitempty" json:"grants,omitempty"`
 }
 
 // Grant gives one user a level on a board, or on some of its consoles.
@@ -239,6 +243,12 @@ func normalizeAccess(t *Target) error {
 			return fmt.Errorf("access: default: %w", err)
 		}
 	}
+	a.Mesh = strings.ToLower(strings.TrimSpace(a.Mesh))
+	if a.Mesh != "" {
+		if _, err := target.ParseLevel(a.Mesh); err != nil {
+			return fmt.Errorf("access: mesh: %w", err)
+		}
+	}
 	seen := map[string]bool{}
 	for i := range a.Grants {
 		g := &a.Grants[i]
@@ -347,7 +357,7 @@ func (c *Config) dropGrants(t *Target, user string) {
 	a.Grants = slices.DeleteFunc(slices.Clone(a.Grants), func(g Grant) bool { return g.User == user })
 	if len(a.Grants) == 0 {
 		a.Grants = nil
-		if a.Default == "" {
+		if a.Default == "" && a.Mesh == "" {
 			t.Access = nil
 			return
 		}

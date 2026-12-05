@@ -69,9 +69,11 @@ type Grant struct {
 
 // Access is who may do what on a board.
 type Access struct {
-	// Default applies to users without a grant.
+	// Default applies to this hub's users without a grant.
 	Default Level
-	Grants  []Grant
+	// Mesh applies to users of other hubs without a grant.
+	Mesh   Level
+	Grants []Grant
 }
 
 // ErrForbidden means the caller's access level does not allow the
@@ -130,17 +132,24 @@ func (t *Target) lost(a Actor, hs map[string]*holder) map[string]*holder {
 
 // Level returns a's level on console, or on the whole board when console
 // is empty. A grant overrides the default, so a none grant hides a board
-// from one user. Agents never manage: taking control from a person is a
-// person's decision. That holds for an agent with the admin flag too,
-// which configurations refuse but a bug elsewhere could still set.
+// from one user. A user of another hub (Origin set) starts from the mesh
+// level instead of the default; grants by name apply to them alike.
+// Agents never manage: taking control from a person is a person's
+// decision. That holds for an agent with the admin flag too, which
+// configurations refuse but a bug elsewhere could still set, and the
+// flag counts for nothing on a user of another hub, whom no hub makes an
+// administrator elsewhere.
 func (t *Target) Level(a Actor, console string) Level {
-	if a.Admin && a.Kind != KindAgent {
+	if a.Admin && a.Kind != KindAgent && a.Origin == "" {
 		return LevelManage
 	}
 	t.mu.Lock()
 	acc := t.access
 	t.mu.Unlock()
 	l := acc.Default
+	if a.Origin != "" {
+		l = acc.Mesh
+	}
 	for _, g := range acc.Grants {
 		if g.User != a.Name {
 			continue

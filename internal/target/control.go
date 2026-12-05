@@ -499,6 +499,34 @@ func (t *Target) ReleaseIdle(human, agent time.Duration) bool {
 	return len(released) > 0
 }
 
+// ReleaseWhere releases everything held by each actor match accepts,
+// cancels their calls with why and records why as one event per actor.
+// The mesh uses it to free what users of a hub it can no longer reach
+// hold; target knows nothing about hubs. It reports whether anything was
+// released.
+func (t *Target) ReleaseWhere(match func(Actor) bool, why string) bool {
+	type matched struct {
+		actor Actor
+		gone  map[string]*holder
+	}
+	var released []matched
+	t.mu.Lock()
+	for _, hd := range t.holdingsLocked() {
+		if !match(hd.actor) {
+			continue
+		}
+		released = append(released, matched{actor: hd.actor, gone: t.dropLocked(hd.actor, hd.hs)})
+	}
+	t.mu.Unlock()
+	for _, r := range released {
+		for _, h := range r.gone {
+			h.cancel(errors.New(why))
+		}
+		t.events.Add(Event{Kind: "control", Actor: &r.actor, Resources: resourcesOf(r.gone), Detail: why})
+	}
+	return len(released) > 0
+}
+
 // sessionHolders returns the holders of names and counts a session on
 // each, when a holds them all. Otherwise it returns a HeldError for the
 // first one someone else holds, or nothing when some are free.

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -30,14 +31,27 @@ type Actor struct {
 	Name string `json:"name"`
 	// Admin may do everything on every board.
 	Admin bool `json:"admin,omitempty"`
+	// Origin is the hub the actor signed in on, for a user who arrived
+	// over the mesh; empty for this hub's own users.
+	Origin string `json:"origin,omitempty"`
 }
 
 // Same reports whether a and b are the same caller. Admin describes the
-// caller's rights, not who it is, so it is not compared.
+// caller's rights, not who it is, so it is not compared. Neither is
+// Origin: user names are unique across the team, so alice is one holder
+// wherever she signs in.
 func (a Actor) Same(b Actor) bool { return a.Kind == b.Kind && a.Name == b.Name }
 
-// String returns kind:name, as timelines and errors show the actor.
-func (a Actor) String() string { return string(a.Kind) + ":" + a.Name }
+// String returns kind:name, as timelines and errors show the actor, with
+// @origin for a user of another hub. The bench browser of another hub is
+// already named local@<hub>, so its origin is not repeated.
+func (a Actor) String() string {
+	s := string(a.Kind) + ":" + a.Name
+	if a.Origin != "" && !strings.HasSuffix(a.Name, "@"+a.Origin) {
+		s += "@" + a.Origin
+	}
+	return s
+}
 
 // ErrUnknown wraps lookups of targets or consoles that do not exist.
 var ErrUnknown = errors.New("not found")

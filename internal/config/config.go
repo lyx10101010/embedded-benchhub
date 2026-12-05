@@ -72,6 +72,8 @@ type Config struct {
 	Users []User `yaml:"users"`
 	// Targets are the boards (devices) on this bench.
 	Targets []Target `yaml:"targets"`
+	// Mesh links this hub to other hubs. Without it the hub stands alone.
+	Mesh *Mesh `yaml:"mesh,omitempty"`
 
 	// OldTokens and OldSSHKeys are read only to refuse a file from before
 	// users, with a message saying what to write instead.
@@ -440,7 +442,14 @@ func (c *Config) normalize() (bool, error) {
 	if err := c.CheckUsers(); err != nil {
 		return false, err
 	}
+	if err := c.CheckMesh(); err != nil {
+		return false, err
+	}
 	changed := false
+	if c.Mesh != nil && c.Mesh.ID == "" {
+		c.Mesh.ID = NewHubID()
+		changed = true
+	}
 	names := map[string]bool{}
 	for i := range c.Targets {
 		if t := &c.Targets[i]; t.OldBLE != nil {
@@ -831,6 +840,7 @@ func (c *Config) Clone() *Config {
 		t.Access = t.Access.Clone()
 		out.Targets[i] = t
 	}
+	out.Mesh = c.Mesh.Clone()
 	return &out
 }
 

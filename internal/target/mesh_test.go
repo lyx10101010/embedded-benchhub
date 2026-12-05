@@ -1,0 +1,121 @@
+package target
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+)
+
+func TestRemoteActorGetsMeshLevel(t *testing.T) {
+	tg := consolesTarget(t, Access{Default: LevelOperate, Mesh: LevelNone, Grants: []Grant{
+		{User: "bob", Level: LevelOperate},
+	}}, "uart", "shell")
+	reg := NewRegistry(tg)
+
+	remoteCarol := Actor{Kind: KindHuman, Name: "carol", Origin: "lab-a"}
+	if tg.Visible(remoteCarol) {
+		t.Error("a remote user without a grant sees a board whose mesh level is none")
+	}
+	if _, err := reg.GetFor(remoteCarol, "board"); !errors.Is(err, ErrUnknown) {
+		t.Errorf("GetFor remote carol: %v, want ErrUnknown", err)
+	}
+	if _, err := tg.Acquire(remoteCarol, nil); !errors.Is(err, ErrForbidden) {
+		t.Errorf("remote carol acquires: %v, want ErrForbidden", err)
+	}
+	if got := tg.Level(Actor{Kind: KindHuman, Name: "carol"}, ""); got != LevelOperate {
+		t.Errorf("local carol: %v, want operate", got)
+	}
+	if got := tg.Level(Actor{Kind: KindHuman, Name: "bob", Origin: "lab-a"}, ""); got != LevelOperate {
+		t.Errorf("remote bob with a grant: %v, want operate", got)
+	}
+	// Admin never arrives from another hub; if a bug set it, the board
+	// still gives the mesh level.
+	if got := tg.Level(Actor{Kind: KindHuman, Name: "carol", Admin: true, Origin: "lab-a"}, ""); got != LevelNone {
+		t.Errorf("remote carol flagged admin: %v, want none", got)
+	}
+
+	tg.SetAccess(Access{Default: LevelNone, Mesh: LevelManage})
+	if got := tg.Level(Actor{Kind: KindAgent, Name: "x", Origin: "lab-a"}, "uart"); got != LevelOperate {
+		t.Errorf("remote agent with mesh manage: %v, want operate (the cap)", got)
+	}
+	if got := tg.Level(remoteCarol, "uart"); got != LevelManage {
+		t.Errorf("remote carol with mesh manage: %v, want manage", got)
+	}
+	if got := tg.Level(Actor{Kind: KindHuman, Name: "carol"}, "uart"); got != LevelNone {
+		t.Errorf("local carol with default none: %v, want none", got)
+	}
+}
+
+func TestActorStringShowsOrigin(t *testing.T) {
+	alice := Actor{Kind: KindHuman, Name: "alice", Origin: "lab-a"}
+	if got := alice.String(); got != "human:alice@lab-a" {
+		t.Errorf("String %q", got)
+	}
+	local := Actor{Kind: KindHuman, Name: "local@lab-a", Origin: "lab-a"}
+	if got := local.String(); got != "human:local@lab-a" {
+		t.Errorf("String %q", got)
+	}
+	if got := (Actor{Kind: KindHuman, Name: "alice"}).String(); got != "human:alice" {
+		t.Errorf("String %q", got)
+	}
+	if !alice.Same(Actor{Kind: KindHuman, Name: "alice"}) || !alice.Same(Actor{Kind: KindHuman, Name: "alice", Origin: "lab-b"}) {
+		t.Error("Same compares the origin")
+	}
+	if alice.Same(Actor{Kind: KindAgent, Name: "alice", Origin: "lab-a"}) {
+		t.Error("Same ignores the kind")
+	}
+}
+
+func TestReleaseWhere(t *testing.T) {
+	acc := Access{Default: LevelView, Mesh: LevelView, Grants: []Grant{
+		{User: "alice", Level: LevelOperate},
+		{User: "bob", Level: LevelOperate},
+	}}
+	tg := consolesTarget(t, acc, "uart", "shell")
+	alice := Actor{Kind: KindHuman, Name: "alice", Origin: "lab-a"}
+	bob := Actor{Kind: KindHuman, Name: "bob"}
+	mustAcquire(t, tg, alice, "uart")
+	mustAcquire(t, tg, bob, "shell")
+	ctx, done, err := tg.Session(context.Background(), alice, "uart", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+
+	fromLabA := func(a Actor) bool { return a.Origin == "lab-a" }
+	const why = "control released: lab-a unreachable for 2m"
+	if !tg.ReleaseWhere(fromLabA, why) {
+		t.Fatal("ReleaseWhere released nothing")
+	}
+	if tg.Holds(alice, "uart") || tg.Holds(alice, "shell") {
+		t.Fatalf("alice still holds something: %+v", tg.Control())
+	}
+	select {
+	case <-ctx.Done():
+		if got := context.Cause(ctx); got == nil || got.Error() != why {
+			t.Errorf("session cause %v, want %q", got, why)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("alice's session is still running")
+	}
+	if !tg.Holds(bob, "shell") {
+		t.Fatal("bob lost shell")
+	}
+	evs, _ := tg.Events().Since(0)
+	n := 0
+	for _, e := range evs {
+		if e.Kind == "control" && e.Detail == why {
+			n++
+			if e.Actor == nil || !e.Actor.Same(alice) || len(e.Resources) != 1 || e.Resources[0] != "uart" {
+				t.Errorf("event %+v", e)
+			}
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d events with %q, want 1", n, why)
+	}
+	if tg.ReleaseWhere(fromLabA, why) {
+		t.Fatal("a second ReleaseWhere released something")
+	}
+}

@@ -175,7 +175,8 @@ func usersOf(cfg *config.Config) []auth.User {
 
 // accessOf returns who may do what on a configured board. The levels were
 // validated when the configuration was loaded or the device saved; a board
-// without access lets everyone watch.
+// without access lets this hub's users watch and hides it from users of
+// other hubs.
 func accessOf(tc config.Target) target.Access {
 	acc := target.Access{Default: target.LevelView}
 	if tc.Access == nil {
@@ -183,6 +184,10 @@ func accessOf(tc config.Target) target.Access {
 	}
 	if l, err := target.ParseLevel(tc.Access.Default); err == nil {
 		acc.Default = l
+	}
+	// An empty mesh level leaves users of other hubs at LevelNone.
+	if l, err := target.ParseLevel(tc.Access.Mesh); err == nil {
+		acc.Mesh = l
 	}
 	for _, g := range tc.Access.Grants {
 		l, err := target.ParseLevel(g.Level)
