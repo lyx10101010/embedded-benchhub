@@ -46,13 +46,13 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
    make windows      # dist/benchhub-windows-amd64.exe（或 make build、make linux）
    ```
 
-2. 运行它。Windows 上双击 `benchhub.exe`，Linux、macOS 上直接运行 `benchhub`。第一次启动会在程序旁边生成 `benchhub.yaml`，并自动打开浏览器。以后再启动时，只有页面还没打开才会去打开：之前留着的标签页会继续工作，更新版本后会自己重新加载。Windows 会弹出防火墙提示，允许专用网络即可；之后 benchhub 收在通知区域的图标后面，菜单里的 **Quit benchhub** 用来停止它。
-3. 在网页里打开 **Add device** 标签页，点你的串口那张卡片，设好波特率，点 **Add device**，再点 **Connect**，控制台就出来了。一个设备可以有多个控制台：在 **Devices** 下打开这个设备自己的页面（终端上方的铅笔图标也能打开），进 **Consoles** 标签页，点 **+ SSH**，就能在串口之外再加一个走网络的 shell（填地址、用户，以及密码或密钥文件，板子不要密码的话两个都可以不填）；点 **+ Serial** 可以再加一个串口。它们是同一个设备，控制权按控制台分别持有，每个控制台一个标签页，也可以同时并排显示最多四个。板子接了 SEGGER J-Link 的，打开该设备页面的 **Debug probe** 标签页，勾上 **This board has a debug probe**，填芯片名，比如 `nRF54L10_M33`（先装好 [J-Link 软件](https://www.segger.com/downloads/jlink/)）。
+2. 运行它。Windows 上双击 `benchhub.exe`，Linux、macOS 上直接运行 `benchhub`。第一次启动会在程序旁边生成 `benchhub.yaml`，并自动打开浏览器，网页会请你创建第一个管理员（见第 3 步）。以后再启动时，只有页面还没打开才会去打开：之前留着的标签页会继续工作，更新版本后会自己重新加载。Windows 会弹出防火墙提示，允许专用网络即可；之后 benchhub 收在通知区域的图标后面，菜单里的 **Quit benchhub** 用来停止它。
+3. 在网页里先创建第一个管理员：起一个名字，设一个密码。网页打开时一次性的**设置码**已经填好，不用你输入。然后打开 **Add device** 标签页，点你的串口那张卡片，设好波特率，点 **Add device**，再点 **Connect**，控制台就出来了。一个设备可以有多个控制台：在 **Devices** 下打开这个设备自己的页面（终端上方的铅笔图标也能打开），进 **Consoles** 标签页，点 **+ SSH**，就能在串口之外再加一个走网络的 shell（填地址、用户，以及密码或密钥文件，板子不要密码的话两个都可以不填）；点 **+ Serial** 可以再加一个串口。它们是同一个设备，控制权按控制台分别持有，每个控制台一个标签页，也可以同时并排显示最多四个。板子接了 SEGGER J-Link 的，打开该设备页面的 **Debug probe** 标签页，勾上 **This board has a debug probe**，填芯片名，比如 `nRF54L10_M33`（先装好 [J-Link 软件](https://www.segger.com/downloads/jlink/)）。
 
    benchhub 不会自己打开任何端口：设备默认是断开的，点 **Connect** / **Disconnect** 打开或关闭这个设备的全部端口（串口或 SSH 控制台、J-Link）。所以你可以给共用同一个 COM 口或 J-Link 的不同板子各建一个设备配置，用哪个连哪个；端口被占用时 benchhub 会问你要不要切换过去。
 4. 打开 **Connect** 标签页，选一个 agent（或新建一个，并勾选它可以操作的板子），复制 `claude mcp add …` 命令，到 agent 所在的机器上运行。同事则在 **Users** 标签页里给他添加一个用户：他打开 `http://<工作台电脑>:7300/`，用用户名和密码登录。
 
-工作台电脑上的浏览器不用登录，也不用改 YAML、粘贴令牌。要在没有浏览器的 Linux 机器上运行 benchhub，见[在 Linux 上作为服务运行](#在-linux-上作为服务运行)。
+benchhub 里的一切都要先登录，工作台电脑上的网页也不例外：不用改 YAML，也不用粘贴令牌，但要登录。只要还没有能登录网页的管理员，benchhub 每次启动都会生成一个设置码：打印在终端和 `logs/benchhub.log` 里（“Setup: open … and enter the setup code ABCD-EFGH-JKMN …”），写在 `benchhub.yaml` 旁边的 `setup-code.txt` 里（只有你自己能读，设置完成后删除），放在启动器打开的网址的 `#` 后面（`#` 后面的部分不会发到服务器，也不会进日志），在 Windows 上还可以在托盘菜单的 **Show setup code** 里找到。想在另一台电脑上创建管理员，就在那台电脑上打开 `http://<工作台电脑>:7300/`，把设置码输进去。要在没有浏览器的 Linux 机器上运行 benchhub，见[在 Linux 上作为服务运行](#在-linux-上作为服务运行)。
 
 手边没有硬件？在 Linux 或 macOS 上运行 `go run ./cmd/fakedev`。它会在伪终端上模拟一块板子：先是 bootloader 倒计时，然后进 shell，并打印出伪终端的路径。添加设备时把这个路径填作串口，再点连接即可。
 
@@ -82,7 +82,7 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
 | 在没人持有的控制台里打字 | 自动拿到这个控制台的控制权，和普通终端一样；板子的其它控制台不受影响 |
 | 点 **Hand to AI** | 交出你在这块板子上持有的全部，agent 可以申请 |
 | 在 agent 持有的控制台里打字 | 不发送，顶部出现 **Take control** 按钮 |
-| 点 **Take control**（横幅里的，或顶部栏里的，顶部栏作用于你点过的那个窗格） | 拿到那个控制台，前提是你对它有 `manage` 权限（管理员和工作台电脑上的浏览器都有）。agent 正在等的 `exec`、`expect_send` 立即以 `revoked` 失败，agent 的其它控制台不受影响。只有 `operate` 权限时要等对方释放 |
+| 点 **Take control**（横幅里的，或顶部栏里的，顶部栏作用于你点过的那个窗格） | 拿到那个控制台，前提是你对它有 `manage` 权限（管理员都有）。agent 正在等的 `exec`、`expect_send` 立即以 `revoked` 失败，agent 的其它控制台不受影响。只有 `operate` 权限时要等对方释放 |
 | 打开顶部栏的 **▾** 菜单，点 **Take the whole board** | 拿到每个控制台和板子自己的操作，前提是你对它们都有 `manage` 权限 |
 | 打开 **▾** 菜单，点 **Release everything** | 交出你在这块板子上持有的全部 |
 | 点电源、调试器或烧录按钮 | 每个控制台都空闲或已经是你的时，它会替你拿下整块板子。别人持有某个控制台时，按钮变灰，提示文字说明谁持有哪个；你对这块板子有 `manage` 权限时，旁边会出现 **Take the whole board**，点了要先确认 |
@@ -161,8 +161,8 @@ benchhub 调用你自己安装的 SEGGER J-Link 软件：为调试器常驻一�
 同一个程序也是客户端，可以连到正在运行的 benchhub，方便写脚本，也方便习惯待在终端里的人：
 
 ```sh
-export BENCHHUB_URL=http://<工作台电脑>:7300
-export BENCHHUB_TOKEN=<你的个人令牌>   # 在工作台电脑本机上不需要
+export BENCHHUB_URL=http://<工作台电脑>:7300   # 默认是 http://localhost:7300
+benchhub login                        # 问你用户名和密码，只需一次
 
 benchhub list                         # 设备列表，每个控制台谁在控制
 benchhub connect router-01            # 打开它的端口
@@ -177,6 +177,8 @@ benchhub ble scan                     # bench 附近正在广播的低功耗蓝�
 benchhub release router-01
 ```
 
+`benchhub login [-url 地址] [-name 用户名]` 会问你的用户名和密码（输入时不回显，也不保存密码），把拿到的会话只针对这个地址保存在你的用户配置目录下 `benchhub` 文件夹里的 `credentials.json` 中（例如 Linux 上的 `~/.config/benchhub/`，Windows 上的 `%AppData%\benchhub\`），只有你自己能读。`benchhub logout` 结束会话并忘掉它。命令用的凭据依次是 `-token`、`$BENCHHUB_TOKEN`（个人令牌，给脚本和 agent 用）、保存下来的登录；都没有时会提示 “run benchhub login (or set BENCHHUB_TOKEN)”。会话在 benchhub 重启后仍然有效，7 天不用才失效。
+
 规则以服务端为准：只能在你的权限允许的地方敲键，`exec` 要先有它那个控制台的控制权。退出码告诉脚本失败的原因：被拒绝是 `3`（别人持有这个控制台、你只有查看权限、控制台正忙），命令没有按时返回是 `124`，此时已经打印出来的内容照样写到标准输出。`-json` 输出服务端的原始应答，`-console 名字` 选第一个以外的控制台。
 
 ### 多个 hub 组网
@@ -187,7 +189,7 @@ benchhub release router-01
 
 ### 在线更新
 
-点右上角的版本号（**This machine · v0.1.0**），会打开 **Settings → About & updates**，再点 **Check for updates**。GitHub 上有新版本时，点 **Update to …**：benchhub 下载适合这台电脑的包，用 Release 里的校验和核对，替换程序后自动重启。之前连着的设备会重新连上，打开着的页面也会自己刷新。benchhub 每天还会自动查一次，有新版本时在版本号旁边显示一个点，但不会自己安装。只有管理员能更新；没有外网的 bench 可以在 **Settings → General** 里关掉每天的检查。不需要自己搭服务器，新版本直接从 GitHub 下载。
+点右上角你的名字（**Signed in as alice**，鼠标停在上面能看到版本号），会打开 **Settings → About & updates**，再点 **Check for updates**。GitHub 上有新版本时，点 **Update to …**：benchhub 下载适合这台电脑的包，用 Release 里的校验和核对，替换程序后自动重启。之前连着的设备会重新连上，打开着的页面也会自己刷新。benchhub 每天还会自动查一次，有新版本时在版本号旁边显示一个点，但不会自己安装。只有管理员能更新；没有外网的 bench 可以在 **Settings → General** 里关掉每天的检查。不需要自己搭服务器，新版本直接从 GitHub 下载。
 
 ### 会话日志
 
@@ -197,9 +199,10 @@ benchhub release router-01
 
 串口控制台通常就是 root shell，benchhub 按这个级别保护它：
 
-- **工作台电脑本机**不需要登录。只认三个条件都满足的请求：来自本机、访问地址是 `localhost`、由 benchhub 自己的页面发出。你顺手打开的其它网站借用不了这个权限。这个浏览器就是管理员。
-- **其他所有人都是用户**（在 **Users** 标签页里添加，或用 `benchhub user add`）：可以是人，也可以是 AI agent，每个用户有自己的名字和个人令牌。
-  - 人在 `http://<工作台电脑>:7300/` 用用户名和密码登录，也可以用令牌登录；还可以走 SSH，用密码、令牌或公钥。标为 **Admin** 的用户在任何一台机器上都能进 Settings，并且对每块板子都拥有全部权限；agent 永远不是管理员。
+- **所有请求都要先登录，不管从哪台机器来，工作台电脑也一样。** 网页、REST、MCP、命令行和 SSH 都知道是谁在访问，没有凭据的请求得到 `401`。工作台电脑上的浏览器没有任何特权。
+- **第一个管理员用设置码创建**，不用改配置文件，见[快速开始](#快速开始)。只有在没人能以管理员身份登录网页（即没有设了密码、标为 **Admin** 的人）时才需要设置码：全新安装，或者已有的安装里没有这样的用户。设置码用恒定时间比较，输错一次按一次登录失败计算（见下文），已经有管理员后再设置会被拒绝。停掉 benchhub 后用 `benchhub user add 名字 -admin` 也能做同一件事。
+- **所有人都是用户**（在 **Users** 标签页里添加，或用 `benchhub user add`）：可以是人，也可以是 AI agent，每个用户有自己的名字和个人令牌。
+  - 人在 `http://<工作台电脑>:7300/` 用用户名和密码登录，也可以用令牌登录。网页会话从最后一次使用起 7 天有效，重启后仍然有效：`benchhub.yaml` 旁边的 `sessions.json` 只保存会话密钥的哈希，别人拿到这个文件也登录不了。删除用户或修改密码会让他的会话失效。还可以走 SSH，用密码、令牌或公钥。标为 **Admin** 的用户在任何一台机器上都能进 Settings，并且对每块板子都拥有全部权限；agent 永远不是管理员。
   - agent 用自己的令牌访问 MCP、REST 和命令行，所以 bench 分得清是哪个 agent，时间线和会话日志里也看得出来。令牌泄露了，在 **Users** 标签页里点一下就能换新，旧的立刻失效。
 - **每块板子自己规定谁能做什么**（设备的 **Access** 标签页，或 **Users** 标签页里某个用户的 **Boards**）。一个用户在一块板子上有一个级别：
 
@@ -212,7 +215,8 @@ benchhub release router-01
 
   没有设置访问权限的板子，每个登录用户都能查看，管理员能操作。授权可以只针对某几个控制台：这样的用户只能在那里敲键，不能断电、烧录、复位、连接或断开整块板子，也不能拿整块板子。读也按同样的规则：用户只能看到自己有查看权限的控制台的输出和会话日志；调试器、电源开关和整块板子的事件，要对整块板子有 `view` 才看得到。agent 最高只有 `operate`。看不到某块板子的用户会被告知它不存在；能看到却不能做某件事，会得到 `forbidden`。蓝牙属于这台电脑，不属于某块板子：每个用户有一个蓝牙权限（默认关闭，管理员始终有）。
 - 密码登录失败后，同一地址的下一次尝试、以及从任何地址对同一用户名的下一次尝试都要等一会儿：从 250 毫秒起每次翻倍，最多 5 秒。同时发来的尝试要排队轮流进行，登录自己的账号也不会清掉别的账号的等待，所以没法快速猜密码。失败次数多到下一次机会要等 30 秒以上时，登录会被立即拒绝，提示“too many failed logins”（HTTP 429），benchhub 还会在日志里记一条警告，写明用户名和来源地址，方便你发现有人在猜密码。
-- 工作台电脑上的每个账户都是它的管理员：本机浏览器不需要登录，在本机运行的任何程序都能做浏览器能做的事。在多人共用的服务器上，请用一个专门的账户运行 benchhub，详见 [docs/linux-service.md](docs/linux-service.md)。
+- **本机的 GDB 端口是唯一的例外。** GDB 没法登录，所以带调试器的设备连上后在 `127.0.0.1` 上打开的端口（**GDB :3331**，见 [docs/debugging.md](docs/debugging.md)）会把本机上任何账户运行的任何程序都当作“坐在工作台前的那个人”：没有别人持有这块板子时，它可以把调试器接到调试探头上。其它机器连不到它，要走会登录的 SSH。想关掉，把设备的 **GDB port for people** 设为 `-1`。在多人共用的服务器上，请用一个专门的账户运行 benchhub；`benchhub.yaml` 旁边的文件和你的用户配置目录里的文件，能读你文件的人也读得到。详见 [docs/linux-service.md](docs/linux-service.md)。
+- **从没有登录的旧版本升级。** 如果原来唯一的管理员就是工作台电脑上的浏览器，更新后网页会显示设置对话框：用启动时打印的设置码。用户、令牌和板子都保留。mesh 里某个连接的 `users` 列表中如果有 `local@<hub>` 这一项，必须在启动 benchhub 之前改掉，否则它拒绝加载，提示 “local@<hub> is gone: users sign in by name now”：这一项原来代表对方 hub 的工作台浏览器，现在没有这种东西了，请按名字列出具体的人。
 - benchhub 走的是明文 HTTP，在局域网里输入的密码可能被旁人看到。要共享给别人用的 bench，请让 benchhub 只监听 `127.0.0.1` 并用 SSH 隧道访问，或者在前面放一个带 TLS 的反向代理，详见 [docs/linux-service.md](docs/linux-service.md)。
 - 默认监听局域网（`0.0.0.0:7300`），这样其它机器上的 agent 才连得上。只想这一次本机用，加参数 `-listen 127.0.0.1:7300`。监听地址（所有网络、仅本机，或本机的某一个地址；本机浏览器始终可以从 `127.0.0.1` 访问）、网页端口、SSH 服务（端口 7322）的开关和端口都在 **Settings → Network** 里改，保存后立即生效。SSH 默认关闭，要用时再打开。
 - **不要暴露到公网。**
@@ -220,7 +224,7 @@ benchhub release router-01
 
 ## 在 Linux 上作为服务运行
 
-benchhub 可以跑在没有屏幕的 Linux 机器上，随开机启动，再从另一台电脑的浏览器里管理：先用 `benchhub user add 名字 -admin` 创建第一个管理员，装一个 systemd 用户服务，然后打开 `http://<服务器>:7300/` 登录。服务文件、串口权限、lingering，以及怎样在局域网里保护密码，都在 [docs/linux-service.md](docs/linux-service.md)。
+benchhub 可以跑在没有屏幕的 Linux 机器上，随开机启动，再从另一台电脑的浏览器里管理：先用 `benchhub user add 名字 -admin` 创建第一个管理员（或者用 benchhub 打印的设置码），装一个 systemd 用户服务，然后打开 `http://<服务器>:7300/` 登录。服务文件、串口权限、lingering，以及怎样在局域网里保护密码，都在 [docs/linux-service.md](docs/linux-service.md)。
 
 ## 路线图
 

@@ -18,9 +18,11 @@ Use the GDB for your chip: `arm-none-eabi-gdb` for Cortex-M, or `gdb-multiarch`.
 
 The port is chosen when the device connects: the first free one from 3331 up. To fix it, set **GDB port for people** under **Advanced** in the device's Debug probe tab; `-1` turns it off. It listens on the bench PC only (`127.0.0.1`).
 
+This port needs no sign-in, unlike everything else in benchhub: GDB cannot sign in, so benchhub takes every connection to it as the person at the bench, an administrator named `local`, whoever started the program. Any account on the bench PC can attach to the probe this way, so on a shared machine set the port to `-1`. The control rules below still apply: the attach is refused while anyone else holds a console or the probe. Other computers cannot reach the port; they use SSH, which does sign in.
+
 ## From another computer
 
-The GDB protocol has no login, and the port controls the chip, so benchhub does not open it to the network. Come through benchhub's SSH server, which knows who you are. Turn SSH on in **Settings → Network** first; then, on your computer:
+The GDB protocol has no login, and the port controls the chip, so benchhub does not open it to the network. Come through benchhub's SSH server, which signs you in and knows who you are. Turn SSH on in **Settings → Network** first; then, on your computer:
 
 ```sh
 ssh -p 7322 -N -L 3331:gdb:1 <user>+<device>@<bench-pc>

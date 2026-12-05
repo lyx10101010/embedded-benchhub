@@ -27,13 +27,17 @@ A debug probe or a relay on USB may need a udev rule as well; see [openocd.md](o
 
 ## 3. Create the first administrator
 
-A browser on another machine has no way in until a user exists, so create one before the first start. Run this while benchhub is not running:
+Every page and every request needs a sign-in, so a browser on another machine has no way in until an administrator exists. There are two ways to make the first one.
+
+**With the setup code.** Start benchhub (step 4), then read the code it made, either in its log (`journalctl --user -u benchhub`, a line starting "Setup: open … and enter the setup code") or in `setup-code.txt` next to the configuration file (`~/.config/benchhub/setup-code.txt` with the unit below; readable by its owner only). Open `http://<server>:7300/` on your own PC, enter the code, a name and a password, and you are signed in as the first administrator. The code is new at every start, works only while no administrator can sign in to the page, and the file is deleted when you are done.
+
+**With the command line.** Run this while benchhub is not running:
 
 ```sh
 benchhub user add alice -admin -config ~/.config/benchhub/benchhub.yaml
 ```
 
-It asks for a password twice (or reads one line from standard input when it is not a terminal) and prints the user's personal token once. The file is created if it is missing. Other users, and AI agents, can be added later in the browser on the **Users** tab.
+It asks for a password twice (or reads one line from standard input when it is not a terminal) and prints the user's personal token once. The file is created if it is missing, and no setup code is needed afterwards. Other users, and AI agents, can be added later in the browser on the **Users** tab.
 
 `benchhub user add|list|passwd|token|rm` edit the file, so they refuse to run while benchhub is serving that configuration: stop the service first, or use the **Users** tab in the browser. `benchhub user list` works at any time.
 
@@ -78,14 +82,14 @@ Devices start disconnected after every start, as on any bench: click **Connect**
 
 benchhub serves plain HTTP. On a LAN, the password you type and the token your browser then sends can be read by anyone who can watch the traffic. Either:
 
-- keep benchhub on the server (**Settings → Network → Listen on → this computer only**, or `-listen 127.0.0.1:7300`) and reach it through an SSH tunnel: `ssh -N -L 7300:127.0.0.1:7300 <server>`, then open `http://localhost:7300/`. Through the tunnel the page counts as the browser on the server, which is the bench's administrator and needs no sign-in, so this suits only people who may log in to the server anyway; or
-- put a reverse proxy that terminates TLS in front of it (nginx, Caddy) and let people and agents use its `https://` address. The proxy must forward WebSockets and pass the original `Host` header on. Never make it send a loopback name such as `localhost` as `Host`: benchhub would take every request for the browser on the server.
+- keep benchhub on the server (**Settings → Network → Listen on → this computer only**, or `-listen 127.0.0.1:7300`) and reach it through an SSH tunnel: `ssh -N -L 7300:127.0.0.1:7300 <server>`, then open `http://localhost:7300/`. Through the tunnel nobody is signed in: everyone signs in with their own name and password, as from any other machine. The tunnel only keeps the password off the LAN; or
+- put a reverse proxy that terminates TLS in front of it (nginx, Caddy) and let people and agents use its `https://` address. The proxy must forward WebSockets and pass the original `Host` header on.
 
 Never expose benchhub to the internet either way: a console is usually a root shell.
 
-## Everyone on the server is an administrator
+## Other accounts on the server
 
-benchhub takes any request that reaches it over loopback, addressed to `localhost`, for the browser on the bench machine, which is the administrator without signing in. Every account on the server can make such a request, so every account on the server can administer benchhub. On a server that others log in to, run benchhub under an account of its own and give the others users in benchhub rather than shell accounts, or trust them as administrators.
+Every request needs a sign-in, from the server itself too, so another account on the server gets no web access without a name and password or a token. Two things are open to every account on the machine, though. A device with a debug probe opens a GDB port on `127.0.0.1` (see [debugging.md](debugging.md)), which cannot ask who connects: any account can attach a debugger to the probe when nobody else holds the board. And the files that benchhub keeps are protected by file permissions only: `benchhub.yaml` (password hashes and tokens), `sessions.json` and `setup-code.txt` (mode 0600), so keep the configuration directory private. On a server that others log in to, run benchhub under an account of its own, give the others users in benchhub rather than shell accounts, and set **GDB port for people** to `-1` on devices whose probe they must not reach.
 
 ## Day to day
 
@@ -97,7 +101,7 @@ journalctl --user -u benchhub            # what benchhub says; add -f to follow
 
 benchhub also keeps its own log in `logs/benchhub.log` next to the configuration.
 
-**Updates.** **Check for updates** (the version at the top right of the page, which opens **Settings → About & updates**) works as on any bench. When an administrator installs a release, benchhub replaces the program file and restarts in place with the same process ID, so systemd does not see a stop. Devices that were connected are connected again. The unit's user must be able to write to `~/.local/bin/` for this to work.
+**Updates.** **Check for updates** (your name at the top right of the page, which opens **Settings → About & updates**) works as on any bench. When an administrator installs a release, benchhub replaces the program file and restarts in place with the same process ID, so systemd does not see a stop. Devices that were connected are connected again. The unit's user must be able to write to `~/.local/bin/` for this to work.
 
 ## Configurations from before users existed
 
@@ -105,6 +109,6 @@ Older versions of benchhub kept role tokens (`tokens:`) and one list of SSH keys
 
 1. Stop benchhub.
 2. Delete the `tokens:` and `ssh_authorized_keys:` sections from `benchhub.yaml`.
-3. Create the users with `benchhub user add`: one administrator for yourself, one `-kind agent` user for each agent, and one user for each colleague. SSH keys go under their owner's `ssh_keys:`, or into the **Users** tab later.
+3. Create the users with `benchhub user add`, or sign in with the setup code (step 3) and use the **Users** tab: one administrator for yourself, one `-kind agent` user for each agent, and one user for each colleague. SSH keys go under their owner's `ssh_keys:`, or into the **Users** tab later.
 4. Start benchhub. Boards without an `access:` block can be watched by every signed-in user and operated only by administrators; give people and agents `operate` on a board on the **Users** tab (a user's **Boards**), or in the device's **Access** tab.
 5. Run the new `claude mcp add …` command from the **Connect** tab wherever an agent runs: the old shared agent token no longer works.

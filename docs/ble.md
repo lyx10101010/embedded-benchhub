@@ -46,7 +46,7 @@ People can use Bluetooth from the web page when their user has the Bluetooth per
 
 ## Who may use it
 
-The adapter belongs to the PC, not to a board, so access levels on boards do not apply. Each user has a Bluetooth permission instead: tick **May use this bench's Bluetooth adapter** on the **Users** tab (or `benchhub user add NAME -ble`). It is off by default. Administrators and the browser on the bench PC always may. Without it every Bluetooth call, from the web page, REST, MCP or the command line, fails with `forbidden`. An agent needs the permission of its user and the **Bluetooth LE** group above.
+The adapter belongs to the PC, not to a board, so access levels on boards do not apply. Each user has a Bluetooth permission instead: tick **May use this bench's Bluetooth adapter** on the **Users** tab (or `benchhub user add NAME -ble`). It is off by default. Administrators always may. Without it every Bluetooth call, from the web page, REST, MCP or the command line, fails with `forbidden`. An agent needs the permission of its user and the **Bluetooth LE** group above.
 
 The instructions benchhub gives agents tell them to connect only to the devices you asked them to test.
 

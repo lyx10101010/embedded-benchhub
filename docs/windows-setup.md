@@ -18,10 +18,14 @@ Close any terminal program (PuTTY, SecureCRT, MobaXterm) that has the board's CO
 
 Double-click `benchhub.exe`. The browser opens `http://localhost:7300/`, and benchhub puts an icon in the notification area (click the `^` next to the clock if it is not shown). Click the icon to open the web page again. Right-click it for the menu:
 
+- **Show setup code** appears only while nobody can sign in to the page as an administrator, as on the first start. It opens the page with the one-time setup code already filled in. The code is also in `setup-code.txt` next to `benchhub.exe` and in `logs\benchhub.log`; it is new at every start and the file is deleted once the administrator exists.
+
 - **Open log file** opens `logs\benchhub.log` with benchhub's messages. The black console window closes by itself once the icon is there, so nothing is left to close by accident.
 - **Quit benchhub** closes every port and stops the program.
 
 Started from a command prompt, benchhub leaves that window alone. `-no-tray` starts it without the icon and keeps the console window.
+
+The page asks you to create the first administrator: the setup code is already in the form (it travels in the address after a `#`, which no server sees), so choose a name and a password. From then on every page, from this PC as from any other, asks for a name and a password; the page remembers a sign-in for 7 days of use, also across restarts. To use the command line on this PC, sign in once with `benchhub login`.
 
 The first time, Windows Defender Firewall asks whether benchhub may communicate on networks. Allow **private networks** so agents on other machines can connect. This covers port 7300 for the web UI and MCP, and port 7322 for SSH once you turn it on. The same prompt covers UDP port 7300, which benchhub uses to find other hubs on the network ([mesh.md](mesh.md#mesh-always-on-and-discovery)). Never forward them to the internet.
 
@@ -92,7 +96,7 @@ If the PC has several network adapters, choose the address the other machines ca
 
 ## Updating
 
-Click **This machine · v…** at the top right of the page, which opens **Settings → About & updates**, then **Check for updates** and **Update to …**. benchhub downloads the new release from GitHub, checks it, replaces `benchhub.exe` (the old one stays as `benchhub.exe.old` until the next start), and restarts without a console window, behind the same tray icon. Devices that were connected are connected again and the page reloads. The download comes from github.com: a bench PC behind a proxy needs `HTTPS_PROXY` set for benchhub. To update by hand, quit benchhub from the tray icon, unpack the new package over the old one and start it again.
+Click your name at the top right of the page (**Signed in as …**), which opens **Settings → About & updates**, then **Check for updates** and **Update to …**. benchhub downloads the new release from GitHub, checks it, replaces `benchhub.exe` (the old one stays as `benchhub.exe.old` until the next start), and restarts without a console window, behind the same tray icon. Devices that were connected are connected again and the page reloads. The download comes from github.com: a bench PC behind a proxy needs `HTTPS_PROXY` set for benchhub. To update by hand, quit benchhub from the tray icon, unpack the new package over the old one and start it again.
 
 ## Running without a window
 

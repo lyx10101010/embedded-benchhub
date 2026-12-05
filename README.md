@@ -46,13 +46,13 @@ It is probably not for you if the agent already runs on the machine with the ser
    make windows      # dist/benchhub-windows-amd64.exe   (or: make build, make linux)
    ```
 
-2. Run it. Double-click `benchhub.exe` on Windows, or run `benchhub` on Linux or macOS. On first start it writes `benchhub.yaml` next to the program and opens your browser. Later starts open the page only when it is not open already: a tab left from before carries on, and loads itself again after an update. On Windows, allow the firewall prompt for private networks; benchhub then sits behind an icon in the notification area, where **Quit benchhub** stops it.
-3. In the browser, open the **Add device** tab and click the card of your serial port, set the baud rate and click **Add device**, then **Connect**. The console appears. A device can have several consoles: on its page under **Devices** (the pencil above the terminal opens it), **Consoles** tab, click **+ SSH** to add a shell over the network next to the serial console (address, user and password or key file, or neither for a board without a password), or **+ Serial** for a second serial port. They are one device, with control held per console and a tab per console, or up to four side by side. For a board with a SEGGER J-Link, open the **Debug probe** tab of its page, tick **This board has a debug probe** and enter the chip, for example `nRF54L10_M33` (install the [J-Link software](https://www.segger.com/downloads/jlink/) first).
+2. Run it. Double-click `benchhub.exe` on Windows, or run `benchhub` on Linux or macOS. On first start it writes `benchhub.yaml` next to the program and opens your browser, which asks you to create the first administrator (step 3). Later starts open the page only when it is not open already: a tab left from before carries on, and loads itself again after an update. On Windows, allow the firewall prompt for private networks; benchhub then sits behind an icon in the notification area, where **Quit benchhub** stops it.
+3. In the browser, create the first administrator: choose a name and a password. The page opens with the one-time **setup code** already filled in, so there is nothing to type. Then open the **Add device** tab and click the card of your serial port, set the baud rate and click **Add device**, then **Connect**. The console appears. A device can have several consoles: on its page under **Devices** (the pencil above the terminal opens it), **Consoles** tab, click **+ SSH** to add a shell over the network next to the serial console (address, user and password or key file, or neither for a board without a password), or **+ Serial** for a second serial port. They are one device, with control held per console and a tab per console, or up to four side by side. For a board with a SEGGER J-Link, open the **Debug probe** tab of its page, tick **This board has a debug probe** and enter the chip, for example `nRF54L10_M33` (install the [J-Link software](https://www.segger.com/downloads/jlink/) first).
 
    benchhub never opens a port on its own: devices start disconnected, and **Connect** / **Disconnect** open and close all of a device's ports (serial or SSH console, J-Link). So you can keep several device profiles that share one COM port or J-Link and connect the one you need; benchhub offers to switch when the port is taken.
 4. Open the **Connect** tab, pick an agent (or create one and tick the boards it may operate), copy the `claude mcp add …` command and run it where your agent runs. For a colleague, add a user on the **Users** tab: they open `http://<bench-pc>:7300/` and sign in with their name and password.
 
-The browser on the bench PC needs no login. There is no YAML to edit and no token to paste. To run benchhub on a Linux machine without a browser, see [Run as a service on Linux](#run-as-a-service-on-linux).
+Everything in benchhub needs a sign-in, the page on the bench PC included: there is no YAML to edit and no token to paste, but you do sign in. The setup code is made at every start while there is no administrator who can sign in to the page. It is printed in the terminal and in `logs/benchhub.log` ("Setup: open … and enter the setup code ABCD-EFGH-JKMN …"), written to `setup-code.txt` next to `benchhub.yaml` (readable by you only; deleted when setup is done), put after the `#` of the address the launcher opens (a fragment never reaches a server or a log) and, on Windows, behind **Show setup code** in the tray menu. To create the administrator from another PC instead, open `http://<bench-pc>:7300/` there and type the code in. To run benchhub on a Linux machine without a browser, see [Run as a service on Linux](#run-as-a-service-on-linux).
 
 No hardware at hand? On Linux or macOS, `go run ./cmd/fakedev` simulates a board (a bootloader countdown, then a shell) on a pseudo terminal and prints its path. Add a device with that path as the port and connect it.
 
@@ -82,7 +82,7 @@ More in [docs/design.md](docs/design.md).
 | Type in a console nobody holds | You get control of that console, like a normal terminal. The board's other consoles stay as they were. |
 | Click **Hand to AI** | You release everything you hold on the board, so the agent can acquire it. |
 | Type in a console the agent holds | Nothing is sent. A banner offers **Take control**. |
-| Click **Take control** (in the banner, or in the header for the pane you clicked) | You get that console, if you have `manage` on it (administrators and the bench PC's browser do). The agent's pending `exec` or `expect_send` on it fails with `revoked`; the agent keeps its other consoles. With `operate` you wait until it is released. |
+| Click **Take control** (in the banner, or in the header for the pane you clicked) | You get that console, if you have `manage` on it (administrators do). The agent's pending `exec` or `expect_send` on it fails with `revoked`; the agent keeps its other consoles. With `operate` you wait until it is released. |
 | Open the header's **▾** menu and click **Take the whole board** | You get every console and the board's own operations, if you have `manage` on all of them. |
 | Open the **▾** menu and click **Release everything** | You release everything you hold on the board. |
 | Click a power, probe or flash button | It takes the whole board for you when every console is free or yours. When someone else holds a console, the button is disabled and its tooltip says who holds which one; with `manage` on the board, **Take the whole board** appears next to it, behind a confirmation. |
@@ -161,8 +161,8 @@ Prefer PuTTY or `ssh`? Turn on SSH in **Settings → Network** first (it is off 
 The same program is also a client for a running benchhub, for scripts and for people who live in a terminal:
 
 ```sh
-export BENCHHUB_URL=http://<bench-pc>:7300
-export BENCHHUB_TOKEN=<your personal token>   # not needed on the bench PC itself
+export BENCHHUB_URL=http://<bench-pc>:7300   # default: http://localhost:7300
+benchhub login                        # asks for your name and password, once
 
 benchhub list                         # devices, who holds each console
 benchhub connect router-01            # open its ports
@@ -177,6 +177,8 @@ benchhub ble scan                     # Bluetooth LE devices advertising near th
 benchhub release router-01
 ```
 
+`benchhub login [-url URL] [-name NAME]` asks for your name and password (the password is not shown, and not kept) and saves the session it gets, for that address only, in `credentials.json` in the `benchhub` folder of your user configuration directory (for example `~/.config/benchhub/` on Linux, `%AppData%\benchhub\` on Windows), readable by you only. `benchhub logout` ends the session and forgets it. A command takes its credential from `-token`, then `$BENCHHUB_TOKEN` (a personal token, for scripts and agents), then the saved sign-in, so a command that finds none answers "run benchhub login (or set BENCHHUB_TOKEN)". Sessions are kept across benchhub restarts and end after 7 days unused.
+
 The rules are the server's: you may type only where your access allows it, and `exec` needs control of its console. Exit codes tell scripts why a command failed: `3` when it was refused (someone else holds the console, you may only watch, a busy console) and `124` when a command did not return in time, with what it printed so far on standard output. `-json` prints the server's reply, `-console NAME` picks another console than the first.
 
 ### A mesh of hubs
@@ -187,7 +189,7 @@ The hub a board is plugged into still decides everything about it: who may see a
 
 ### Updating
 
-Click the version at the top right (**This machine · v0.1.0**), which opens **Settings → About & updates**, and **Check for updates**. When GitHub has a newer release, **Update to …** downloads the package for this PC, checks it against the release's checksums, replaces the program and restarts benchhub. The devices that were connected are connected again, and the open page reloads by itself. benchhub also looks once a day and shows a dot next to the version when there is a new release; it never installs one on its own. Only an administrator can update, and **Settings → General** turns the daily check off for a bench without internet access. No server of your own is needed: releases come from GitHub.
+Click your name at the top right (**Signed in as alice**; hovering shows the version), which opens **Settings → About & updates**, and **Check for updates**. When GitHub has a newer release, **Update to …** downloads the package for this PC, checks it against the release's checksums, replaces the program and restarts benchhub. The devices that were connected are connected again, and the open page reloads by itself. benchhub also looks once a day and shows a dot next to the version when there is a new release; it never installs one on its own. Only an administrator can update, and **Settings → General** turns the daily check off for a bench without internet access. No server of your own is needed: releases come from GitHub.
 
 ### Session log
 
@@ -197,9 +199,10 @@ Everything received, everything sent (with who sent it) and every control change
 
 A serial console is usually a root shell. benchhub protects it like one:
 
-- **The bench PC itself** needs no login. Only requests from that machine count, addressed to `localhost`, sent by benchhub's own page. A website you happen to visit cannot use it. That browser is the administrator.
-- **Everyone else is a user** (the **Users** tab, or `benchhub user add`): a person or an AI agent, each with a name and a personal token.
-  - People sign in at `http://<bench-pc>:7300/` with their name and password, or with their token. They can also use SSH, with their password, token or public key. A user marked **Admin** has Settings from any machine and may do everything on every board; an agent is never an administrator.
+- **Everything needs a sign-in, from every machine, the bench PC included.** The page, REST, MCP, the command line and SSH all know who is asking, and a request without a credential is answered `401`. The bench PC's own browser has no special rights.
+- **The first administrator is made with a setup code**, not with a config file: see [Quick start](#quick-start). The code is needed only while nobody can sign in as an administrator (a person with **Admin** and a password): on a new install, or on an existing one that has no such user. It is compared in constant time, a wrong code counts as a failed login (below), and once an administrator exists, setting up again is refused. `benchhub user add NAME -admin` with benchhub stopped does the same job from a shell.
+- **Everyone is a user** (the **Users** tab, or `benchhub user add`): a person or an AI agent, each with a name and a personal token.
+  - People sign in at `http://<bench-pc>:7300/` with their name and password, or with their token. A browser session lasts 7 days from its last use and survives restarts: `sessions.json` next to `benchhub.yaml` keeps only hashes of the session secrets, so a copy of the file signs nobody in. Removing a user, or changing their password, ends their sessions. They can also use SSH, with their password, token or public key. A user marked **Admin** has Settings from any machine and may do everything on every board; an agent is never an administrator.
   - Agents use their own token for MCP, REST and the command line, so the bench can tell one agent from another, and so can the timeline and the session log. A token that leaks can be replaced with one click on the **Users** tab; the old one stops working at once.
 - **Each board says who may do what on it** (the device's **Access** tab, or a user's **Boards** on the **Users** tab). A user has one level per board:
 
@@ -212,7 +215,8 @@ A serial console is usually a root shell. benchhub protects it like one:
 
   A board with no access settings can be viewed by every signed-in user, and operated by administrators. A grant can name some consoles only: that user may type there but not power, flash, reset, connect or disconnect the board, or take the whole board. Reading follows the same rule: a user sees the output and the session log of the consoles they may view, and the probe, power switch and the board's own events only with `view` on the whole board. Agents never get more than `operate`. A user who may not see a board is told it does not exist; one who may see it but not do something gets `forbidden`. Bluetooth belongs to the PC, not to a board: each user has a Bluetooth permission (off by default; administrators always have it).
 - After a failed password login, the next attempt from the same address, and the next attempt for the same user name from any address, waits: from 250 ms, doubling up to 5 s. Attempts sent at the same time take turns, and signing in to your own account does not reset the delay for another, so passwords cannot be guessed quickly. When failures have pushed the next turn more than 30 s away, a login is refused at once with "too many failed logins" (HTTP 429), and benchhub logs a warning with the user name and the address, so you can see that someone is guessing.
-- Every account on the bench PC is its administrator: the bench PC's browser needs no sign-in, and any program run there can do what it does. On a shared server run benchhub under an account of its own; see [docs/linux-service.md](docs/linux-service.md).
+- **The loopback GDB port is the one exception.** GDB cannot sign in, so the port a connected device with a probe opens on `127.0.0.1` (**GDB :3331**, see [docs/debugging.md](docs/debugging.md)) takes any program on the bench PC, from any account, as the person at the bench: it can attach a debugger to the probe when nobody else holds the board. Other machines cannot reach it; they come through SSH, which signs in. Set **GDB port for people** to `-1` on a device to close it. On a shared server run benchhub under an account of its own, and note that files next to `benchhub.yaml` and in your user configuration directory are readable by anyone who can read your files; see [docs/linux-service.md](docs/linux-service.md).
+- **Upgrading from a version that had no sign-in.** If the only administrator was the bench PC's browser, the page shows the setup dialog after the update: use the code printed at start. Users, tokens and boards are kept. A mesh link whose `users` list has a `local@<hub>` entry must be edited before benchhub starts: it refuses to load with "local@<hub> is gone: users sign in by name now", because that entry stood for the other hub's bench browser, which no longer exists. List the people by name.
 - benchhub serves plain HTTP, so a password typed on the LAN can be read by someone watching it. For a bench you share, keep benchhub on `127.0.0.1` and use an SSH tunnel, or put a TLS reverse proxy in front: see [docs/linux-service.md](docs/linux-service.md).
 - benchhub listens on your LAN (`0.0.0.0:7300`) so agents on other machines can reach it. Use `-listen 127.0.0.1:7300` to keep it on one machine for a run. **Settings → Network** changes where it listens (every network, this computer only, or one of its addresses; this computer's browser always keeps `127.0.0.1`), the web port, and turns the SSH server (port 7322) on or off; changes apply at once. SSH is off until you turn it on.
 - **Never expose it to the internet.**
@@ -220,7 +224,7 @@ A serial console is usually a root shell. benchhub protects it like one:
 
 ## Run as a service on Linux
 
-benchhub can run on a Linux machine without a screen, start with it, and be administered from another PC's browser: create the first administrator with `benchhub user add NAME -admin`, install a systemd user unit, and sign in at `http://<server>:7300/`. The unit file, serial port permissions, lingering and how to protect passwords on the LAN are in [docs/linux-service.md](docs/linux-service.md).
+benchhub can run on a Linux machine without a screen, start with it, and be administered from another PC's browser: create the first administrator with `benchhub user add NAME -admin` (or with the setup code that benchhub prints), install a systemd user unit, and sign in at `http://<server>:7300/`. The unit file, serial port permissions, lingering and how to protect passwords on the LAN are in [docs/linux-service.md](docs/linux-service.md).
 
 ## Roadmap
 

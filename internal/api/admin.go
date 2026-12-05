@@ -46,8 +46,8 @@ type Manager interface {
 }
 
 // Updater checks GitHub for a newer release of benchhub and installs it.
-// internal/app implements it. Only administrators may use it, the local
-// one or an admin user: an update replaces the program and restarts it.
+// internal/app implements it. Only administrators may use it:
+// an update replaces the program and restarts it.
 type Updater interface {
 	// UpdateStatus returns what the last check found, without asking.
 	UpdateStatus() UpdateStatus

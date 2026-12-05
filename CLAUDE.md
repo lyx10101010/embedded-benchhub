@@ -27,7 +27,7 @@ Guidance for AI coding agents (and humans) working in this repository.
 - Go: `gofmt`, `go vet` clean. Every exported identifier has a doc comment that starts with its name. Comments explain why, not what.
 - Keep packages small and layered as in `docs/design.md`: `stream` knows nothing about control, `target` knows nothing about HTTP, transports (`api`, `mcpserver`) only translate.
 - Device-specific facts (baud rates, prompts, bootloader key sequences) belong in `examples/` configs and docs, never in code.
-- The browser on the bench machine is the administrator without a token (`internal/auth.IsLocal`). Keep all three checks (loopback peer, loopback `Host`, `X-Benchhub-Local` header): they stop other machines, DNS rebinding and cross-site requests respectively.
+- The bench machine has no special rights: every request needs a sign-in, its own browser included. The one exception is the loopback GDB port (`auth.LocalAdmin`, `internal/app/debug.go`), which cannot sign in. `internal/auth.IsLocal` only tells the launcher and the tray that a page is open on this machine and grants nothing; keep its three checks (loopback peer, loopback `Host`, matching `Origin`): they stop other machines, DNS rebinding and cross-site requests from being counted as that page. Never write the setup code anywhere but the start-up print, the run log and `setup-code.txt`.
 - No internal or private information anywhere: company names, internal host names, IP addresses, MAC addresses, serial numbers, tokens. Tests use the simulated board in `internal/fakedev`.
 - The web UI has no build step. xterm.js is vendored by `scripts/update-web-vendor.sh`. Keep `internal/webui/static` plain HTML, CSS and JavaScript.
 
@@ -45,7 +45,7 @@ make package    # release archives for Windows and Linux, as the release workflo
 
 - End-to-end tests (`internal/app`) drive a simulated board on a pseudo terminal, so they run on Linux and macOS only.
 - New behaviour needs a test. Bugs get a failing test first.
-- For manual runs, start `go run ./cmd/fakedev`, then `go run ./cmd/benchhub -config /tmp/bh/benchhub.yaml -no-browser`. Open http://localhost:7300/, add a device with the printed pseudo-terminal path as its port and click **Connect** (devices start disconnected). The first start creates the config.
+- For manual runs, start `go run ./cmd/fakedev`, then `go run ./cmd/benchhub -config /tmp/bh/benchhub.yaml -no-browser`. Open http://localhost:7300/ and create the first administrator with the setup code that benchhub prints (`-no-browser` leaves it out of the address; it is also in `setup-code.txt` next to the config), then add a device with the printed pseudo-terminal path as its port and click **Connect** (devices start disconnected). The first start creates the config.
 
 ## Safety
 
