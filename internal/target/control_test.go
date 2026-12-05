@@ -3,6 +3,7 @@ package target
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -474,5 +475,49 @@ func TestNotHolderSaysWhatToAcquire(t *testing.T) {
 	}
 	if ErrNotHolder.Error() != "you do not hold control" {
 		t.Errorf("ErrNotHolder %q", ErrNotHolder)
+	}
+}
+
+// Connecting, disconnecting and yielding act on the whole board: a user
+// who may not operate a console may not do them, and is not told who
+// holds that console.
+func TestConnectNeedsOperateOnEveryConsole(t *testing.T) {
+	tg := consolesTarget(t, Access{Default: LevelOperate, Grants: []Grant{
+		{User: "dave", Level: LevelView, Consoles: []string{"shell"}},
+		{User: "eve", Level: LevelNone, Consoles: []string{"shell"}},
+	}}, "uart", "shell")
+	conn := &fakeConnector{}
+	tg.SetConnector(conn)
+	ctx := context.Background()
+	for _, a := range []Actor{ctlDave, ctlEve} {
+		if err := tg.Connect(ctx, a, false); !errors.Is(err, ErrForbidden) {
+			t.Errorf("%s connects: %v", a, err)
+		}
+	}
+	if conn.Connected() {
+		t.Fatal("a refused connect connected")
+	}
+	conn.Connect(alice, false)
+	for _, a := range []Actor{ctlDave, ctlEve} {
+		if err := tg.Disconnect(ctx, a); !errors.Is(err, ErrForbidden) {
+			t.Errorf("%s disconnects: %v", a, err)
+		}
+		if err := tg.Yield(a, "COM5"); !errors.Is(err, ErrForbidden) {
+			t.Errorf("%s yields: %v", a, err)
+		}
+	}
+	if !conn.Connected() {
+		t.Fatal("a refused disconnect or yield disconnected the board")
+	}
+	// With shell held, the refusal still does not name its holder.
+	mustAcquire(t, tg, ctlX, "shell")
+	for _, a := range []Actor{ctlDave, ctlEve} {
+		var held *HeldError
+		if err := tg.Disconnect(ctx, a); errors.As(err, &held) || strings.Contains(fmt.Sprint(err), "agent:x") {
+			t.Errorf("%s disconnects while x holds shell: %v", a, err)
+		}
+		if err := tg.Yield(a, "COM5"); errors.As(err, &held) || strings.Contains(fmt.Sprint(err), "agent:x") {
+			t.Errorf("%s yields while x holds shell: %v", a, err)
+		}
 	}
 }

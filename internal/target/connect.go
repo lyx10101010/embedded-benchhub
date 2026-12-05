@@ -72,12 +72,13 @@ func (t *Target) live() error {
 }
 
 // mayConnect checks Connect and Disconnect: a needs operate access to the
-// board. Agents must hold the whole board. People may act while nothing
+// whole board, the board and every console, since opening or closing the
+// ports acts on every console's users. Agents must hold the whole board. People may act while nothing
 // on the board is held by anyone else, without taking control, so an AI
 // agent can use a board a person connected for it. Nobody may act while
 // someone else holds any of it.
 func (t *Target) mayConnect(a Actor) error {
-	if err := t.mayOperate(a, ""); err != nil {
+	if err := t.mayOperateAll(a); err != nil {
 		return err
 	}
 	if err := t.heldByOther(a); err != nil {
@@ -122,11 +123,11 @@ func (t *Target) Disconnect(ctx context.Context, a Actor) error {
 }
 
 // Yield disconnects the device so that another device can use resource.
-// a needs operate access but no control of this device, and nobody else
-// may hold any of it. The timeline does not name the other device: some
+// a needs operate access to the whole board but no control of this
+// device, and nobody else may hold any of it. The timeline does not name the other device: some
 // who read this one's may not see it.
 func (t *Target) Yield(a Actor, resource string) error {
-	if err := t.mayOperate(a, ""); err != nil {
+	if err := t.mayOperateAll(a); err != nil {
 		return err
 	}
 	if err := t.heldByOther(a); err != nil {
