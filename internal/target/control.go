@@ -315,9 +315,10 @@ func (t *Target) acquire(a Actor, consoles []string, takeover bool) (Control, er
 	}
 	switch {
 	case len(from) > 0:
-		t.events.Add(Event{Kind: "control", Actor: &a, Detail: fmt.Sprintf("took control of %s from %s", t.describe(names), strings.Join(from, ", "))})
+		t.events.Add(Event{Kind: "control", Actor: &a, Resources: names,
+			Detail: fmt.Sprintf("took control of %s from %s", t.describe(names), strings.Join(from, ", "))})
 	case added:
-		t.events.Add(Event{Kind: "control", Actor: &a, Detail: "acquired control of " + t.describe(names)})
+		t.events.Add(Event{Kind: "control", Actor: &a, Resources: names, Detail: "acquired control of " + t.describe(names)})
 	}
 	return c, nil
 }
@@ -345,7 +346,8 @@ func (t *Target) Release(a Actor, consoles []string) Control {
 		h.cancel(errors.New("control released"))
 	}
 	if len(gone) > 0 {
-		t.events.Add(Event{Kind: "control", Actor: &a, Detail: "released control of " + t.describe(slices.Collect(maps.Keys(gone)))})
+		names := resourcesOf(gone)
+		t.events.Add(Event{Kind: "control", Actor: &a, Resources: names, Detail: "released control of " + t.describe(names)})
 	}
 	return c
 }
@@ -383,8 +385,13 @@ func (t *Target) drop(a Actor, hs map[string]*holder, why string) {
 		h.cancel(errors.New(why))
 	}
 	if len(gone) > 0 {
-		t.events.Add(Event{Kind: "control", Actor: &a, Detail: why})
+		t.events.Add(Event{Kind: "control", Actor: &a, Resources: resourcesOf(gone), Detail: why})
 	}
+}
+
+// resourcesOf names the resources of hs, sorted so events are stable.
+func resourcesOf(hs map[string]*holder) []string {
+	return slices.Sorted(maps.Keys(hs))
 }
 
 // holding is what one actor holds on the board.
@@ -473,7 +480,7 @@ func (t *Target) ReleaseIdle(human, agent time.Duration) bool {
 		for _, h := range r.gone {
 			h.cancel(errors.New("control released after inactivity"))
 		}
-		t.events.Add(Event{Kind: "control", Actor: &r.actor,
+		t.events.Add(Event{Kind: "control", Actor: &r.actor, Resources: resourcesOf(r.gone),
 			Detail: fmt.Sprintf("released control after %s without activity", r.limit.Round(time.Second))})
 	}
 	return len(released) > 0

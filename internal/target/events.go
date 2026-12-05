@@ -15,6 +15,11 @@ type Event struct {
 	Console string    `json:"console,omitempty"`
 	Actor   *Actor    `json:"actor,omitempty"`
 	Detail  string    `json:"detail"`
+	// Resources names the resources whose holder the event reveals, such
+	// as the consoles a change of control is about (ResourceBoard for the
+	// board's own operations). MaySee shows the event only to those who
+	// may watch them all. It stays on the server.
+	Resources []string `json:"-"`
 }
 
 // EventLog keeps the most recent events in memory and notifies listeners.

@@ -24,6 +24,9 @@ type Entry struct {
 	Console string    `json:"console,omitempty"`
 	Actor   string    `json:"actor,omitempty"`
 	Data    string    `json:"data"`
+	// Resources is the event's target.Event.Resources, kept so that
+	// readers see the entry only when they may see the event.
+	Resources []string `json:"resources,omitempty"`
 }
 
 // flushDelay is how long a partial received line may wait before it is
@@ -74,7 +77,7 @@ func (l *Log) Follow(events *target.EventLog) {
 		if e.Actor != nil {
 			actor = e.Actor.String()
 		}
-		l.write(Entry{Time: e.Time, Kind: e.Kind, Console: e.Console, Actor: actor, Data: e.Detail})
+		l.write(Entry{Time: e.Time, Kind: e.Kind, Console: e.Console, Actor: actor, Data: e.Detail, Resources: e.Resources})
 	})
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -519,5 +520,70 @@ func TestConnectNeedsOperateOnEveryConsole(t *testing.T) {
 		if err := tg.Yield(a, "COM5"); errors.As(err, &held) || strings.Contains(fmt.Sprint(err), "agent:x") {
 			t.Errorf("%s yields while x holds shell: %v", a, err)
 		}
+	}
+}
+
+// controlSeen is the details of the control events a sees.
+func controlSeen(tg *Target, a Actor) []string {
+	evs, _ := tg.Events().Since(0)
+	var out []string
+	for _, e := range evs {
+		if e.Kind == "control" && tg.MaySee(a, e) {
+			out = append(out, e.Detail)
+		}
+	}
+	return out
+}
+
+// Control events name who holds what, so a user who may not watch a
+// console does not see its control change hands.
+func TestControlEventsNeedViewOfTheirConsoles(t *testing.T) {
+	tg := consolesTarget(t, Access{Default: LevelView, Grants: []Grant{
+		{User: "x", Level: LevelOperate},
+		{User: "eve", Level: LevelNone, Consoles: []string{"shell"}},
+	}}, "uart", "shell")
+	mustAcquire(t, tg, ctlX, "shell")
+	mustAcquire(t, tg, ctlBoss, "shell") // took control of shell from agent:x
+	tg.Release(ctlBoss, nil)
+	mustAcquire(t, tg, ctlX, "uart")
+	tg.Release(ctlX, []string{"uart"})
+	mustAcquire(t, tg, ctlX)
+	tg.Release(ctlX, nil)
+	// Released for inactivity and when access changes.
+	mustAcquire(t, tg, ctlX, "shell")
+	tg.mu.Lock()
+	tg.holders["shell"].lastActive = time.Now().Add(-time.Hour)
+	tg.mu.Unlock()
+	if !tg.ReleaseIdle(0, time.Minute) {
+		t.Fatal("x was not released as idle")
+	}
+	mustAcquire(t, tg, ctlX, "shell")
+	tg.SetAccess(Access{Default: LevelView, Grants: []Grant{
+		{User: "x", Level: LevelOperate, Consoles: []string{"uart"}},
+		{User: "eve", Level: LevelNone, Consoles: []string{"shell"}},
+	}})
+
+	all := controlSeen(tg, alice)
+	if len(all) != 11 {
+		t.Fatalf("alice sees %d control events: %q", len(all), all)
+	}
+	want := []string{"acquired control of uart", "released control of uart"}
+	if got := controlSeen(tg, ctlEve); !slices.Equal(got, want) {
+		t.Errorf("eve sees %q, want %q", got, want)
+	}
+}
+
+// On a board without consoles, control events need view of the board.
+func TestControlEventsOfABoardWithoutConsoles(t *testing.T) {
+	tg := consolesTarget(t, Access{Default: LevelView, Grants: []Grant{
+		{User: "x", Level: LevelOperate},
+		{User: "eve", Level: LevelNone},
+	}})
+	mustAcquire(t, tg, ctlX)
+	if got := controlSeen(tg, alice); len(got) != 1 {
+		t.Errorf("alice sees %q", got)
+	}
+	if got := controlSeen(tg, ctlEve); len(got) != 0 {
+		t.Errorf("eve sees %q", got)
 	}
 }

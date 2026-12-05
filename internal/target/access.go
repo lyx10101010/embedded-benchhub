@@ -184,14 +184,48 @@ func (t *Target) MayRead(a Actor, console string) error {
 }
 
 // MaySee reports whether a may see e in the device's timeline: events of
-// a console need view access to it, and other events view access to the
-// whole board. Changes of control are shown to everyone who sees the
-// board, since its status shows who holds control anyway.
+// a console need view access to it, changes of control view access to
+// some of the board, and other events view access to the whole board.
+// An event that names resources (Event.Resources) reveals who holds them,
+// so it also needs view access to each: see MaySeeHolders. A change of
+// control that names none is taken to be about the whole board.
 func (t *Target) MaySee(a Actor, e Event) bool {
 	if e.Kind == "control" && e.Console == "" {
-		return t.Visible(a)
+		if !t.Visible(a) {
+			return false
+		}
+		if len(e.Resources) == 0 {
+			return t.MaySeeHolders(a, []string{ResourceBoard})
+		}
+	} else if t.MayRead(a, e.Console) != nil {
+		return false
 	}
-	return t.MayRead(a, e.Console) == nil
+	return t.MaySeeHolders(a, e.Resources)
+}
+
+// MaySeeHolders reports whether a may know who holds each of resources,
+// as ControlFor shows it: a console's holder needs view access to that
+// console. ResourceBoard is only ever held with every console, so its
+// holder needs view access to every console, or to the board itself on
+// a board without consoles.
+func (t *Target) MaySeeHolders(a Actor, resources []string) bool {
+	for _, n := range resources {
+		if n != ResourceBoard {
+			if t.Level(a, n) < LevelView {
+				return false
+			}
+			continue
+		}
+		if len(t.order) == 0 && t.Level(a, "") < LevelView {
+			return false
+		}
+		for _, c := range t.order {
+			if t.Level(a, c) < LevelView {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // forbidden builds the error for a missing level.
