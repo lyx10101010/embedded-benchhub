@@ -45,6 +45,7 @@ func TestMeshConfigValidation(t *testing.T) {
 		{"address without a port", &Mesh{Name: "lab-a", Links: []Link{{Hub: "lab-b", Address: "lab-b", Secret: secret}}}, "want host:port"},
 		{"bad user", &Mesh{Name: "lab-a", Links: []Link{{Hub: "lab-b", Secret: secret, Users: []string{"Bad Name"}}}}, "user name"},
 		{"bad holder grace", &Mesh{Name: "lab-a", HolderGrace: "soon"}, "holder_grace"},
+		{"holder grace over an hour", &Mesh{Name: "lab-a", HolderGrace: "61m"}, "at most 1h"},
 		{"bad id", &Mesh{Name: "lab-a", ID: "xyz"}, "32 hex digits"},
 	}
 	for _, tc := range cases {

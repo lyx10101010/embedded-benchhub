@@ -59,7 +59,7 @@ Renaming a hub closes every link, because the other hubs know it by its name: ea
 mesh:
   name: lab-a
   id: 3f9c0e...             # generated on the first start, never edited
-  holder_grace: 2m          # see "When a link drops"
+  holder_grace: 2m          # 0s to 1h; see "When a link drops"
   links:
     - hub: lab-b            # the name the other hub presents
       address: 192.0.2.20:7300   # optional: without it this side only accepts
@@ -148,7 +148,7 @@ benchhub never guesses which of two hubs called `lab-c` you meant, because a gue
 - Calls in flight end at once. The caller gets `mesh_unreachable`, and on the owning hub the request's work stops: `exec`, `expect` and waits end. A probe flash or erase runs to completion, as when a person takes control, because stopping halfway would leave the chip half-written. A flash over the serial port (esptool) is stopped instead, and the chip may be left half-written: flash it again once the link is back.
 - Control held by users of a hub the owner can no longer reach is **kept** for the holder grace, 2 minutes by default, so a short Wi-Fi drop does not cost an agent the board in the middle of a task. When the link comes back within that time, the control is still theirs.
 - After the grace the owner releases it, with the entry "control released: lab-a unreachable for 2m" in the board's timeline.
-- Set the grace in **Settings → Mesh** (**Keep control of users of an unreachable hub for**, from none to 1 hour) or as `mesh.holder_grace`. The usual idle release still applies.
+- Set the grace in **Settings → Mesh** (**Keep control of users of an unreachable hub for**, from none to 1 hour) or as `mesh.holder_grace`, a duration from `0s` to `1h`. The usual idle release still applies.
 
 ## The activity log
 

@@ -55,6 +55,10 @@ type Link struct {
 // after that hub becomes unreachable.
 const DefaultHolderGrace = 2 * time.Minute
 
+// MaxHolderGrace is the longest holder grace: a board held by a user of
+// a hub that is gone should not stay blocked for longer.
+const MaxHolderGrace = time.Hour
+
 // MaxLinks is the most links a hub may have.
 const MaxLinks = 32
 
@@ -135,6 +139,9 @@ func (m *Mesh) HolderGraceDuration() (time.Duration, error) {
 	d, err := time.ParseDuration(strings.TrimSpace(m.HolderGrace))
 	if err != nil || d < 0 {
 		return 0, fmt.Errorf("holder_grace %q: use a duration such as 2m", m.HolderGrace)
+	}
+	if d > MaxHolderGrace {
+		return 0, fmt.Errorf("holder_grace %q: at most 1h", m.HolderGrace)
 	}
 	return d, nil
 }
