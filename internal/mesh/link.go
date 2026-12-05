@@ -41,6 +41,13 @@ const (
 	maxControlLine = 256 << 10
 	// helloTimeout bounds the wait for the control stream and its hello.
 	helloTimeout = 10 * time.Second
+	// stableAfter is how long a link must stay up for its end to count
+	// as a link that worked: one that ends sooner is a failed attempt,
+	// and the next dial waits longer.
+	stableAfter = 5 * time.Second
+	// refusedCloseDelay is how long a link refused after its hellos
+	// stays open, so the other side reads why before it closes.
+	refusedCloseDelay = time.Second
 	// controlWriteTimeout bounds one control stream write;
 	// closeWriteTimeout the farewell sent before a link is closed.
 	controlWriteTimeout = 30 * time.Second
@@ -135,9 +142,12 @@ type (
 		Type string   `json:"type"`
 		Hubs []string `json:"hubs"`
 	}
+	// closeMsg says why a link closes; Refused marks a link the sender
+	// refused, which the other side then shows as refused.
 	closeMsg struct {
-		Type   string `json:"type"`
-		Reason string `json:"reason"`
+		Type    string `json:"type"`
+		Reason  string `json:"reason"`
+		Refused bool   `json:"refused,omitempty"`
 	}
 	// controlMsg is any control message, as read.
 	controlMsg struct {
@@ -150,6 +160,7 @@ type (
 		Routes  []Route  `json:"routes"`
 		Hubs    []string `json:"hubs"`
 		Reason  string   `json:"reason"`
+		Refused bool     `json:"refused"`
 	}
 )
 
@@ -182,7 +193,12 @@ type session struct {
 
 	reasonMu sync.Mutex
 	reason   string
-	done     chan struct{} // closed once the session has ended
+	// refused is set when the other hub closed the link because it
+	// refused it.
+	refused atomic.Bool
+	// up is when the session was registered; zero if it never was.
+	up   time.Time
+	done chan struct{} // closed once the session has ended
 }
 
 // setReason keeps the first reason the session closes for.
@@ -234,6 +250,20 @@ func (s *session) farewell(reason string) {
 		s.wmu.Unlock()
 	}
 	s.close(reason)
+}
+
+// refuse tells the neighbour that this hub refused the link, and why,
+// and closes it a moment later: the neighbour reads the reason only once
+// it has registered its side.
+func (s *session) refuse(reason string) {
+	s.setReason(reason)
+	if s.wmu.TryLock() {
+		b, _ := json.Marshal(closeMsg{Type: "close", Reason: reason, Refused: true})
+		s.ctrl.SetWriteDeadline(time.Now().Add(closeWriteTimeout))
+		s.ctrl.Write(append(b, '\n'))
+		s.wmu.Unlock()
+	}
+	time.AfterFunc(refusedCloseDelay, func() { s.close(reason) })
 }
 
 // kickNow asks the writer to send what changed, or the full table.
@@ -352,6 +382,11 @@ func (s *session) reader() {
 		case "withdraw":
 			s.n.withdraw(s, m.Hubs)
 		case "close":
+			if m.Refused {
+				s.refused.Store(true)
+				s.close(s.hub + " refused the link: " + printable(m.Reason, maxReasonText))
+				return
+			}
 			s.close("closed by " + s.hub + ": " + printable(m.Reason, 200))
 			return
 		}
@@ -730,15 +765,16 @@ func (n *Node) register(s *session) error {
 	}
 	if other := n.byName[s.hub]; other != nil && other != old {
 		err := &nameTakenError{name: s.hub}
-		shown := old == nil
-		if shown {
+		// Said once: the other hub keeps trying, with backoff, and each
+		// attempt is refused alike.
+		shown := old == nil && (ls.state != "refused" || ls.err != err.Error())
+		if old == nil {
 			ls.name = s.hub
 			n.setStateLocked(ls, "refused", err.Error())
 		}
 		n.mu.Unlock()
-		// Only this hub's own business: the other side sees the link
-		// close.
-		s.close(err.Error())
+		// The other hub is told why, but not which hub has the name.
+		s.refuse(err.Error())
 		if shown {
 			n.emit("handshake_refused", s.hub, fmt.Sprintf("link to %s (ID %s) refused: %s", s.hub, config.ShortHubID(s.id), err))
 		}
@@ -766,6 +802,7 @@ func (n *Node) register(s *session) error {
 			renamed = true
 		}
 	}
+	s.up = time.Now()
 	ls.sess = s
 	ls.version = s.version
 	ls.name = s.hub
@@ -817,7 +854,11 @@ func (n *Node) sessionEnded(s *session) {
 			delete(n.byName, s.hub)
 		}
 		n.table.forget(s.hub)
-		n.setStateLocked(ls, idleState(ls.cfg), reason)
+		state := idleState(ls.cfg)
+		if s.refused.Load() && !ls.cfg.Off {
+			state = "refused"
+		}
+		n.setStateLocked(ls, state, reason)
 	}
 	n.mu.Unlock()
 	if s.srv != nil {
@@ -896,13 +937,19 @@ func (n *Node) dialLoop(ctx context.Context, id string, gen int) {
 			case <-ctx.Done():
 				return
 			}
-			attempt = 0
-			if !sleep(ctx, backoff(0, rnd)) {
+			if lasted(cur) {
+				attempt = 0
+			}
+			if !sleep(ctx, backoff(attempt, rnd)) {
 				return
+			}
+			if !lasted(cur) {
+				attempt++
 			}
 			continue
 		}
 		s, err := n.dial(ctx, id, address, gen)
+		failed := err != nil
 		switch {
 		case err == nil:
 			select {
@@ -910,7 +957,14 @@ func (n *Node) dialLoop(ctx context.Context, id string, gen int) {
 			case <-ctx.Done():
 				return
 			}
-			attempt = 0
+			// A link that ends at once, such as one the other hub
+			// refuses after its hellos, is a failed attempt: dialing
+			// it again every second would flood both activity logs.
+			if lasted(s) {
+				attempt = 0
+			} else {
+				failed = true
+			}
 		case errors.Is(err, errDuplicate):
 			continue
 		default:
@@ -919,10 +973,17 @@ func (n *Node) dialLoop(ctx context.Context, id string, gen int) {
 		if !sleep(ctx, backoff(attempt, rnd)) {
 			return
 		}
-		if err != nil {
+		if failed {
 			attempt++
 		}
 	}
+}
+
+// lasted reports whether a session that ended stayed up for stableAfter.
+// s.up is set under n.mu before s is registered and never changes after,
+// and s has ended, so it is read without the lock.
+func lasted(s *session) bool {
+	return !s.up.IsZero() && time.Since(s.up) >= stableAfter
 }
 
 // failedState reports whether a link's state says why its last dial

@@ -357,6 +357,43 @@ func TestTwoLinksOneNameRefused(t *testing.T) {
 	}
 }
 
+func TestTwoLinksOneNameDoesNotFlood(t *testing.T) {
+	a1, a2, b := newHub(t, "lab-a", 1), newHub(t, "lab-a", 3), newHub(t, "lab-b", 2)
+	bn := b.start(t, b.to(a1, false), b.to(a2, false))
+	an1 := a1.start(t, a1.to(b, true))
+	eventually(t, "the first lab-a connected", func() bool {
+		return connected(an1) && linkTo(bn, a1.id).State == "connected"
+	})
+	an2 := a2.start(t, a2.to(b, true))
+	const want = "two linked hubs present the name lab-a"
+	refusals := func() int {
+		n := 0
+		for _, e := range b.eventsOf("handshake_refused") {
+			if strings.Contains(e.Detail, want) {
+				n++
+			}
+		}
+		return n
+	}
+	eventually(t, "b refuses the second lab-a", func() bool { return refusals() > 0 })
+	ups := len(a2.eventsOf("link_up"))
+	time.Sleep(4 * time.Second)
+
+	// lab-b says it once, not on every attempt.
+	if n := refusals(); n != 1 {
+		t.Errorf("lab-b logged the refusal %d times", n)
+	}
+	// lab-a backs off as after any failure: attempts at about 1 s and 3 s,
+	// not every second.
+	if n := len(a2.eventsOf("link_up")) - ups; n > 2 {
+		t.Errorf("the second lab-a came up %d more times in 4s", n)
+	}
+	// And it is told why.
+	if l := an2.Links()[0]; l.State != "refused" || l.Error != "lab-b refused the link: "+want {
+		t.Errorf("the second lab-a's link: %+v", l)
+	}
+}
+
 func TestFailedHandshakesThrottled(t *testing.T) {
 	b := newHub(t, "lab-b", 2)
 	b.start(t)
