@@ -5,6 +5,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"io"
@@ -98,7 +99,7 @@ func newMeshBenches(t *testing.T, links [][2]string, setup map[string]func(*conf
 			Listen: h.addr,
 			LogDir: filepath.Join(t.TempDir(), "logs"),
 			Users:  harnessUsers(),
-			Mesh:   &config.Mesh{Name: k, ID: config.NewHubID()},
+			Mesh:   &config.Mesh{Name: k, Key: config.NewMeshKey()},
 			Targets: []config.Target{{
 				Name:   "board-01",
 				Access: access,
@@ -112,17 +113,28 @@ func newMeshBenches(t *testing.T, links [][2]string, setup map[string]func(*conf
 			f(h.cfg, dev)
 		}
 	}
+	// Each link carries the other hub's name as if it had been learned,
+	// so a test can name a link by it.
 	for _, l := range links {
 		a, b := mb.hubs[l[0]], mb.hubs[l[1]]
-		secret := config.NewLinkSecret()
-		a.cfg.Mesh.Links = append(a.cfg.Mesh.Links, config.Link{Hub: b.cfg.Mesh.Name, Address: b.addr, Secret: secret})
-		b.cfg.Mesh.Links = append(b.cfg.Mesh.Links, config.Link{Hub: a.cfg.Mesh.Name, Secret: secret})
+		a.cfg.Mesh.Links = append(a.cfg.Mesh.Links, config.Link{ID: hubIDOf(t, b.cfg), Name: b.cfg.Mesh.Name, Address: b.addr})
+		b.cfg.Mesh.Links = append(b.cfg.Mesh.Links, config.Link{ID: hubIDOf(t, a.cfg), Name: a.cfg.Mesh.Name})
 	}
 	for _, k := range mb.keys {
 		mb.start(mb.hubs[k])
 	}
 	mb.waitMesh()
 	return mb
+}
+
+// hubIDOf is the hub ID of cfg's mesh key.
+func hubIDOf(t *testing.T, cfg *config.Config) string {
+	t.Helper()
+	key, _, err := cfg.Mesh.Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return config.HubIDOf(key.Public().(ed25519.PublicKey))
 }
 
 // start runs a hub's app on its address and connects its board.
@@ -699,7 +711,10 @@ func TestNarrowedLinkReleasesHolder(t *testing.T) {
 	}
 	tg := board(t, c)
 	// lab-a has a link to lab-c that allows everyone; it need not be up.
-	if _, err := c.app.AddLink(api.LinkUpdate{Hub: "lab-a"}); err != nil {
+	if _, err := c.app.changeMesh(func(cfg *config.Config) error {
+		cfg.Mesh.Links = append(cfg.Mesh.Links, config.Link{ID: "00000000000000000000000000000001", Name: "lab-a"})
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	kept := map[string]target.Actor{
@@ -782,7 +797,10 @@ func TestMeshTriangle(t *testing.T) {
 	a.app.mu.Lock()
 	m := a.app.cfg.Mesh.Clone()
 	a.app.mu.Unlock()
-	l, _ := m.Link("lab-c")
+	l, err := m.FindLink("lab-c")
+	if err != nil {
+		t.Fatal(err)
+	}
 	l.Off = true
 	if err := a.app.node.SetConfig(*m); err != nil {
 		t.Fatal(err)

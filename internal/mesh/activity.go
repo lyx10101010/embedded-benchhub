@@ -7,8 +7,7 @@ import (
 )
 
 // Event is one entry of the mesh activity log: a link up or down, a
-// refused handshake or claim, a name in conflict. It never holds a
-// secret or a proof.
+// refused handshake or claim, a name in conflict. It never holds a key.
 type Event struct {
 	// Time is when it happened.
 	Time time.Time `json:"time"`

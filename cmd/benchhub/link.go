@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"errors"
 	"flag"
 	"fmt"
@@ -19,10 +18,9 @@ Every command takes -config FILE.
 `
 
 const linkUsage = `usage:
-  benchhub link add HUB [--address host:port] [--users a,b] [--secret-stdin]
+  benchhub link add HUB-ID [--address host:port] [--users a,b]
   benchhub link list
-  benchhub link rm HUB
-  benchhub link secret HUB
+  benchhub link rm NAME|HUB-ID
 Every command takes -config FILE.
 `
 
@@ -50,8 +48,7 @@ func runMesh(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 }
 
 // runLink is the "benchhub link" command: it edits this hub's links to
-// other hubs in the configuration file. It returns the exit code. A
-// secret is printed only when add or secret generated it, never by list.
+// other hubs in the configuration file. It returns the exit code.
 func runLink(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	c := &linkCmd{userCmd{stdin: stdin, stdout: stdout, stderr: stderr, running: runningMesh}, "link", linkUsage}
 	if len(args) == 0 {
@@ -65,8 +62,6 @@ func runLink(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return c.list(args[1:])
 	case "rm":
 		return c.rm(args[1:])
-	case "secret":
-		return c.secret(args[1:])
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, linkUsage)
 		return exitOK
@@ -85,7 +80,7 @@ type linkCmd struct {
 }
 
 // parse reads the flags of one subcommand, which takes one argument (a
-// name), before or after the flags; wantArg false takes none.
+// name or a hub ID), before or after the flags; wantArg false takes none.
 func (c *linkCmd) parse(fs *flag.FlagSet, args []string, wantArg bool) (arg string, code int, ok bool) {
 	fs.SetOutput(c.stderr)
 	if wantArg && len(args) > 0 && !strings.HasPrefix(args[0], "-") {
@@ -102,20 +97,18 @@ func (c *linkCmd) parse(fs *flag.FlagSet, args []string, wantArg bool) (arg stri
 		arg, rest = rest[0], rest[1:]
 	}
 	if len(rest) > 0 || (wantArg && arg == "") {
-		fmt.Fprintf(c.stderr, "benchhub: %s %s takes %s\n\n%s", c.cmd, fs.Name(), map[bool]string{true: "one name", false: "no arguments"}[wantArg], c.usage)
+		fmt.Fprintf(c.stderr, "benchhub: %s %s takes %s\n\n%s", c.cmd, fs.Name(), map[bool]string{true: "one argument", false: "no arguments"}[wantArg], c.usage)
 		return "", exitUsage, false
 	}
 	return strings.TrimSpace(arg), exitOK, true
 }
 
-// saveMesh checks the mesh, gives this hub an ID if it has none, and
-// writes the file. Its errors never show a secret.
+// saveMesh gives this hub a key if it has none, checks the mesh, and
+// writes the file. Its errors never show the key.
 func (c *linkCmd) saveMesh(cfg *config.Config) error {
+	cfg.EnsureMeshIdentity()
 	if err := cfg.CheckMesh(); err != nil {
 		return err
-	}
-	if cfg.Mesh.ID == "" {
-		cfg.Mesh.ID = config.NewHubID()
 	}
 	return cfg.Save()
 }
@@ -131,15 +124,6 @@ func (c *linkCmd) named(path string) (*config.Config, error) {
 		return nil, errNoName
 	}
 	return cfg, nil
-}
-
-// existingLink finds the link a change is for.
-func existingLink(cfg *config.Config, hub string) (*config.Link, error) {
-	l, ok := cfg.Mesh.Link(hub)
-	if !ok {
-		return nil, fmt.Errorf("no link to hub %q", hub)
-	}
-	return l, nil
 }
 
 func (c *linkCmd) name(args []string) int {
@@ -163,7 +147,7 @@ func (c *linkCmd) name(args []string) int {
 	}
 	fmt.Fprintf(c.stdout, "this hub is now called %s\n", name)
 	if from != "" && from != name && len(cfg.Mesh.Links) > 0 {
-		fmt.Fprintln(c.stderr, "The other hubs know this one as "+from+": each must change its link to this hub's new name.")
+		fmt.Fprintln(c.stderr, "The other hubs knew this one as "+from+"; they learn the new name when its links come back.")
 	}
 	return exitOK
 }
@@ -171,54 +155,35 @@ func (c *linkCmd) name(args []string) int {
 func (c *linkCmd) add(args []string) int {
 	fs := flag.NewFlagSet("add", flag.ContinueOnError)
 	path := fs.String("config", defaultConfigPath(), "configuration file")
-	address := fs.String("address", "", "the other hub's host:port; without it this hub only accepts the link")
+	address := fs.String("address", "", "the other hub's host:port; without it this hub waits for the other to dial")
 	users := fs.String("users", "", "comma-separated users the other hub may speak for here (default: all)")
-	fromStdin := fs.Bool("secret-stdin", false, "read the secret the other hub generated from standard input")
-	hub, code, ok := c.parse(fs, args, true)
+	arg, code, ok := c.parse(fs, args, true)
 	if !ok {
 		return code
+	}
+	id, err := config.ParseHubID(arg)
+	if err != nil {
+		return c.fail(err)
 	}
 	cfg, err := c.named(*path)
 	if err != nil {
 		return c.fail(err)
 	}
-	if _, exists := cfg.Mesh.Link(hub); exists {
-		return c.fail(fmt.Errorf("there is already a link to hub %q", hub))
+	if _, exists := cfg.Mesh.LinkByID(id); exists {
+		return c.fail(fmt.Errorf("there is already a link to hub %s", config.FormatHubID(id)))
 	}
-	l := config.Link{Hub: hub, Address: *address}
+	l := config.Link{ID: id, Address: *address}
 	for _, u := range strings.Split(*users, ",") {
 		if u = strings.TrimSpace(u); u != "" && !slices.Contains(l.Users, u) {
 			l.Users = append(l.Users, u)
 		}
 	}
-	generated := !*fromStdin
-	if generated {
-		l.Secret = config.NewLinkSecret()
-	} else if l.Secret, err = readSecret(c.stdin); err != nil {
-		return c.fail(err)
-	}
 	cfg.Mesh.Links = append(cfg.Mesh.Links, l)
 	if err := c.saveMesh(cfg); err != nil {
 		return c.fail(err)
 	}
-	fmt.Fprintf(c.stdout, "link to %s added\n", hub)
-	if generated {
-		fmt.Fprintf(c.stdout, "secret (shown once; on %s, run: benchhub link add %s --secret-stdin):\n%s\n", hub, cfg.Mesh.Name, l.Secret)
-	}
+	fmt.Fprintf(c.stdout, "link to hub %s added\n", config.FormatHubID(id))
 	return exitOK
-}
-
-// readSecret reads a pasted secret: the first line of r, trimmed.
-func readSecret(r io.Reader) (string, error) {
-	line, err := bufio.NewReader(r).ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
-		return "", fmt.Errorf("reading the secret: %w", err)
-	}
-	s := strings.TrimSpace(line)
-	if s == "" {
-		return "", errors.New("no secret on standard input: paste the one the other hub printed")
-	}
-	return s, nil
 }
 
 func (c *linkCmd) list(args []string) int {
@@ -237,16 +202,19 @@ func (c *linkCmd) list(args []string) int {
 		links = cfg.Mesh.Links
 	}
 	tw := tabwriter.NewWriter(c.stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "HUB\tADDRESS\tUSERS\tOFF")
+	fmt.Fprintln(tw, "ID\tNAME\tADDRESS\tUSERS\tOFF")
 	for _, l := range links {
-		address, users := l.Address, strings.Join(l.Users, ",")
+		name, address, users := l.Name, l.Address, strings.Join(l.Users, ",")
+		if name == "" {
+			name = "-"
+		}
 		if address == "" {
 			address = "-"
 		}
 		if users == "" {
 			users = "(all)"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", l.Hub, address, users, yesNo(l.Off))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", config.FormatHubID(l.ID), name, address, users, yesNo(l.Off))
 	}
 	if err := tw.Flush(); err != nil {
 		return c.fail(err)
@@ -257,7 +225,7 @@ func (c *linkCmd) list(args []string) int {
 func (c *linkCmd) rm(args []string) int {
 	fs := flag.NewFlagSet("rm", flag.ContinueOnError)
 	path := fs.String("config", defaultConfigPath(), "configuration file")
-	hub, code, ok := c.parse(fs, args, true)
+	arg, code, ok := c.parse(fs, args, true)
 	if !ok {
 		return code
 	}
@@ -265,36 +233,15 @@ func (c *linkCmd) rm(args []string) int {
 	if err != nil {
 		return c.fail(err)
 	}
-	if _, err := existingLink(cfg, hub); err != nil {
-		return c.fail(err)
-	}
-	cfg.Mesh.Links = slices.DeleteFunc(cfg.Mesh.Links, func(l config.Link) bool { return l.Hub == hub })
-	if err := c.saveMesh(cfg); err != nil {
-		return c.fail(err)
-	}
-	fmt.Fprintf(c.stdout, "link to %s removed\n", hub)
-	return exitOK
-}
-
-func (c *linkCmd) secret(args []string) int {
-	fs := flag.NewFlagSet("secret", flag.ContinueOnError)
-	path := fs.String("config", defaultConfigPath(), "configuration file")
-	hub, code, ok := c.parse(fs, args, true)
-	if !ok {
-		return code
-	}
-	cfg, err := c.named(*path)
+	l, err := cfg.Mesh.FindLink(arg)
 	if err != nil {
 		return c.fail(err)
 	}
-	l, err := existingLink(cfg, hub)
-	if err != nil {
-		return c.fail(err)
-	}
-	l.Secret = config.NewLinkSecret()
+	id := l.ID
+	cfg.Mesh.Links = slices.DeleteFunc(cfg.Mesh.Links, func(l config.Link) bool { return l.ID == id })
 	if err := c.saveMesh(cfg); err != nil {
 		return c.fail(err)
 	}
-	fmt.Fprintf(c.stdout, "new secret for %s (shown once; the link stays down until %s has it):\n%s\n", hub, hub, l.Secret)
+	fmt.Fprintf(c.stdout, "link to hub %s removed\n", config.FormatHubID(id))
 	return exitOK
 }

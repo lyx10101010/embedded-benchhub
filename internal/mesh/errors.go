@@ -3,6 +3,8 @@ package mesh
 import (
 	"fmt"
 	"strings"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/config"
 )
 
 // Error is a failure to reach a hub across the mesh. Its code is stable
@@ -32,7 +34,7 @@ func unreachable(hub string) *Error {
 func conflict(hub string, claims []Claim) *Error {
 	parts := make([]string, len(claims))
 	for i, c := range claims {
-		parts[i] = "ID " + shortID(c.ID)
+		parts[i] = "ID " + config.ShortHubID(c.ID)
 		if c.Via != "" {
 			parts[i] += " via " + c.Via
 		} else {
@@ -54,13 +56,4 @@ func busy(hub string) *Error {
 // loop says the request already passed hub.
 func loop(hub string) *Error {
 	return &Error{Code: "mesh_loop", Hub: hub, Msg: fmt.Sprintf("request loop through %q", hub)}
-}
-
-// shortID is the part of a hub ID that people compare: its first 8 hex
-// digits.
-func shortID(id string) string {
-	if len(id) > 8 {
-		return id[:8]
-	}
-	return id
 }

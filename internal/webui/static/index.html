@@ -815,9 +815,9 @@
           <div id="mesh-link-form" class="mesh-link-form" hidden>
             <h3 id="ml-title">New link</h3>
             <div class="grid2">
-              <label class="field"><span>Other hub's name</span>
-                <input id="ml-hub" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="lab-b">
-                <small>As that hub calls itself in its Settings → Mesh.</small></label>
+              <label class="field"><span>Other hub's ID</span>
+                <input id="ml-hub" maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="3f9c-0e12-…">
+                <small>As that hub shows it in its Settings → Mesh. That hub adds this one too.</small></label>
               <label class="field"><span>Its address</span>
                 <input id="ml-address" autocomplete="off" spellcheck="false" placeholder="host:7300">
                 <small>Its web page's host and port. Empty: this hub waits for the other to dial.</small></label>
@@ -826,9 +826,6 @@
               <label class="field"><span>Users it may speak for here</span>
                 <input id="ml-users" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Everyone">
                 <small>User names, separated by commas; local@&lt;hub&gt; is the person at that hub's bench machine. Empty: every user.</small></label>
-              <label class="field"><span>Secret from the other hub</span>
-                <input id="ml-secret" type="password" autocomplete="off" spellcheck="false">
-                <small id="ml-secret-hint"></small></label>
             </div>
             <label class="check"><input type="checkbox" id="ml-off"> <span>Keep the link down for now</span></label>
             <p id="ml-error" class="form-error" hidden></p>

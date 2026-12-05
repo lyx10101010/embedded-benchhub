@@ -3,11 +3,13 @@ package mesh
 import (
 	"cmp"
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -52,17 +54,15 @@ type Options struct {
 
 // LinkStatus is the state of one configured link, for Settings → Mesh.
 type LinkStatus struct {
-	// Hub is the hub the link is to.
-	Hub string `json:"hub"`
-	// Address is where this side dials it; empty when it only accepts.
-	Address string `json:"address,omitempty"`
-	// Users are the users the other hub may speak for here; empty is all.
-	Users []string `json:"users,omitempty"`
-	// State is connected, dialing, waiting (for the next attempt, or for
-	// the other hub to dial), refused or off.
+	// ID is the ID of the hub the link is to.
+	ID string `json:"id"`
+	// Name is the name that hub presents: on the live link, or the last
+	// one it presented; empty before first contact.
+	Name string `json:"name,omitempty"`
+	// State is connected, connecting (a dial is in flight), pending (the
+	// other hub has no link to this one yet), listening (no address to
+	// dial: waiting for the other hub), unreachable, refused or off.
 	State string `json:"state"`
-	// Dialed is set when the live link was dialed by this hub.
-	Dialed bool `json:"dialed,omitempty"`
 	// Error is why the link is not connected, when known.
 	Error string `json:"error,omitempty"`
 	// Since is when State last changed.
@@ -81,7 +81,7 @@ type linkState struct {
 	err     string
 	since   time.Time
 	version string
-	dialed  bool
+	name    string // the name the hub last presented
 }
 
 // Node is this hub's place in the mesh: its links, its route table, and
@@ -101,6 +101,9 @@ type Node struct {
 	// http carries every request to another hub, from this hub as the
 	// edge and in transit.
 	http *http.Transport
+	// webPort is this hub's web port, which it tells the hubs it links
+	// with so they can dial back; 0 while it is not known.
+	webPort atomic.Int64
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -109,9 +112,15 @@ type Node struct {
 	// tcMu orders tableChanged calls, so the newest table wins.
 	tcMu sync.Mutex
 
-	mu        sync.Mutex
-	self      peer
+	mu   sync.Mutex
+	self peer
+	// key is this hub's key, nil when it is in no mesh.
+	key     ed25519.PrivateKey
+	ignored map[string]bool
+	// links are the configured links by the other hub's ID; byName the
+	// live ones by the name their hub presented, which routes use.
 	links     map[string]*linkState
+	byName    map[string]*session
 	nextGen   int
 	running   bool
 	closed    bool
@@ -121,11 +130,12 @@ type Node struct {
 	conflicts map[string]bool      // names in conflict now
 }
 
-// New returns the node of a hub with the mesh configuration cfg. A zero
-// configuration is a hub not in a mesh: it has no links and refuses every
-// handshake. Call Run to start it.
+// New returns the node of a hub with the mesh configuration cfg, whose
+// key it takes. A configuration without a key or a name is a hub not in
+// a mesh: it has no links and refuses every handshake. Call Run to start
+// it.
 func New(cfg config.Mesh, opts Options) (*Node, error) {
-	m, err := checkConfig(cfg)
+	m, key, id, err := checkConfig(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -139,9 +149,12 @@ func New(cfg config.Mesh, opts Options) (*Node, error) {
 		opts:      opts,
 		log:       opts.Logger,
 		epoch:     time.Now().Unix(),
-		table:     newTable(m.Name, m.ID),
-		self:      peer{Name: m.Name, ID: m.ID},
+		table:     newTable(m.Name, id),
+		self:      peer{Name: m.Name, ID: id},
+		key:       key,
+		ignored:   idSet(m.Ignored),
 		links:     map[string]*linkState{},
+		byName:    map[string]*session{},
 		seen:      map[string]bool{},
 		lostSince: map[string]time.Time{},
 		conflicts: map[string]bool{},
@@ -151,37 +164,58 @@ func New(cfg config.Mesh, opts Options) (*Node, error) {
 	n.ctx, n.cancel = context.WithCancel(context.Background())
 	n.pollGroups(true)
 	for _, l := range m.Links {
-		n.links[l.Hub] = n.newLinkLocked(l)
+		n.links[l.ID] = n.newLinkLocked(l)
 	}
 	return n, nil
 }
 
-// checkConfig validates cfg as the config file is, on a copy.
-func checkConfig(cfg config.Mesh) (config.Mesh, error) {
+// checkConfig validates cfg as the config file is, on a copy, and
+// returns it with this hub's key and ID; no key is a hub in no mesh.
+func checkConfig(cfg config.Mesh) (config.Mesh, ed25519.PrivateKey, string, error) {
 	c := config.Config{Mesh: cfg.Clone()}
 	if err := c.CheckMesh(); err != nil {
-		return config.Mesh{}, err
+		return config.Mesh{}, nil, "", err
 	}
 	m := *c.Mesh
-	if m.Name != "" && m.ID == "" {
-		return config.Mesh{}, errors.New("mesh: this hub has a name but no id")
+	if strings.TrimSpace(m.Key) == "" {
+		if m.Name != "" || len(m.Links) > 0 {
+			return config.Mesh{}, nil, "", errors.New("mesh: this hub has no key; benchhub makes one when it loads its configuration")
+		}
+		return m, nil, "", nil
 	}
-	return m, nil
+	key, id, err := m.Identity()
+	if err != nil {
+		return config.Mesh{}, nil, "", err
+	}
+	return m, key, id, nil
+}
+
+// idSet is a set of hub IDs.
+func idSet(ids []string) map[string]bool {
+	set := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		set[id] = true
+	}
+	return set
 }
 
 // newLinkLocked returns the state of a newly configured link. n.mu is
 // held, or n is not shared yet.
 func (n *Node) newLinkLocked(l config.Link) *linkState {
 	n.nextGen++
-	return &linkState{cfg: l, gen: n.nextGen, state: idleState(l.Off), since: time.Now()}
+	return &linkState{cfg: l, gen: n.nextGen, state: idleState(l), since: time.Now(), name: l.Name}
 }
 
-// idleState is the state of a link without a session.
-func idleState(off bool) string {
-	if off {
+// idleState is the state of a link without a session: off, listening
+// when it has no address to dial, or connecting, as its dial loop will.
+func idleState(l config.Link) string {
+	switch {
+	case l.Off:
 		return "off"
+	case l.Address == "":
+		return "listening"
 	}
-	return "waiting"
+	return "connecting"
 }
 
 // setStateLocked changes a link's state; Since moves when the state does.
@@ -194,16 +228,16 @@ func (n *Node) setStateLocked(ls *linkState, state, err string) {
 
 // startDialLocked starts the dial loop of a link that has an address.
 func (n *Node) startDialLocked(ls *linkState) {
-	if !n.running || n.closed || n.self.Name == "" || ls.cfg.Off || ls.cfg.Address == "" {
+	if !n.running || n.closed || n.self.Name == "" || n.key == nil || ls.cfg.Off || ls.cfg.Address == "" {
 		return
 	}
 	ctx, cancel := context.WithCancel(n.ctx)
 	ls.stop = cancel
-	hub, gen := ls.cfg.Hub, ls.gen
+	id, gen := ls.cfg.ID, ls.gen
 	n.wg.Add(1)
 	go func() {
 		defer n.wg.Done()
-		n.dialLoop(ctx, hub, gen)
+		n.dialLoop(ctx, id, gen)
 	}()
 }
 
@@ -375,10 +409,11 @@ func (n *Node) pruneLostLocked() {
 }
 
 // SetConfig applies a new mesh configuration. A link whose entry changed
-// (address, secret, users or off) is closed and set up again; a removed
-// link is closed; a new name or ID closes every link.
+// (address, users or off) is closed and set up again; one whose only
+// change is the name its hub presented stays up. A removed link is
+// closed; a new name or key closes every link.
 func (n *Node) SetConfig(cfg config.Mesh) error {
-	m, err := checkConfig(cfg)
+	m, key, id, err := checkConfig(cfg)
 	if err != nil {
 		return err
 	}
@@ -394,7 +429,9 @@ func (n *Node) SetConfig(cfg config.Mesh) error {
 		}
 		if s := ls.sess; s != nil {
 			ls.sess = nil
-			ls.dialed = false
+			if n.byName[s.hub] == s {
+				delete(n.byName, s.hub)
+			}
 			n.table.forget(s.hub)
 			downs = append(downs, down{s, reason})
 		}
@@ -405,38 +442,42 @@ func (n *Node) SetConfig(cfg config.Mesh) error {
 		n.mu.Unlock()
 		return errStopped
 	}
-	renamed := m.Name != n.self.Name || m.ID != n.self.ID
+	renamed := m.Name != n.self.Name || id != n.self.ID
 	if renamed {
 		for _, ls := range n.links {
 			detach(ls, "this hub's name changed")
 		}
-		n.self = peer{Name: m.Name, ID: m.ID}
-		n.table.SetSelf(m.Name, m.ID)
+		n.self = peer{Name: m.Name, ID: id}
+		n.key = key
+		n.table.SetSelf(m.Name, id)
 		delete(n.seen, m.Name)
 		delete(n.lostSince, m.Name)
 	}
+	n.ignored = idSet(m.Ignored)
 	want := map[string]config.Link{}
 	for _, l := range m.Links {
-		want[l.Hub] = l
+		want[l.ID] = l
 	}
-	for hub, ls := range n.links {
-		l, ok := want[hub]
+	for id, ls := range n.links {
+		l, ok := want[id]
 		switch {
 		case !ok:
 			detach(ls, "the link was removed")
-			delete(n.links, hub)
+			delete(n.links, id)
 		case renamed || !sameLink(ls.cfg, l):
 			detach(ls, "the link's settings changed")
 			n.nextGen++
 			ls.cfg, ls.gen = l, n.nextGen
-			ls.state, ls.err, ls.since = idleState(l.Off), "", time.Now()
+			ls.state, ls.err, ls.since = idleState(l), "", time.Now()
 			n.startDialLocked(ls)
+		default:
+			ls.cfg = l // a learned name: the link stays as it is
 		}
 	}
-	for hub, l := range want {
-		if _, ok := n.links[hub]; !ok {
+	for id, l := range want {
+		if _, ok := n.links[id]; !ok {
 			ls := n.newLinkLocked(l)
-			n.links[hub] = ls
+			n.links[id] = ls
 			n.startDialLocked(ls)
 		}
 	}
@@ -450,26 +491,11 @@ func (n *Node) SetConfig(cfg config.Mesh) error {
 	return nil
 }
 
-// sameLink reports whether two entries of one link are alike.
+// sameLink reports whether two entries of one link are alike. The name
+// is left out: it is what the other hub presented, which the link learns
+// and saves without starting again.
 func sameLink(a, b config.Link) bool {
-	return a.Hub == b.Hub && a.Address == b.Address && a.Secret == b.Secret &&
-		a.Off == b.Off && slices.Equal(a.Users, b.Users)
-}
-
-// secret returns the decoded secret of the enabled link to hub, and the
-// configuration it belongs to.
-func (n *Node) secret(hub string) ([]byte, int, bool) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	ls := n.links[hub]
-	if ls == nil || ls.cfg.Off {
-		return nil, 0, false
-	}
-	key, err := config.DecodeLinkSecret(ls.cfg.Secret)
-	if err != nil {
-		return nil, 0, false
-	}
-	return key, ls.gen, true
+	return a.ID == b.ID && a.Address == b.Address && a.Off == b.Off && slices.Equal(a.Users, b.Users)
 }
 
 // selfPeer is this hub's name and ID.
@@ -479,11 +505,12 @@ func (n *Node) selfPeer() peer {
 	return n.self
 }
 
-// gen is the configuration generation of the link to hub.
-func (n *Node) gen(hub string) int {
+// gen is the configuration generation of the link to the hub with the ID
+// id.
+func (n *Node) gen(id string) int {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if ls := n.links[hub]; ls != nil {
+	if ls := n.links[id]; ls != nil {
 		return ls.gen
 	}
 	return 0
@@ -520,24 +547,28 @@ func (n *Node) Lost(longer time.Duration) []string {
 	return out
 }
 
-// Links returns the state of every configured link, by hub name.
+// Links returns the state of every configured link, by name and ID.
 func (n *Node) Links() []LinkStatus {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	out := make([]LinkStatus, 0, len(n.links))
 	for _, ls := range n.links {
+		name := cmp.Or(ls.name, ls.cfg.Name)
+		if ls.sess != nil {
+			name = ls.sess.hub
+		}
 		out = append(out, LinkStatus{
-			Hub:     ls.cfg.Hub,
-			Address: ls.cfg.Address,
-			Users:   slices.Clone(ls.cfg.Users),
+			ID:      ls.cfg.ID,
+			Name:    name,
 			State:   ls.state,
-			Dialed:  ls.dialed,
 			Error:   ls.err,
 			Since:   ls.since,
 			Version: ls.version,
 		})
 	}
-	slices.SortFunc(out, func(a, b LinkStatus) int { return cmp.Compare(a.Hub, b.Hub) })
+	slices.SortFunc(out, func(a, b LinkStatus) int {
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
+	})
 	return out
 }
 

@@ -201,9 +201,14 @@ func (t *hopTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 // hub goes on to it (transit); a request for this hub reaches the
 // inbound handler with the user's principal in its context.
 func (n *Node) dispatch(w http.ResponseWriter, r *http.Request) {
-	neighbour := neighbourOf(r.Context())
+	s := sessionOf(r.Context())
+	if s == nil {
+		writeMeshErr(w, "", forbidden("", auth.ErrBadClaim.Error()))
+		return
+	}
+	neighbour := s.hub
 	user := r.Header.Get(HeaderUser)
-	if refusal, ok := n.checkClaim(neighbour, user); !ok {
+	if refusal, ok := n.checkClaim(s, user); !ok {
 		if more, log := n.refusals.note(neighbour, user); log {
 			detail := refusal
 			if more > 0 {

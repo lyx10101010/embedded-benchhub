@@ -23,11 +23,9 @@ import (
 
 // Proto is the version of the mesh protocol: the handshake, the control
 // stream and the requests carried on the other streams. Hubs of
-// different versions do not link.
-const Proto = 1
-
-// HeaderHub names the dialing hub on the request that opens a link.
-const HeaderHub = "Benchhub-Mesh-Hub"
+// different versions do not link. Version 2 authenticates hubs by their
+// keys; version 1 had shared secrets.
+const Proto = 2
 
 // LinkPath is the path of the request that opens a link.
 const LinkPath = "/mesh/v1/link"
@@ -60,12 +58,22 @@ var errDuplicate = errors.New("duplicate link")
 // errStopped says the node was closed.
 var errStopped = errors.New("the mesh is stopped")
 
-// refusedError is a link that one side refused: a wrong name, a wrong
-// secret, another protocol. It shows as the link's state "refused".
+// refusedError is a link that one side refused, with the reason: the
+// link is off there, another protocol, a name it may not have. It shows
+// as the link's state "refused".
 type refusedError struct{ msg string }
 
 // Error returns the reason.
 func (e *refusedError) Error() string { return e.msg }
+
+// nameTakenError is a link refused here because another linked hub
+// already presents its name. register records it on the link.
+type nameTakenError struct{ name string }
+
+// Error names the name.
+func (e *nameTakenError) Error() string {
+	return "two linked hubs present the name " + e.name
+}
 
 // yamuxConfig is the stream multiplexer's configuration of every link.
 func yamuxConfig() *yamux.Config {
@@ -94,10 +102,19 @@ func (a Addr) String() string { return a.Hub }
 
 type neighbourKey struct{}
 
-// neighbourOf returns the neighbour an inbound request came from.
-func neighbourOf(ctx context.Context) string {
-	s, _ := ctx.Value(neighbourKey{}).(string)
+// sessionOf returns the link an inbound request came over, or nil.
+func sessionOf(ctx context.Context) *session {
+	s, _ := ctx.Value(neighbourKey{}).(*session)
 	return s
+}
+
+// neighbourOf returns the name of the neighbour an inbound request came
+// from.
+func neighbourOf(ctx context.Context) string {
+	if s := sessionOf(ctx); s != nil {
+		return s.hub
+	}
+	return ""
 }
 
 // Control stream messages. Each is one JSON line.
@@ -140,7 +157,8 @@ type (
 // a WebSocket.
 type session struct {
 	n      *Node
-	hub    string // the neighbour
+	id     string // the neighbour's hub ID, from its key
+	hub    string // the neighbour's name, as it presented it
 	gen    int    // the link configuration it was made for
 	dialed bool   // this hub dialed it
 	// dialerID is the ID of the hub that dialed: when two links to one
@@ -440,13 +458,17 @@ func (n *Node) openStream(ctx context.Context, neighbour string) (net.Conn, erro
 	}, nil
 }
 
-// dial opens a link to hub at address, as this hub (self) with the
-// link's secret, and registers it.
-func (n *Node) dial(ctx context.Context, hub, address string, secret []byte, self peer, gen int) (*session, error) {
+// dial opens a link to the hub with the ID id at address, and registers
+// it. Before that the other hub must show the key of id: a hub with
+// another key at that address gets no hello. A pending or refused answer
+// keeps the name the other hub presented on the link.
+func (n *Node) dial(ctx context.Context, id, address string, gen int) (*session, error) {
+	n.mu.Lock()
+	key, self := n.key, n.self
+	n.mu.Unlock()
 	hctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
 	defer cancel()
 	c, _, err := websocket.Dial(hctx, "ws://"+address+LinkPath, &websocket.DialOptions{
-		HTTPHeader:      http.Header{HeaderHub: {self.Name}},
 		CompressionMode: websocket.CompressionDisabled,
 	})
 	if err != nil {
@@ -454,33 +476,52 @@ func (n *Node) dial(ctx context.Context, hub, address string, secret []byte, sel
 	}
 	raw := websocket.NetConn(n.ctx, c, websocket.MessageBinary)
 	c.SetReadLimit(wsReadLimit)
-	tc, p, err := oldDialHandshake(hctx, raw, self, hub, secret)
+	hello := helloLine{Name: self.Name, WebPort: int(n.webPort.Load()), Proto: int(n.protoVersion.Load()), Version: n.opts.Version}
+	tc, p, err := dialHandshake(hctx, raw, key, id, hello)
 	if err != nil {
 		raw.Close()
-		var re *refusedError
+		n.notePeerName(id, gen, p.Name)
+		var w *wrongIDError
 		switch {
-		case errors.As(err, &re):
-			return nil, err
+		case errors.As(err, &w):
+			w.at = address
+			return nil, w
 		case websocket.CloseStatus(err) == websocket.StatusPolicyViolation:
-			return nil, &refusedError{fmt.Sprintf("%s refused the link: the secrets differ, or %s has no link to %s, or has it off", hub, hub, self.Name)}
+			return nil, fmt.Errorf("the hub at %s turned the link away before its handshake: it is in no mesh, or too many handshakes from this address failed", address)
 		}
 		return nil, err
+	}
+	if p.Name == self.Name {
+		tc.Close()
+		return nil, &refusedError{fmt.Sprintf("the hub at %s presents this hub's name, %s", address, p.Name)}
 	}
 	return n.startSession(tc, p, self, true, gen, address)
 }
 
-// Accept serves GET /mesh/v1/link: another hub opens a link. Every
-// failed handshake is answered alike, by closing the WebSocket with
-// status 1008, and recorded with the address and the claimed name.
-// Handshakes are throttled like password logins: each one waits for its
-// turn first, and a failure from an address, or for a claimed name,
-// delays the next.
+// notePeerName keeps the name the hub of a link presented, when it is a
+// valid one, so the link shows it before the link comes up.
+func (n *Node) notePeerName(id string, gen int, name string) {
+	if name == "" {
+		return
+	}
+	n.mu.Lock()
+	if ls := n.links[id]; ls != nil && ls.gen == gen {
+		ls.name = name
+	}
+	n.mu.Unlock()
+}
+
+// Accept serves GET /mesh/v1/link: another hub opens a link. The TLS
+// handshake shows the other hub's key, and so its ID; a hub with no link
+// here is answered pending, and gets no session. A refusal is recorded
+// in the activity log with the address and, once known, the hub's name
+// and ID. Handshakes are throttled like password logins: each one waits
+// for its turn first, and a failure from an address delays the next.
 func (n *Node) Accept(w http.ResponseWriter, r *http.Request) {
 	if n.ctx.Err() != nil {
 		http.Error(w, errStopped.Error(), http.StatusServiceUnavailable)
 		return
 	}
-	claimed := r.Header.Get(HeaderHub)
 	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
 	if err != nil {
 		return
@@ -489,56 +530,95 @@ func (n *Node) Accept(w http.ResponseWriter, r *http.Request) {
 	if host, _, err := net.SplitHostPort(from); err == nil {
 		from = host
 	}
-	hub, label := claimed, claimed
-	if config.CheckHubName(claimed) != nil {
-		hub, label = "", "an invalid name"
-	}
-	refuse := func(why string) {
-		n.emit("handshake_refused", hub, fmt.Sprintf("handshake refused from %s claiming %s: %s", from, label, why))
+	n.mu.Lock()
+	key, self := n.key, n.self
+	n.mu.Unlock()
+	refuse := func(p peer, why string) {
+		who := ""
+		if p.ID != "" {
+			who = fmt.Sprintf(" (%s, ID %s)", orOtherHub(p.Name), config.ShortHubID(p.ID))
+		}
+		n.emit("handshake_refused", p.Name, fmt.Sprintf("handshake refused from %s%s: %s", from, who, why))
 		c.Close(websocket.StatusPolicyViolation, "refused")
+	}
+	if key == nil || self.Name == "" {
+		refuse(peer{}, "this hub is in no mesh")
+		return
 	}
 	done := func(bool) {}
 	if n.opts.Auth != nil {
-		d, err := n.opts.Auth.LinkTurn(from, claimed)
+		d, err := n.opts.Auth.LinkTurn(from, "")
 		if err != nil {
-			refuse("too many failed handshakes")
+			refuse(peer{}, "too many failed handshakes")
 			return
 		}
 		done = d
 	}
 	raw := websocket.NetConn(n.ctx, c, websocket.MessageBinary)
 	c.SetReadLimit(wsReadLimit)
-	self := n.selfPeer()
+	proto := int(n.protoVersion.Load())
+	hello := helloLine{Name: self.Name, WebPort: int(n.webPort.Load()), Proto: proto, Version: n.opts.Version}
 	var gen int
-	secretFor := func(hub string) ([]byte, bool) {
-		key, g, ok := n.secret(hub)
-		gen = g
-		return key, ok
+	var linked bool
+	decide := func(p peer) decision {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		// Noted before deciding: a linked hub refused for its name or
+		// protocol shows that on its link too.
+		if ls := n.links[p.ID]; ls != nil {
+			gen, linked = ls.gen, true
+		}
+		return decideLink(peer{Name: self.Name, ID: self.ID, Proto: proto}, p,
+			func(id string) bool { return n.ignored[id] },
+			func(id string) (off, ok bool) {
+				ls := n.links[id]
+				if ls == nil {
+					return false, false
+				}
+				return ls.cfg.Off, true
+			})
 	}
-	tc, p, err := oldAcceptHandshake(n.ctx, raw, self, claimed, secretFor)
+	tc, p, err := acceptHandshake(n.ctx, raw, key, hello, decide)
 	if err != nil {
 		done(false)
+		if errors.Is(err, errPending) {
+			n.log.Debug("mesh: a hub without a link here asked to link", "id", p.ID, "name", p.Name, "from", from)
+			raw.Close()
+			return
+		}
 		why := err.Error()
 		var rf *refusal
 		if errors.As(err, &rf) {
 			why = rf.why
 		}
-		refuse(why)
+		if linked {
+			n.refusedHere(p.ID, gen, p.Name, "this hub refused it: "+why)
+		}
+		refuse(p, why)
 		return
 	}
 	done(true)
 	if _, err := n.startSession(tc, p, self, false, gen, from); err != nil {
-		var re *refusedError
-		if errors.As(err, &re) {
-			n.linkRefused(p.Name, gen, re.msg)
-			return
-		}
-		n.log.Debug("mesh: link not set up", "hub", p.Name, "from", from, "err", err)
+		n.log.Debug("mesh: link not set up", "hub", p.Name, "id", p.ID, "from", from, "err", err)
 	}
 }
 
-// startSession runs yamux over a proven TLS connection to p, exchanges
-// hellos on the control stream, and registers the link.
+// refusedHere shows on the link to id that this hub refused its hub, as
+// long as the link has no session and is not off, with the name the hub
+// presented when it is valid.
+func (n *Node) refusedHere(id string, gen int, name, msg string) {
+	n.mu.Lock()
+	if ls := n.links[id]; ls != nil && ls.gen == gen && ls.sess == nil && !ls.cfg.Off {
+		n.setStateLocked(ls, "refused", msg)
+		if name != "" {
+			ls.name = name
+		}
+	}
+	n.mu.Unlock()
+}
+
+// startSession runs yamux over an authenticated TLS connection to p,
+// exchanges hellos on the control stream, and registers the link.
 func (n *Node) startSession(tc *tls.Conn, p, self peer, dialed bool, gen int, from string) (*session, error) {
 	var ys *yamux.Session
 	var err error
@@ -552,7 +632,7 @@ func (n *Node) startSession(tc *tls.Conn, p, self peer, dialed bool, gen int, fr
 		return nil, err
 	}
 	s := &session{
-		n: n, hub: p.Name, gen: gen, dialed: dialed, from: from, self: self,
+		n: n, id: p.ID, hub: p.Name, gen: gen, dialed: dialed, from: from, self: self,
 		ys: ys, kick: make(chan struct{}, 1), done: make(chan struct{}),
 	}
 	s.dialerID = p.ID
@@ -564,7 +644,7 @@ func (n *Node) startSession(tc *tls.Conn, p, self peer, dialed bool, gen int, fr
 			n.inboundHandler().ServeHTTP(w, r)
 		}),
 		ConnContext: func(ctx context.Context, _ net.Conn) context.Context {
-			return context.WithValue(ctx, neighbourKey{}, s.hub)
+			return context.WithValue(ctx, neighbourKey{}, s)
 		},
 		ReadHeaderTimeout: 10 * time.Second,
 		MaxHeaderBytes:    64 << 10,
@@ -621,10 +701,12 @@ func (n *Node) startSession(tc *tls.Conn, p, self peer, dialed bool, gen int, fr
 // register makes s the link to its hub. When there is one already, the
 // one dialed by the lower ID stays, or the newer when both were dialed
 // by the same hub (it reconnected before this side saw the old one
-// drop). The other is closed with reason "duplicate".
+// drop). The other is closed with reason "duplicate". A session whose
+// hub presents a name another linked hub has now is refused: names
+// route requests, so two neighbours of one name cannot both be up.
 func (n *Node) register(s *session) error {
 	n.mu.Lock()
-	ls := n.links[s.hub]
+	ls := n.links[s.id]
 	if n.closed || ls == nil || ls.gen != s.gen || ls.cfg.Off || n.self.Name == "" {
 		n.mu.Unlock()
 		s.farewell("the link is no longer configured here")
@@ -646,6 +728,22 @@ func (n *Node) register(s *session) error {
 		n.emit("link_down", s.hub, fmt.Sprintf("duplicate link to %s closed; the one %s dialed stays", s.hub, keeper))
 		return errDuplicate
 	}
+	if other := n.byName[s.hub]; other != nil && other != old {
+		err := &nameTakenError{name: s.hub}
+		shown := old == nil
+		if shown {
+			ls.name = s.hub
+			n.setStateLocked(ls, "refused", err.Error())
+		}
+		n.mu.Unlock()
+		// Only this hub's own business: the other side sees the link
+		// close.
+		s.close(err.Error())
+		if shown {
+			n.emit("handshake_refused", s.hub, fmt.Sprintf("link to %s (ID %s) refused: %s", s.hub, config.ShortHubID(s.id), err))
+		}
+		return err
+	}
 	// yamux marks a session closed before its watcher runs sessionEnded,
 	// which takes n.mu: a session open here is one sessionEnded will find
 	// registered. One already closed would stay "connected" for ever.
@@ -656,13 +754,29 @@ func (n *Node) register(s *session) error {
 		n.mu.Unlock()
 		return errors.New("the link closed while it was set up")
 	}
+	renamed := false
+	if old != nil {
+		if n.byName[old.hub] == old {
+			delete(n.byName, old.hub)
+		}
+		if old.hub != s.hub {
+			// The neighbour came back under another name before its
+			// old link was seen to drop.
+			n.table.forget(old.hub)
+			renamed = true
+		}
+	}
 	ls.sess = s
 	ls.version = s.version
-	ls.dialed = s.dialed
+	ls.name = s.hub
+	n.byName[s.hub] = s
 	n.setStateLocked(ls, "connected", "")
 	keeper := n.dialerName(s)
 	n.mu.Unlock()
 
+	if renamed {
+		n.tableChanged()
+	}
 	if loser != nil {
 		loser.farewell("duplicate")
 		n.emit("link_down", s.hub, fmt.Sprintf("duplicate link to %s closed; the one %s dialed stays", s.hub, keeper))
@@ -695,13 +809,15 @@ func (n *Node) dialerName(s *session) string {
 func (n *Node) sessionEnded(s *session) {
 	reason := s.reasonText()
 	n.mu.Lock()
-	ls := n.links[s.hub]
+	ls := n.links[s.id]
 	up := ls != nil && ls.sess == s
 	if up {
 		ls.sess = nil
-		ls.dialed = false
+		if n.byName[s.hub] == s {
+			delete(n.byName, s.hub)
+		}
 		n.table.forget(s.hub)
-		n.setStateLocked(ls, idleState(ls.cfg.Off), reason)
+		n.setStateLocked(ls, idleState(ls.cfg), reason)
 	}
 	n.mu.Unlock()
 	if s.srv != nil {
@@ -745,34 +861,32 @@ func (n *Node) withdraw(s *session, hubs []string) {
 }
 
 func (n *Node) isCurrentLocked(s *session) bool {
-	ls := n.links[s.hub]
+	ls := n.links[s.id]
 	return ls != nil && ls.sess == s
 }
 
-// current returns the link to the neighbour hub, or nil.
+// current returns the live link to the neighbour called hub, or nil.
 func (n *Node) current(hub string) *session {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if ls := n.links[hub]; ls != nil {
-		return ls.sess
-	}
-	return nil
+	return n.byName[hub]
 }
 
-// dialLoop keeps the link to hub up, for one configuration of it (gen):
-// it dials when there is no link, and waits with backoff after a failure.
-func (n *Node) dialLoop(ctx context.Context, hub string, gen int) {
+// dialLoop keeps the link to the hub with the ID id up, for one
+// configuration of it (gen): it dials when there is no link, and waits
+// with backoff after a failure.
+func (n *Node) dialLoop(ctx context.Context, id string, gen int) {
 	attempt := 0
 	for {
 		n.mu.Lock()
-		ls := n.links[hub]
+		ls := n.links[id]
 		if n.closed || ls == nil || ls.gen != gen {
 			n.mu.Unlock()
 			return
 		}
-		cur, address, secret, self := ls.sess, ls.cfg.Address, ls.cfg.Secret, n.self
-		if cur == nil && ls.state != "refused" {
-			n.setStateLocked(ls, "dialing", ls.err)
+		cur, address := ls.sess, ls.cfg.Address
+		if cur == nil && !failedState(ls.state) {
+			n.setStateLocked(ls, "connecting", ls.err)
 		}
 		n.mu.Unlock()
 
@@ -788,11 +902,7 @@ func (n *Node) dialLoop(ctx context.Context, hub string, gen int) {
 			}
 			continue
 		}
-		key, err := config.DecodeLinkSecret(secret)
-		var s *session
-		if err == nil {
-			s, err = n.dial(ctx, hub, address, key, self, gen)
-		}
+		s, err := n.dial(ctx, id, address, gen)
 		switch {
 		case err == nil:
 			select {
@@ -804,7 +914,7 @@ func (n *Node) dialLoop(ctx context.Context, hub string, gen int) {
 		case errors.Is(err, errDuplicate):
 			continue
 		default:
-			n.dialFailed(hub, gen, err)
+			n.dialFailed(id, gen, err)
 		}
 		if !sleep(ctx, backoff(attempt, rnd)) {
 			return
@@ -815,33 +925,61 @@ func (n *Node) dialLoop(ctx context.Context, hub string, gen int) {
 	}
 }
 
-// dialFailed records a failed dial on the link's state.
-func (n *Node) dialFailed(hub string, gen int, err error) {
-	var re *refusedError
-	if errors.As(err, &re) {
-		n.linkRefused(hub, gen, re.msg)
-		return
-	}
-	n.mu.Lock()
-	if ls := n.links[hub]; ls != nil && ls.gen == gen && ls.sess == nil {
-		n.setStateLocked(ls, "waiting", err.Error())
-	}
-	n.mu.Unlock()
-	n.log.Debug("mesh: dial failed", "hub", hub, "err", err)
+// failedState reports whether a link's state says why its last dial
+// failed. A new dial keeps it until it fails or succeeds, so the reason
+// stays in view between attempts.
+func failedState(state string) bool {
+	return state == "refused" || state == "pending" || state == "unreachable"
 }
 
-// linkRefused records that the link to hub was refused, by either side.
-func (n *Node) linkRefused(hub string, gen int, msg string) {
+// dialFailed records a failed dial on the link's state: pending when the
+// other hub has no link to this one yet, refused when it refused, and
+// unreachable for everything else, a hub with another key included.
+func (n *Node) dialFailed(id string, gen int, err error) {
+	var re *refusedError
+	var nt *nameTakenError
+	switch {
+	case errors.As(err, &nt):
+		return // register recorded it
+	case errors.As(err, &re):
+		n.linkRefused(id, gen, re.msg)
+		return
+	}
+	state := "unreachable"
+	if errors.Is(err, errPending) {
+		state = "pending"
+	}
 	n.mu.Lock()
-	ls := n.links[hub]
+	if ls := n.links[id]; ls != nil && ls.gen == gen && ls.sess == nil {
+		n.setStateLocked(ls, state, err.Error())
+	}
+	n.mu.Unlock()
+	n.log.Debug("mesh: dial failed", "id", id, "err", err)
+}
+
+// linkRefused records that the hub of the link to id refused it.
+func (n *Node) linkRefused(id string, gen int, msg string) {
+	n.mu.Lock()
+	ls := n.links[id]
 	ok := ls != nil && ls.gen == gen && ls.sess == nil
+	var name string
 	if ok {
 		n.setStateLocked(ls, "refused", msg)
+		name = ls.name
 	}
 	n.mu.Unlock()
 	if ok {
-		n.emit("handshake_refused", hub, fmt.Sprintf("link to %s refused: %s", hub, msg))
+		n.emit("handshake_refused", name, fmt.Sprintf("link to %s refused: %s", linkLabel(name, id), msg))
 	}
+}
+
+// linkLabel names a link's hub for people: its name and short ID, or the
+// short ID alone before it presented a name.
+func linkLabel(name, id string) string {
+	if name == "" {
+		return "hub " + config.ShortHubID(id)
+	}
+	return fmt.Sprintf("%s (ID %s)", name, config.ShortHubID(id))
 }
 
 // sleep waits d, or until ctx ends; it reports whether it waited.

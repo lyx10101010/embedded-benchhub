@@ -50,15 +50,14 @@ Usage:
                          stop benchhub first (list may run any time).
   benchhub mesh name NAME
                          name this hub in a mesh of hubs; links need it.
-  benchhub link add HUB [--address host:port] [--users a,b] [--secret-stdin]
-                         link this hub to another, so its boards can be
-                         used here as HUB/BOARD. Without --secret-stdin it
-                         prints a new secret (shown once) to paste into
-                         the other hub's link add --secret-stdin.
-  benchhub link list | rm HUB | secret HUB
-                         list the links (never their secrets), remove one,
-                         give one a new secret. Like user, these edit the
-                         file: stop benchhub first (list may run any time).
+  benchhub link add HUB-ID [--address host:port] [--users a,b]
+                         link this hub to another, by the ID that hub
+                         shows, so its boards can be used here as
+                         HUB/BOARD. The other hub adds this one too.
+  benchhub link list | rm NAME|HUB-ID
+                         list the links, or remove one. Like user, these
+                         edit the file: stop benchhub first (list may run
+                         any time).
   benchhub version       print the version
 
 Client commands talk to a running benchhub (-url, or $BENCHHUB_URL; default

@@ -1,6 +1,8 @@
 package app
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -14,11 +16,11 @@ import (
 // ---- api.MeshManager ------------------------------------------------------
 
 // renameNotice is what renaming a hub with links says: the other hubs
-// know it by its name, so their links to it stay down until they change.
-const renameNotice = "renaming closed every link; the other hubs must change their link to this hub's new name"
+// route by its name, so every link closes, and comes back by itself.
+const renameNotice = "renaming closed every link; they come back by themselves, and the other hubs learn the new name"
 
-// Mesh describes this hub's place in the mesh for administrators. A
-// link's secret is never in it, only whether it has one.
+// Mesh describes this hub's place in the mesh for administrators. The
+// key is never in it, only the ID it gives.
 func (a *App) Mesh() api.MeshInfo {
 	a.mu.Lock()
 	m := a.cfg.Mesh.Clone()
@@ -36,62 +38,73 @@ func (a *App) meshInfo(m *config.Mesh) api.MeshInfo {
 	if err != nil {
 		grace = config.DefaultHolderGrace
 	}
+	var id string
+	if m.Key != "" {
+		_, id, _ = m.Identity()
+	}
 	info := api.MeshInfo{
-		Name: m.Name, ID: m.ID, HolderGrace: graceText(grace),
+		Name: m.Name, ID: id, HolderGrace: graceText(grace),
 		Links: make([]api.LinkInfo, 0, len(m.Links)),
 		Hubs:  meshRemote{a.node}.Hubs(),
 	}
 	status := map[string]mesh.LinkStatus{}
 	for _, s := range a.node.Links() {
-		status[s.Hub] = s
+		status[s.ID] = s
 	}
 	for _, l := range m.Links {
-		info.Links = append(info.Links, linkInfo(l, status[l.Hub]))
+		info.Links = append(info.Links, linkInfo(l, status[l.ID]))
 	}
 	return info
 }
 
-// linkInfo is the link l in state st, without its secret.
+// linkInfo is the link l in state st.
 func linkInfo(l config.Link, st mesh.LinkStatus) api.LinkInfo {
 	info := api.LinkInfo{
-		Hub: l.Hub, Address: l.Address, Users: slices.Clone(l.Users), Off: l.Off,
-		SecretSet: l.Secret != "",
-		State:     st.State, Error: st.Error, Since: st.Since, Version: st.Version,
+		ID: l.ID, Name: cmp.Or(st.Name, l.Name), Address: l.Address, Users: slices.Clone(l.Users), Off: l.Off,
+		State: st.State, Error: st.Error, Since: st.Since, Version: st.Version,
 	}
 	if info.State == "" {
 		// The node has not taken the link up yet.
-		info.State = "waiting"
-		if l.Off {
+		switch {
+		case l.Off:
 			info.State = "off"
+		case l.Address == "":
+			info.State = "listening"
+		default:
+			info.State = "connecting"
 		}
 	}
 	return info
 }
 
-// savedLink is the link to hub in m, as administrators see it now.
-func (a *App) savedLink(m *config.Mesh, hub string) api.LinkInfo {
-	l, _ := m.Link(hub)
+// savedLink is the link to the hub with the ID id in m, as
+// administrators see it now.
+func (a *App) savedLink(m *config.Mesh, id string) api.LinkInfo {
+	l, _ := m.LinkByID(id)
 	var st mesh.LinkStatus
 	for _, s := range a.node.Links() {
-		if s.Hub == hub {
+		if s.ID == id {
 			st = s
 		}
 	}
 	return linkInfo(*l, st)
 }
 
-// noLink is the error for a link that does not exist.
-func noLink(hub string) error {
-	return fmt.Errorf("%w: no link to hub %q", target.ErrUnknown, hub)
-}
-
-// linkExists refuses a second link to one hub.
-func linkExists(hub string) error {
-	return errConfig{fmt.Errorf("there is already a link to hub %q", hub)}
+// findLink finds the link a person means by link, its hub's ID or name.
+// None is target.ErrUnknown; a name two links present is errConfig.
+func findLink(m *config.Mesh, link string) (*config.Link, error) {
+	l, err := m.FindLink(strings.TrimSpace(link))
+	switch {
+	case errors.Is(err, config.ErrNoLink):
+		return nil, fmt.Errorf("%w: %w", target.ErrUnknown, err)
+	case err != nil:
+		return nil, errConfig{err}
+	}
+	return l, nil
 }
 
 // UpdateMesh renames this hub or changes its holder grace. A rename
-// closes every link: the other hubs know this one by its name.
+// closes every link: the other hubs route by this hub's name.
 func (a *App) UpdateMesh(u api.MeshUpdate) (api.MeshInfo, error) {
 	var renamed bool
 	var from string
@@ -119,8 +132,8 @@ func (a *App) UpdateMesh(u api.MeshUpdate) (api.MeshInfo, error) {
 	return info, nil
 }
 
-// applyLinkUpdate copies the fields of u that are set into l. A blank
-// secret is no secret: the caller decides what that means.
+// applyLinkUpdate copies the fields of u that are set, other than the ID,
+// into l.
 func applyLinkUpdate(l *config.Link, u api.LinkUpdate) {
 	if u.Address != nil {
 		l.Address = strings.TrimSpace(*u.Address)
@@ -131,94 +144,76 @@ func applyLinkUpdate(l *config.Link, u api.LinkUpdate) {
 	if u.Off != nil {
 		l.Off = *u.Off
 	}
-	if u.Secret != nil && strings.TrimSpace(*u.Secret) != "" {
-		l.Secret = strings.TrimSpace(*u.Secret)
-	}
 }
 
-// AddLink adds a link. Without a secret it generates one, which only
-// this reply shows; a pasted secret is not shown back.
-func (a *App) AddLink(u api.LinkUpdate) (api.LinkCreated, error) {
-	nl := config.Link{Hub: strings.TrimSpace(u.Hub)}
-	applyLinkUpdate(&nl, u)
-	var generated string
-	if nl.Secret == "" {
-		generated = config.NewLinkSecret()
-		nl.Secret = generated
+// AddLink adds a link to the hub with the ID u.ID. The hub's name is
+// learned when it connects.
+func (a *App) AddLink(u api.LinkUpdate) (api.LinkInfo, error) {
+	if strings.TrimSpace(u.ID) == "" {
+		return api.LinkInfo{}, errConfig{errors.New("a link needs the other hub's ID")}
 	}
+	id, err := config.ParseHubID(u.ID)
+	if err != nil {
+		return api.LinkInfo{}, errConfig{err}
+	}
+	nl := config.Link{ID: id}
+	applyLinkUpdate(&nl, u)
 	m, err := a.changeMesh(func(c *config.Config) error {
-		if _, ok := c.Mesh.Link(nl.Hub); ok {
-			return linkExists(nl.Hub)
+		if _, ok := c.Mesh.LinkByID(id); ok {
+			return errConfig{fmt.Errorf("there is already a link to hub %s", config.FormatHubID(id))}
 		}
 		c.Mesh.Links = append(c.Mesh.Links, nl)
 		return nil
 	})
 	if err != nil {
-		return api.LinkCreated{}, err
+		return api.LinkInfo{}, err
 	}
-	a.logger.Info("mesh link added", "hub", nl.Hub, "address", nl.Address, "generated_secret", generated != "")
-	return api.LinkCreated{LinkInfo: a.savedLink(m, nl.Hub), Secret: generated}, nil
+	a.logger.Info("mesh link added", "id", id, "address", nl.Address)
+	return a.savedLink(m, id), nil
 }
 
-// UpdateLink changes the link to hub. A new name in u.Hub renames the
-// link, for when the other hub was renamed.
-func (a *App) UpdateLink(hub string, u api.LinkUpdate) (api.LinkInfo, error) {
-	name := hub
+// UpdateLink changes the link named by link, its hub's ID or name.
+func (a *App) UpdateLink(link string, u api.LinkUpdate) (api.LinkInfo, error) {
+	var id string
 	m, err := a.changeMesh(func(c *config.Config) error {
-		l, ok := c.Mesh.Link(hub)
-		if !ok {
-			return noLink(hub)
+		l, err := findLink(c.Mesh, link)
+		if err != nil {
+			return err
 		}
-		if h := strings.TrimSpace(u.Hub); h != "" && h != hub {
-			if _, dup := c.Mesh.Link(h); dup {
-				return linkExists(h)
+		if strings.TrimSpace(u.ID) != "" {
+			if other, err := config.ParseHubID(u.ID); err != nil || other != l.ID {
+				return errConfig{errors.New("a link's hub ID cannot change: remove the link and add the other hub")}
 			}
-			l.Hub, name = h, h
 		}
+		id = l.ID
 		applyLinkUpdate(l, u)
 		return nil
 	})
 	if err != nil {
 		return api.LinkInfo{}, err
 	}
-	a.logger.Info("mesh link changed", "hub", hub, "now", name)
-	return a.savedLink(m, name), nil
+	a.logger.Info("mesh link changed", "id", id)
+	return a.savedLink(m, id), nil
 }
 
-// RemoveLink removes the link to hub and closes it.
-func (a *App) RemoveLink(hub string) error {
+// RemoveLink removes the link named by link, its hub's ID or name, and
+// closes it.
+func (a *App) RemoveLink(link string) error {
+	var id string
 	_, err := a.changeMesh(func(c *config.Config) error {
-		if _, ok := c.Mesh.Link(hub); !ok {
-			return noLink(hub)
+		l, err := findLink(c.Mesh, link)
+		if err != nil {
+			return err
 		}
-		c.Mesh.Links = slices.DeleteFunc(c.Mesh.Links, func(l config.Link) bool { return l.Hub == hub })
+		id = l.ID
+		c.Mesh.Links = slices.DeleteFunc(c.Mesh.Links, func(l config.Link) bool { return l.ID == id })
 		return nil
 	})
 	if err != nil {
 		return err
 	}
-	a.logger.Info("mesh link removed", "hub", hub)
+	a.logger.Info("mesh link removed", "id", id)
 	return nil
-}
-
-// RotateLinkSecret gives the link to hub a new secret, which only this
-// reply shows. The link closes and stays down until the other hub has
-// the new secret.
-func (a *App) RotateLinkSecret(hub string) (api.LinkCreated, error) {
-	secret := config.NewLinkSecret()
-	m, err := a.changeMesh(func(c *config.Config) error {
-		l, ok := c.Mesh.Link(hub)
-		if !ok {
-			return noLink(hub)
-		}
-		l.Secret = secret
-		return nil
-	})
-	if err != nil {
-		return api.LinkCreated{}, err
-	}
-	a.logger.Info("mesh link secret replaced", "hub", hub)
-	return api.LinkCreated{LinkInfo: a.savedLink(m, hub), Secret: secret}, nil
 }
 
 // MeshActivity is the recent mesh activity, oldest first.
@@ -228,7 +223,7 @@ func (a *App) MeshActivity() []target.Event {
 }
 
 // changeMesh applies change to a copy of the configuration, which has a
-// mesh section, checks the mesh, gives this hub an ID if it has none,
+// mesh section, checks the mesh, gives this hub a key if it has none,
 // saves, and hands the mesh to the node: a changed link closes and is set
 // up again, a removed one closes, a rename closes them all. It returns
 // the mesh now in use, a copy. Nothing changes when change or the check
@@ -246,7 +241,9 @@ func (a *App) changeMesh(change func(*config.Config) error) (*config.Mesh, error
 // board until the idle release once its owner narrowed the link.
 func (a *App) releaseDisallowed(m *config.Mesh) {
 	for _, l := range m.Links {
-		if len(l.Users) == 0 {
+		// Holders name the hub they signed in to, so a link whose hub
+		// has not presented a name yet has none of them.
+		if len(l.Users) == 0 || l.Name == "" {
 			continue
 		}
 		for _, t := range a.Registry.All() {
@@ -257,14 +254,14 @@ func (a *App) releaseDisallowed(m *config.Mesh) {
 			}
 			var names []string
 			for _, h := range holders {
-				if h != nil && h.Origin == l.Hub && !slices.Contains(l.Users, h.Name) && !slices.Contains(names, h.Name) {
+				if h != nil && h.Origin == l.Name && !slices.Contains(l.Users, h.Name) && !slices.Contains(names, h.Name) {
 					names = append(names, h.Name)
 				}
 			}
 			for _, name := range names {
-				why := "control released: " + l.Hub + " may no longer speak for " + name + " here"
-				if t.ReleaseWhere(func(actor target.Actor) bool { return actor.Origin == l.Hub && actor.Name == name }, why) {
-					a.meshEvents.Add(target.Event{Kind: "mesh", Detail: "released " + name + "@" + l.Hub + " on " + t.Name + ": the link no longer allows them"})
+				why := "control released: " + l.Name + " may no longer speak for " + name + " here"
+				if t.ReleaseWhere(func(actor target.Actor) bool { return actor.Origin == l.Name && actor.Name == name }, why) {
+					a.meshEvents.Add(target.Event{Kind: "mesh", Detail: "released " + name + "@" + l.Name + " on " + t.Name + ": the link no longer allows them"})
 				}
 			}
 		}
@@ -282,12 +279,14 @@ func (a *App) applyMesh(change func(*config.Config) error) (*config.Mesh, error)
 	if err := change(next); err != nil {
 		return nil, err
 	}
-	// CheckMesh's errors never show a secret.
+	// A hub made without LoadOrCreate, as in tests, gets its key on its
+	// first mesh change.
+	if strings.TrimSpace(next.Mesh.Key) == "" {
+		next.Mesh.Key = config.NewMeshKey()
+	}
+	// CheckMesh's errors never show the key.
 	if err := next.CheckMesh(); err != nil {
 		return nil, errConfig{err}
-	}
-	if next.Mesh.ID == "" {
-		next.Mesh.ID = config.NewHubID()
 	}
 	if err := next.Save(); err != nil {
 		return nil, fmt.Errorf("saving configuration: %w", err)

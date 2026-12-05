@@ -10,8 +10,7 @@ import (
 
 // The headers of a request between hubs. The edge sets them, every hop
 // checks them, and the public HTTP port deletes them from every request,
-// so a browser or an agent cannot send them through. HeaderHub, the
-// handshake's, is not among them.
+// so a browser or an agent cannot send them through.
 const (
 	// HeaderTo names the hub the request is for.
 	HeaderTo = "Benchhub-Mesh-To"
@@ -30,20 +29,20 @@ const (
 // maxUserText bounds a claimed user name in messages and logs.
 const maxUserText = 64
 
-// checkClaim reports whether the link from neighbour lets it speak for
-// user here: its users list holds user, or is empty. A neighbour without
-// a configured link speaks for nobody. When refused, refusal is the text
-// for the caller and the activity log.
-func (n *Node) checkClaim(neighbour, user string) (refusal string, ok bool) {
+// checkClaim reports whether the link s came over lets its hub speak for
+// user here: the link's users list holds user, or is empty. A session
+// whose link is gone or off speaks for nobody. When refused, refusal is
+// the text for the caller and the activity log.
+func (n *Node) checkClaim(s *session, user string) (refusal string, ok bool) {
 	n.mu.Lock()
 	self := n.self.Name
-	ls := n.links[neighbour]
+	ls := n.links[s.id]
 	ok = ls != nil && !ls.cfg.Off && (len(ls.cfg.Users) == 0 || slices.Contains(ls.cfg.Users, user))
 	n.mu.Unlock()
 	if ok {
 		return "", true
 	}
-	return fmt.Sprintf("%s does not let %s speak for %s here", self, neighbour, printable(user, maxUserText)), false
+	return fmt.Sprintf("%s does not let %s speak for %s here", self, s.hub, printable(user, maxUserText)), false
 }
 
 // claimWindow is how often the activity log gets a refused claim of one

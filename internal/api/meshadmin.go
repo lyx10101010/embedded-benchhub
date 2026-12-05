@@ -10,8 +10,8 @@ import (
 // MeshManager administers this hub's links. It is separate from Manager,
 // so the existing fakes do not change; nil leaves the routes out.
 //
-// A link's secret leaves it only in a LinkCreated, when it was generated:
-// it is never in a MeshInfo or a LinkInfo, nor in an error.
+// A link is to a hub ID; the key that ID comes from is never in a
+// MeshInfo or a LinkInfo, nor in an error.
 type MeshManager interface {
 	// Mesh describes this hub's place in the mesh: its name and ID, its
 	// links and their state, and the hubs it reaches.
@@ -19,17 +19,14 @@ type MeshManager interface {
 	// UpdateMesh renames this hub or changes its holder grace. Renaming
 	// closes every link, which MeshInfo.Notice then says.
 	UpdateMesh(u MeshUpdate) (MeshInfo, error)
-	// AddLink adds a link. Without a secret it generates one and returns
-	// it, this once.
-	AddLink(l LinkUpdate) (LinkCreated, error)
-	// UpdateLink changes the link to hub; fields left out stay as they
-	// are. A Hub other than hub renames the link.
-	UpdateLink(hub string, l LinkUpdate) (LinkInfo, error)
-	// RemoveLink removes the link to hub and closes it.
-	RemoveLink(hub string) error
-	// RotateLinkSecret gives the link to hub a new secret and returns it,
-	// this once. The link stays down until the other hub has it.
-	RotateLinkSecret(hub string) (LinkCreated, error)
+	// AddLink adds a link to the hub with the ID l.ID.
+	AddLink(l LinkUpdate) (LinkInfo, error)
+	// UpdateLink changes a link, named by its hub's ID or name; fields
+	// left out stay as they are.
+	UpdateLink(link string, l LinkUpdate) (LinkInfo, error)
+	// RemoveLink removes a link, named by its hub's ID or name, and
+	// closes it.
+	RemoveLink(link string) error
 	// MeshActivity is the recent mesh activity: links up and down,
 	// refused handshakes and claims, names in conflict.
 	MeshActivity() []target.Event
@@ -39,7 +36,7 @@ type MeshManager interface {
 type MeshInfo struct {
 	// Name is this hub's name in the mesh; empty when it is in none.
 	Name string `json:"name"`
-	// ID tells two hubs of one name apart.
+	// ID is this hub's ID, which other hubs link to.
 	ID string `json:"id"`
 	// HolderGrace is how long control held by users of an unreachable
 	// hub is kept, as a Go duration.
@@ -53,19 +50,21 @@ type MeshInfo struct {
 	Notice string `json:"notice,omitempty"`
 }
 
-// LinkInfo is one link as administrators see it: never with its secret.
+// LinkInfo is one link as administrators see it.
 type LinkInfo struct {
-	// Hub is the name the other hub must present.
-	Hub string `json:"hub"`
-	// Address is where this hub dials it; empty when it only accepts.
+	// ID is the ID of the hub the link is to.
+	ID string `json:"id"`
+	// Name is the name that hub presents; empty before first contact.
+	Name string `json:"name,omitempty"`
+	// Address is where this hub dials it; empty when it waits to be
+	// dialed.
 	Address string `json:"address,omitempty"`
 	// Users are the users the other hub may speak for here; empty is all.
 	Users []string `json:"users,omitempty"`
 	// Off keeps the link configured but down.
 	Off bool `json:"off,omitempty"`
-	// SecretSet says the link has a secret.
-	SecretSet bool `json:"secret_set"`
-	// State is connected, dialing, waiting, refused or off.
+	// State is connected, connecting, pending, listening, unreachable,
+	// refused or off.
 	State string `json:"state"`
 	// Error is why the link is not connected, when known.
 	Error string `json:"error,omitempty"`
@@ -77,23 +76,12 @@ type LinkInfo struct {
 
 // LinkUpdate adds a link or changes one; fields left out stay as they are.
 type LinkUpdate struct {
-	// Hub is the other hub's name. It is needed to add a link; in a
-	// change, a different name renames the link.
-	Hub     string    `json:"hub"`
+	// ID is the other hub's ID, in any of the spellings a person writes.
+	// It is needed to add a link; a change cannot give a link another.
+	ID      string    `json:"id"`
 	Address *string   `json:"address,omitempty"`
 	Users   *[]string `json:"users,omitempty"`
 	Off     *bool     `json:"off,omitempty"`
-	// Secret is the other hub's generated secret, pasted. Left out or
-	// blank, a new link gets a new secret and a changed one keeps its own.
-	Secret *string `json:"secret,omitempty"`
-}
-
-// LinkCreated is a link just added or given a new secret.
-type LinkCreated struct {
-	LinkInfo
-	// Secret is the secret this hub generated, shown this once; empty
-	// when it was pasted.
-	Secret string `json:"secret,omitempty"` // only when generated
 }
 
 // MeshUpdate is a partial change of this hub's mesh settings.
@@ -145,24 +133,20 @@ func (s *Server) meshAdminRoutes(admin func(string, http.HandlerFunc)) {
 		out, err := m.AddLink(l)
 		reply(w, http.StatusCreated, out, err)
 	})
-	admin("PUT /api/v1/admin/mesh/links/{hub}", func(w http.ResponseWriter, r *http.Request) {
+	admin("PUT /api/v1/admin/mesh/links/{link}", func(w http.ResponseWriter, r *http.Request) {
 		var l LinkUpdate
 		if err := decode(r, &l); err != nil {
 			writeErr(w, err)
 			return
 		}
-		out, err := m.UpdateLink(r.PathValue("hub"), l)
+		out, err := m.UpdateLink(r.PathValue("link"), l)
 		reply(w, http.StatusOK, out, err)
 	})
-	admin("DELETE /api/v1/admin/mesh/links/{hub}", func(w http.ResponseWriter, r *http.Request) {
-		if err := m.RemoveLink(r.PathValue("hub")); err != nil {
+	admin("DELETE /api/v1/admin/mesh/links/{link}", func(w http.ResponseWriter, r *http.Request) {
+		if err := m.RemoveLink(r.PathValue("link")); err != nil {
 			writeErr(w, err)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
-	})
-	admin("POST /api/v1/admin/mesh/links/{hub}/secret", func(w http.ResponseWriter, r *http.Request) {
-		out, err := m.RotateLinkSecret(r.PathValue("hub"))
-		reply(w, http.StatusOK, out, err)
 	})
 }

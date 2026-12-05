@@ -3,13 +3,14 @@ package mesh
 import (
 	"bufio"
 	"context"
+	"crypto/ed25519"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -22,15 +23,11 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
 )
 
-var (
-	testSecret  = base64.RawURLEncoding.EncodeToString(keyAB)
-	wrongSecret = base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat("w", 32)))
-)
-
 // testHub is a hub under test: an HTTP server whose every request goes
 // to the node's Accept, and the events the node recorded.
 type testHub struct {
 	name, id, version string
+	key               ed25519.PrivateKey
 	groups            []string
 	srv               *httptest.Server
 	node              atomic.Pointer[Node]
@@ -40,9 +37,12 @@ type testHub struct {
 	events []Event
 }
 
+// newHub is a hub called name whose key is made from n: two hubs of one
+// n have one key.
 func newHub(t *testing.T, name string, n int) *testHub {
 	t.Helper()
-	h := &testHub{name: name, id: id(n), version: fmt.Sprintf("v0.%d.0", n), groups: []string{"console"}}
+	key := meshKey(byte(n))
+	h := &testHub{name: name, key: key, id: idOf(key), version: fmt.Sprintf("v0.%d.0", n), groups: []string{"console"}}
 	h.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if n := h.node.Load(); n != nil {
 			n.Accept(w, r)
@@ -62,7 +62,7 @@ func (h *testHub) wsURL() string {
 
 // to is a link from this hub to other: dialed when dial is set.
 func (h *testHub) to(other *testHub, dial bool) config.Link {
-	l := config.Link{Hub: other.name, Secret: testSecret}
+	l := config.Link{ID: other.id}
 	if dial {
 		l.Address = other.addr()
 	}
@@ -87,8 +87,13 @@ func (h *testHub) eventsOf(kind string) []Event {
 	return out
 }
 
+// keyText is key as benchhub.yaml holds it.
+func keyText(key ed25519.PrivateKey) string {
+	return base64.RawURLEncoding.EncodeToString(key.Seed())
+}
+
 func (h *testHub) config(links ...config.Link) config.Mesh {
-	return config.Mesh{Name: h.name, ID: h.id, Links: links}
+	return config.Mesh{Name: h.name, Key: keyText(h.key), Links: links}
 }
 
 // start builds the node and runs it until the test ends.
@@ -136,6 +141,16 @@ func connected(n *Node) bool {
 	return len(ls) == 1 && ls[0].State == "connected"
 }
 
+// linkTo is n's link to the hub with the ID id.
+func linkTo(n *Node, id string) LinkStatus {
+	for _, l := range n.Links() {
+		if l.ID == id {
+			return l
+		}
+	}
+	return LinkStatus{}
+}
+
 func hubNamed(n *Node, name string) (Hub, bool) {
 	for _, h := range n.Hubs() {
 		if h.Name == name {
@@ -149,18 +164,24 @@ func TestLinkComesUp(t *testing.T) {
 	a, b := newHub(t, "lab-a", 1), newHub(t, "lab-b", 2)
 	b.groups = []string{"console", "probe"}
 	bn := b.start(t, b.to(a, false))
+	if l := bn.Links()[0]; l.State != "listening" || l.ID != a.id || l.Name != "" {
+		t.Fatalf("b's link before a dials: %+v", l)
+	}
 	an := a.start(t, a.to(b, true))
 	eventually(t, "both sides connected", func() bool { return connected(an) && connected(bn) })
 
 	al, bl := an.Links()[0], bn.Links()[0]
-	if !al.Dialed || bl.Dialed {
-		t.Errorf("Dialed: a %v, b %v", al.Dialed, bl.Dialed)
+	if s := an.current("lab-b"); s == nil || !s.dialed || s.id != b.id {
+		t.Errorf("a's session: %+v", s)
+	}
+	if s := bn.current("lab-a"); s == nil || s.dialed || s.id != a.id {
+		t.Errorf("b's session: %+v", s)
 	}
 	if al.Version != b.version || bl.Version != a.version {
 		t.Errorf("versions: a sees %q, b sees %q", al.Version, bl.Version)
 	}
-	if al.Address != b.addr() || al.Hub != "lab-b" || al.Error != "" {
-		t.Errorf("a's status: %+v", al)
+	if al.ID != b.id || al.Name != "lab-b" || al.Error != "" || bl.ID != a.id || bl.Name != "lab-a" {
+		t.Errorf("statuses: a %+v, b %+v", al, bl)
 	}
 	eventually(t, "lab-b in a's hubs", func() bool {
 		h, ok := hubNamed(an, "lab-b")
@@ -182,118 +203,204 @@ func TestLinkComesUp(t *testing.T) {
 	}
 }
 
-// rawDial dials h's link endpoint as self and runs the dialer's side of
-// the handshake.
-func rawDial(t *testing.T, h *testHub, self peer, secret string) (time.Duration, error) {
+// rawDial dials h's link endpoint with key and hello, and runs the
+// dialer's side of the handshake. The connection is closed when the
+// test ends; on success it is returned.
+func rawDial(t *testing.T, h *testHub, key ed25519.PrivateKey, hello helloLine) (net.Conn, peer, error) {
 	t.Helper()
-	key, err := config.DecodeLinkSecret(secret)
-	if err != nil {
-		t.Fatal(err)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	start := time.Now()
-	c, _, err := websocket.Dial(ctx, h.wsURL(), &websocket.DialOptions{
-		HTTPHeader: http.Header{HeaderHub: {self.Name}},
-	})
+	c, _, err := websocket.Dial(ctx, h.wsURL(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw := websocket.NetConn(ctx, c, websocket.MessageBinary)
-	defer raw.Close()
-	_, _, err = oldDialHandshake(ctx, raw, self, h.name, key)
-	return time.Since(start), err
+	raw := websocket.NetConn(context.Background(), c, websocket.MessageBinary)
+	t.Cleanup(func() { raw.Close() })
+	tc, p, err := dialHandshake(ctx, raw, key, h.id, hello)
+	if err != nil {
+		return raw, p, err
+	}
+	return tc, p, nil
 }
 
-var base64Proof = regexp.MustCompile(`[A-Za-z0-9_-]{43}`)
+// helloAs is the hello of a hub called name.
+func helloAs(name string) helloLine {
+	return helloLine{Name: name, WebPort: 7300, Proto: Proto, Version: "v0.9.0"}
+}
 
-func TestRefusalsLookAlike(t *testing.T) {
-	b := newHub(t, "lab-b", 2)
-	off := config.Link{Hub: "lab-c", Secret: testSecret, Off: true}
-	b.start(t, config.Link{Hub: "lab-a", Secret: testSecret}, off)
+func TestUnknownIDIsPendingWithoutSession(t *testing.T) {
+	a, b := newHub(t, "lab-a", 1), newHub(t, "lab-b", 2)
+	bn := b.start(t, b.to(a, false))
+	before := bn.Links()
 
-	attempts := []struct {
-		self   peer
-		secret string
-	}{
-		{peer{Name: "lab-a", ID: id(1)}, wrongSecret}, // wrong secret
-		{peer{Name: "lab-x", ID: id(9)}, testSecret},  // unknown hub
-		{peer{Name: "lab-c", ID: id(3)}, testSecret},  // link off
+	stranger := meshKey(9)
+	raw, p, err := rawDial(t, b, stranger, helloAs("lab-x"))
+	var pe *pendingError
+	if !errors.As(err, &pe) || !errors.Is(err, errPending) {
+		t.Fatalf("a hub without a link: %v", err)
 	}
-	var errs []error
-	var took []time.Duration
-	for _, a := range attempts {
-		d, err := rawDial(t, b, a.self, a.secret)
-		errs = append(errs, err)
-		took = append(took, d)
+	if p.Name != "lab-b" || p.ID != b.id || !strings.Contains(err.Error(), "lab-b has not accepted this hub yet") {
+		t.Fatalf("the dialer learned %+v, %v", p, err)
 	}
-	for i, err := range errs {
-		if err == nil {
-			t.Fatalf("attempt %d succeeded", i)
-		}
-		if s := websocket.CloseStatus(err); s != websocket.StatusPolicyViolation {
-			t.Errorf("attempt %d: close status %v (%v)", i, s, err)
-		}
-		if err.Error() != errs[0].Error() {
-			t.Errorf("attempt %d: %q, attempt 0: %q", i, err, errs[0])
-		}
+	// No session follows: lab-b closes the connection after its answer.
+	raw.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.Copy(io.Discard, raw); err != nil && errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("lab-b kept the connection open: %v", err)
 	}
-	if took[1] < 40*time.Millisecond {
-		t.Errorf("the second attempt took %v; the throttle should delay it", took[1])
+	bn.mu.Lock()
+	sessions := len(bn.byName)
+	bn.mu.Unlock()
+	if sessions != 0 || bn.current("lab-x") != nil || bn.Reachable("lab-x") {
+		t.Fatalf("a session for a hub without a link: %d", sessions)
 	}
-	// The right secret from a known hub still gets in.
-	if _, err := rawDial(t, b, peer{Name: "lab-a", ID: id(1)}, testSecret); err != nil {
-		t.Fatalf("good handshake after refusals: %v", err)
+	if after := bn.Links(); !slices.Equal(after, before) {
+		t.Fatalf("Links() changed: %+v, was %+v", after, before)
 	}
-
-	refused := b.eventsOf("handshake_refused")
-	if len(refused) != 3 {
-		t.Fatalf("handshake_refused events: %+v", refused)
-	}
-	for i, e := range refused {
-		claimed := attempts[i].self.Name
-		if !strings.Contains(e.Detail, "127.0.0.1") || !strings.Contains(e.Detail, claimed) {
-			t.Errorf("event %d %q lacks the address or %s", i, e.Detail, claimed)
-		}
-		if strings.Contains(e.Detail, testSecret) || strings.Contains(e.Detail, wrongSecret) || base64Proof.MatchString(e.Detail) {
-			t.Errorf("event %d shows a secret or a proof: %q", i, e.Detail)
-		}
+	if evs := b.eventsOf("link_up"); len(evs) != 0 {
+		t.Fatalf("link_up: %+v", evs)
 	}
 }
 
-func TestOwnNameRefused(t *testing.T) {
-	b := newHub(t, "lab-b", 2)
-	b.start(t, config.Link{Hub: "lab-a", Secret: testSecret})
-	_, unknown := rawDial(t, b, peer{Name: "lab-x", ID: id(9)}, testSecret)
-	_, own := rawDial(t, b, peer{Name: "lab-b", ID: id(9)}, testSecret)
-	if unknown == nil || own == nil || unknown.Error() != own.Error() {
-		t.Fatalf("own name %v, unknown hub %v", own, unknown)
-	}
-
-	// A link to lab-b whose address leads to lab-x.
-	a, x := newHub(t, "lab-a", 1), newHub(t, "lab-x", 5)
-	x.start(t, config.Link{Hub: "lab-a", Secret: testSecret})
-	an := a.start(t, config.Link{Hub: "lab-b", Address: x.addr(), Secret: testSecret})
-	eventually(t, "a refuses lab-x", func() bool {
+func TestOffLinkRefused(t *testing.T) {
+	a, b := newHub(t, "lab-a", 1), newHub(t, "lab-b", 2)
+	off := b.to(a, false)
+	off.Off = true
+	bn := b.start(t, off)
+	an := a.start(t, a.to(b, true))
+	eventually(t, "a sees the refusal", func() bool {
 		l := an.Links()[0]
-		return l.State == "refused" && strings.Contains(l.Error, "expected lab-b, got lab-x")
+		return l.State == "refused" && l.Error == "lab-b refused the link: the link is off here"
 	})
+	if l := an.Links()[0]; l.Name != "lab-b" {
+		t.Errorf("a's link did not learn the name: %+v", l)
+	}
+	if l := bn.Links()[0]; l.State != "off" {
+		t.Errorf("b's off link: %+v", l)
+	}
+	evs := b.eventsOf("handshake_refused")
+	if len(evs) == 0 || !strings.Contains(evs[0].Detail, "127.0.0.1") || !strings.Contains(evs[0].Detail, "lab-a, ID "+config.ShortHubID(a.id)) ||
+		!strings.Contains(evs[0].Detail, "the link is off here") {
+		t.Fatalf("b's events: %+v", evs)
+	}
+	for _, e := range append(evs, a.eventsOf("")...) {
+		if strings.Contains(e.Detail, keyText(a.key)) || strings.Contains(e.Detail, keyText(b.key)) {
+			t.Fatalf("an event shows a key: %+v", e)
+		}
+	}
+	if _, ok := hubNamed(an, "lab-b"); ok {
+		t.Error("a learned routes over a refused link")
+	}
+}
+
+func TestDialerWithOwnNameOrIDRefused(t *testing.T) {
+	b := newHub(t, "lab-b", 2)
+	twin := meshKey(9)
+	b.start(t, config.Link{ID: idOf(twin)})
+
+	// A hub with lab-b's own key: a copied configuration.
+	_, _, err := rawDial(t, b, b.key, helloAs("lab-c"))
+	var re *refusedError
+	if !errors.As(err, &re) || err.Error() != "lab-b refused the link: it has this hub's ID" {
+		t.Fatalf("own ID: %v", err)
+	}
+	// A linked hub that presents lab-b's own name.
+	_, _, err = rawDial(t, b, twin, helloAs("lab-b"))
+	if !errors.As(err, &re) || err.Error() != "lab-b refused the link: it has this hub's name" {
+		t.Fatalf("own name: %v", err)
+	}
+	if ls := b.node.Load().Links(); len(ls) != 1 || ls[0].State != "refused" || !strings.Contains(ls[0].Error, "it has this hub's name") {
+		t.Fatalf("b's link to the twin: %+v", ls)
+	}
+}
+
+func TestWrongIDAtAddressUnreachable(t *testing.T) {
+	// A link to lab-b whose address leads to lab-x.
+	a, b, x := newHub(t, "lab-a", 1), newHub(t, "lab-b", 2), newHub(t, "lab-x", 5)
+	x.start(t, x.to(a, false))
+	an := a.start(t, config.Link{ID: b.id, Address: x.addr()})
+	eventually(t, "a finds another hub there", func() bool {
+		l := an.Links()[0]
+		return l.State == "unreachable" &&
+			l.Error == fmt.Sprintf("the hub at %s has another ID (%s)", x.addr(), config.ShortHubID(x.id))
+	})
+	// lab-x never read a hello: nothing reached its decision.
+	if evs := x.eventsOf(""); slices.ContainsFunc(evs, func(e Event) bool { return strings.Contains(e.Detail, "lab-a") }) {
+		t.Fatalf("lab-x learned about lab-a: %+v", evs)
+	}
+}
+
+func TestTwoLinksOneNameRefused(t *testing.T) {
+	a1, a2, b := newHub(t, "lab-a", 1), newHub(t, "lab-a", 3), newHub(t, "lab-b", 2)
+	bn := b.start(t, b.to(a1, false), b.to(a2, false))
+	an1 := a1.start(t, a1.to(b, true))
+	eventually(t, "the first lab-a connected", func() bool {
+		return connected(an1) && linkTo(bn, a1.id).State == "connected"
+	})
+	a2.start(t, a2.to(b, true))
+	want := "two linked hubs present the name lab-a"
+	eventually(t, "b refuses the second lab-a", func() bool {
+		l := linkTo(bn, a2.id)
+		return l.State == "refused" && l.Error == want && l.Name == "lab-a"
+	})
+	time.Sleep(300 * time.Millisecond)
+	if l := linkTo(bn, a1.id); l.State != "connected" {
+		t.Fatalf("the first lab-a: %+v", l)
+	}
+	if s := bn.current("lab-a"); s == nil || s.id != a1.id {
+		t.Fatalf("lab-a routes to %+v", s)
+	}
+	if h, ok := hubNamed(bn, "lab-a"); !ok || h.Conflict || h.ID != a1.id {
+		t.Fatalf("b's lab-a: %+v", h)
+	}
+	if !slices.ContainsFunc(b.eventsOf("handshake_refused"), func(e Event) bool { return strings.Contains(e.Detail, want) }) {
+		t.Fatalf("no event: %+v", b.eventsOf(""))
+	}
+}
+
+func TestFailedHandshakesThrottled(t *testing.T) {
+	b := newHub(t, "lab-b", 2)
+	b.start(t)
+	stranger := meshKey(9)
+	if _, _, err := rawDial(t, b, stranger, helloAs("lab-x")); !errors.Is(err, errPending) {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if _, _, err := rawDial(t, b, stranger, helloAs("lab-x")); !errors.Is(err, errPending) {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took < 40*time.Millisecond {
+		t.Errorf("the second attempt took %v; the throttle should delay it", took)
+	}
 }
 
 func TestSimultaneousDialKeepsLowerIDs(t *testing.T) {
-	a, b := newHub(t, "lab-a", 1), newHub(t, "lab-b", 2) // a has the lower ID
+	a, b := newHub(t, "lab-a", 1), newHub(t, "lab-b", 2)
 	var an, bn *Node
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() { defer wg.Done(); an = a.start(t, a.to(b, true)) }()
 	go func() { defer wg.Done(); bn = b.start(t, b.to(a, true)) }()
 	wg.Wait()
-	stable := func() bool {
-		al, bl := an.Links(), bn.Links()
-		return len(al) == 1 && len(bl) == 1 && al[0].State == "connected" && bl[0].State == "connected" &&
-			al[0].Dialed && !bl[0].Dialed
+	// lo is the hub with the lower ID, whose dial stays.
+	lo, loN, hi, hiN := a, an, b, bn
+	if b.id < a.id {
+		lo, loN, hi, hiN = b, bn, a, an
 	}
-	eventually(t, "one link, dialed by lab-a", stable)
+	stable := func() bool {
+		ls, hs := loN.current(hi.name), hiN.current(lo.name)
+		return connected(an) && connected(bn) && ls != nil && ls.dialed && hs != nil && !hs.dialed
+	}
+	eventually(t, "one link", func() bool { return connected(an) && connected(bn) })
+	// The higher ID's dial may have come up before the lower one dialed
+	// at all, for example when its first dial found the other hub not
+	// started yet: then the lower one has a link and does not dial. Its
+	// dial while that link is up replaces it.
+	if s := loN.current(hi.name); s != nil && !s.dialed {
+		if _, err := loN.dial(context.Background(), hi.id, hi.addr(), loN.gen(hi.id)); err != nil {
+			t.Fatalf("%s dials while %s's link is up: %v", lo.name, hi.name, err)
+		}
+	}
+	eventually(t, "one link, dialed by "+lo.name, stable)
 	sinceA, sinceB := an.Links()[0].Since, bn.Links()[0].Since
 	for end := time.Now().Add(2 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
 		if !stable() || !an.Links()[0].Since.Equal(sinceA) || !bn.Links()[0].Since.Equal(sinceB) {
@@ -301,14 +408,10 @@ func TestSimultaneousDialKeepsLowerIDs(t *testing.T) {
 		}
 	}
 	// Both dialed at once only sometimes; force the case by dialing as
-	// lab-b once more while the link is up.
-	bn.mu.Lock()
-	secret := bn.links["lab-a"].cfg.Secret
-	bn.mu.Unlock()
-	key, _ := config.DecodeLinkSecret(secret)
-	s, err := bn.dial(context.Background(), "lab-a", a.addr(), key, bn.selfPeer(), bn.gen("lab-a"))
+	// the hub with the higher ID once more while the link is up.
+	s, err := hiN.dial(context.Background(), lo.id, lo.addr(), hiN.gen(lo.id))
 	if !errors.Is(err, errDuplicate) || s != nil {
-		t.Fatalf("a second link from lab-b: %v", err)
+		t.Fatalf("a second link from %s: %v", hi.name, err)
 	}
 	found := false
 	for _, h := range []*testHub{a, b} {
@@ -319,7 +422,7 @@ func TestSimultaneousDialKeepsLowerIDs(t *testing.T) {
 	if !found {
 		t.Errorf("no event names the duplicate: a %+v, b %+v", a.eventsOf(""), b.eventsOf(""))
 	}
-	eventually(t, "still one link, dialed by lab-a", stable)
+	eventually(t, "still one link, dialed by "+lo.name, stable)
 }
 
 func TestSessionEndedBeforeRegisterIsNotKept(t *testing.T) {
@@ -348,22 +451,34 @@ func TestSessionEndedBeforeRegisterIsNotKept(t *testing.T) {
 func TestProtoMismatchRefused(t *testing.T) {
 	a, b := newHub(t, "lab-a", 1), newHub(t, "lab-b", 2)
 	bn := b.start(t, b.to(a, false))
-	bn.protoVersion.Store(2) // before anyone dials: a starts below
+	bn.protoVersion.Store(Proto + 1) // before anyone dials: a speaks the older one
 	an := a.start(t, a.to(b, true))
-	eventually(t, "a refuses the link", func() bool {
+	wantA := fmt.Sprintf("lab-b refused the link: another mesh protocol (%d)", Proto)
+	eventually(t, "a sees the refusal", func() bool {
 		l := an.Links()[0]
-		return l.State == "refused" && strings.Contains(l.Error, "protocol 2")
+		return l.State == "refused" && l.Error == wantA
 	})
-	if l := an.Links()[0]; l.Error != "the other hub speaks mesh protocol 2; this hub speaks protocol 1" {
-		t.Errorf("a's error: %q", l.Error)
-	}
-	eventually(t, "b refuses the link", func() bool {
+	eventually(t, "b shows its refusal on its link", func() bool {
 		l := bn.Links()[0]
-		return l.State == "refused" && strings.Contains(l.Error, "protocol 1")
+		return l.State == "refused" && strings.Contains(l.Error, fmt.Sprintf("another mesh protocol (%d)", Proto))
 	})
 	if _, ok := hubNamed(an, "lab-b"); ok {
 		t.Error("a learned routes over a refused link")
 	}
+
+	// The other way round: lab-b answers in its protocol, and lab-a, the
+	// dialer, refuses.
+	c, d := newHub(t, "lab-c", 3), newHub(t, "lab-d", 4)
+	d.start(t, d.to(c, false))
+	cn := c.start(t)
+	cn.protoVersion.Store(Proto + 1)
+	if err := cn.SetConfig(c.config(c.to(d, true))); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "c refuses d's answer", func() bool {
+		l := cn.Links()[0]
+		return l.State == "refused"
+	})
 }
 
 func TestRoutesAcrossThree(t *testing.T) {
@@ -559,17 +674,34 @@ func TestSetConfigClosesChangedLink(t *testing.T) {
 	a, b, an, _ := upLinks(t)
 	since := an.Links()[0].Since
 
+	// The name the other hub presented is learned, not a setting: saving
+	// it leaves the link up.
 	cfg := a.config(a.to(b, true))
+	cfg.Links[0].Name = "lab-b"
+	if err := an.SetConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if l := an.Links()[0]; l.State != "connected" || !l.Since.Equal(since) || len(a.eventsOf("link_down")) != 0 {
+		t.Fatalf("a learned name restarted the link: %+v", l)
+	}
+
 	cfg.Links[0].Users = []string{"alice"}
 	if err := an.SetConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "the link comes back", func() bool {
 		l := an.Links()[0]
-		return l.State == "connected" && l.Since.After(since) && slices.Equal(l.Users, []string{"alice"})
+		return l.State == "connected" && l.Since.After(since)
 	})
 	if downs := a.eventsOf("link_down"); len(downs) == 0 {
 		t.Error("no link_down event")
+	}
+	an.mu.Lock()
+	users := an.links[b.id].cfg.Users
+	an.mu.Unlock()
+	if !slices.Equal(users, []string{"alice"}) {
+		t.Errorf("users %v", users)
 	}
 
 	cfg.Links[0].Off = true
@@ -592,9 +724,9 @@ func TestSetConfigClosesChangedLink(t *testing.T) {
 	}
 
 	bad := cfg
-	bad.Links = []config.Link{{Hub: "lab-b", Secret: "short"}}
-	if err := an.SetConfig(bad); err == nil || strings.Contains(err.Error(), "short") {
-		t.Fatalf("a short secret: %v", err)
+	bad.Links = []config.Link{{ID: keyText(b.key)}}
+	if err := an.SetConfig(bad); err == nil || strings.Contains(err.Error(), keyText(b.key)) {
+		t.Fatalf("a key as the ID: %v", err)
 	}
 }
 
@@ -608,11 +740,15 @@ func TestSetConfigRename(t *testing.T) {
 	if an.Self() != "lab-z" {
 		t.Fatalf("Self() = %q", an.Self())
 	}
-	// lab-b knows no lab-z, so the renamed hub is refused.
-	eventually(t, "lab-b refuses the renamed hub", func() bool {
-		return len(b.eventsOf("handshake_refused")) > 0 && an.Links()[0].State != "connected"
+	// lab-b knows lab-a by its ID: the link comes back, and lab-b learns
+	// the new name.
+	eventually(t, "the link is back under the new name", func() bool {
+		return connected(an) && connected(bn) && linkTo(bn, a.id).Name == "lab-z" && bn.Reachable("lab-z")
 	})
 	eventually(t, "lab-b lost lab-a", func() bool { return !bn.Reachable("lab-a") })
+	if downs := a.eventsOf("link_down"); len(downs) == 0 || !strings.Contains(downs[0].Detail, "this hub's name changed") {
+		t.Errorf("link_down events: %+v", downs)
+	}
 }
 
 func TestConflictEventRecorded(t *testing.T) {
@@ -647,20 +783,23 @@ func TestMeshAddrIsNeverLocal(t *testing.T) {
 }
 
 func TestNewRefusesBadConfig(t *testing.T) {
+	key := keyText(meshKey(1))
+	other := idOf(meshKey(2))
 	cases := map[string]config.Mesh{
-		"bad name":       {Name: "Lab A", ID: id(1)},
-		"no id":          {Name: "lab-a"},
-		"short secret":   {Name: "lab-a", ID: id(1), Links: []config.Link{{Hub: "lab-b", Secret: "hunter2"}}},
-		"link to itself": {Name: "lab-a", ID: id(1), Links: []config.Link{{Hub: "lab-a", Secret: testSecret}}},
-		"links, no name": {ID: id(1), Links: []config.Link{{Hub: "lab-b", Secret: testSecret}}},
-		"bad address":    {Name: "lab-a", ID: id(1), Links: []config.Link{{Hub: "lab-b", Address: "nope", Secret: testSecret}}},
-		"two links to b": {Name: "lab-a", ID: id(1), Links: []config.Link{{Hub: "lab-b", Secret: testSecret}, {Hub: "lab-b", Secret: testSecret}}},
+		"bad name":       {Name: "Lab A", Key: key},
+		"no key":         {Name: "lab-a"},
+		"bad key":        {Name: "lab-a", Key: "hunter2"},
+		"link to itself": {Name: "lab-a", Key: key, Links: []config.Link{{ID: idOf(meshKey(1))}}},
+		"links, no name": {Key: key, Links: []config.Link{{ID: other}}},
+		"bad address":    {Name: "lab-a", Key: key, Links: []config.Link{{ID: other, Address: "nope"}}},
+		"two links to b": {Name: "lab-a", Key: key, Links: []config.Link{{ID: other}, {ID: config.FormatHubID(other)}}},
+		"old link":       {Name: "lab-a", Key: key, Links: []config.Link{{ID: other, OldSecret: "hunter2"}}},
 	}
 	for name, cfg := range cases {
 		if _, err := New(cfg, Options{}); err == nil {
 			t.Errorf("%s: accepted", name)
-		} else if strings.Contains(err.Error(), "hunter2") {
-			t.Errorf("%s: the error shows the secret: %v", name, err)
+		} else if strings.Contains(err.Error(), "hunter2") || strings.Contains(err.Error(), key) {
+			t.Errorf("%s: the error shows a secret: %v", name, err)
 		}
 	}
 	n, err := New(config.Mesh{}, Options{})

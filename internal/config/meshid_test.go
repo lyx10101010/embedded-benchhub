@@ -166,8 +166,8 @@ func TestLoadOrCreateKeepsMeshKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Mesh.Name != "lab-pc" || c.Mesh.ID != id {
-		t.Fatalf("name %q, id %q (identity %q)", c.Mesh.Name, c.Mesh.ID, id)
+	if c.Mesh.Name != "lab-pc" || id == "" {
+		t.Fatalf("name %q, identity %q", c.Mesh.Name, id)
 	}
 	again, created, err := LoadOrCreate(path)
 	if err != nil || created {
@@ -198,19 +198,17 @@ func TestLoadOrCreateKeepsMeshKey(t *testing.T) {
 		t.Fatalf("keys %q and %q", o1.Mesh.Key, o2.Mesh.Key)
 	}
 
-	// A name the owner chose is kept; a key with a stale random ID gets
-	// the derived ID.
+	// A name the owner chose is kept.
 	named := filepath.Join(t.TempDir(), "named.yaml")
-	if err := os.WriteFile(named, []byte("mesh: {name: my-hub, id: 0123456789abcdef0123456789abcdef}\n"), 0o600); err != nil {
+	if err := os.WriteFile(named, []byte("mesh: {name: my-hub}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	n, _, err := LoadOrCreate(named)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, nid, _ := n.Mesh.Identity()
-	if n.Mesh.Name != "my-hub" || n.Mesh.ID != nid {
-		t.Fatalf("name %q, id %q, identity %q", n.Mesh.Name, n.Mesh.ID, nid)
+	if _, _, err := n.Mesh.Identity(); n.Mesh.Name != "my-hub" || err != nil {
+		t.Fatalf("name %q, %v", n.Mesh.Name, err)
 	}
 }
 
@@ -378,5 +376,39 @@ func TestDiscoveryOn(t *testing.T) {
 	cp.Ignored[0] = "y"
 	if *m.Discovery || m.Ignored[0] != "x" {
 		t.Fatal("Clone shares Discovery or Ignored")
+	}
+}
+
+func TestOldMeshConfigIsExplained(t *testing.T) {
+	const want = "mesh: links now use hub IDs instead of names and secrets; remove the mesh section's id and links and add the hubs again (docs/mesh.md)"
+	const id = "00000000000000000000000000000001"
+	for name, body := range map[string]string{
+		"mesh id":           "mesh: {name: lab-a, id: 0123456789abcdef0123456789abcdef}\n",
+		"link hub, secret":  "mesh:\n  name: lab-a\n  links:\n    - {hub: lab-b, secret: q0SxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxM}\n",
+		"link id and hub":   "mesh:\n  name: lab-a\n  links:\n    - {id: " + id + ", hub: lab-b}\n",
+		"link id, secret":   "mesh:\n  name: lab-a\n  links:\n    - {id: " + id + ", secret: q0SxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxM}\n",
+		"empty secret only": "mesh:\n  name: lab-a\n  links:\n    - {id: " + id + ", secret: \"\"}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "benchhub.yaml")
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for _, load := range []func(string) error{
+				func(p string) error { _, err := Load(p); return err },
+				func(p string) error { _, _, err := LoadOrCreate(p); return err },
+			} {
+				err := load(path)
+				if err == nil || !strings.HasSuffix(err.Error(), want) {
+					t.Fatalf("got %v, want an error ending %q", err, want)
+				}
+				if strings.Contains(err.Error(), "q0S") {
+					t.Fatalf("the error shows the secret: %v", err)
+				}
+			}
+			if got, _ := os.ReadFile(path); string(got) != body {
+				t.Fatalf("the file was changed:\n%s", got)
+			}
+		})
 	}
 }

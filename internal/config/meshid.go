@@ -157,10 +157,10 @@ func collapseDashes(s string) string {
 }
 
 // EnsureMeshIdentity makes sure the mesh section exists and has a key and
-// a name, and that Mesh.ID is the ID the key gives. It reports whether it
-// changed anything, so that the caller saves the file. It is called by
-// LoadOrCreate and by the commands that edit the file, never by Load: a
-// read must not invent a key that nothing saves.
+// a name. It reports whether it changed anything, so that the caller
+// saves the file. It is called by LoadOrCreate and by the commands that
+// edit the file, never by Load: a read must not invent a key that
+// nothing saves.
 func (c *Config) EnsureMeshIdentity() bool {
 	changed := false
 	if c.Mesh == nil {
@@ -177,22 +177,7 @@ func (c *Config) EnsureMeshIdentity() bool {
 		m.Name = DefaultHubName(host)
 		changed = true
 	}
-	if m.syncID() {
-		changed = true
-	}
 	return changed
-}
-
-// syncID sets m.ID to the ID m.Key gives, and reports a change. The old
-// code that needs an ID whenever a name is set then already uses the
-// final one. A missing or bad key leaves ID alone.
-func (m *Mesh) syncID() bool {
-	_, id, err := m.Identity()
-	if err != nil || m.ID == id {
-		return false
-	}
-	m.ID = id
-	return true
 }
 
 // LinkByID returns the link to the hub with this ID, given in any of the

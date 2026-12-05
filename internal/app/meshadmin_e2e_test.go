@@ -22,7 +22,13 @@ import (
 )
 
 // wantRenameNotice is what renaming this hub says.
-const wantRenameNotice = "renaming closed every link; the other hubs must change their link to this hub's new name"
+const wantRenameNotice = "renaming closed every link; they come back by themselves, and the other hubs learn the new name"
+
+// Hub IDs of hubs that are not there, for links that need not come up.
+const (
+	idB = "00000000000000000000000000000002"
+	idC = "00000000000000000000000000000003"
+)
 
 // closedAddr is a loopback address nothing listens on, for links that
 // dial: a test never reaches beyond this machine.
@@ -78,10 +84,9 @@ var meshAdminRoutes = []struct {
 	{"GET", "/api/v1/admin/mesh", nil},
 	{"PUT", "/api/v1/admin/mesh", map[string]any{"name": "lab-a"}},
 	{"GET", "/api/v1/admin/mesh/activity", nil},
-	{"POST", "/api/v1/admin/mesh/links", map[string]any{"hub": "lab-b"}},
+	{"POST", "/api/v1/admin/mesh/links", map[string]any{"id": idB}},
 	{"PUT", "/api/v1/admin/mesh/links/lab-b", map[string]any{"off": true}},
 	{"DELETE", "/api/v1/admin/mesh/links/lab-b", nil},
-	{"POST", "/api/v1/admin/mesh/links/lab-b/secret", nil},
 }
 
 func TestMeshAdminNeedsAdmin(t *testing.T) {
@@ -135,7 +140,7 @@ func meshAdminNotOverTheMesh(t *testing.T) {
 	if got := b.app.node.Self(); got != "lab-b" {
 		t.Fatalf("lab-b is called %q now", got)
 	}
-	if links := b.app.node.Links(); len(links) != 1 || links[0].Hub != "lab-a" || links[0].State == "off" {
+	if links := b.app.node.Links(); len(links) != 1 || links[0].Name != "lab-a" || links[0].State == "off" {
 		t.Fatalf("lab-b's links changed: %+v", links)
 	}
 }
@@ -150,50 +155,48 @@ func TestMeshAdminRefusals(t *testing.T) {
 		}
 	}
 	// No links without this hub's name.
-	bad("POST", "/api/v1/admin/mesh/links", map[string]any{"hub": "lab-b"}, http.StatusBadRequest, "mesh.name")
+	bad("POST", "/api/v1/admin/mesh/links", map[string]any{"id": idB}, http.StatusBadRequest, "mesh.name")
 	bad("PUT", "/api/v1/admin/mesh", map[string]any{"name": "Lab A"}, http.StatusBadRequest, "hub name")
 	bad("PUT", "/api/v1/admin/mesh", map[string]any{"name": "lab.a"}, http.StatusBadRequest, "hub name")
 	bad("PUT", "/api/v1/admin/mesh", map[string]any{"holder_grace": "soon"}, http.StatusBadRequest, "holder_grace")
-	meshJSON(t, b, "PUT", "/api/v1/admin/mesh", map[string]any{"name": "lab-a"}, http.StatusOK)
-
-	bad("POST", "/api/v1/admin/mesh/links", map[string]any{"hub": "LAB-B"}, http.StatusBadRequest, "hub name")
-	bad("POST", "/api/v1/admin/mesh/links", map[string]any{"hub": "lab-b/x"}, http.StatusBadRequest, "hub name")
-	bad("POST", "/api/v1/admin/mesh/links", map[string]any{}, http.StatusBadRequest, "hub name")
-	bad("POST", "/api/v1/admin/mesh/links", map[string]any{"hub": "lab-a"}, http.StatusBadRequest, "may not name this hub")
-	bad("POST", "/api/v1/admin/mesh/links", map[string]any{"hub": "lab-b", "address": "nowhere"}, http.StatusBadRequest, "host:port")
-	bad("POST", "/api/v1/admin/mesh/links", map[string]any{"hub": "lab-b", "users": []string{"no body"}}, http.StatusBadRequest, "users")
-	// A typed password is refused, and never shown back.
-	const typed = "correct-horse-battery"
-	code, raw := b.do("POST", "/api/v1/admin/mesh/links", "", map[string]any{"hub": "lab-b", "secret": typed})
-	if code != http.StatusBadRequest || strings.Contains(raw, typed) || !strings.Contains(raw, "generated") {
-		t.Fatalf("a typed secret: %d %s", code, raw)
+	out, _ := meshJSON(t, b, "PUT", "/api/v1/admin/mesh", map[string]any{"name": "lab-a"}, http.StatusOK)
+	own, _ := out["id"].(string)
+	key := savedMesh(t, b).Key
+	if !hexID.MatchString(own) || key == "" {
+		t.Fatalf("this hub's ID %q", own)
 	}
-	// Unknown fields are refused rather than ignored.
-	bad("POST", "/api/v1/admin/mesh/links", map[string]any{"hub": "lab-b", "secrets": "x"}, http.StatusBadRequest, "unknown field")
+
+	bad("POST", "/api/v1/admin/mesh/links", map[string]any{}, http.StatusBadRequest, "the other hub's ID")
+	bad("POST", "/api/v1/admin/mesh/links", map[string]any{"id": "lab-b"}, http.StatusBadRequest, "hub ID")
+	bad("POST", "/api/v1/admin/mesh/links", map[string]any{"id": own}, http.StatusBadRequest, "this hub's own ID")
+	bad("POST", "/api/v1/admin/mesh/links", map[string]any{"id": idB, "address": "nowhere"}, http.StatusBadRequest, "host:port")
+	bad("POST", "/api/v1/admin/mesh/links", map[string]any{"id": idB, "users": []string{"no body"}}, http.StatusBadRequest, "users")
+	// A key pasted for an ID is refused, and never shown back.
+	code, raw := b.do("POST", "/api/v1/admin/mesh/links", "", map[string]any{"id": key})
+	if code != http.StatusBadRequest || strings.Contains(raw, key) || !strings.Contains(raw, "characters") {
+		t.Fatalf("a key for an ID: %d %s", code, raw)
+	}
+	// The fields of links with secrets are gone, and unknown fields are
+	// refused rather than ignored.
+	bad("POST", "/api/v1/admin/mesh/links", map[string]any{"hub": "lab-b"}, http.StatusBadRequest, "unknown field")
+	bad("POST", "/api/v1/admin/mesh/links", map[string]any{"id": idB, "secret": "x"}, http.StatusBadRequest, "unknown field")
 
 	addr := closedAddr(t)
-	out, _ := meshJSON(t, b, "POST", "/api/v1/admin/mesh/links", map[string]any{"hub": "lab-b", "address": addr}, http.StatusCreated)
-	secret, _ := out["secret"].(string)
-	bad("POST", "/api/v1/admin/mesh/links", map[string]any{"hub": "lab-b"}, http.StatusBadRequest, "lab-b")
-	// The link of a typed secret keeps its old one, and no error shows it.
-	code, raw = b.do("PUT", "/api/v1/admin/mesh/links/lab-b", "", map[string]any{"secret": typed})
-	if code != http.StatusBadRequest || strings.Contains(raw, typed) || strings.Contains(raw, secret) {
-		t.Fatalf("PUT a typed secret: %d %s", code, raw)
-	}
-	bad("PUT", "/api/v1/admin/mesh/links/lab-b", map[string]any{"hub": "lab-a"}, http.StatusBadRequest, "may not name this hub")
+	meshJSON(t, b, "POST", "/api/v1/admin/mesh/links", map[string]any{"id": idB, "address": addr}, http.StatusCreated)
+	bad("POST", "/api/v1/admin/mesh/links", map[string]any{"id": config.FormatHubID(idB)}, http.StatusBadRequest, config.FormatHubID(idB))
+	bad("PUT", "/api/v1/admin/mesh/links/"+idB, map[string]any{"id": idC}, http.StatusBadRequest, "cannot change")
 	bad("PUT", "/api/v1/admin/mesh", map[string]any{"name": ""}, http.StatusBadRequest, "mesh.name")
-	bad("PUT", "/api/v1/admin/mesh", map[string]any{"name": "lab-b"}, http.StatusBadRequest, "may not name this hub")
 
 	bad("PUT", "/api/v1/admin/mesh/links/lab-x", map[string]any{"off": true}, http.StatusNotFound, "lab-x")
 	bad("DELETE", "/api/v1/admin/mesh/links/lab-x", nil, http.StatusNotFound, "lab-x")
-	bad("POST", "/api/v1/admin/mesh/links/lab-x/secret", nil, http.StatusNotFound, "lab-x")
+	bad("DELETE", "/api/v1/admin/mesh/links/"+idC, nil, http.StatusNotFound, idC)
 
 	m := savedMesh(t, b)
-	if m.Name != "lab-a" || len(m.Links) != 1 || m.Links[0].Secret != secret || m.Links[0].Address != addr || m.Links[0].Off {
+	if m.Name != "lab-a" || len(m.Links) != 1 || m.Links[0].ID != idB || m.Links[0].Address != addr || m.Links[0].Off || m.Key != key {
 		t.Fatalf("refusals changed the file: %+v", m)
 	}
-	if strings.Contains(b.log.String(), secret) {
-		t.Fatal("the log shows a link secret")
+	if strings.Contains(b.log.String(), key) {
+		t.Fatal("the log shows the key")
 	}
 }
 
@@ -209,92 +212,57 @@ func TestMeshAdminLinks(t *testing.T) {
 	if n, ok := out["notice"]; ok {
 		t.Fatalf("naming a hub that had no name says %q", n)
 	}
-	if m := savedMesh(t, b); m.Name != "lab-a" || m.ID != id {
-		t.Fatalf("saved: %+v", m)
+	m := savedMesh(t, b)
+	if _, saved, err := m.Identity(); m.Name != "lab-a" || err != nil || saved != id {
+		t.Fatalf("saved: %+v, %v", m, err)
 	}
+	key := m.Key
 	if b.app.node.Self() != "lab-a" || b.app.node.ID() != id {
 		t.Fatalf("the node is %q %q", b.app.node.Self(), b.app.node.ID())
 	}
 
-	// A link without a secret gets a new one, shown in this reply only.
+	// A link to an ID as a person writes it.
 	addr := closedAddr(t)
-	out, _ = meshJSON(t, b, "POST", "/api/v1/admin/mesh/links",
-		map[string]any{"hub": "lab-b", "address": addr, "users": []string{"alice", "local@lab-b"}}, http.StatusCreated)
-	secret, _ := out["secret"].(string)
-	if len(secret) != 43 || out["hub"] != "lab-b" || out["secret_set"] != true || out["address"] != addr {
-		t.Fatalf("POST link: %v", out)
+	out, raw := meshJSON(t, b, "POST", "/api/v1/admin/mesh/links",
+		map[string]any{"id": strings.ToUpper(config.FormatHubID(idB)), "address": addr, "users": []string{"alice", "local@lab-b"}}, http.StatusCreated)
+	if out["id"] != idB || out["address"] != addr || out["state"] == "" || out["state"] == nil || strings.Contains(raw, "secret") {
+		t.Fatalf("POST link: %s", raw)
 	}
-	if _, err := config.DecodeLinkSecret(secret); err != nil {
-		t.Fatalf("the new secret does not decode: %v", err)
+	if l, ok := savedMesh(t, b).LinkByID(idB); !ok || l.Address != addr || strings.Join(l.Users, ",") != "alice,local@lab-b" {
+		t.Fatalf("saved: %+v", l)
 	}
-	m := savedMesh(t, b)
-	if l, ok := m.Link("lab-b"); !ok || l.Secret != secret || l.Address != addr || strings.Join(l.Users, ",") != "alice,local@lab-b" {
-		t.Fatalf("saved: %+v", m)
+	// One without an address waits to be dialed.
+	out, _ = meshJSON(t, b, "POST", "/api/v1/admin/mesh/links", map[string]any{"id": idC}, http.StatusCreated)
+	if out["state"] != "listening" {
+		t.Fatalf("POST a link without an address: %v", out)
 	}
-	out, raw := meshJSON(t, b, "GET", "/api/v1/admin/mesh", nil, http.StatusOK)
-	if strings.Contains(raw, secret) || strings.Contains(raw, `"secret":`) {
-		t.Fatalf("GET shows a secret: %s", raw)
+	out, raw = meshJSON(t, b, "GET", "/api/v1/admin/mesh", nil, http.StatusOK)
+	if strings.Contains(raw, key) || strings.Contains(raw, `"key"`) {
+		t.Fatalf("GET shows the key: %s", raw)
 	}
 	links, _ := out["links"].([]any)
-	if len(links) != 1 {
+	if len(links) != 2 {
 		t.Fatalf("GET links: %s", raw)
 	}
 	l0, _ := links[0].(map[string]any)
-	if l0["hub"] != "lab-b" || l0["secret_set"] != true || l0["state"] == "" || l0["state"] == nil {
+	if l0["id"] != idB || l0["state"] == "" || l0["state"] == nil {
 		t.Fatalf("GET link: %v", l0)
 	}
 	if _, ok := out["hubs"].([]any); !ok {
 		t.Fatalf("GET has no hubs: %s", raw)
 	}
 
-	// A pasted secret, with what pasting adds, is saved trimmed and not
-	// shown back.
-	pasted := config.NewLinkSecret()
-	out, raw = meshJSON(t, b, "POST", "/api/v1/admin/mesh/links", map[string]any{"hub": "lab-c", "secret": " " + pasted + "\n"}, http.StatusCreated)
-	if strings.Contains(raw, `"secret":`) || strings.Contains(raw, pasted) || out["secret_set"] != true {
-		t.Fatalf("POST with a pasted secret: %s", raw)
-	}
-	if l, ok := savedMesh(t, b).Link("lab-c"); !ok || l.Secret != pasted || l.Address != "" {
-		t.Fatalf("saved lab-c: %+v", l)
-	}
-	// A duplicate is refused, and changes nothing.
-	if code, raw := b.do("POST", "/api/v1/admin/mesh/links", "", map[string]any{"hub": "lab-c"}); code != http.StatusBadRequest {
-		t.Fatalf("a second link to lab-c: %d %s", code, raw)
-	}
-	if l, _ := savedMesh(t, b).Link("lab-c"); l.Secret != pasted {
-		t.Fatal("a refused duplicate changed lab-c's secret")
-	}
-
-	// Rotating gives a new secret, once.
-	out, _ = meshJSON(t, b, "POST", "/api/v1/admin/mesh/links/lab-b/secret", nil, http.StatusOK)
-	rotated, _ := out["secret"].(string)
-	if len(rotated) != 43 || rotated == secret || out["hub"] != "lab-b" {
-		t.Fatalf("rotate: %v", out)
-	}
-	if l, _ := savedMesh(t, b).Link("lab-b"); l.Secret != rotated {
-		t.Fatalf("saved after rotating: %+v", l)
-	}
-
 	// Editing changes what it names and keeps the rest.
-	out, raw = meshJSON(t, b, "PUT", "/api/v1/admin/mesh/links/lab-b", map[string]any{"off": true, "users": []string{"claude"}}, http.StatusOK)
-	if strings.Contains(raw, `"secret":`) || out["off"] != true || out["state"] != "off" {
-		t.Fatalf("PUT link: %s", raw)
+	out, _ = meshJSON(t, b, "PUT", "/api/v1/admin/mesh/links/"+config.FormatHubID(idB), map[string]any{"off": true, "users": []string{"claude"}}, http.StatusOK)
+	if out["off"] != true || out["state"] != "off" || out["id"] != idB {
+		t.Fatalf("PUT link: %v", out)
 	}
-	l, _ := savedMesh(t, b).Link("lab-b")
-	if !l.Off || l.Secret != rotated || l.Address != addr || strings.Join(l.Users, ",") != "claude" {
+	l, _ := savedMesh(t, b).LinkByID(idB)
+	if !l.Off || l.Address != addr || strings.Join(l.Users, ",") != "claude" {
 		t.Fatalf("saved after PUT: %+v", l)
 	}
-	// The other hub was renamed: the link follows.
-	meshJSON(t, b, "PUT", "/api/v1/admin/mesh/links/lab-c", map[string]any{"hub": "lab-d", "address": addr}, http.StatusOK)
-	m = savedMesh(t, b)
-	if _, ok := m.Link("lab-c"); ok {
-		t.Fatalf("lab-c is still linked: %+v", m)
-	}
-	if l, ok := m.Link("lab-d"); !ok || l.Secret != pasted || l.Address != addr {
-		t.Fatalf("saved lab-d: %+v", m)
-	}
 	meshJSON(t, b, "PUT", "/api/v1/admin/mesh", map[string]any{"holder_grace": "90s"}, http.StatusOK)
-	if m := savedMesh(t, b); m.HolderGrace != "90s" || m.Name != "lab-a" || m.ID != id {
+	if m := savedMesh(t, b); m.HolderGrace != "90s" || m.Name != "lab-a" || m.Key != key {
 		t.Fatalf("saved grace: %+v", m)
 	}
 	if d := b.app.holderGrace(); d != 90*time.Second {
@@ -302,21 +270,19 @@ func TestMeshAdminLinks(t *testing.T) {
 	}
 
 	// Removing.
-	if code, raw := b.do("DELETE", "/api/v1/admin/mesh/links/lab-b", "", nil); code != http.StatusNoContent {
+	if code, raw := b.do("DELETE", "/api/v1/admin/mesh/links/"+idB, "", nil); code != http.StatusNoContent {
 		t.Fatalf("DELETE: %d %s", code, raw)
 	}
 	m = savedMesh(t, b)
-	if _, ok := m.Link("lab-b"); ok || len(m.Links) != 1 {
+	if _, ok := m.LinkByID(idB); ok || len(m.Links) != 1 {
 		t.Fatalf("saved after DELETE: %+v", m)
 	}
 	ls := b.app.node.Links()
-	if len(ls) != 1 || ls[0].Hub != "lab-d" {
+	if len(ls) != 1 || ls[0].ID != idC {
 		t.Fatalf("the node's links: %+v", ls)
 	}
-	for _, s := range []string{secret, rotated, pasted} {
-		if strings.Contains(b.log.String(), s) {
-			t.Fatal("the log shows a link secret")
-		}
+	if strings.Contains(b.log.String(), key) {
+		t.Fatal("the log shows the key")
 	}
 }
 
@@ -332,12 +298,11 @@ func TestMeshAdminRenameNotice(t *testing.T) {
 	if a.app.node.Self() != "lab-z" || savedMesh(t, a).Name != "lab-z" {
 		t.Fatal("the new name is not in use")
 	}
-	// lab-b knows this hub as lab-a: the link stays down.
-	eventually(t, "lab-b forgets lab-a", func() bool { return !knows(b.app, "lab-a") })
-	time.Sleep(300 * time.Millisecond)
-	if knows(b.app, "lab-z") {
-		t.Fatalf("lab-b reaches lab-z without a link to it: %+v", b.app.node.Hubs())
-	}
+	// lab-b knows this hub by its ID: the link comes back, and lab-b
+	// learns the new name.
+	eventually(t, "lab-b reaches lab-z and not lab-a", func() bool {
+		return knows(b.app, "lab-z") && !knows(b.app, "lab-a") && linkState(b.app, "lab-z") == "connected"
+	})
 	// Changing only the grace says nothing.
 	out, _ = meshJSON(t, a, "PUT", "/api/v1/admin/mesh", map[string]any{"name": "lab-z", "holder_grace": "1m"}, http.StatusOK)
 	if _, ok := out["notice"]; ok {
@@ -345,10 +310,11 @@ func TestMeshAdminRenameNotice(t *testing.T) {
 	}
 }
 
-// linkState is the state of a's link to hub.
+// linkState is the state of a's link to the hub that presents the name
+// hub.
 func linkState(a *App, hub string) string {
 	for _, l := range a.node.Links() {
-		if l.Hub == hub {
+		if l.Name == hub {
 			return l.State
 		}
 	}
@@ -362,7 +328,7 @@ func TestMeshAdminActivity(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	url := "ws" + strings.TrimPrefix(b.srv.URL, "http") + "/mesh/v1/link"
-	c, _, err := websocket.Dial(ctx, url, &websocket.DialOptions{HTTPHeader: http.Header{"Benchhub-Mesh-Hub": {"lab-q"}}})
+	c, _, err := websocket.Dial(ctx, url, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,7 +346,7 @@ func TestMeshAdminActivity(t *testing.T) {
 			t.Fatalf("activity: %v %s", err, raw)
 		}
 		for _, e := range acts {
-			if d, _ := e["detail"].(string); strings.Contains(d, "lab-q") && e["kind"] == "mesh" {
+			if d, _ := e["detail"].(string); strings.Contains(d, "handshake refused from 127.0.0.1") && e["kind"] == "mesh" {
 				return true
 			}
 		}

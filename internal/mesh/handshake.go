@@ -4,13 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,21 +20,16 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
 )
 
-// The handshake proves to each side that the other has the link's secret.
-// It runs inside TLS 1.3, which has no certificate checks: the proof is
-// bound to the TLS session by its exporter, so a man in the middle, who
-// has a different session on each side, cannot pass a proof on.
+// The handshake: each hub is known by its Ed25519 key, and the hub ID is
+// a hash of it. Both sides present a self-signed certificate of their key
+// over mutual TLS 1.3; TLS proves that each holds its key, so the ID
+// needs no further proof and never travels in a message. One JSON line
+// each way follows: the dialer's hello, the acceptor's answer.
 const (
 	// handshakeTimeout bounds the whole handshake, TLS included.
 	handshakeTimeout = 10 * time.Second
 	// maxHandshakeLine is the longest handshake message.
 	maxHandshakeLine = 1 << 10
-	// exporterLabel is the TLS exporter label of the proof.
-	exporterLabel = "benchhub mesh v1"
-	// roleDialer and roleAcceptor are the side a proof is from, so a
-	// proof cannot be sent back to the side that made it.
-	roleDialer   = "dialer"
-	roleAcceptor = "acceptor"
 	// certLifetime is how long a hub's self-signed certificate is valid,
 	// and certRenew how old it may get before a new one is made. Nobody
 	// checks its dates, only its key; it only has to be a valid
@@ -46,8 +38,8 @@ const (
 	certRenew    = 12 * time.Hour
 )
 
-// peer is one side of a link. ID is the hub ID; in the key-based
-// handshake it comes from the certificate, never from a message. The
+// peer is one side of a link. ID is the hub ID, which comes from the
+// certificate, never from a message. The
 // rest is what the hub said about itself in its hello or result line.
 type peer struct {
 	Name, ID string
@@ -56,25 +48,14 @@ type peer struct {
 	Version  string
 }
 
-// oldHelloLine is the first message of each side.
-type oldHelloLine struct {
-	Hub string `json:"hub"`
-	ID  string `json:"id"`
-}
-
-// proofLine is the second message of each side.
-type proofLine struct {
-	Proof string `json:"proof"`
-}
-
 // errRefused is every refusal of the acceptor, whatever its reason. The
 // *refusal that wraps it holds the reason for this hub's log; the dialer
 // is told the reason in the result line.
 var errRefused = errors.New("mesh handshake refused")
 
 // refusal is the acceptor's reason for a refusal, for this hub's own log.
-// It never holds a key, the secret or a proof. pending marks a dialer
-// the acceptor answered pending.
+// It never holds a key. pending marks a dialer the acceptor answered
+// pending.
 type refusal struct {
 	why     string
 	pending bool
@@ -89,81 +70,6 @@ func (r *refusal) Unwrap() error {
 		return errPending
 	}
 	return errRefused
-}
-
-var oldCert struct {
-	mu   sync.Mutex
-	tls  tls.Certificate
-	made time.Time
-}
-
-// oldCertificate returns this process's throwaway certificate, making a new
-// one when it is old.
-func oldCertificate() (tls.Certificate, error) {
-	oldCert.mu.Lock()
-	defer oldCert.mu.Unlock()
-	if !oldCert.made.IsZero() && time.Since(oldCert.made) < certRenew {
-		return oldCert.tls, nil
-	}
-	pub, key, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return tls.Certificate{}, err
-	}
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 64))
-	if err != nil {
-		return tls.Certificate{}, err
-	}
-	now := time.Now()
-	tmpl := &x509.Certificate{
-		SerialNumber: serial,
-		Subject:      pkix.Name{CommonName: "benchhub mesh"},
-		NotBefore:    now.Add(-time.Minute),
-		NotAfter:     now.Add(certLifetime),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, key)
-	if err != nil {
-		return tls.Certificate{}, err
-	}
-	oldCert.tls = tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
-	oldCert.made = now
-	return oldCert.tls, nil
-}
-
-// oldTLSConfig is the TLS 1.3 configuration of the acceptor (server) or the
-// dialer. The dialer checks no certificate: the proof authenticates the
-// peer.
-func oldTLSConfig(server bool) (*tls.Config, error) {
-	cfg := &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13}
-	if server {
-		c, err := oldCertificate()
-		if err != nil {
-			return nil, err
-		}
-		cfg.Certificates = []tls.Certificate{c}
-	} else {
-		cfg.InsecureSkipVerify = true
-	}
-	return cfg, nil
-}
-
-// proof is HMAC-SHA256(secret, role ‖ dialer name ‖ dialer ID ‖ acceptor
-// name ‖ acceptor ID ‖ ekm), each ‖ one zero byte.
-func proof(secret []byte, role string, dialer, acceptor peer, ekm []byte) []byte {
-	m := hmac.New(sha256.New, secret)
-	for _, s := range []string{role, dialer.Name, dialer.ID, acceptor.Name, acceptor.ID} {
-		m.Write([]byte(s))
-		m.Write([]byte{0})
-	}
-	m.Write(ekm)
-	return m.Sum(nil)
-}
-
-// exporter is the keying material that binds a proof to the TLS session.
-func exporter(tc *tls.Conn) ([]byte, error) {
-	st := tc.ConnectionState()
-	return st.ExportKeyingMaterial(exporterLabel, nil, 32)
 }
 
 // readLine reads one line of at most max bytes, without the newline. It
@@ -228,130 +134,6 @@ func withDeadline(ctx context.Context, raw net.Conn) func() {
 	}
 }
 
-// oldDialHandshake runs the dialer's side on raw: TLS, then the proofs. self
-// is this hub, want the name the link expects the other hub to have, and
-// secret the link's secret. On success the TLS connection carries the
-// link; on failure the caller closes raw.
-func oldDialHandshake(ctx context.Context, raw net.Conn, self peer, want string, secret []byte) (*tls.Conn, peer, error) {
-	defer withDeadline(ctx, raw)()
-	cfg, err := oldTLSConfig(false)
-	if err != nil {
-		return nil, peer{}, err
-	}
-	tc := tls.Client(raw, cfg)
-	if err := tc.HandshakeContext(ctx); err != nil {
-		return nil, peer{}, fmt.Errorf("mesh handshake: TLS: %w", err)
-	}
-	if err := writeLine(tc, oldHelloLine{Hub: self.Name, ID: self.ID}); err != nil {
-		return nil, peer{}, fmt.Errorf("mesh handshake: %w", err)
-	}
-	var h oldHelloLine
-	if err := readJSON(tc, &h); err != nil {
-		return nil, peer{}, fmt.Errorf("mesh handshake: reading the other hub's name: %w", err)
-	}
-	if h.Hub != want {
-		got := h.Hub
-		if config.CheckHubName(got) != nil {
-			got = fmt.Sprintf("%.40q", got)
-		}
-		return nil, peer{}, &refusedError{fmt.Sprintf("expected %s, got %s", want, got)}
-	}
-	if !idPattern.MatchString(h.ID) {
-		return nil, peer{}, errors.New("mesh handshake: the other hub sent a malformed ID")
-	}
-	acceptor := peer{Name: h.Hub, ID: h.ID}
-	ekm, err := exporter(tc)
-	if err != nil {
-		return nil, peer{}, err
-	}
-	mine := proof(secret, roleDialer, self, acceptor, ekm)
-	if err := writeLine(tc, proofLine{Proof: base64.RawURLEncoding.EncodeToString(mine)}); err != nil {
-		return nil, peer{}, fmt.Errorf("mesh handshake: %w", err)
-	}
-	var p proofLine
-	if err := readJSON(tc, &p); err != nil {
-		return nil, peer{}, fmt.Errorf("mesh handshake: reading the other hub's proof: %w", err)
-	}
-	theirs, err := base64.RawURLEncoding.DecodeString(p.Proof)
-	if err != nil || !hmac.Equal(theirs, proof(secret, roleAcceptor, self, acceptor, ekm)) {
-		return nil, peer{}, &refusedError{"the other hub does not have this link's secret"}
-	}
-	return tc, acceptor, nil
-}
-
-// oldAcceptHandshake runs the acceptor's side on raw for a dialer whose
-// upgrade request claimed the name claimed. secretFor gives the secret of
-// an enabled link to a hub. Every refusal looks the same to the dialer:
-// this side always answers the dialer's hello, reads its proof, and then
-// sends nothing. The error, a *refusal, says why for this hub's own log.
-func oldAcceptHandshake(ctx context.Context, raw net.Conn, self peer, claimed string, secretFor func(hub string) ([]byte, bool)) (*tls.Conn, peer, error) {
-	defer withDeadline(ctx, raw)()
-	cfg, err := oldTLSConfig(true)
-	if err != nil {
-		return nil, peer{}, err
-	}
-	tc := tls.Server(raw, cfg)
-	if err := tc.HandshakeContext(ctx); err != nil {
-		return nil, peer{}, &refusal{why: "TLS: " + err.Error()}
-	}
-	var h oldHelloLine
-	if err := readJSON(tc, &h); err != nil {
-		return nil, peer{}, &refusal{why: "reading its name: " + err.Error()}
-	}
-	if err := writeLine(tc, oldHelloLine{Hub: self.Name, ID: self.ID}); err != nil {
-		return nil, peer{}, &refusal{why: err.Error()}
-	}
-	var p proofLine
-	if err := readJSON(tc, &p); err != nil {
-		return nil, peer{}, &refusal{why: "reading its proof: " + err.Error()}
-	}
-	dialer := peer{Name: h.Hub, ID: h.ID}
-
-	// Every check runs, and the HMAC is computed with a stand-in key
-	// when there is no link, so a refusal takes as long whatever its
-	// reason.
-	var why string
-	secret, ok := secretFor(dialer.Name)
-	switch {
-	case self.Name == "":
-		why = "this hub has no mesh name"
-	case dialer.Name != claimed:
-		why = "its name differs from the one it connected with"
-	case config.CheckHubName(dialer.Name) != nil || !idPattern.MatchString(dialer.ID):
-		why = "a malformed name or ID"
-	case dialer.Name == self.Name:
-		why = "it has this hub's name"
-	case dialer.ID == self.ID:
-		why = "it has this hub's ID"
-	case !ok:
-		why = "no enabled link to that hub"
-	}
-	if !ok {
-		secret = make([]byte, config.MinLinkSecretBytes)
-	}
-	ekm, err := exporter(tc)
-	if err != nil {
-		return nil, peer{}, &refusal{why: err.Error()}
-	}
-	theirs, derr := base64.RawURLEncoding.DecodeString(p.Proof)
-	good := hmac.Equal(theirs, proof(secret, roleDialer, dialer, self, ekm))
-	if why == "" && (derr != nil || !good) {
-		why = "wrong proof: the secrets differ"
-	}
-	if why != "" {
-		return nil, peer{}, &refusal{why: why}
-	}
-	mine := proof(secret, roleAcceptor, dialer, self, ekm)
-	if err := writeLine(tc, proofLine{Proof: base64.RawURLEncoding.EncodeToString(mine)}); err != nil {
-		return nil, peer{}, &refusal{why: err.Error()}
-	}
-	return tc, dialer, nil
-}
-
-// The key-based handshake: each hub is known by its Ed25519 key, and the
-// hub ID is a hash of it. Both sides present a self-signed certificate of
-// their key over mutual TLS 1.3; TLS proves that each holds its key, so
-// the ID needs no further proof and never travels in a message.
 const (
 	// resultAccepted, resultPending and resultRefused are the acceptor's
 	// answers.
@@ -410,18 +192,23 @@ func (e *pendingError) Unwrap() error { return errPending }
 // wrongIDError is a hub whose certificate does not have the key the link
 // expects: another hub at that address, or a man in the middle. got is
 // the ID it has, empty when it has no Ed25519 key at all; problem says
-// what is wrong with a certificate chain that is not a hub's.
-type wrongIDError struct{ got, problem string }
+// what is wrong with a certificate chain that is not a hub's; at is the
+// address dialed, when the dialer adds it.
+type wrongIDError struct{ got, problem, at string }
 
 // Error says that the hub at the address is not the one wanted.
 func (e *wrongIDError) Error() string {
+	where := "the hub there"
+	if e.at != "" {
+		where = "the hub at " + e.at
+	}
 	if e.problem != "" {
-		return "the hub there presented " + e.problem
+		return where + " presented " + e.problem
 	}
 	if e.got == "" {
-		return "the hub there presented no hub key"
+		return where + " presented no hub key"
 	}
-	return fmt.Sprintf("the hub there has another ID (%s)", config.ShortHubID(e.got))
+	return fmt.Sprintf("%s has another ID (%s)", where, config.ShortHubID(e.got))
 }
 
 // orOtherHub returns name, or "the other hub" when it is empty.

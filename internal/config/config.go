@@ -451,12 +451,6 @@ func (c *Config) normalize() (bool, error) {
 		return false, err
 	}
 	changed := false
-	if c.Mesh != nil && c.Mesh.syncID() {
-		changed = true
-	} else if c.Mesh != nil && c.Mesh.ID == "" {
-		c.Mesh.ID = NewHubID()
-		changed = true
-	}
 	names := map[string]bool{}
 	for i := range c.Targets {
 		if t := &c.Targets[i]; t.OldBLE != nil {

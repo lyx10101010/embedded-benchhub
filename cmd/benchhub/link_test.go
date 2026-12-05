@@ -26,24 +26,17 @@ func link(stdin string, args ...string) (code int, stdout, stderr string) {
 	return code, out.String(), errOut.String()
 }
 
-// secretAfter returns the line after the one that starts with prefix.
-func secretAfter(t *testing.T, out, prefix string) string {
-	t.Helper()
-	lines := strings.Split(out, "\n")
-	for i, l := range lines {
-		if strings.HasPrefix(l, prefix) && i+1 < len(lines) {
-			return strings.TrimSpace(lines[i+1])
-		}
-	}
-	t.Fatalf("no %q line in %q", prefix, out)
-	return ""
-}
+// Hub IDs of other hubs, for tests.
+const (
+	idB = "00000000000000000000000000000002"
+	idC = "00000000000000000000000000000003"
+)
 
 func TestLinkCommands(t *testing.T) {
 	path := userConfig(t, "")
 
 	// No links before this hub has a name.
-	code, out, errOut := link("", "add", "lab-b", "-config", path)
+	code, out, errOut := link("", "add", idB, "-config", path)
 	if code != exitError || !strings.Contains(errOut, "set this hub's name first: benchhub mesh name <name>") {
 		t.Fatalf("add before a name: exit %d, %q, %q", code, out, errOut)
 	}
@@ -55,81 +48,55 @@ func TestLinkCommands(t *testing.T) {
 		t.Fatalf("mesh name: exit %d, %q, %q", code, out, errOut)
 	}
 	m := load(t, path).Mesh
-	if m == nil || m.Name != "lab-a" || len(m.ID) != 32 {
+	if m == nil || m.Name != "lab-a" || m.Key == "" {
 		t.Fatalf("saved mesh: %+v", m)
 	}
-	id := m.ID
+	key := m.Key
 
-	code, out, errOut = link("", "add", "lab-b", "--address", "192.0.2.20:7300", "--users", "alice,claude", "-config", path)
-	if code != exitOK || !strings.HasPrefix(out, "link to lab-b added\n") {
+	grouped := config.FormatHubID(idB)
+	code, out, errOut = link("", "add", strings.ToUpper(grouped), "--address", "192.0.2.20:7300", "--users", "alice,claude", "-config", path)
+	if code != exitOK || out != "link to hub "+grouped+" added\n" {
 		t.Fatalf("add: exit %d, %q, %q", code, out, errOut)
 	}
-	secret := secretAfter(t, out, "secret (shown once; on lab-b, run: benchhub link add lab-a --secret-stdin):")
-	if len(secret) != 43 || strings.Count(out+errOut, secret) != 1 {
-		t.Fatalf("the secret is not printed once: %q %q", out, errOut)
-	}
 	m = load(t, path).Mesh
-	l, ok := m.Link("lab-b")
-	if !ok || l.Secret != secret || l.Address != "192.0.2.20:7300" || strings.Join(l.Users, ",") != "alice,claude" || m.ID != id {
+	l, ok := m.LinkByID(idB)
+	if !ok || l.ID != idB || l.Address != "192.0.2.20:7300" || strings.Join(l.Users, ",") != "alice,claude" || m.Key != key {
 		t.Fatalf("saved: %+v", m)
+	}
+	if code, out, errOut := link("", "add", idC, "-config", path); code != exitOK || out != "link to hub "+config.FormatHubID(idC)+" added\n" {
+		t.Fatalf("add lab-c: exit %d, %q, %q", code, out, errOut)
 	}
 
 	code, out, errOut = link("", "list", "-config", path)
-	if code != exitOK || strings.Contains(out+errOut, secret) {
+	if code != exitOK || strings.Contains(out+errOut, key) {
 		t.Fatalf("list: exit %d, %q, %q", code, out, errOut)
 	}
-	for _, want := range []string{"HUB", "ADDRESS", "USERS", "OFF", "lab-b", "192.0.2.20:7300", "alice,claude"} {
+	for _, want := range []string{"ID", "NAME", "ADDRESS", "USERS", "OFF", grouped, "192.0.2.20:7300", "alice,claude", "(all)"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("list lacks %q: %q", want, out)
 		}
 	}
 
-	// The other side pastes the secret.
-	pasted := config.NewLinkSecret()
-	code, out, errOut = link(pasted+"\n", "add", "lab-c", "--secret-stdin", "-config", path)
-	if code != exitOK || out != "link to lab-c added\n" || strings.Contains(out+errOut, pasted) {
-		t.Fatalf("add --secret-stdin: exit %d, %q, %q", code, out, errOut)
-	}
-	if l, ok := load(t, path).Mesh.Link("lab-c"); !ok || l.Secret != pasted || l.Address != "" {
-		t.Fatalf("saved lab-c: %+v", l)
-	}
-	// A typed password is refused and not printed.
-	if code, out, errOut := link("hunter2-hunter2\n", "add", "lab-d", "--secret-stdin", "-config", path); code != exitError || strings.Contains(out+errOut, "hunter2") {
-		t.Fatalf("a typed secret: exit %d, %q, %q", code, out, errOut)
-	}
-	if code, _, errOut := link("", "add", "lab-d", "--secret-stdin", "-config", path); code != exitError || errOut == "" {
-		t.Fatalf("no secret on stdin: exit %d, %q", code, errOut)
-	}
-	if code, _, errOut := link("", "add", "lab-b", "-config", path); code != exitError || !strings.Contains(errOut, "lab-b") {
+	if code, _, errOut := link("", "add", idB, "-config", path); code != exitError || !strings.Contains(errOut, grouped) {
 		t.Fatalf("a second link to lab-b: exit %d, %q", code, errOut)
 	}
-	if code, _, errOut := link("", "add", "lab-a", "-config", path); code != exitError || !strings.Contains(errOut, "may not name this hub") {
+	_, own, _ := m.Identity()
+	if code, _, errOut := link("", "add", own, "-config", path); code != exitError || !strings.Contains(errOut, "this hub's own ID") {
 		t.Fatalf("a link to this hub: exit %d, %q", code, errOut)
 	}
-	if code, _, errOut := link("", "add", "Lab-E", "-config", path); code != exitError || !strings.Contains(errOut, "hub name") {
-		t.Fatalf("a bad hub name: exit %d, %q", code, errOut)
+	// A key pasted for an ID is refused and not printed.
+	if code, out, errOut := link("", "add", key, "-config", path); code != exitError || strings.Contains(out+errOut, key) {
+		t.Fatalf("a key for an ID: exit %d, %q, %q", code, out, errOut)
 	}
 
-	code, out, errOut = link("", "secret", "lab-b", "-config", path)
-	if code != exitOK || !strings.HasPrefix(out, "new secret for lab-b (shown once; the link stays down until lab-b has it):\n") {
-		t.Fatalf("secret: exit %d, %q, %q", code, out, errOut)
-	}
-	rotated := secretAfter(t, out, "new secret for lab-b")
-	if l, _ := load(t, path).Mesh.Link("lab-b"); len(rotated) != 43 || rotated == secret || l.Secret != rotated {
-		t.Fatalf("rotated %q, saved %+v", rotated, l)
-	}
-	if code, _, errOut := link("", "secret", "lab-x", "-config", path); code != exitError || !strings.Contains(errOut, "lab-x") {
-		t.Fatalf("secret of an unknown link: exit %d, %q", code, errOut)
-	}
-
-	if code, out, errOut := link("", "rm", "lab-b", "-config", path); code != exitOK || out != "link to lab-b removed\n" {
+	if code, out, errOut := link("", "rm", idB, "-config", path); code != exitOK || out != "link to hub "+grouped+" removed\n" {
 		t.Fatalf("rm: exit %d, %q, %q", code, out, errOut)
 	}
 	m = load(t, path).Mesh
-	if _, ok := m.Link("lab-b"); ok || len(m.Links) != 1 {
+	if _, ok := m.LinkByID(idB); ok || len(m.Links) != 1 {
 		t.Fatalf("saved after rm: %+v", m)
 	}
-	if code, _, errOut := link("", "rm", "lab-b", "-config", path); code != exitError || !strings.Contains(errOut, "lab-b") {
+	if code, _, errOut := link("", "rm", idB, "-config", path); code != exitError || !strings.Contains(errOut, idB) {
 		t.Fatalf("rm twice: exit %d, %q", code, errOut)
 	}
 	// The users are untouched by all of this.
@@ -171,7 +138,7 @@ func TestLinkRefusesWhileTheServerRuns(t *testing.T) {
 	if code, _, errOut := meshCmd("", "name", "lab-a", "-config", path); code != exitOK {
 		t.Fatalf("mesh name: %q", errOut)
 	}
-	if code, _, errOut := link("", "add", "lab-b", "-config", path); code != exitOK {
+	if code, _, errOut := link("", "add", idB, "-config", path); code != exitOK {
 		t.Fatalf("add: %q", errOut)
 	}
 	c := load(t, path)
@@ -182,11 +149,10 @@ func TestLinkRefusesWhileTheServerRuns(t *testing.T) {
 	// Links are changed in Settings, Mesh, not in Settings, Users.
 	const wantRunning = "benchhub is running with this configuration; stop it first (systemctl --user stop benchhub) or change the mesh in Settings, Mesh"
 	for _, args := range [][]string{
-		{"add", "lab-c"},
-		{"rm", "lab-b"},
-		{"secret", "lab-b"},
+		{"add", idC},
+		{"rm", idB},
 	} {
-		code, out, errOut := link(config.NewLinkSecret()+"\n", append(args, "-config", path)...)
+		code, out, errOut := link("", append(args, "-config", path)...)
 		if code != exitError || !strings.Contains(errOut, wantRunning) || out != "" {
 			t.Errorf("link %v while running: exit %d, %q, %q", args, code, out, errOut)
 		}
@@ -198,7 +164,7 @@ func TestLinkRefusesWhileTheServerRuns(t *testing.T) {
 		t.Fatalf("changed while running: %+v", m)
 	}
 	// Listing is safe.
-	if code, out, errOut := link("", "list", "-config", path); code != exitOK || !strings.Contains(out, "lab-b") {
+	if code, out, errOut := link("", "list", "-config", path); code != exitOK || !strings.Contains(out, config.FormatHubID(idB)) {
 		t.Fatalf("list while running: exit %d, %q, %q", code, out, errOut)
 	}
 }

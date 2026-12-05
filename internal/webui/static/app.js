@@ -3330,8 +3330,7 @@
   // ---- Settings → Mesh ----------------------------------------------------------
   //
   // This hub's name and holder grace are settings like the others, saved
-  // by Save. Each link has buttons of its own, and a secret this hub makes
-  // is shown once, like a new user's token: the API never returns it again.
+  // by Save. Each link, to another hub's ID, has buttons of its own.
 
   // HUB_NAME is what a hub may be called.
   const HUB_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
@@ -3339,11 +3338,34 @@
   // LINK_STATES words a link's state, with the chip's class.
   const LINK_STATES = {
     connected: ["Connected", "ok"],
-    dialing: ["Dialing", "wait"],
-    waiting: ["Waiting to be dialed", "wait"],
+    connecting: ["Connecting", "wait"],
+    pending: ["Waiting for the other hub to accept", "wait"],
+    listening: ["Waiting to be dialed", "wait"],
+    unreachable: ["Unreachable", "bad"],
     refused: ["Refused", "bad"],
     off: ["Off", ""],
   };
+
+  // HUB_ID is a hub ID as a person writes it: 32 hex digits, which may be
+  // grouped with dashes or spaces.
+  const HUB_ID = /^[0-9a-f]{32}$/;
+
+  // hubIDOf returns the hub ID in s, or "" when s is none.
+  function hubIDOf(s) {
+    const id = s.replace(/[\s-]/g, "").toLowerCase();
+    return HUB_ID.test(id) ? id : "";
+  }
+
+  // groupedID writes a hub ID in groups of four digits.
+  function groupedID(id) {
+    return (id || "").replace(/(.{4})(?=.)/g, "$1-");
+  }
+
+  // linkName names a link's hub: the name it presented, or the start of
+  // its ID before first contact.
+  function linkName(l) {
+    return l.name || (l.id || "").slice(0, 8);
+  }
 
   // fillMesh shows m, from GET or PUT /api/v1/admin/mesh, on the Mesh tab,
   // its name and holder grace in the fields; or m.error, when it could not
@@ -3353,7 +3375,7 @@
     $("mesh-error").textContent = m.error ? `The mesh settings could not be loaded: ${m.error}` : "";
     state.mesh = m.error ? null : m;
     $("s-mesh-name").value = m.name || "";
-    $("s-mesh-id").textContent = m.id || "";
+    $("s-mesh-id").textContent = groupedID(m.id);
     $("s-mesh-id").parentElement.hidden = !m.id;
     const grace = m.holder_grace || "2m";
     const sel = $("s-mesh-grace");
@@ -3378,7 +3400,7 @@
         settingsError("mesh", "A hub's name has lower-case letters, digits and '-', and starts with a letter or digit.");
         return null;
       }
-      if (m.name && (m.links || []).length && !confirm(`Rename this hub from ${m.name} to ${name || "nothing"}?\n\nEvery link closes: the other hubs know this hub as ${m.name}. Rename the link to it on each of them.`)) return null;
+      if (m.name && (m.links || []).length && !confirm(`Rename this hub from ${m.name} to ${name || "nothing"}?\n\nEvery link closes and comes back by itself; the other hubs learn the new name.`)) return null;
       out.name = name;
     }
     if ($("s-mesh-grace").value !== m.holder_grace) out.holder_grace = $("s-mesh-grace").value;
@@ -3416,7 +3438,9 @@
   // buttons.
   function linkRow(l) {
     const tr = el("tr");
-    tr.append(el("td", "mono", l.hub));
+    const hub = el("td", "mono", linkName(l));
+    hub.title = groupedID(l.id);
+    tr.append(hub);
     tr.append(el("td", l.address ? "mono" : "no", l.address || "waits to be dialed"));
     const [word, cls] = LINK_STATES[l.state] || [l.state, ""];
     const st = el("td", "link-state");
@@ -3424,7 +3448,6 @@
     // A zero time is "not yet".
     if (l.since && !l.since.startsWith("0001-")) st.append(el("small", "", ` since ${new Date(l.since).toLocaleString()}`));
     if (l.error) st.append(el("small", "link-error", l.error));
-    if (!l.secret_set) st.append(el("small", "link-error", "No secret: rotate it, or paste the other hub's."));
     tr.append(st);
     const users = l.users || [];
     tr.append(el("td", users.length ? "" : "no", users.length ? users.join(", ") : "everyone"));
@@ -3437,8 +3460,7 @@
     };
     actions.append(
       button("Edit", "", () => openLinkForm(l)),
-      button("Rotate secret", "", () => rotateLink(l.hub)),
-      button("Remove", " danger", () => removeLink(l.hub)),
+      button("Remove", " danger", () => removeLink(l)),
     );
     tr.append(actions);
     return tr;
@@ -3487,54 +3509,44 @@
 
   // openLinkForm opens the link form for link l, or for a new link.
   function openLinkForm(l) {
-    state.meshEdit = l ? l.hub : "";
-    $("ml-title").textContent = l ? `Link to ${l.hub}` : "New link";
-    $("ml-hub").value = l ? l.hub : "";
+    state.meshEdit = l ? l.id : "";
+    $("ml-title").textContent = l ? `Link to ${linkName(l)}` : "New link";
+    $("ml-hub").value = l ? groupedID(l.id) : "";
+    $("ml-hub").readOnly = !!l;
     $("ml-address").value = (l && l.address) || "";
     $("ml-users").value = ((l && l.users) || []).join(", ");
-    $("ml-secret").value = "";
-    $("ml-secret-hint").textContent = l
-      ? "Paste a secret the other hub made, to replace this link's. Empty: keep it."
-      : "Paste the secret the other hub made for its link to this one. Empty: this hub makes one, to paste there.";
     $("ml-off").checked = !!(l && l.off);
     $("ml-save").textContent = l ? "Save link" : "Add link";
     $("ml-error").hidden = true;
     $("mesh-link-form").hidden = false;
     $("mesh-link-add").hidden = true;
-    $("ml-hub").focus();
+    (l ? $("ml-address") : $("ml-hub")).focus();
   }
 
   function closeLinkForm() {
     state.meshEdit = null;
-    $("ml-secret").value = "";
     $("mesh-link-form").hidden = true;
     $("mesh-link-add").hidden = false;
   }
 
-  // saveLink adds the link in the form, or saves the one it changes. A
-  // secret this hub makes for a new link is shown once.
+  // saveLink adds the link in the form, or saves the one it changes.
   async function saveLink() {
     const editing = state.meshEdit;
     if (editing === null) return;
-    const hub = $("ml-hub").value.trim();
-    if (!HUB_NAME.test(hub)) return formError("ml-error", "Enter the other hub's name: lower-case letters, digits and '-'.");
+    const id = hubIDOf($("ml-hub").value);
+    if (!id) return formError("ml-error", "Enter the other hub's ID: 32 hex digits, as its Settings → Mesh shows it.");
     const body = {
-      hub,
       address: $("ml-address").value.trim(),
       users: $("ml-users").value.split(",").map((u) => u.trim()).filter(Boolean),
       off: $("ml-off").checked,
     };
-    const secret = $("ml-secret").value.trim();
-    if (secret) body.secret = secret;
     try {
       if (editing) {
         await api("PUT", `/api/v1/admin/mesh/links/${encodeURIComponent(editing)}`, body);
-        toast(`Saved the link to ${hub}`);
+        toast("Saved the link");
       } else {
-        const r = await api("POST", "/api/v1/admin/mesh/links", body);
-        if (r.secret) showMeshSecret(r.hub, r.secret, false);
-        else hideMeshSecret();
-        toast(`Added a link to ${hub}`);
+        await api("POST", "/api/v1/admin/mesh/links", { id, ...body });
+        toast(`Added a link to hub ${id.slice(0, 8)}`);
       }
     } catch (err) {
       return formError("ml-error", err.message);
@@ -3543,39 +3555,17 @@
     loadMesh();
   }
 
-  // rotateLink gives the link to hub a new secret and shows it once.
-  async function rotateLink(hub) {
-    if (!confirm(`Give the link to ${hub} a new secret?\n\nThe link closes and stays down until ${hub} has the new secret.`)) return;
+  async function removeLink(l) {
+    const name = linkName(l);
+    if (!confirm(`Remove the link to ${name}? Its boards, and those of hubs reached only through it, go from the list.`)) return;
     try {
-      const r = await api("POST", `/api/v1/admin/mesh/links/${encodeURIComponent(hub)}/secret`);
-      showMeshSecret(hub, r.secret, true);
+      await api("DELETE", `/api/v1/admin/mesh/links/${encodeURIComponent(l.id)}`);
+      toast(`Removed the link to ${name}`);
     } catch (err) {
       return toast(err.message, "error");
     }
+    if (state.meshEdit === l.id) closeLinkForm();
     loadMesh();
-  }
-
-  async function removeLink(hub) {
-    if (!confirm(`Remove the link to ${hub}? Its boards, and those of hubs reached only through it, go from the list.`)) return;
-    try {
-      await api("DELETE", `/api/v1/admin/mesh/links/${encodeURIComponent(hub)}`);
-      toast(`Removed the link to ${hub}`);
-    } catch (err) {
-      return toast(err.message, "error");
-    }
-    if (state.meshEdit === hub) closeLinkForm();
-    loadMesh();
-  }
-
-  // showMeshSecret shows the secret of the link to hub, which this hub
-  // just made, rotated says whether it replaced one. It is shown only now.
-  function showMeshSecret(hub, secret, rotated) {
-    const me = (state.mesh && state.mesh.name) || state.hub || "this hub";
-    $("mesh-secret-text").textContent = rotated
-      ? `The link to ${hub} has a new secret. Paste it on ${hub}, into the Edit form of its link to ${me}; the link stays down until then. It is shown only now.`
-      : `The secret of the link to ${hub}. Paste it on ${hub}, when you add its link to ${me} there. It is shown only now: copy it before you leave this page.`;
-    $("mesh-secret-value").textContent = secret;
-    $("mesh-secret").hidden = false;
   }
 
   // hideMeshSecret takes a shown secret out of the page.
