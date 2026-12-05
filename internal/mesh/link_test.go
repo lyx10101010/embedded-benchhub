@@ -201,7 +201,7 @@ func rawDial(t *testing.T, h *testHub, self peer, secret string) (time.Duration,
 	}
 	raw := websocket.NetConn(ctx, c, websocket.MessageBinary)
 	defer raw.Close()
-	_, _, err = dialHandshake(ctx, raw, self, h.name, key)
+	_, _, err = oldDialHandshake(ctx, raw, self, h.name, key)
 	return time.Since(start), err
 }
 
@@ -216,9 +216,9 @@ func TestRefusalsLookAlike(t *testing.T) {
 		self   peer
 		secret string
 	}{
-		{peer{"lab-a", id(1)}, wrongSecret}, // wrong secret
-		{peer{"lab-x", id(9)}, testSecret},  // unknown hub
-		{peer{"lab-c", id(3)}, testSecret},  // link off
+		{peer{Name: "lab-a", ID: id(1)}, wrongSecret}, // wrong secret
+		{peer{Name: "lab-x", ID: id(9)}, testSecret},  // unknown hub
+		{peer{Name: "lab-c", ID: id(3)}, testSecret},  // link off
 	}
 	var errs []error
 	var took []time.Duration
@@ -242,7 +242,7 @@ func TestRefusalsLookAlike(t *testing.T) {
 		t.Errorf("the second attempt took %v; the throttle should delay it", took[1])
 	}
 	// The right secret from a known hub still gets in.
-	if _, err := rawDial(t, b, peer{"lab-a", id(1)}, testSecret); err != nil {
+	if _, err := rawDial(t, b, peer{Name: "lab-a", ID: id(1)}, testSecret); err != nil {
 		t.Fatalf("good handshake after refusals: %v", err)
 	}
 
@@ -264,8 +264,8 @@ func TestRefusalsLookAlike(t *testing.T) {
 func TestOwnNameRefused(t *testing.T) {
 	b := newHub(t, "lab-b", 2)
 	b.start(t, config.Link{Hub: "lab-a", Secret: testSecret})
-	_, unknown := rawDial(t, b, peer{"lab-x", id(9)}, testSecret)
-	_, own := rawDial(t, b, peer{"lab-b", id(9)}, testSecret)
+	_, unknown := rawDial(t, b, peer{Name: "lab-x", ID: id(9)}, testSecret)
+	_, own := rawDial(t, b, peer{Name: "lab-b", ID: id(9)}, testSecret)
 	if unknown == nil || own == nil || unknown.Error() != own.Error() {
 		t.Fatalf("own name %v, unknown hub %v", own, unknown)
 	}

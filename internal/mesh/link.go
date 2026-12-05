@@ -454,7 +454,7 @@ func (n *Node) dial(ctx context.Context, hub, address string, secret []byte, sel
 	}
 	raw := websocket.NetConn(n.ctx, c, websocket.MessageBinary)
 	c.SetReadLimit(wsReadLimit)
-	tc, p, err := dialHandshake(hctx, raw, self, hub, secret)
+	tc, p, err := oldDialHandshake(hctx, raw, self, hub, secret)
 	if err != nil {
 		raw.Close()
 		var re *refusedError
@@ -515,7 +515,7 @@ func (n *Node) Accept(w http.ResponseWriter, r *http.Request) {
 		gen = g
 		return key, ok
 	}
-	tc, p, err := acceptHandshake(n.ctx, raw, self, claimed, secretFor)
+	tc, p, err := oldAcceptHandshake(n.ctx, raw, self, claimed, secretFor)
 	if err != nil {
 		done(false)
 		why := err.Error()
