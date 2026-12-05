@@ -508,10 +508,10 @@ func (n *Node) pruneLostLocked() {
 	}
 }
 
-// SetConfig applies a new mesh configuration. A link whose entry changed
-// (address, users or off) is closed and set up again; one whose only
-// change is the name its hub presented stays up. A removed link is
-// closed; a new name or key closes every link.
+// SetConfig applies a new mesh configuration. A link whose address or
+// off changed is closed and set up again; one whose users or saved name
+// changed stays up, the users applying from its next request. A removed
+// link is closed; a new name or key closes every link.
 func (n *Node) SetConfig(cfg config.Mesh) error {
 	m, key, id, err := checkConfig(cfg)
 	if err != nil {
@@ -572,7 +572,9 @@ func (n *Node) SetConfig(cfg config.Mesh) error {
 			ls.state, ls.err, ls.since = n.idleStateLocked(ls), "", time.Now()
 			n.startDialLocked(ls)
 		default:
-			ls.cfg = l // a learned name: the link stays as it is
+			// Users or a learned name: the link stays as it is, and
+			// checkClaim reads the new users on its next request.
+			ls.cfg = l
 		}
 	}
 	for id, l := range want {
@@ -594,11 +596,14 @@ func (n *Node) SetConfig(cfg config.Mesh) error {
 	return nil
 }
 
-// sameLink reports whether two entries of one link are alike. The name
-// is left out: it is what the other hub presented, which the link learns
-// and saves without starting again.
+// sameLink reports whether two entries of one link may share its
+// session. The name is left out: it is what the other hub presented,
+// which the link learns and saves without starting again. So are the
+// users: claims are checked against them per request, and holders a
+// narrowed link no longer allows are released by the app, so closing the
+// link would only drop the streams on it.
 func sameLink(a, b config.Link) bool {
-	return a.ID == b.ID && a.Address == b.Address && a.Off == b.Off && slices.Equal(a.Users, b.Users)
+	return a.ID == b.ID && a.Address == b.Address && a.Off == b.Off
 }
 
 // selfPeer is this hub's name and ID.

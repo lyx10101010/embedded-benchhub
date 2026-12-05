@@ -747,16 +747,15 @@ func TestSetConfigClosesChangedLink(t *testing.T) {
 		t.Fatalf("a learned name restarted the link: %+v", l)
 	}
 
+	// The users it may speak for are read per request: changing them
+	// leaves the link up too.
 	cfg.Links[0].Users = []string{"alice"}
 	if err := an.SetConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the link comes back", func() bool {
-		l := an.Links()[0]
-		return l.State == "connected" && l.Since.After(since)
-	})
-	if downs := a.eventsOf("link_down"); len(downs) == 0 {
-		t.Error("no link_down event")
+	time.Sleep(200 * time.Millisecond)
+	if l := an.Links()[0]; l.State != "connected" || !l.Since.Equal(since) || len(a.eventsOf("link_down")) != 0 {
+		t.Fatalf("a users edit restarted the link: %+v", l)
 	}
 	an.mu.Lock()
 	users := an.links[b.id].cfg.Users

@@ -850,6 +850,45 @@ func TestLearnedNameDoesNotRestartLink(t *testing.T) {
 	}
 }
 
+// Editing a link's users, narrower or wider, keeps it up: the users are
+// checked per request.
+func TestUsersEditDoesNotRestartLink(t *testing.T) {
+	mb := newMeshBenches(t, [][2]string{{"lab-a", "lab-b"}}, nil)
+	b := mb.hub("lab-b")
+	ups := func() int {
+		n := 0
+		for _, e := range b.app.MeshActivity() {
+			if strings.Contains(e.Detail, " up (") {
+				n++
+			}
+		}
+		return n
+	}
+	waitUntil(t, 5*time.Second, "lab-b logs the link up", func() bool { return ups() == 1 })
+	var since time.Time
+	for _, l := range b.app.node.Links() {
+		since = l.Since
+	}
+	for _, users := range [][]string{{"alice"}, {"alice", "claude"}, {}} {
+		info, err := b.app.UpdateLink("lab-a", api.LinkUpdate{Users: &users})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.State != "connected" || !info.Since.Equal(since) {
+			t.Fatalf("after users %v: %+v", users, info)
+		}
+	}
+	time.Sleep(300 * time.Millisecond)
+	for _, e := range b.app.MeshActivity() {
+		if strings.Contains(e.Detail, " down") {
+			t.Fatalf("the link went down: %+v", b.app.MeshActivity())
+		}
+	}
+	if n := ups(); n != 1 {
+		t.Fatalf("%d links up", n)
+	}
+}
+
 // meshHubs is GET /api/v1/mesh/hubs on b as alice.
 func meshHubs(t *testing.T, b *bench) map[string]map[string]any {
 	t.Helper()

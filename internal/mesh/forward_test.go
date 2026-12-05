@@ -280,6 +280,40 @@ func TestClaimRefusedAtOwnerAndTransit(t *testing.T) {
 	})
 }
 
+// Narrowing a live link's users applies to its next request at once,
+// and the link stays up: no stream on it is dropped.
+func TestUsersEditAppliesToLiveLink(t *testing.T) {
+	l := newLine(t, lineOpts{})
+	since := linkTo(l.cn, l.b.id).Since
+	rt, err := l.an.Transport(principalOf("human", "bob"), "lab-c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, b := get(t, rt, "/x", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("bob before the edit: %d %s", resp.StatusCode, b)
+	}
+	cb := l.c.to(l.b, false)
+	cb.Users = []string{"alice"}
+	if err := l.cn.SetConfig(l.c.config(cb)); err != nil {
+		t.Fatal(err)
+	}
+	resp, b := get(t, rt, "/x", nil)
+	if msg, code := decodeErr(t, b); resp.StatusCode != http.StatusForbidden || code != "forbidden" ||
+		msg != "lab-c does not let lab-b speak for bob here" {
+		t.Fatalf("bob after lab-c narrowed the link: %d %q %q", resp.StatusCode, code, msg)
+	}
+	rt, _ = l.an.Transport(principalOf("human", "alice"), "lab-c")
+	if resp, b := get(t, rt, "/x", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("alice after the edit: %d %s", resp.StatusCode, b)
+	}
+	if st := linkTo(l.cn, l.b.id); st.State != "connected" || !st.Since.Equal(since) || len(l.c.eventsOf("link_down")) != 0 {
+		t.Fatalf("the users edit restarted lab-c's link to lab-b: %+v", st)
+	}
+	if n := l.recC.hits.Load(); n != 2 {
+		t.Fatalf("lab-c's handler ran %d times, want 2 (bob before, alice after)", n)
+	}
+}
+
 // A page or an agent polling a board list it may not see makes one
 // refused claim every few seconds. Each is refused, but the activity log
 // gets one entry per neighbour and user in claimWindow, and the next one

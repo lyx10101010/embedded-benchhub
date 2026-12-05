@@ -290,8 +290,9 @@ func (a *App) MeshActivity() []target.Event {
 
 // changeMesh applies change to a copy of the configuration, which has a
 // mesh section, checks the mesh, gives this hub a key if it has none,
-// saves, and hands the mesh to the node: a changed link closes and is set
-// up again, a removed one closes, a rename closes them all. It returns
+// saves, and hands the mesh to the node: a link whose address or off
+// changed closes and is set up again, one whose users or name changed
+// stays up, a removed one closes, a rename closes them all. It returns
 // the mesh now in use, a copy. Nothing changes when change or the check
 // fails; a failed check is errConfig.
 func (a *App) changeMesh(change func(*config.Config) error) (*config.Mesh, error) {
