@@ -31,6 +31,7 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/serial"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/sshconsole"
 	"github.com/lyx10101010/embedded-benchhub/internal/mcpserver"
+	"github.com/lyx10101010/embedded-benchhub/internal/mesh"
 	"github.com/lyx10101010/embedded-benchhub/internal/stream"
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 	"github.com/lyx10101010/embedded-benchhub/internal/uploads"
@@ -65,6 +66,14 @@ type App struct {
 	upd      *selfUpdate
 	ble      *bluetooth.Hub
 	bleLog   *audit.Log
+
+	// node is this hub's place in the mesh; it is in no mesh when its
+	// name is empty.
+	node *mesh.Node
+	// meshEvents is the mesh activity: links, refusals, conflicts and
+	// holders released by the grace. meshLog writes it to disk.
+	meshEvents *target.EventLog
+	meshLog    *audit.Log
 }
 
 // runner stops the consoles of one target and waits for them to let go of
@@ -137,6 +146,12 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 	}
 	a.Auth = auth.New(usersOf(cfg))
 	a.Auth.SetLogger(logger)
+	if a.node, err = a.newMesh(cfg); err != nil {
+		a.Close()
+		return nil, err
+	}
+	remote := meshRemote{a.node}
+	fanout := api.NewFanout(remote)
 
 	srv := &api.Server{
 		Registry:     a.Registry,
@@ -149,13 +164,24 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 		Uploads:      a.uploads,
 		AgentsMayUse: a.agentsMayUse,
 		Bluetooth:    a.ble,
+		Remote:       remote,
+		Fanout:       fanout,
 		MCP: mcpserver.Handler(mcpserver.Options{
 			Registry: a.Registry, Auth: a.Auth, LogFor: a.LogFor, Uploads: a.uploads, Version: version,
-			Groups: a.mcpGroups, Bluetooth: a.ble,
+			Groups: a.mcpGroups, Bluetooth: a.ble, Remote: remote, Fanout: fanout,
 		}),
-		Web:     webui.Handler(),
-		Version: version,
+		// The MCP server of users of other hubs, which the mesh
+		// dispatcher reaches through MeshHandler only. It offers what
+		// this hub's own hardware offers, and sends nothing on.
+		MeshMCP: mcpserver.Handler(mcpserver.Options{
+			Registry: a.Registry, Auth: a.Auth, LogFor: a.LogFor, Uploads: a.uploads, Version: version,
+			Groups: a.localGroups, Hub: a.node.Self, FromContext: true,
+		}),
+		MeshLink: http.HandlerFunc(a.node.Accept),
+		Web:      webui.Handler(),
+		Version:  version,
 	}
+	a.node.SetInbound(srv.MeshHandler())
 	a.page = newPageWatch()
 	a.handler = a.page.wrap(srv.Handler())
 	return a, nil
@@ -396,6 +422,8 @@ func (a *App) Start(ctx context.Context) {
 	a.mu.Unlock()
 	go a.idleLoop(ctx)
 	go a.updateLoop(ctx)
+	go a.node.Run(ctx)
+	go a.graceLoop(ctx)
 }
 
 // startTargetLocked runs the consoles and probe of a target if the app has
@@ -505,9 +533,15 @@ func (a *App) LogFor(name string) *audit.Log {
 	return a.logs[name]
 }
 
-// Close stops all consoles, closes the session logs and, when Serve is not
-// running, the ports opened by Listen.
+// Close closes the links to other hubs, stops all consoles, closes the
+// session logs and, when Serve is not running, the ports opened by
+// Listen.
 func (a *App) Close() {
+	// Links go first: nothing reaches the boards from other hubs while
+	// they stop, and the link events are logged before the log closes.
+	if a.node != nil {
+		a.node.Close()
+	}
 	a.mu.Lock()
 	if a.net.srv == nil {
 		if a.net.web != nil {
@@ -533,6 +567,9 @@ func (a *App) Close() {
 	}
 	if a.bleLog != nil {
 		_ = a.bleLog.Close()
+	}
+	if a.meshLog != nil {
+		_ = a.meshLog.Close()
 	}
 }
 

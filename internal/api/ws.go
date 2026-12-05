@@ -70,9 +70,9 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid or expired ticket", http.StatusUnauthorized)
 		return
 	}
-	if s.Remote != nil {
+	if self := s.meshSelf(); self != "" {
 		name := r.PathValue("target")
-		hub, board, ok := SplitName(name, s.Remote.Self())
+		hub, board, ok := SplitName(name, self)
 		switch {
 		case !ok:
 			writeErr(w, notFound{unknownTarget{name}})

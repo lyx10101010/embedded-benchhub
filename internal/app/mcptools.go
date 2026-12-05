@@ -47,14 +47,43 @@ func toolGroups(cfg *config.Config) []api.ToolGroup {
 	return out
 }
 
-// mcpGroups returns the tool groups agents are offered right now.
-func (a *App) mcpGroups() []string {
+// localGroups returns the tool groups this hub's own hardware offers
+// agents right now: on, and with the hardware they are for. The mesh
+// announces them to other hubs, and users of other hubs are offered
+// them here.
+func (a *App) localGroups() []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	out := []string{}
 	for _, g := range toolGroups(a.cfg) {
 		if g.On && g.Available {
 			out = append(out, g.Name)
+		}
+	}
+	return out
+}
+
+// mcpGroups returns the tool groups this hub's agents are offered right
+// now: this hub's own, and those the hubs it reaches offer for their
+// boards, as far as this hub's owner leaves them on. A bench without a
+// probe still offers the probe tools for a probe on another hub.
+// Bluetooth is always the adapter of the hub the agent is connected to,
+// so another hub's does not count.
+func (a *App) mcpGroups() []string {
+	out := a.localGroups()
+	var announced []string
+	self := a.node.Self()
+	for _, h := range a.node.Hubs() {
+		if h.Conflict || h.Name == self {
+			continue
+		}
+		announced = append(announced, h.Groups...)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, g := range mcpserver.Groups {
+		if g != mcpserver.GroupBLE && !slices.Contains(out, g) && slices.Contains(announced, g) && groupOn(a.cfg, g) {
+			out = append(out, g)
 		}
 	}
 	return out

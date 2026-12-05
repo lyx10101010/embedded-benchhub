@@ -81,7 +81,8 @@ const targetsPrefix = "/api/v1/targets/"
 // only the paths of boards are looked at, never /api/v1/admin/….
 func (s *Server) forward(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.Remote == nil {
+		self := s.meshSelf()
+		if self == "" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -96,7 +97,7 @@ func (s *Server) forward(next http.Handler) http.Handler {
 		}
 		name, err1 := url.PathUnescape(seg)
 		plainTail, err2 := url.PathUnescape(tail)
-		hub, board, ok := SplitName(name, s.Remote.Self())
+		hub, board, ok := SplitName(name, self)
 		if err1 != nil || err2 != nil || !ok {
 			writeErr(w, notFound{unknownTarget{name}})
 			return
@@ -118,6 +119,15 @@ func (s *Server) forward(next http.Handler) http.Handler {
 		}
 		s.proxy(w, r, hub, rt, targetsPrefix+board+plainTail, targetsPrefix+url.PathEscape(board)+tail)
 	})
+}
+
+// meshSelf is this hub's name in the mesh; "" when it is in none, and
+// then names with a hub are boards like any other, which do not exist.
+func (s *Server) meshSelf() string {
+	if s.Remote == nil {
+		return ""
+	}
+	return s.Remote.Self()
 }
 
 // withPath is r with another path, escaped and not.
