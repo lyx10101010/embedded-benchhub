@@ -624,13 +624,6 @@ func (n *Node) startSession(tc *tls.Conn, p, self peer, dialed bool, gen int, fr
 // drop). The other is closed with reason "duplicate".
 func (n *Node) register(s *session) error {
 	n.mu.Lock()
-	// yamux marks a session closed before its watcher runs sessionEnded,
-	// which takes n.mu: a session open here is one sessionEnded will find
-	// registered. One already closed would stay "connected" for ever.
-	if s.ys.IsClosed() {
-		n.mu.Unlock()
-		return errors.New("the link closed while it was set up")
-	}
 	ls := n.links[s.hub]
 	if n.closed || ls == nil || ls.gen != s.gen || ls.cfg.Off || n.self.Name == "" {
 		n.mu.Unlock()
@@ -652,6 +645,16 @@ func (n *Node) register(s *session) error {
 		s.farewell("duplicate")
 		n.emit("link_down", s.hub, fmt.Sprintf("duplicate link to %s closed; the one %s dialed stays", s.hub, keeper))
 		return errDuplicate
+	}
+	// yamux marks a session closed before its watcher runs sessionEnded,
+	// which takes n.mu: a session open here is one sessionEnded will find
+	// registered. One already closed would stay "connected" for ever.
+	// This comes after the duplicate check: the other side may already
+	// have closed a duplicate it lost, and this side must still see it
+	// as one.
+	if s.ys.IsClosed() {
+		n.mu.Unlock()
+		return errors.New("the link closed while it was set up")
 	}
 	ls.sess = s
 	ls.version = s.version
