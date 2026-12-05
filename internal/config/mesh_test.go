@@ -160,6 +160,8 @@ func TestMeshIDGenerated(t *testing.T) {
 		t.Fatalf("id changed from %q to %q", id, again.Mesh.ID)
 	}
 
+	// LoadOrCreate gives every hub a mesh section with a key; Load does
+	// not (TestLoadDoesNotCreateMeshKey).
 	plain := filepath.Join(dir, "plain.yaml")
 	if err := os.WriteFile(plain, []byte("listen: 127.0.0.1:7300\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -168,15 +170,8 @@ func TestMeshIDGenerated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Save(); err != nil {
-		t.Fatal(err)
-	}
-	body, err := os.ReadFile(plain)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p.Mesh != nil || strings.Contains(string(body), "mesh") {
-		t.Fatalf("a file without mesh got one:\n%s", body)
+	if p.Mesh == nil || p.Mesh.Key == "" || p.Mesh.ID == "" {
+		t.Fatalf("a file without mesh got no identity: %+v", p.Mesh)
 	}
 }
 

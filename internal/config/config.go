@@ -72,7 +72,8 @@ type Config struct {
 	Users []User `yaml:"users"`
 	// Targets are the boards (devices) on this bench.
 	Targets []Target `yaml:"targets"`
-	// Mesh links this hub to other hubs. Without it the hub stands alone.
+	// Mesh links this hub to other hubs. LoadOrCreate always makes it, with
+	// the hub's key and name.
 	Mesh *Mesh `yaml:"mesh,omitempty"`
 
 	// OldTokens and OldSSHKeys are read only to refuse a file from before
@@ -393,6 +394,7 @@ func LoadOrCreate(path string) (cfg *Config, created bool, err error) {
 	if _, statErr := os.Stat(path); errors.Is(statErr, os.ErrNotExist) {
 		c := Default()
 		c.Path = path
+		c.EnsureMeshIdentity()
 		if err := c.Save(); err != nil {
 			return nil, false, err
 		}
@@ -401,6 +403,9 @@ func LoadOrCreate(path string) (cfg *Config, created bool, err error) {
 	c, changed, err := parse(path)
 	if err != nil {
 		return nil, false, err
+	}
+	if c.EnsureMeshIdentity() {
+		changed = true
 	}
 	if changed {
 		if err := c.Save(); err != nil {
@@ -446,7 +451,9 @@ func (c *Config) normalize() (bool, error) {
 		return false, err
 	}
 	changed := false
-	if c.Mesh != nil && c.Mesh.ID == "" {
+	if c.Mesh != nil && c.Mesh.syncID() {
+		changed = true
+	} else if c.Mesh != nil && c.Mesh.ID == "" {
 		c.Mesh.ID = NewHubID()
 		changed = true
 	}
