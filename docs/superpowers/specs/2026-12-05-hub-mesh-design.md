@@ -590,8 +590,10 @@ browser or agent cannot send them through):
   a broken stream to it); a proxied WebSocket closes with reason "link to
   lab-b lost", and the page shows it on the pane and reconnects with
   backoff. At the owner, the request context ends, so `exec`, `expect` and
-  waits stop; a flash runs to completion, as when a person takes control
-  (design.md, "Debug probes").
+  waits stop; a probe flash or erase runs to completion, as when a person
+  takes control (design.md, "Debug probes"). A serial flash (esptool) runs
+  under the request's context, so it is stopped and the chip may be left
+  half-written; it has to be flashed again.
 - **Remote holders keep control.** The owner keeps a holder whose hub it
   can no longer reach for `mesh.holder_grace` (2 min). Then `app` calls
   `t.ReleaseWhere(func(a Actor) bool { return a.Origin == hub },

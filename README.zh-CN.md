@@ -183,7 +183,7 @@ benchhub release router-01
 
 板子分散在好几台电脑上、每台各跑一个 benchhub 时，可以把这些 hub 连起来。在 **Settings → Mesh** 里给每个 hub 起个名字，再添加一条连接，填上对方 hub 的地址和一个密钥：密钥由一边生成，另一边粘贴（也可以用 `benchhub mesh name` 和 `benchhub link add`）。之后，所有连上的 hub 的板子都会以 `hub/board` 的形式出现在网页、`benchhub list` 和 `list_targets` 里，比如 `lab-b/imx`；连到任何一个 hub 的 agent 都能用它们，登录到这个 hub 的人也一样。连接可以串起来：隔着两个 hub 的板子也能用。
 
-板子插在哪个 hub 上，就由哪个 hub 说了算：谁能看、能做什么，谁持有控制权，会话日志也记在那里。连上之后，谁的板子都不会自动露出来，要等板子的主人放开：设备的 **Access** 标签页里设置 **Users of other hubs** 的级别（默认 none）；按用户名的授权，不管这个用户在哪个 hub 登录都有效。管理员权限永远不会跨过连接，每条连接还规定了对方 hub 可以代表哪些用户。连接是加密的；只在局域网或 VPN 里使用。蓝牙、GDB、SSH 登录和管理功能都只在各自的 hub 上用。详见 [docs/mesh.md](docs/mesh.md)。
+板子插在哪个 hub 上，就由哪个 hub 说了算：谁能看、能做什么，谁持有控制权，会话日志也记在那里。连上之后，谁的板子都不会自动露出来，要等板子的主人放开：设备的 **Access** 标签页里设置 **Users of other hubs** 的级别（默认 none）；按用户名的授权，不管这个用户在哪个 hub 登录都有效。管理员权限永远不会跨过连接，每条连接还可以限定对方 hub 能代表哪些用户（默认是所有用户）。连接是加密的；只在局域网或 VPN 里使用。蓝牙、GDB、SSH 登录和管理功能都只在各自的 hub 上用。详见 [docs/mesh.md](docs/mesh.md)。
 
 ### 在线更新
 

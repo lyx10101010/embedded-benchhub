@@ -39,7 +39,7 @@ benchhub mesh name lab-b
 benchhub link add lab-a --secret-stdin
 ```
 
-Then start both hubs. `benchhub link list` shows the links, never their secrets; `benchhub link rm lab-b` removes one.
+Then start both hubs. `benchhub link list` shows the links, never their secrets; `benchhub link rm lab-b` removes one. `--users alice,claude` on `link add` limits the users the other hub may speak for here (see [The trust model](#the-trust-model)); without it, everyone.
 
 ### The secret
 
@@ -112,7 +112,7 @@ User names are meant to be unique across the team. A grant to `bob` is a grant t
 
 - **Trust is hop by hop.** A hub believes which user a request is for only from a hub it has a link to, and only for the users that link's `users` list allows (everyone when the list is empty). A hub in the middle checks the same for its own neighbours, so each owner's list holds on the whole way behind it. A request a link may not carry is refused with `forbidden`, for example "lab-c does not let lab-b speak for alice here", and the refusal goes into the activity log.
 - **So a hub you link to can speak for any user its link allows**, including users signed in to hubs behind it, and it can announce routes to any hub name. Link only hubs whose owners you trust with those users, and narrow each link's `users` to the people and agents who need your boards from there. `local@lab-a` in a list is the person at `lab-a`'s bench PC.
-- **Links are encrypted and authenticated.** A link is a WebSocket on the hub's web port with TLS 1.3 inside it, and both sides prove they hold the link's secret, bound to that TLS session. A listener on the network sees nothing, a man in the middle cannot complete a handshake, and a recorded session cannot be replayed. A handshake for a hub without a link, for a link that is off, and with a wrong secret all get the same answer. Failed handshakes slow down the next ones from the same address, as failed password logins do.
+- **Links are encrypted and authenticated.** A link is a WebSocket on the hub's web port with TLS 1.3 inside it, and both sides prove they hold the link's secret, bound to that TLS session. What a listener on the network sees is encrypted (only the hub name in the request that opens the link is in the clear), a man in the middle cannot complete a handshake, and a recorded session cannot be replayed. A handshake for a hub without a link, for a link that is off, and with a wrong secret all get the same answer. Failed handshakes slow down the next ones from the same address, as failed password logins do.
 - **What it does not change.** Browsers and agents still reach their own hub over plain HTTP; the advice in [linux-service.md](linux-service.md) (an SSH tunnel, or a TLS reverse proxy) stands.
 - **Never on the internet.** Links are for a LAN or a VPN, like the hubs themselves.
 
@@ -145,7 +145,7 @@ benchhub never guesses which of two hubs called `lab-c` you meant, because a gue
 
 ### When a link drops: the holder grace
 
-- Calls in flight end at once. The caller gets `mesh_unreachable`, and on the owning hub the request's work stops: `exec`, `expect` and waits end. A flash runs to completion, as when a person takes control, because stopping halfway would leave the chip half-written.
+- Calls in flight end at once. The caller gets `mesh_unreachable`, and on the owning hub the request's work stops: `exec`, `expect` and waits end. A probe flash or erase runs to completion, as when a person takes control, because stopping halfway would leave the chip half-written. A flash over the serial port (esptool) is stopped instead, and the chip may be left half-written: flash it again once the link is back.
 - Control held by users of a hub the owner can no longer reach is **kept** for the holder grace, 2 minutes by default, so a short Wi-Fi drop does not cost an agent the board in the middle of a task. When the link comes back within that time, the control is still theirs.
 - After the grace the owner releases it, with the entry "control released: lab-a unreachable for 2m" in the board's timeline.
 - Set the grace in **Settings → Mesh** (**Keep control of users of an unreachable hub for**, from none to 1 hour) or as `mesh.holder_grace`. The usual idle release still applies.
