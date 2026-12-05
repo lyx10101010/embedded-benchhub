@@ -450,7 +450,13 @@ func (c *Client) Attach(ctx context.Context, target, console string) (*Session, 
 	if err != nil {
 		return nil, err
 	}
-	u.Path += "/ws/targets/" + url.PathEscape(target) + "/consoles/" + url.PathEscape(console)
+	// Set the escaped path with the plain one: a board of another hub
+	// ("hub/board") must stay one segment, escaped once, as in c.do.
+	raw := u.EscapedPath() + "/ws/targets/" + url.PathEscape(target) + "/consoles/" + url.PathEscape(console)
+	if u.Path, err = url.PathUnescape(raw); err != nil {
+		return nil, err
+	}
+	u.RawPath = raw
 	u.RawQuery = url.Values{"ticket": {ticket.Ticket}}.Encode()
 	conn, resp, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{HTTPClient: c.http()})
 	if err != nil {

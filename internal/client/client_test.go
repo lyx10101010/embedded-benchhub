@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/coder/websocket"
 )
 
 // Acquire and Release send the consoles they are given, and nothing when
@@ -80,5 +82,34 @@ func TestClientRemoteTarget(t *testing.T) {
 	}
 	if h := tg.Control.Holder; h == nil || h.Origin != "lab-a" {
 		t.Fatalf("holder: %+v", tg.Control.Holder)
+	}
+}
+
+// Attach keeps a board of another hub in one path segment of the WebSocket
+// URL, escaped once, as REST requests do.
+func TestClientAttachRemoteTarget(t *testing.T) {
+	var path string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/ws-ticket" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"ticket":"t"}`)
+			return
+		}
+		path = r.URL.EscapedPath()
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		_ = c.Close(websocket.StatusNormalClosure, "")
+	}))
+	defer srv.Close()
+	cl := &Client{URL: srv.URL}
+	s, err := cl.Attach(context.Background(), "lab-b/imx", "a/b")
+	if err != nil {
+		t.Fatalf("attach: %v (path %s)", err, path)
+	}
+	defer s.conn.CloseNow()
+	if path != "/ws/targets/lab-b%2Fimx/consoles/a%2Fb" {
+		t.Fatalf("path: %s", path)
 	}
 }
