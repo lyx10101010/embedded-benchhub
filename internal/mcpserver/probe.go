@@ -56,7 +56,7 @@ const noFlashInstructions = `
   Settings, AI tools.`
 
 type probeIn struct {
-	Target string `json:"target,omitempty" jsonschema:"target name; may be omitted when there is only one target"`
+	Target string `json:"target,omitempty" jsonschema:"board name, or hub/board for a board of another hub; may be omitted when this hub has only one board"`
 }
 
 func (t *tools) probeTarget(a target.Actor, name string) (*target.Target, target.Probe, error) {

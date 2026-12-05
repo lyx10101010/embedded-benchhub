@@ -29,7 +29,7 @@ func TestToolsSeeTheWholePrincipal(t *testing.T) {
 	t.Cleanup(srv.Close)
 	list := func(token string) string {
 		t.Helper()
-		code, reply := rpc(t, srv.URL, token, modern, "tools/call", map[string]any{"name": "list_targets", "arguments": map[string]any{}})
+		code, reply := rpc(t, srv.URL, token, ForwardProtocol, "tools/call", map[string]any{"name": "list_targets", "arguments": map[string]any{}})
 		b, _ := json.Marshal(reply)
 		if code != http.StatusOK {
 			t.Fatalf("list_targets: %d %s", code, b)

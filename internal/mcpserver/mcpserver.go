@@ -148,6 +148,20 @@ type Options struct {
 	// Bluetooth is the bench's Bluetooth LE adapter; nil leaves the
 	// Bluetooth tools out.
 	Bluetooth *bluetooth.Hub
+	// Remote forwards tool calls for boards of other hubs (hub/board) to
+	// the hub that owns them; nil: this hub is in no mesh.
+	Remote api.Remote
+	// Fanout adds the boards of other hubs to list_targets; may be nil.
+	Fanout *api.Fanout
+	// Hub returns this hub's name, on the owner's side of the mesh: names
+	// of boards in what the tools print are qualified with it, as users
+	// of other hubs address them.
+	Hub func() string
+	// FromContext takes the caller from the request's context
+	// (auth.From) instead of a bearer token, and answers in JSON: for the
+	// owner's side of the mesh, where the mesh dispatcher has put the
+	// user of another hub there.
+	FromContext bool
 }
 
 // Handler returns an authenticated streamable-HTTP MCP handler.
@@ -174,15 +188,46 @@ func Handler(opts Options) http.Handler {
 	}
 	h := mcp.NewStreamableHTTPHandler(server, &mcp.StreamableHTTPOptions{
 		Stateless: true,
+		// The edge waits for one JSON answer to a forwarded call.
+		JSONResponse: opts.FromContext,
+		// Requests come from the mesh dispatcher with Host <hub>.mesh, not
+		// from a browser: the public port never mounts this handler.
+		DisableLocalhostProtection: opts.FromContext,
 	})
+	info := func(p auth.Principal) *mcpauth.TokenInfo {
+		return &mcpauth.TokenInfo{UserID: p.Name, Scopes: []string{string(p.Kind)}, Extra: map[string]any{principalKey: p}}
+	}
 	verify := func(_ context.Context, token string, _ *http.Request) (*mcpauth.TokenInfo, error) {
 		p, ok := opts.Auth.Lookup(token)
 		if !ok {
 			return nil, mcpauth.ErrInvalidToken
 		}
-		return &mcpauth.TokenInfo{UserID: p.Name, Scopes: []string{string(p.Kind)}, Extra: map[string]any{principalKey: p}}, nil
+		return info(p), nil
 	}
-	return mcpauth.RequireBearerToken(verify, &mcpauth.RequireBearerTokenOptions{AllowMissingExpiration: true})(h)
+	if opts.FromContext {
+		// The caller is the one the mesh dispatcher put in the context;
+		// a token in the request counts for nothing.
+		verify = func(_ context.Context, _ string, r *http.Request) (*mcpauth.TokenInfo, error) {
+			p, ok := auth.From(r.Context())
+			if !ok {
+				return nil, mcpauth.ErrInvalidToken
+			}
+			return info(p), nil
+		}
+	}
+	checked := mcpauth.RequireBearerToken(verify, &mcpauth.RequireBearerTokenOptions{AllowMissingExpiration: true})(h)
+	if !opts.FromContext {
+		return checked
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// RequireBearerToken wants a token before it asks verify, and
+		// principalFrom reads the caller from what verify returns.
+		r2 := new(http.Request)
+		*r2 = *r
+		r2.Header = r.Header.Clone()
+		r2.Header.Set("Authorization", "Bearer mesh")
+		checked.ServeHTTP(w, r2)
+	})
 }
 
 // normalGroups returns the known groups among names, in the order of
@@ -223,10 +268,15 @@ func NewServer(opts Options, groups ...string) *mcp.Server {
 	if on(GroupBLE) && opts.Bluetooth != nil {
 		instructions += bleInstructions
 	}
+	if opts.Remote != nil {
+		instructions += meshInstructions
+	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "benchhub", Version: opts.Version},
 		&mcp.ServerOptions{Instructions: instructions})
-	s.AddReceivingMiddleware(keepWaiting)
 	t := &tools{opts: opts}
+	// keepWaiting is outermost, so the agent hears progress while a call
+	// waits for another hub.
+	s.AddReceivingMiddleware(keepWaiting, t.forward)
 	t.register(s)
 	if on(GroupLine) {
 		t.registerLine(s)
@@ -299,14 +349,23 @@ func toolErr(err error, partial string) error {
 
 // Common addressing for every tool.
 type where struct {
-	Target  string `json:"target,omitempty" jsonschema:"target name; may be omitted when there is only one target"`
+	Target  string `json:"target,omitempty" jsonschema:"board name, or hub/board for a board of another hub; may be omitted when this hub has only one board"`
 	Console string `json:"console,omitempty" jsonschema:"console name; defaults to the target's first console"`
 }
 
 // lookup finds a target among those a may see, so a hidden board reads
-// like a missing one.
+// like a missing one. On the owner's side of the mesh the error lists
+// no boards.
 func (t *tools) lookup(a target.Actor, name string) (*target.Target, error) {
-	return t.opts.Registry.GetFor(a, name)
+	tg, err := t.opts.Registry.GetFor(a, name)
+	switch {
+	case err == nil || t.opts.Hub == nil:
+	case name == "":
+		return nil, fmt.Errorf("%w: target name required", target.ErrUnknown)
+	default:
+		return nil, unknownTarget{t.qualify(name)}
+	}
+	return tg, err
 }
 
 func ro() *mcp.ToolAnnotations { return &mcp.ToolAnnotations{ReadOnlyHint: true} }
@@ -359,21 +418,38 @@ func (t *tools) registerLog(s *mcp.Server) {
 
 type empty struct{}
 
-func (t *tools) listTargets(_ context.Context, req *mcp.CallToolRequest, _ empty) (*mcp.CallToolResult, any, error) {
+func (t *tools) listTargets(ctx context.Context, req *mcp.CallToolRequest, _ empty) (*mcp.CallToolResult, any, error) {
 	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
 	a := who.Actor
-	var out []target.Status
+	out := []api.Board{}
 	for _, tg := range t.opts.Registry.Visible(a) {
-		out = append(out, tg.StatusFor(a))
+		out = append(out, api.Board{Status: t.statusFor(a, tg)})
 	}
-	return text(fmt.Sprintf("you are %s\n%s", a, asJSON(out))), nil, nil
+	// A user of another hub is shown this hub's boards only.
+	mesh := t.opts.Fanout != nil && who.Origin == ""
+	if mesh {
+		out = append(out, t.opts.Fanout.Boards(ctx, who)...)
+	}
+	msg := fmt.Sprintf("you are %s\n%s", a, asJSON(out))
+	if mesh {
+		var down []string
+		for _, h := range t.opts.Fanout.States(who.Admin) {
+			if h.State != "ok" {
+				down = append(down, fmt.Sprintf("%s (%s)", h.Name, h.State))
+			}
+		}
+		if len(down) > 0 {
+			msg += "\nunreachable hubs: " + strings.Join(down, ", ")
+		}
+	}
+	return text(msg), nil, nil
 }
 
 type statusIn struct {
-	Target string `json:"target,omitempty" jsonschema:"target name; may be omitted when there is only one target"`
+	Target string `json:"target,omitempty" jsonschema:"board name, or hub/board for a board of another hub; may be omitted when this hub has only one board"`
 }
 
 func (t *tools) status(_ context.Context, req *mcp.CallToolRequest, in statusIn) (*mcp.CallToolResult, any, error) {
@@ -386,12 +462,12 @@ func (t *tools) status(_ context.Context, req *mcp.CallToolRequest, in statusIn)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	return text(asJSON(tg.StatusFor(a))), nil, nil
+	return text(asJSON(t.statusFor(a, tg))), nil, nil
 }
 
 // controlIn is the input of acquire_control and release_control.
 type controlIn struct {
-	Target   string   `json:"target,omitempty" jsonschema:"target name; may be omitted when there is only one target"`
+	Target   string   `json:"target,omitempty" jsonschema:"board name, or hub/board for a board of another hub; may be omitted when this hub has only one board"`
 	Consoles []string `json:"consoles,omitempty" jsonschema:"consoles to acquire, for example [\"shell\"]; leave out for the whole board (power, probe, serial_flash, connect need it)"`
 }
 
@@ -412,7 +488,7 @@ func (t *tools) acquire(_ context.Context, req *mcp.CallToolRequest, in controlI
 }
 
 type connectIn struct {
-	Target   string `json:"target,omitempty" jsonschema:"target name; may be omitted when there is only one target"`
+	Target   string `json:"target,omitempty" jsonschema:"board name, or hub/board for a board of another hub; may be omitted when this hub has only one board"`
 	TakeOver bool   `json:"take_over,omitempty" jsonschema:"disconnect other boards that use the same serial port or debug probe first; only when the human agreed"`
 }
 
@@ -429,7 +505,7 @@ func (t *tools) connect(ctx context.Context, req *mcp.CallToolRequest, in connec
 	if err := tg.Connect(ctx, a, in.TakeOver); err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	return text("connected; ports are opening\n" + asJSON(tg.StatusFor(a))), nil, nil
+	return text("connected; ports are opening\n" + asJSON(t.statusFor(a, tg))), nil, nil
 }
 
 func (t *tools) disconnect(ctx context.Context, req *mcp.CallToolRequest, in statusIn) (*mcp.CallToolResult, any, error) {
@@ -445,7 +521,7 @@ func (t *tools) disconnect(ctx context.Context, req *mcp.CallToolRequest, in sta
 	if err := tg.Disconnect(ctx, a); err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	return text("disconnected\n" + asJSON(tg.StatusFor(a))), nil, nil
+	return text("disconnected\n" + asJSON(t.statusFor(a, tg))), nil, nil
 }
 
 func (t *tools) release(_ context.Context, req *mcp.CallToolRequest, in controlIn) (*mcp.CallToolResult, any, error) {

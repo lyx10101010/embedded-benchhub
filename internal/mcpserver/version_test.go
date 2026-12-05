@@ -14,20 +14,25 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
 
-const modern = "2026-07-28"
-
 // rpc posts one JSON-RPC request the way a client of the given protocol
 // version does, and returns the HTTP status and the decoded reply.
 func rpc(t *testing.T, url, token, version, method string, params map[string]any) (int, map[string]any) {
 	t.Helper()
+	code, _, out := rpcHeader(t, url, token, version, method, params)
+	return code, out
+}
+
+// rpcHeader is rpc that also returns the reply's headers.
+func rpcHeader(t *testing.T, url, token, version, method string, params map[string]any) (int, http.Header, map[string]any) {
+	t.Helper()
 	if params == nil {
 		params = map[string]any{}
 	}
-	if version == modern {
-		// The modern protocol has no handshake: every request says who
+	if version == ForwardProtocol {
+		// The 2026-07-28 protocol has no handshake: every request says who
 		// is asking and which version it speaks.
 		params["_meta"] = map[string]any{
-			"io.modelcontextprotocol/protocolVersion":    modern,
+			"io.modelcontextprotocol/protocolVersion":    ForwardProtocol,
 			"io.modelcontextprotocol/clientInfo":         map[string]any{"name": "test", "version": "0"},
 			"io.modelcontextprotocol/clientCapabilities": map[string]any{},
 		}
@@ -48,7 +53,7 @@ func rpc(t *testing.T, url, token, version, method string, params map[string]any
 	if version != "" {
 		req.Header.Set("Mcp-Protocol-Version", version)
 	}
-	if version == modern {
+	if version == ForwardProtocol {
 		req.Header.Set("Mcp-Method", method)
 		if name, ok := params["name"].(string); ok {
 			req.Header.Set("Mcp-Name", name)
@@ -74,9 +79,9 @@ func rpc(t *testing.T, url, token, version, method string, params map[string]any
 	}
 	var out map[string]any
 	if err := json.Unmarshal([]byte(text), &out); err != nil {
-		return res.StatusCode, map[string]any{"raw": string(raw)}
+		return res.StatusCode, res.Header, map[string]any{"raw": string(raw)}
 	}
-	return res.StatusCode, out
+	return res.StatusCode, res.Header, out
 }
 
 func toolNames(t *testing.T, reply map[string]any) []string {
@@ -104,22 +109,22 @@ func TestProtocolVersions(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	t.Run("modern discover", func(t *testing.T) {
-		code, reply := rpc(t, srv.URL, "s3cret", modern, "server/discover", nil)
+		code, reply := rpc(t, srv.URL, "s3cret", ForwardProtocol, "server/discover", nil)
 		result, _ := reply["result"].(map[string]any)
 		var versions []string
 		for _, v := range result["supportedVersions"].([]any) {
 			versions = append(versions, v.(string))
 		}
-		if code != http.StatusOK || !slices.Contains(versions, modern) || !slices.Contains(versions, "2025-06-18") {
+		if code != http.StatusOK || !slices.Contains(versions, ForwardProtocol) || !slices.Contains(versions, "2025-06-18") {
 			t.Fatalf("status %d, versions %v", code, versions)
 		}
 	})
 	t.Run("modern list and call without initialize", func(t *testing.T) {
-		code, reply := rpc(t, srv.URL, "s3cret", modern, "tools/list", nil)
+		code, reply := rpc(t, srv.URL, "s3cret", ForwardProtocol, "tools/list", nil)
 		if names := toolNames(t, reply); code != http.StatusOK || !slices.Contains(names, "list_targets") {
 			t.Fatalf("status %d, tools %v", code, names)
 		}
-		code, reply = rpc(t, srv.URL, "s3cret", modern, "tools/call", map[string]any{"name": "list_targets", "arguments": map[string]any{}})
+		code, reply = rpc(t, srv.URL, "s3cret", ForwardProtocol, "tools/call", map[string]any{"name": "list_targets", "arguments": map[string]any{}})
 		result, _ := reply["result"].(map[string]any)
 		if code != http.StatusOK || result == nil || result["isError"] == true {
 			t.Fatalf("status %d, reply %v", code, reply)
@@ -143,7 +148,7 @@ func TestProtocolVersions(t *testing.T) {
 	t.Run("no token", func(t *testing.T) {
 		for _, token := range []string{"", "wrong"} {
 			for _, method := range []string{"server/discover", "tools/list"} {
-				if code, reply := rpc(t, srv.URL, token, modern, method, nil); code != http.StatusUnauthorized {
+				if code, reply := rpc(t, srv.URL, token, ForwardProtocol, method, nil); code != http.StatusUnauthorized {
 					t.Fatalf("%s with token %q: status %d, reply %v", method, token, code, reply)
 				}
 			}
