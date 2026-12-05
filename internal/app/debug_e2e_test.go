@@ -109,8 +109,9 @@ func TestPersonAttachesTheirOwnGDB(t *testing.T) {
 	if !tg.Holds(target.Actor{Kind: target.KindAgent, Name: "claude"}, "") {
 		t.Fatalf("the agent lost the board to a refused debugger: %+v", tg.Control())
 	}
-	// Someone who manages the board takes it on purpose, then attaches.
-	b.json("POST", "/api/v1/targets/nrf-01/control/acquire", "", nil, 200)
+	// The loopback port is the person at this machine, whom nobody signs
+	// in as: once the agent lets go of the board, the debugger takes it.
+	b.json("POST", "/api/v1/targets/nrf-01/control/release", agent, nil, 200)
 	conn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		t.Fatal(err)
@@ -126,11 +127,14 @@ func TestPersonAttachesTheirOwnGDB(t *testing.T) {
 	if st.Probe.Debugger == "" {
 		t.Fatalf("the status does not say a debugger is attached: %+v", st.Probe)
 	}
-	// While it is attached, the probe is the person's.
-	for _, c := range []struct{ method, path string }{
-		{"GET", mem}, {"POST", "/api/v1/targets/nrf-01/probe/halt"}, {"POST", "/api/v1/targets/nrf-01/probe/reset"},
+	// While it is attached, the probe is the person's: reading is refused
+	// because of the debugger, changing because they hold the board.
+	for _, c := range []struct{ method, path, code string }{
+		{"GET", mem, "debugger_attached"},
+		{"POST", "/api/v1/targets/nrf-01/probe/halt", "held"},
+		{"POST", "/api/v1/targets/nrf-01/probe/reset", "held"},
 	} {
-		if code, body := b.call(c.method, c.path, "", nil); code != 409 || !strings.Contains(string(body), "debugger_attached") {
+		if code, body := b.call(c.method, c.path, "", nil); code != 409 || !strings.Contains(string(body), `"code":"`+c.code+`"`) {
 			t.Fatalf("%s %s while a debugger is attached: %d %s", c.method, c.path, code, body)
 		}
 	}
@@ -179,6 +183,9 @@ func TestPersonAttachesTheirOwnGDB(t *testing.T) {
 		t.Fatalf("the events do not show the refusal: %d %s", code, body)
 	}
 
+	// The board stays with the person at this machine until someone who
+	// manages it takes it back.
+	b.json("POST", "/api/v1/targets/nrf-01/control/acquire", "", nil, 200)
 	// A disconnected device offers no port.
 	b.json("POST", "/api/v1/targets/nrf-01/disconnect", "", nil, 200)
 	if c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), time.Second); err == nil {

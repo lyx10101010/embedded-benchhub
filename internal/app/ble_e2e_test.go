@@ -195,7 +195,7 @@ func TestBluetoothIsOffForAgentsByDefault(t *testing.T) {
 	}
 
 	// The settings offer the group, off.
-	_, settings := b.local("GET", "/api/v1/admin/settings", nil)
+	_, settings := b.admin("GET", "/api/v1/admin/settings", nil)
 	found := false
 	for _, g := range settings["mcp_tools"].([]any) {
 		g := g.(map[string]any)
@@ -209,7 +209,7 @@ func TestBluetoothIsOffForAgentsByDefault(t *testing.T) {
 	if !found {
 		t.Fatalf("no ble group in %v", settings["mcp_tools"])
 	}
-	if code, body := b.local("PATCH", "/api/v1/admin/settings", map[string]any{"mcp_tools_on": []string{"ble"}}); code != http.StatusOK {
+	if code, body := b.admin("PATCH", "/api/v1/admin/settings", map[string]any{"mcp_tools_on": []string{"ble"}}); code != http.StatusOK {
 		t.Fatalf("turning Bluetooth on: %d %v", code, body)
 	}
 	if names, _ := b.toolNames(); !has(names, "ble_") {
@@ -261,7 +261,7 @@ func TestBLENeedsPermission(t *testing.T) {
 	}
 
 	for _, name := range []string{"alice", "claude"} {
-		if code, body := b.local("PATCH", "/api/v1/admin/users/"+name, map[string]any{"ble": true}); code != http.StatusOK || body["ble"] != true {
+		if code, body := b.admin("PATCH", "/api/v1/admin/users/"+name, map[string]any{"ble": true}); code != http.StatusOK || body["ble"] != true {
 			t.Fatalf("turn Bluetooth on for %s: %d %v", name, code, body)
 		}
 	}
@@ -407,7 +407,7 @@ func TestNoBluetoothOnThisSystem(t *testing.T) {
 	if code, body := b.rest("GET", "/api/v1/ble/scan", humanSecret, nil); code != http.StatusNotImplemented || body["code"] != "ble_unsupported" {
 		t.Fatalf("scan: %d %v", code, body)
 	}
-	_, settings := b.local("GET", "/api/v1/admin/settings", nil)
+	_, settings := b.admin("GET", "/api/v1/admin/settings", nil)
 	for _, g := range settings["mcp_tools"].([]any) {
 		if g := g.(map[string]any); g["name"] == "ble" && (g["available"] != false || !strings.Contains(g["why"].(string), "no Bluetooth support")) {
 			t.Fatalf("ble group: %v", g)

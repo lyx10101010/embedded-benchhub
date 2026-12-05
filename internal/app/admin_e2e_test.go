@@ -19,7 +19,6 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/lyx10101010/embedded-benchhub/internal/auth"
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/serial"
 	"github.com/lyx10101010/embedded-benchhub/internal/fakedev"
@@ -50,7 +49,7 @@ func newEmptyBenchVersion(t *testing.T, version string) *emptyBench {
 		t.Fatalf("first start: created=%v err=%v", created, err)
 	}
 	// A first start has no users; add the harness's.
-	cfg.Users = harnessUsers()
+	cfg.Users = benchUsers()
 	if err := cfg.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -67,8 +66,8 @@ func newEmptyBenchVersion(t *testing.T, version string) *emptyBench {
 	return &emptyBench{t: t, app: a, srv: srv, path: path}
 }
 
-// call sends a request as the local administrator (secret == "") or with a
-// bearer token.
+// call sends a request with a bearer token, or as the administrator ada
+// when secret is "".
 func (b *emptyBench) call(method, path, secret string, body any) (int, []byte) {
 	b.t.Helper()
 	var rd io.Reader
@@ -78,10 +77,9 @@ func (b *emptyBench) call(method, path, secret string, body any) (int, []byte) {
 	}
 	req, _ := http.NewRequest(method, b.srv.URL+path, rd)
 	if secret == "" {
-		req.Header.Set(auth.LocalHeader, "1")
-	} else {
-		req.Header.Set("Authorization", "Bearer "+secret)
+		secret = adminSecret
 	}
+	req.Header.Set("Authorization", "Bearer "+secret)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		b.t.Fatal(err)

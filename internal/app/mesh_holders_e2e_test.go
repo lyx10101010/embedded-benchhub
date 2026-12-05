@@ -31,7 +31,7 @@ func TestRemoteHolderFallsBackToClaimedKind(t *testing.T) {
 	if _, err := tg.Acquire(p.Actor, nil); err != nil {
 		t.Fatal(err)
 	}
-	if code, body := b.local("DELETE", "/api/v1/admin/users/carl", nil); code != http.StatusNoContent {
+	if code, body := b.admin("DELETE", "/api/v1/admin/users/carl", nil); code != http.StatusNoContent {
 		t.Fatalf("delete carl: %d %v", code, body)
 	}
 	if c := tg.Control(); c.State != "free" {
@@ -62,7 +62,7 @@ func TestRefreshHoldersUsesTheClaimedKind(t *testing.T) {
 	if _, err := tg.Acquire(p.Actor, nil); err != nil {
 		t.Fatal(err)
 	}
-	b.app.Auth.SetUsers(usersOf(&config.Config{Users: harnessUsers()}))
+	b.app.Auth.SetUsers(usersOf(&config.Config{Users: benchUsers()}))
 	b.app.refreshHolders()
 	if c := tg.Control(); c.State != "free" {
 		t.Fatalf("control after the human carl went: %+v", c)

@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lyx10101010/embedded-benchhub/internal/auth"
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
 	"github.com/lyx10101010/embedded-benchhub/internal/fakedev"
 )
@@ -25,8 +24,8 @@ func withLogin(user, password string, answer config.Login) func(*config.Config, 
 	}
 }
 
-// do sends a request as the bench machine (secret "") or with a token and
-// returns the status and the raw body.
+// do sends a request with a token, or as the administrator ada when
+// secret is "", and returns the status and the raw body.
 func (b *bench) do(method, path, secret string, body any) (int, string) {
 	b.t.Helper()
 	var rd io.Reader
@@ -35,11 +34,10 @@ func (b *bench) do(method, path, secret string, body any) (int, string) {
 		rd = bytes.NewReader(j)
 	}
 	req, _ := http.NewRequest(method, b.srv.URL+path, rd)
-	if secret != "" {
-		req.Header.Set("Authorization", "Bearer "+secret)
-	} else {
-		req.Header.Set(auth.LocalHeader, "1")
+	if secret == "" {
+		secret = adminSecret
 	}
+	req.Header.Set("Authorization", "Bearer "+secret)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		b.t.Fatal(err)
@@ -49,8 +47,9 @@ func (b *bench) do(method, path, secret string, body any) (int, string) {
 	return resp.StatusCode, string(data)
 }
 
-// local sends a request as the bench machine and decodes the JSON reply.
-func (b *bench) local(method, path string, body any) (int, map[string]any) {
+// admin sends a request as the administrator ada and decodes the JSON
+// reply.
+func (b *bench) admin(method, path string, body any) (int, map[string]any) {
 	code, raw := b.do(method, path, "", body)
 	out := map[string]any{}
 	_ = json.Unmarshal([]byte(raw), &out)
@@ -125,7 +124,7 @@ func TestLoginPasswordStaysOnTheBench(t *testing.T) {
 	if code, _ := b.rest("GET", admin, humanSecret, nil); code != http.StatusForbidden {
 		t.Fatalf("a token read the device settings: %d", code)
 	}
-	code, cfg := b.local("GET", admin, nil)
+	code, cfg := b.admin("GET", admin, nil)
 	if code != http.StatusOK {
 		t.Fatalf("settings: %d %v", code, cfg)
 	}
@@ -139,7 +138,7 @@ func TestLoginPasswordStaysOnTheBench(t *testing.T) {
 		}
 	}
 	// Saving the settings as the web UI does keeps the password.
-	if code, got := b.local("PUT", admin, cfg); code != http.StatusOK {
+	if code, got := b.admin("PUT", admin, cfg); code != http.StatusOK {
 		t.Fatalf("save: %d %v", code, got)
 	}
 	b.app.mu.Lock()

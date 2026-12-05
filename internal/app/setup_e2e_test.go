@@ -72,8 +72,7 @@ func startSetupBench(t *testing.T, path string, log *syncBuffer) *setupBench {
 	return &setupBench{t: t, app: a, srv: srv, path: path, log: log, close: stop}
 }
 
-// send makes a request with no credential at all unless secret is given;
-// secret "local" sends the bench browser's header.
+// send makes a request with no credential at all unless secret is given.
 func (b *setupBench) send(method, path, secret string, body any) (int, http.Header, string) {
 	b.t.Helper()
 	var rd io.Reader
@@ -82,11 +81,7 @@ func (b *setupBench) send(method, path, secret string, body any) (int, http.Head
 		rd = bytes.NewReader(j)
 	}
 	req, _ := http.NewRequest(method, b.srv.URL+path, rd)
-	switch secret {
-	case "":
-	case "local":
-		req.Header.Set(auth.LocalHeader, "1")
-	default:
+	if secret != "" {
 		req.Header.Set("Authorization", "Bearer "+secret)
 	}
 	resp, err := http.DefaultClient.Do(req)
@@ -361,12 +356,13 @@ func TestSetupCodeNotInResponsesOrLogs(t *testing.T) {
 	answers = append(answers, raw)
 	_, _, raw = b.setup(code, "boss", "short")
 	answers = append(answers, raw)
-	_, _, raw = b.setup(code, "boss", "boss-password")
+	_, done, raw := b.setup(code, "boss", "boss-password")
 	answers = append(answers, raw)
+	session, _ := done["token"].(string)
 	_, _, raw = b.setup(code, "eve", "eve-password")
 	answers = append(answers, raw)
-	keep(b.send("GET", "/api/v1/admin/settings", "local", nil))
-	keep(b.send("GET", "/api/v1/admin/users", "local", nil))
+	keep(b.send("GET", "/api/v1/admin/settings", session, nil))
+	keep(b.send("GET", "/api/v1/admin/users", session, nil))
 	for _, a := range answers {
 		if strings.Contains(a, code) || strings.Contains(a, plain) {
 			t.Fatalf("an answer holds the setup code: %s", a)

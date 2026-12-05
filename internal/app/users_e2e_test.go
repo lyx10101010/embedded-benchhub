@@ -180,7 +180,7 @@ func TestHiddenBoardIsNotFound(t *testing.T) {
 // administrator then has the administrator's pages.
 func TestLoginAndRemoteAdmin(t *testing.T) {
 	b := newDisconnectedBench(t)
-	code, root := b.local("POST", "/api/v1/admin/users", map[string]any{
+	code, root := b.admin("POST", "/api/v1/admin/users", map[string]any{
 		"name": "root", "kind": "human", "admin": true, "password": "correct horse",
 	})
 	if code != http.StatusCreated || root["name"] != "root" || root["admin"] != true || root["has_password"] != true || !strings.HasPrefix(root["token"].(string), "bh_") {
@@ -232,7 +232,7 @@ func TestUserAdministration(t *testing.T) {
 	b := newDisconnectedBench(t)
 	code, raw := b.do("GET", "/api/v1/admin/users", "", nil)
 	var users []map[string]any
-	if err := json.Unmarshal([]byte(raw), &users); code != 200 || err != nil || len(users) != 3 {
+	if err := json.Unmarshal([]byte(raw), &users); code != 200 || err != nil || len(users) != len(benchUsers()) {
 		t.Fatalf("list: %d %s", code, raw)
 	}
 	if users[0]["name"] != "alice" || users[0]["kind"] != "human" || users[0]["token"] != humanSecret || users[0]["has_password"] != false || users[0]["ssh_keys"] == nil {
@@ -247,7 +247,7 @@ func TestUserAdministration(t *testing.T) {
 		t.Fatalf("alice creates an administrator: %d", code)
 	}
 
-	code, gpt := b.local("POST", "/api/v1/admin/users", map[string]any{"name": "gpt", "kind": "agent", "ble": true})
+	code, gpt := b.admin("POST", "/api/v1/admin/users", map[string]any{"name": "gpt", "kind": "agent", "ble": true})
 	token, _ := gpt["token"].(string)
 	if code != http.StatusCreated || gpt["kind"] != "agent" || gpt["ble"] != true || len(token) < config.MinTokenLength {
 		t.Fatalf("create agent: %d %v", code, gpt)
@@ -274,30 +274,30 @@ func TestUserAdministration(t *testing.T) {
 		"unknown field":   {"name": "carol", "role": "agent"},
 		"admin as string": {"name": "carol", "admin": "yes"},
 	} {
-		if code, out := b.local("POST", "/api/v1/admin/users", body); code != http.StatusBadRequest {
+		if code, out := b.admin("POST", "/api/v1/admin/users", body); code != http.StatusBadRequest {
 			t.Errorf("%s: %d %v", name, code, out)
 		}
 	}
-	if code, out := b.local("PATCH", "/api/v1/admin/users/nobody", map[string]any{"ble": true}); code != http.StatusNotFound || out["code"] != "not_found" {
+	if code, out := b.admin("PATCH", "/api/v1/admin/users/nobody", map[string]any{"ble": true}); code != http.StatusNotFound || out["code"] != "not_found" {
 		t.Errorf("patch unknown user: %d %v", code, out)
 	}
-	if code, out := b.local("DELETE", "/api/v1/admin/users/nobody", nil); code != http.StatusNotFound {
+	if code, out := b.admin("DELETE", "/api/v1/admin/users/nobody", nil); code != http.StatusNotFound {
 		t.Errorf("delete unknown user: %d %v", code, out)
 	}
-	if code, out := b.local("POST", "/api/v1/admin/users/nobody/token", nil); code != http.StatusNotFound {
+	if code, out := b.admin("POST", "/api/v1/admin/users/nobody/token", nil); code != http.StatusNotFound {
 		t.Errorf("rotate unknown user: %d %v", code, out)
 	}
 
 	// Name and kind are only for creating; a password can be set and
 	// removed.
-	code, alice := b.local("PATCH", "/api/v1/admin/users/alice", map[string]any{"name": "eve", "kind": "agent", "password": "alice-password"})
+	code, alice := b.admin("PATCH", "/api/v1/admin/users/alice", map[string]any{"name": "eve", "kind": "agent", "password": "alice-password"})
 	if code != 200 || alice["name"] != "alice" || alice["kind"] != "human" || alice["has_password"] != true {
 		t.Fatalf("patch alice: %d %v", code, alice)
 	}
 	if code, _ := b.login("alice", "alice-password"); code != 200 {
 		t.Fatalf("alice logs in with her new password: %d", code)
 	}
-	if code, alice := b.local("PATCH", "/api/v1/admin/users/alice", map[string]any{"password": ""}); code != 200 || alice["has_password"] != false {
+	if code, alice := b.admin("PATCH", "/api/v1/admin/users/alice", map[string]any{"password": ""}); code != 200 || alice["has_password"] != false {
 		t.Fatalf("remove alice's password: %d %v", code, alice)
 	}
 	if code, _ := b.login("alice", "alice-password"); code != http.StatusUnauthorized {
@@ -305,7 +305,7 @@ func TestUserAdministration(t *testing.T) {
 	}
 
 	// A new token replaces the old one at once.
-	code, rotated := b.local("POST", "/api/v1/admin/users/gpt/token", nil)
+	code, rotated := b.admin("POST", "/api/v1/admin/users/gpt/token", nil)
 	if code != 200 || rotated["token"] == token || len(rotated["token"].(string)) < config.MinTokenLength {
 		t.Fatalf("rotate: %d %v", code, rotated)
 	}
@@ -334,7 +334,7 @@ func TestUserGrantsEndpointEditsTargets(t *testing.T) {
 		len(tc.Access.Grants) != 1 || tc.Access.Grants[0].User != "claude" || tc.Access.Grants[0].Level != "operate" || tc.Access.Grants[0].Consoles != nil {
 		t.Fatalf("board-02 access: %s", board2)
 	}
-	_, board1 := b.local("GET", "/api/v1/admin/targets/board-01", nil)
+	_, board1 := b.admin("GET", "/api/v1/admin/targets/board-01", nil)
 	if a, _ := json.Marshal(board1["access"]); strings.Contains(string(a), "claude") || !strings.Contains(string(a), "alice") {
 		t.Fatalf("board-01 access: %s", a)
 	}
@@ -377,7 +377,7 @@ func TestRemovedUserLosesTokenSessionsAndControl(t *testing.T) {
 	if code, body := b.rest("POST", "/api/v1/targets/board-01/control/acquire", session, nil); code != 200 {
 		t.Fatalf("alice acquires: %d %v", code, body)
 	}
-	if code, body := b.local("DELETE", "/api/v1/admin/users/alice", nil); code != http.StatusNoContent {
+	if code, body := b.admin("DELETE", "/api/v1/admin/users/alice", nil); code != http.StatusNoContent {
 		t.Fatalf("delete alice: %d %v", code, body)
 	}
 	if code, _ := b.raw("GET", "/api/v1/targets", humanSecret); code != http.StatusUnauthorized {
@@ -390,7 +390,7 @@ func TestRemovedUserLosesTokenSessionsAndControl(t *testing.T) {
 	if c := tg.Control(); c.State != "free" {
 		t.Fatalf("control after removing alice: %+v", c)
 	}
-	_, board1 := b.local("GET", "/api/v1/admin/targets/board-01", nil)
+	_, board1 := b.admin("GET", "/api/v1/admin/targets/board-01", nil)
 	if a, _ := json.Marshal(board1["access"]); strings.Contains(string(a), "alice") {
 		t.Fatalf("alice's grant is left: %s", a)
 	}
@@ -403,7 +403,7 @@ func TestRemovedUserLosesTokenSessionsAndControl(t *testing.T) {
 // browser on the bench PC can do it for them.
 func TestAdminCannotRemoveSelf(t *testing.T) {
 	b := newDisconnectedBench(t)
-	if code, body := b.local("POST", "/api/v1/admin/users", map[string]any{"name": "root", "admin": true, "password": "correct horse"}); code != http.StatusCreated {
+	if code, body := b.admin("POST", "/api/v1/admin/users", map[string]any{"name": "root", "admin": true, "password": "correct horse"}); code != http.StatusCreated {
 		t.Fatalf("create root: %d %v", code, body)
 	}
 	_, in := b.login("root", "correct horse")
@@ -421,13 +421,13 @@ func TestAdminCannotRemoveSelf(t *testing.T) {
 	if code, body := b.rest("DELETE", "/api/v1/admin/users/watcher", session, nil); code != http.StatusNoContent {
 		t.Fatalf("root removes watcher: %d %v", code, body)
 	}
-	if code, body := b.local("PATCH", "/api/v1/admin/users/root", map[string]any{"admin": false}); code != 200 || body["admin"] != false {
+	if code, body := b.admin("PATCH", "/api/v1/admin/users/root", map[string]any{"admin": false}); code != 200 || body["admin"] != false {
 		t.Fatalf("local drops root's admin: %d %v", code, body)
 	}
 	if code, _ := b.rest("GET", "/api/v1/admin/settings", session, nil); code != http.StatusForbidden {
 		t.Fatalf("root's session after losing admin: %d", code)
 	}
-	if code, body := b.local("DELETE", "/api/v1/admin/users/root", nil); code != http.StatusNoContent {
+	if code, body := b.admin("DELETE", "/api/v1/admin/users/root", nil); code != http.StatusNoContent {
 		t.Fatalf("local removes root: %d %v", code, body)
 	}
 }
@@ -438,7 +438,7 @@ func TestRenameKeepsGrants(t *testing.T) {
 	b := newDisconnectedBench(t)
 	rename := func(from, to string, keepAccess bool) {
 		t.Helper()
-		code, device := b.local("GET", "/api/v1/admin/targets/"+from, nil)
+		code, device := b.admin("GET", "/api/v1/admin/targets/"+from, nil)
 		if code != 200 || device["access"] == nil {
 			t.Fatalf("get %s: %d %v", from, code, device)
 		}
@@ -446,7 +446,7 @@ func TestRenameKeepsGrants(t *testing.T) {
 		if !keepAccess {
 			delete(device, "access")
 		}
-		if code, body := b.local("PUT", "/api/v1/admin/targets/"+from, device); code != 200 {
+		if code, body := b.admin("PUT", "/api/v1/admin/targets/"+from, device); code != 200 {
 			t.Fatalf("rename %s to %s: %d %v", from, to, code, body)
 		}
 		if code, body := b.rest("POST", "/api/v1/targets/"+to+"/control/acquire", agentSecret, nil); code != 200 {
@@ -521,7 +521,7 @@ func wsSend(ctx context.Context, t *testing.T, conn *websocket.Conn, m map[strin
 // user's stream ends.
 func TestOpenWebSocketFollowsUserChanges(t *testing.T) {
 	b := newDisconnectedBench(t)
-	if code, body := b.local("POST", "/api/v1/admin/users", map[string]any{"name": "root", "admin": true, "password": "correct horse"}); code != http.StatusCreated {
+	if code, body := b.admin("POST", "/api/v1/admin/users", map[string]any{"name": "root", "admin": true, "password": "correct horse"}); code != http.StatusCreated {
 		t.Fatalf("create root: %d %v", code, body)
 	}
 	_, in := b.login("root", "correct horse")
@@ -539,7 +539,7 @@ func TestOpenWebSocketFollowsUserChanges(t *testing.T) {
 
 	// Demoted, root has no grant on board-01, whose default is view: the
 	// control root held is released, and taking it again is refused.
-	if code, body := b.local("PATCH", "/api/v1/admin/users/root", map[string]any{"admin": false}); code != 200 {
+	if code, body := b.admin("PATCH", "/api/v1/admin/users/root", map[string]any{"admin": false}); code != 200 {
 		t.Fatalf("demote root: %d %v", code, body)
 	}
 	if c := tg.Control(); c.State != "free" {
@@ -553,7 +553,7 @@ func TestOpenWebSocketFollowsUserChanges(t *testing.T) {
 		t.Fatalf("a demoted administrator took control: %+v", c)
 	}
 
-	if code, body := b.local("DELETE", "/api/v1/admin/users/root", nil); code != http.StatusNoContent {
+	if code, body := b.admin("DELETE", "/api/v1/admin/users/root", nil); code != http.StatusNoContent {
 		t.Fatalf("delete root: %d %v", code, body)
 	}
 	if m := wsNext(ctx, t, conn, "error"); !strings.Contains(m["error"].(string), "removed") {
@@ -679,7 +679,7 @@ func TestShellOnlyAgentReadsOnlyItsConsole(t *testing.T) {
 // save the old grants back: the save is refused, and the grants stay.
 func TestDeviceSaveDoesNotResurrectGrants(t *testing.T) {
 	b := newDisconnectedBench(t)
-	code, device := b.local("GET", "/api/v1/admin/targets/board-01", nil)
+	code, device := b.admin("GET", "/api/v1/admin/targets/board-01", nil)
 	rev, _ := device["access_revision"].(string)
 	if code != 200 || rev == "" {
 		t.Fatalf("get board-01: %d %v", code, device)
@@ -689,7 +689,7 @@ func TestDeviceSaveDoesNotResurrectGrants(t *testing.T) {
 		t.Fatalf("revoke claude: %d %s", code, raw)
 	}
 	device["description"] = "edited"
-	code, body := b.local("PUT", "/api/v1/admin/targets/board-01", device)
+	code, body := b.admin("PUT", "/api/v1/admin/targets/board-01", device)
 	if code != http.StatusConflict || body["code"] != "conflict" ||
 		body["error"] != "the access of this device changed since you opened it; reopen the device" {
 		t.Fatalf("save with the old access: %d %v", code, body)
@@ -702,18 +702,18 @@ func TestDeviceSaveDoesNotResurrectGrants(t *testing.T) {
 	}
 
 	// Reopened, the device saves; without access it keeps the access.
-	_, device = b.local("GET", "/api/v1/admin/targets/board-01", nil)
+	_, device = b.admin("GET", "/api/v1/admin/targets/board-01", nil)
 	if device["access_revision"] == rev {
 		t.Fatalf("the revision did not change with the access: %v", rev)
 	}
 	device["description"] = "edited"
-	if code, body := b.local("PUT", "/api/v1/admin/targets/board-01", device); code != 200 || body["description"] != "edited" {
+	if code, body := b.admin("PUT", "/api/v1/admin/targets/board-01", device); code != 200 || body["description"] != "edited" {
 		t.Fatalf("save after reopening: %d %v", code, body)
 	}
 	delete(device, "access")
 	delete(device, "access_revision")
 	device["description"] = "edited again"
-	if code, body := b.local("PUT", "/api/v1/admin/targets/board-01", device); code != 200 {
+	if code, body := b.admin("PUT", "/api/v1/admin/targets/board-01", device); code != 200 {
 		t.Fatalf("save without access: %d %v", code, body)
 	}
 	saved, err := config.Load(b.app.Settings().ConfigPath)
@@ -751,9 +751,9 @@ func TestInUseDoesNotNameAHiddenBoard(t *testing.T) {
 		t.Fatalf("alice connects while claude holds control: %d %v", code, body)
 	}
 	b.rest("POST", "/api/v1/targets/board-01/control/release", agentSecret, nil)
-	_, board2 := b.local("GET", "/api/v1/admin/targets/board-02", nil)
+	_, board2 := b.admin("GET", "/api/v1/admin/targets/board-02", nil)
 	board2["access"] = map[string]any{"default": "view"}
-	if code, body := b.local("PUT", "/api/v1/admin/targets/board-02", board2); code != 200 {
+	if code, body := b.admin("PUT", "/api/v1/admin/targets/board-02", board2); code != 200 {
 		t.Fatalf("show board-02: %d %v", code, body)
 	}
 	if err := b.app.connect("board-02", target.Actor{}, false); err != nil {
@@ -828,7 +828,7 @@ func withWatcherGrant(cfg *config.Config, _ *fakedev.Device) {
 func TestBusyWebSocketFollowsUserChanges(t *testing.T) {
 	for name, change := range map[string]func(t *testing.T, b *bench){
 		"removed": func(t *testing.T, b *bench) {
-			if code, body := b.local("DELETE", "/api/v1/admin/users/watcher", nil); code != http.StatusNoContent {
+			if code, body := b.admin("DELETE", "/api/v1/admin/users/watcher", nil); code != http.StatusNoContent {
 				t.Fatalf("delete watcher: %d %v", code, body)
 			}
 		},
@@ -895,10 +895,10 @@ func TestStatusGivesEachConsolesLevel(t *testing.T) {
 // without access_revision it is refused, and the message says what to send.
 func TestDeviceSaveWithAccessNeedsItsRevision(t *testing.T) {
 	b := newDisconnectedBench(t)
-	_, device := b.local("GET", "/api/v1/admin/targets/board-01", nil)
+	_, device := b.admin("GET", "/api/v1/admin/targets/board-01", nil)
 	delete(device, "access_revision")
 	device["access"] = map[string]any{"default": "operate"}
-	code, body := b.local("PUT", "/api/v1/admin/targets/board-01", device)
+	code, body := b.admin("PUT", "/api/v1/admin/targets/board-01", device)
 	if code != http.StatusConflict || body["code"] != "conflict" ||
 		body["error"] != "access_revision is required with access: send back the access_revision that GET returned" {
 		t.Fatalf("save with access but no revision: %d %v", code, body)
@@ -937,22 +937,22 @@ func TestUserGrantsSaveDoesNotUndoADeviceSave(t *testing.T) {
 		t.Fatalf("claude's grants: %d %s", code, raw)
 	}
 	// Meanwhile the device dialog lowers claude to view.
-	_, device := b.local("GET", "/api/v1/admin/targets/board-01", nil)
+	_, device := b.admin("GET", "/api/v1/admin/targets/board-01", nil)
 	device["access"] = map[string]any{"default": "view", "grants": []map[string]any{
 		{"user": "alice", "level": "manage"}, {"user": "claude", "level": "view"},
 	}}
-	if code, body := b.local("PUT", "/api/v1/admin/targets/board-01", device); code != 200 {
+	if code, body := b.admin("PUT", "/api/v1/admin/targets/board-01", device); code != 200 {
 		t.Fatalf("device save: %d %v", code, body)
 	}
 	// The Users dialog saves what it loaded: operate.
 	stale := map[string]any{"grants": []map[string]any{{"target": "board-01", "level": "operate"}}, "revision": loaded.Revision}
-	code, body := b.local("PUT", "/api/v1/admin/users/claude/grants", stale)
+	code, body := b.admin("PUT", "/api/v1/admin/users/claude/grants", stale)
 	if code != http.StatusConflict || body["code"] != "conflict" ||
 		body["error"] != "the boards of this user changed since you opened them; reopen the user" {
 		t.Fatalf("save with the old revision: %d %v", code, body)
 	}
 	delete(stale, "revision")
-	if code, body := b.local("PUT", "/api/v1/admin/users/claude/grants", stale); code != http.StatusConflict || body["code"] != "conflict" {
+	if code, body := b.admin("PUT", "/api/v1/admin/users/claude/grants", stale); code != http.StatusConflict || body["code"] != "conflict" {
 		t.Fatalf("save without a revision: %d %v", code, body)
 	}
 	if code, body := b.rest("POST", "/api/v1/targets/board-01/control/acquire", agentSecret, nil); code != http.StatusForbidden {
@@ -1006,9 +1006,9 @@ func TestTimelineDoesNotNameAHiddenBoard(t *testing.T) {
 			}
 		}
 		// Moved to board-02's port, board-01 stays disconnected.
-		_, device := b.local("GET", "/api/v1/admin/targets/board-01", nil)
+		_, device := b.admin("GET", "/api/v1/admin/targets/board-01", nil)
 		device["consoles"].([]any)[0].(map[string]any)["port"] = b.dev.Path
-		if code, body := b.local("PUT", "/api/v1/admin/targets/board-01", device); code != 200 {
+		if code, body := b.admin("PUT", "/api/v1/admin/targets/board-01", device); code != 200 {
 			t.Fatalf("move board-01: %d %v", code, body)
 		}
 		noBoard(t, b, "board-01", "board-02")
@@ -1026,7 +1026,7 @@ func TestTimelineDoesNotNameAHiddenBoard(t *testing.T) {
 		if err := b.app.connect("board-02", target.Actor{}, false); err != nil {
 			t.Fatal(err)
 		}
-		if code, body := b.local("POST", "/api/v1/targets/board-01/connect", map[string]any{"take_over": true}); code != 200 {
+		if code, body := b.admin("POST", "/api/v1/targets/board-01/connect", map[string]any{"take_over": true}); code != 200 {
 			t.Fatalf("take board-02's port over: %d %v", code, body)
 		}
 		noBoard(t, b, "board-02", "board-01")
@@ -1040,7 +1040,7 @@ func TestTimelineDoesNotNameAHiddenBoard(t *testing.T) {
 // says about access.
 func TestSaveOfAMissingDeviceIsNotFound(t *testing.T) {
 	b := newDisconnectedBench(t)
-	_, device := b.local("GET", "/api/v1/admin/targets/board-01", nil)
+	_, device := b.admin("GET", "/api/v1/admin/targets/board-01", nil)
 	device["name"] = "board-99"
 	for name, change := range map[string]func(map[string]any){
 		"with access":    func(d map[string]any) { delete(d, "access_revision") },
@@ -1048,7 +1048,7 @@ func TestSaveOfAMissingDeviceIsNotFound(t *testing.T) {
 	} {
 		d := maps.Clone(device)
 		change(d)
-		if code, body := b.local("PUT", "/api/v1/admin/targets/board-99", d); code != http.StatusNotFound || body["code"] != "not_found" {
+		if code, body := b.admin("PUT", "/api/v1/admin/targets/board-99", d); code != http.StatusNotFound || body["code"] != "not_found" {
 			t.Errorf("%s: %d %v", name, code, body)
 		}
 	}

@@ -80,7 +80,7 @@ func newDisconnectedBench(t *testing.T, setup ...func(*config.Config, *fakedev.D
 		Path:   filepath.Join(t.TempDir(), "benchhub.yaml"),
 		Listen: "127.0.0.1:0",
 		LogDir: filepath.Join(t.TempDir(), "logs"),
-		Users:  harnessUsers(),
+		Users:  benchUsers(),
 		Targets: []config.Target{{
 			Name:   "board-01",
 			Access: harnessAccess(),

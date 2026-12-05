@@ -19,7 +19,6 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/api"
-	"github.com/lyx10101010/embedded-benchhub/internal/auth"
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/ble"
 	"github.com/lyx10101010/embedded-benchhub/internal/fakedev"
@@ -43,7 +42,7 @@ func newServedBench(t *testing.T, listen, override string, setup ...func(*config
 		t.Fatal(err)
 	}
 	cfg.Listen = listen
-	cfg.Users = harnessUsers()
+	cfg.Users = benchUsers()
 	for _, f := range setup {
 		f(cfg)
 	}
@@ -73,7 +72,7 @@ func newServedBench(t *testing.T, listen, override string, setup ...func(*config
 	return b
 }
 
-// admin calls the admin API on port as the local administrator, on a new
+// admin calls the admin API on port as the administrator ada, on a new
 // connection each time.
 func (b *servedBench) admin(port int, method, path string, body any) (int, api.Settings, string) {
 	b.t.Helper()
@@ -83,7 +82,7 @@ func (b *servedBench) admin(port int, method, path string, body any) (int, api.S
 		rd = bytes.NewReader(j)
 	}
 	req, _ := http.NewRequest(method, fmt.Sprintf("http://127.0.0.1:%d%s", port, path), rd)
-	req.Header.Set(auth.LocalHeader, "1")
+	req.Header.Set("Authorization", "Bearer "+adminSecret)
 	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 5 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -410,6 +409,7 @@ func TestStoppingEndsWaitingRequests(t *testing.T) {
 	}
 	port := freePort(t)
 	cfg.Listen = fmt.Sprintf("127.0.0.1:%d", port)
+	cfg.Users = benchUsers()
 	a, err := New(cfg, "test", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -429,7 +429,7 @@ func TestStoppingEndsWaitingRequests(t *testing.T) {
 	go func() {
 		defer close(polled)
 		req, _ := http.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:%d/api/v1/ble/events?timeout_ms=25000", port), nil)
-		req.Header.Set(auth.LocalHeader, "1")
+		req.Header.Set("Authorization", "Bearer "+adminSecret)
 		if resp, err := http.DefaultClient.Do(req); err == nil {
 			resp.Body.Close()
 		}

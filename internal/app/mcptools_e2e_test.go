@@ -109,13 +109,13 @@ func TestOwnerTurnsToolGroupsOff(t *testing.T) {
 	if code, _ := b.rest("PATCH", settings, humanSecret, off); code != http.StatusForbidden {
 		t.Fatalf("a token changed the settings: %d", code)
 	}
-	if code, got := b.local("PATCH", settings, map[string]any{"mcp_tools_off": []string{"everything"}}); code != http.StatusBadRequest {
+	if code, got := b.admin("PATCH", settings, map[string]any{"mcp_tools_off": []string{"everything"}}); code != http.StatusBadRequest {
 		t.Fatalf("an unknown group: %d %v", code, got)
 	}
-	if code, got := b.local("PATCH", settings, map[string]any{"mcp_tools_off": []string{"base"}}); code != http.StatusBadRequest {
+	if code, got := b.admin("PATCH", settings, map[string]any{"mcp_tools_off": []string{"base"}}); code != http.StatusBadRequest {
 		t.Fatalf("the basic tools were turned off: %d %v", code, got)
 	}
-	code, got := b.local("PATCH", settings, off)
+	code, got := b.admin("PATCH", settings, off)
 	if code != http.StatusOK {
 		t.Fatalf("settings: %d %v", code, got)
 	}
@@ -152,7 +152,7 @@ func TestOwnerTurnsToolGroupsOff(t *testing.T) {
 	if strings.Join(saved, ",") != "log,power" {
 		t.Errorf("saved %v", saved)
 	}
-	if code, _ := b.local("PATCH", settings, map[string]any{"mcp_tools_off": []string{}}); code != http.StatusOK {
+	if code, _ := b.admin("PATCH", settings, map[string]any{"mcp_tools_off": []string{}}); code != http.StatusOK {
 		t.Fatal("turning the groups on again failed")
 	}
 	if names, _ := b.toolNames(); !has(names, "power_cycle") || !has(names, "get_log") {

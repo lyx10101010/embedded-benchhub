@@ -98,7 +98,7 @@ func newMeshBenches(t *testing.T, links [][2]string, setup map[string]func(*conf
 			Path:   filepath.Join(t.TempDir(), "benchhub.yaml"),
 			Listen: h.addr,
 			LogDir: filepath.Join(t.TempDir(), "logs"),
-			Users:  harnessUsers(),
+			Users:  benchUsers(),
 			Mesh:   &config.Mesh{Name: k, Key: config.NewMeshKey()},
 			Targets: []config.Target{{
 				Name:   "board-01",
@@ -527,32 +527,35 @@ func TestMeshBrowserWebSocket(t *testing.T) {
 	}
 }
 
-func TestMeshLocalBrowser(t *testing.T) {
+// lab-a's administrator reaches lab-c's board as an ordinary user of lab-a:
+// the board's mesh level decides, and being an administrator, even of the
+// same name on lab-c, gives nothing there.
+func TestMeshAdministratorArrivesAsUser(t *testing.T) {
 	mb := newMeshBenches(t, line3, nil)
 	a, c := mb.hub("lab-a"), mb.hub("lab-c")
-	if code, body := a.local("GET", remoteBoard, nil); code != http.StatusNotFound || body["code"] != "not_found" {
-		t.Fatalf("lab-a's bench browser with mesh none: %d %v", code, body)
+	if code, body := a.admin("GET", remoteBoard, nil); code != http.StatusNotFound || body["code"] != "not_found" {
+		t.Fatalf("lab-a's administrator with mesh none: %d %v", code, body)
 	}
-	if code, body := a.local("POST", remoteBoard+"/control/acquire", map[string]any{"consoles": []string{"uart0"}}); code != http.StatusNotFound {
-		t.Fatalf("lab-a's bench browser acquires with mesh none: %d %v", code, body)
+	if code, body := a.admin("POST", remoteBoard+"/control/acquire", map[string]any{"consoles": []string{"uart0"}}); code != http.StatusNotFound {
+		t.Fatalf("lab-a's administrator acquires with mesh none: %d %v", code, body)
 	}
 	setMeshLevel(t, c, "operate")
-	if code, body := a.local("POST", remoteBoard+"/control/acquire", map[string]any{"consoles": []string{"uart0"}}); code != http.StatusOK {
-		t.Fatalf("lab-a's bench browser acquires with mesh operate: %d %v", code, body)
+	if code, body := a.admin("POST", remoteBoard+"/control/acquire", map[string]any{"consoles": []string{"uart0"}}); code != http.StatusOK {
+		t.Fatalf("lab-a's administrator acquires with mesh operate: %d %v", code, body)
 	}
-	code, st := c.local("GET", "/api/v1/targets/board-01", nil)
+	code, st := c.admin("GET", "/api/v1/targets/board-01", nil)
 	ctl, _ := st["control"].(map[string]any)
 	if code != http.StatusOK || ctl == nil {
 		t.Fatalf("lab-c's status: %d %v", code, st)
 	}
 	h, _ := consoleAt(t, ctl, 0)["holder"].(map[string]any)
-	if h["name"] != "local@lab-a" || h["origin"] != "lab-a" || h["kind"] != "human" {
+	if h["name"] != adminName || h["origin"] != "lab-a" || h["kind"] != "human" {
 		t.Fatalf("lab-c's holder of uart0: %v", ctl)
 	}
 	if _, ok := h["admin"]; ok {
-		t.Fatalf("lab-a's bench browser is an administrator on lab-c: %v", h)
+		t.Fatalf("lab-a's administrator is an administrator on lab-c: %v", h)
 	}
-	if code, who := a.local("GET", "/api/v1/whoami", nil); code != http.StatusOK || who["hub"] != "lab-a" {
+	if code, who := a.admin("GET", "/api/v1/whoami", nil); code != http.StatusOK || who["hub"] != "lab-a" {
 		t.Fatalf("whoami on lab-a: %d %v", code, who)
 	}
 }
@@ -1070,7 +1073,7 @@ func TestEdgeOffersGroupsOfLinkedHubs(t *testing.T) {
 		names, _ := a.toolNamesAs(agentSecret)
 		return slices.Contains(names, "power_cycle")
 	})
-	if code, body := a.local("PATCH", "/api/v1/admin/settings", map[string]any{"mcp_tools_off": []string{"power"}}); code != http.StatusOK {
+	if code, body := a.admin("PATCH", "/api/v1/admin/settings", map[string]any{"mcp_tools_off": []string{"power"}}); code != http.StatusOK {
 		t.Fatalf("turning power off on lab-a: %d %v", code, body)
 	}
 	if names, _ := a.toolNamesAs(agentSecret); slices.Contains(names, "power_cycle") {

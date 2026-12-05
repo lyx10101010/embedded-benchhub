@@ -76,7 +76,7 @@ func TestAgentFlashesOverTheSerialPort(t *testing.T) {
 		t.Fatal("the refused flash reached esptool")
 	}
 	call(t, cs, "release_control", nil)
-	if code, got := b.local("PATCH", settings, map[string]any{"mcp_tools_on": []string{"serial_flash"}}); code != http.StatusOK {
+	if code, got := b.admin("PATCH", settings, map[string]any{"mcp_tools_on": []string{"serial_flash"}}); code != http.StatusOK {
 		t.Fatalf("turning serial_flash on: %d %v", code, got)
 	}
 	names, instructions := b.toolNames()

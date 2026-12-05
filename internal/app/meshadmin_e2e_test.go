@@ -112,13 +112,14 @@ func TestMeshAdminRequiresAdmin(t *testing.T) {
 }
 
 // meshAdminNotOverTheMesh sends every admin route of the mesh to lab-b
-// through lab-a's link, as alice and as lab-a's bench browser: MeshHandler
+// through lab-a's link, as alice and as lab-a's administrator: MeshHandler
 // has none of them.
 func meshAdminNotOverTheMesh(t *testing.T) {
 	mb := newMeshBenches(t, [][2]string{{"lab-a", "lab-b"}}, nil)
 	a := mb.hub("lab-a")
 	alice := auth.Principal{Actor: target.Actor{Kind: target.KindHuman, Name: "alice"}}
-	for _, p := range []auth.Principal{alice, auth.LocalAdmin()} {
+	ada := auth.Principal{Actor: target.Actor{Kind: target.KindHuman, Name: adminName, Admin: true}, BLE: true}
+	for _, p := range []auth.Principal{alice, ada} {
 		rt, err := a.app.node.Transport(p, "lab-b")
 		if err != nil {
 			t.Fatal(err)
@@ -232,11 +233,11 @@ func TestMeshAdminLinks(t *testing.T) {
 	// A link to an ID as a person writes it.
 	addr := closedAddr(t)
 	out, raw := meshJSON(t, b, "POST", "/api/v1/admin/mesh/links",
-		map[string]any{"id": strings.ToUpper(config.FormatHubID(idB)), "address": addr, "users": []string{"alice", "local@lab-b"}}, http.StatusCreated)
+		map[string]any{"id": strings.ToUpper(config.FormatHubID(idB)), "address": addr, "users": []string{"alice", "watcher"}}, http.StatusCreated)
 	if out["id"] != idB || out["address"] != addr || out["state"] == "" || out["state"] == nil || strings.Contains(raw, "secret") {
 		t.Fatalf("POST link: %s", raw)
 	}
-	if l, ok := savedMesh(t, b).LinkByID(idB); !ok || l.Address != addr || strings.Join(l.Users, ",") != "alice,local@lab-b" {
+	if l, ok := savedMesh(t, b).LinkByID(idB); !ok || l.Address != addr || strings.Join(l.Users, ",") != "alice,watcher" {
 		t.Fatalf("saved: %+v", l)
 	}
 	// One without an address waits to be dialed.
