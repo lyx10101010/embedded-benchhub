@@ -963,3 +963,6 @@ body:has(.page:not([hidden]) > form:not([hidden]) > .page-foot:not([hidden])) .t
 .tabs .req-dot[hidden] { display: none; }
 .d-tabs .on-dot.wait { background: var(--agent); }
 .boards-hubs { margin-top: 8px; }
+
+/* The language menu names each language in itself, at full size. */
+.lang-switch.menu button span[lang] { color: inherit; font-size: inherit; }

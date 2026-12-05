@@ -1,10 +1,15 @@
 package webui
 
 import (
+	"encoding/json"
+	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -1100,5 +1105,299 @@ func TestMeshAddIsConfirmed(t *testing.T) {
 	save := funcBody(t, js, "meshToSave")
 	if strings.Contains(save, `"nothing"`) || !strings.Contains(save, "A hub always has a name in the mesh") {
 		t.Error("a hub can still be renamed to nothing")
+	}
+}
+
+// i18nTable reads the translation table in i18n.js. The file is
+// `const I18N = <JSON>;` after its leading comment lines and holds nothing
+// else, so that it stays a table: the code that uses it lives in app.js.
+// A key given twice is an error, since the second would hide the first.
+func i18nTable(t *testing.T) map[string]map[string]string {
+	t.Helper()
+	data, err := files.ReadFile("static/i18n.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(data)
+	for strings.HasPrefix(src, "//") {
+		_, src, _ = strings.Cut(src, "\n")
+	}
+	body, ok := strings.CutPrefix(src, "const I18N = ")
+	if !ok {
+		t.Fatal("i18n.js does not start with `const I18N = ` after its comment")
+	}
+	body, ok = strings.CutSuffix(body, ";\n")
+	if !ok {
+		t.Fatal("i18n.js does not end with the table's `;`")
+	}
+	dec := json.NewDecoder(strings.NewReader(body))
+	if err := checkJSONKeys(dec); err != nil {
+		t.Fatalf("i18n.js: %v", err)
+	}
+	if dec.More() {
+		t.Fatal("i18n.js holds more than the table")
+	}
+	var table map[string]map[string]string
+	if err := json.Unmarshal([]byte(body), &table); err != nil {
+		t.Fatalf("i18n.js is not a table of strings: %v", err)
+	}
+	return table
+}
+
+// checkJSONKeys reads one JSON value from dec and fails on an object with
+// the same key twice.
+func checkJSONKeys(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	switch tok {
+	case json.Delim('{'):
+		seen := map[string]bool{}
+		for dec.More() {
+			k, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			key := k.(string)
+			if seen[key] {
+				return fmt.Errorf("key %q is given twice", key)
+			}
+			seen[key] = true
+			if err := checkJSONKeys(dec); err != nil {
+				return err
+			}
+		}
+		_, err = dec.Token()
+	case json.Delim('['):
+		for dec.More() {
+			if err := checkJSONKeys(dec); err != nil {
+				return err
+			}
+		}
+		_, err = dec.Token()
+	}
+	return err
+}
+
+// i18nSkipTags hold text that is never translated: code, keys, logs, and
+// what a user typed.
+var i18nSkipTags = map[string]bool{"script": true, "style": true, "code": true, "kbd": true, "pre": true, "textarea": true}
+
+// voidTags have no end tag.
+var voidTags = map[string]bool{"area": true, "base": true, "br": true, "col": true, "embed": true, "hr": true,
+	"img": true, "input": true, "link": true, "meta": true, "source": true, "track": true, "wbr": true}
+
+// pageTexts returns what translatePage in app.js would look up in
+// index.html's body: every text node and title, placeholder, aria-label
+// and alt value, with runs of white space made one space. The contents of
+// an element marked data-i18n-skip (names, logs) are left out, but not its
+// own attributes; i18nSkipTags are left out whole.
+func pageTexts(t *testing.T, page string) []string {
+	t.Helper()
+	start := strings.Index(page, "<body")
+	if start < 0 {
+		t.Fatal("index.html has no <body>")
+	}
+	page = page[start:]
+	tagRE := regexp.MustCompile(`<!--[\s\S]*?-->|<(/?)([a-zA-Z][a-zA-Z0-9-]*)((?:\s+[^\s/>="']+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>"']+))?)*)\s*(/?)>`)
+	attrRE := regexp.MustCompile(`([^\s/>="']+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+)))?`)
+	type open struct {
+		tag  string
+		skip bool
+	}
+	var stack []open
+	skipping := func() bool { return len(stack) > 0 && stack[len(stack)-1].skip }
+	var out []string
+	add := func(s string) {
+		if s = strings.Join(strings.Fields(html.UnescapeString(s)), " "); s != "" {
+			out = append(out, s)
+		}
+	}
+	pos := 0
+	for _, m := range tagRE.FindAllStringSubmatchIndex(page, -1) {
+		if !skipping() {
+			add(page[pos:m[0]])
+		}
+		pos = m[1]
+		if m[4] < 0 { // a comment
+			continue
+		}
+		tag := strings.ToLower(page[m[4]:m[5]])
+		if page[m[2]:m[3]] == "/" {
+			for i := len(stack) - 1; i >= 0; i-- {
+				if stack[i].tag == tag {
+					stack = stack[:i]
+					break
+				}
+			}
+			continue
+		}
+		attrs := map[string]string{}
+		for _, a := range attrRE.FindAllStringSubmatch(page[m[6]:m[7]], -1) {
+			attrs[strings.ToLower(a[1])] = a[2] + a[3] + a[4]
+		}
+		_, marked := attrs["data-i18n-skip"]
+		skip := skipping() || marked || i18nSkipTags[tag]
+		if !skipping() && !i18nSkipTags[tag] {
+			for _, name := range []string{"title", "placeholder", "aria-label", "alt"} {
+				add(attrs[name])
+			}
+		}
+		if !voidTags[tag] && page[m[8]:m[9]] != "/" {
+			stack = append(stack, open{tag, skip})
+		}
+	}
+	return out
+}
+
+// untranslated are texts in index.html that read the same in every
+// language: names of products, keys and protocols, and examples of what
+// is typed or what a device prints.
+var untranslated = map[string]bool{
+	"benchhub": true, "github.com/lyx10101010/embedded-benchhub": true, "SSH": true,
+	"Esc": true, "Ctrl-C": true, "Ctrl-W": true, "Break": true,
+	"router-01": true, "uart0": true, "root": true, `C:\Users\me\.ssh\id_ed25519`: true,
+	"LF (\\n)": true, "CR LF (\\r\\n)": true,
+	"login: $": true, "Password: $": true, "Please press Enter to activate this console": true,
+	"auto": true, "esptool (Espressif ESP32, ESP8266)": true,
+	"SEGGER J-Link": true, "ST-Link": true, "CMSIS-DAP / DAPLink": true,
+	"interface/ftdi/esp32_devkitj_v1.cfg": true, "target/stm32f4x.cfg": true, "nRF54L10_M33": true,
+	"SWD": true, "JTAG": true, "1 MHz": true, "4 MHz": true, "8 MHz": true, "12 MHz": true, "kHz": true,
+	"transport select swd": true, "J-Link Commander": true, "nrfutil (Nordic)": true,
+	"alice": true, "ssh-ed25519 AAAA… alice@laptop": true, "claude-laptop": true, "lab-a": true, "host:7300": true,
+	"Kermit (U-Boot loadb)": true, "YMODEM (U-Boot loady)": true, "0x0": true, "0x8000": true, "0x10000": true,
+	"ABCD-EFGH-JKMN": true, "bh_…": true, "3f9c-0e12-…": true, "ID": true, "Shell": true,
+}
+
+// tLiterals returns the string literals app.js passes to t() as the text
+// to look up, and fails on a template literal there: its text would never
+// be a key.
+func tLiterals(t *testing.T, js string) []string {
+	t.Helper()
+	if m := regexp.MustCompile("(?:^|[^\\w$.])t\\(\\s*`").FindString(js); m != "" {
+		t.Errorf("app.js passes a template literal to t(); use {placeholders}: %q", m)
+	}
+	var out []string
+	for _, m := range regexp.MustCompile(`(?:^|[^\w$.])t\(\s*("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')`).FindAllStringSubmatch(js, -1) {
+		lit := m[1]
+		if lit[0] == '\'' {
+			lit = `"` + strings.ReplaceAll(strings.ReplaceAll(lit[1:len(lit)-1], `\'`, `'`), `"`, `\"`) + `"`
+		}
+		s, err := strconv.Unquote(lit)
+		if err != nil {
+			t.Errorf("app.js: cannot read t(%s): %v", m[1], err)
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// TestChineseCoversThePage checks the zh-CN table against the page: every
+// text index.html shows and every literal app.js passes to t() has a
+// translation, every translation is used, and each keeps the key's
+// {placeholders}.
+func TestChineseCoversThePage(t *testing.T) {
+	read := func(name string) string {
+		t.Helper()
+		data, err := files.ReadFile("static/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	page, js := read("index.html"), read("app.js")
+	zh := i18nTable(t)["zh-CN"]
+	if len(zh) == 0 {
+		t.Fatal("i18n.js has no zh-CN table")
+	}
+	letter := regexp.MustCompile(`[A-Za-z]`)
+	used := map[string]bool{}
+	for _, s := range pageTexts(t, page) {
+		used[s] = true
+		if letter.MatchString(s) && !untranslated[s] && zh[s] == "" {
+			t.Errorf("index.html shows %q, which has no zh-CN translation", s)
+		}
+	}
+	for _, s := range tLiterals(t, js) {
+		used[s] = true
+		if zh[s] == "" {
+			t.Errorf("app.js translates %q, which has no zh-CN translation", s)
+		}
+	}
+	placeholder := regexp.MustCompile(`\{[A-Za-z_][A-Za-z0-9_]*\}`)
+	for k, v := range zh {
+		if !used[k] {
+			t.Errorf("zh-CN translates %q, which neither index.html shows nor app.js passes to t()", k)
+		}
+		if untranslated[k] {
+			t.Errorf("zh-CN translates %q, which is listed as untranslated", k)
+		}
+		want, got := placeholder.FindAllString(k, -1), placeholder.FindAllString(v, -1)
+		slices.Sort(want)
+		slices.Sort(got)
+		if !slices.Equal(want, got) {
+			t.Errorf("zh-CN %q has placeholders %v, its translation %q has %v", k, want, v, got)
+		}
+		if strings.TrimSpace(v) != v || strings.TrimSpace(k) != k {
+			t.Errorf("zh-CN %q: key and translation must not start or end with white space", k)
+		}
+	}
+}
+
+// TestLanguageSwitch checks how the page picks its language: i18n.js is
+// loaded before app.js, the top bar offers Auto, English and Chinese,
+// the choice is kept under benchhub.lang, and the page is translated
+// before boot() can open the setup or sign-in dialog. Chinese text lives
+// only in i18n.js; the menu writes 中文 as character references.
+func TestLanguageSwitch(t *testing.T) {
+	read := func(name string) string {
+		t.Helper()
+		data, err := files.ReadFile("static/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	page, js := read("index.html"), read("app.js")
+	i18n, app := strings.Index(page, `<script src="i18n.js"></script>`), strings.Index(page, `<script src="app.js"></script>`)
+	if i18n < 0 || app < 0 || i18n > app {
+		t.Error("index.html must load i18n.js before app.js")
+	}
+	for _, want := range []string{`data-lang="auto"`, `data-lang="en"`, `data-lang="zh-CN"`, `id="lang-btn"`, `id="lang-switch"`, "&#x4E2D;&#x6587;"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("index.html lacks %s", want)
+		}
+	}
+	if strings.Index(page, `id="lang-btn"`) > strings.Index(page, `id="sign-out"`) || strings.Index(page, `id="lang-btn"`) < strings.Index(page, `id="theme-btn"`) {
+		t.Error("the language menu is not next to the theme menu")
+	}
+	if !strings.Contains(js, `"benchhub.lang"`) {
+		t.Error("app.js does not keep the language under benchhub.lang")
+	}
+	setLang, boot := strings.Index(js, "\n  applyLanguage();"), strings.Index(js, "\n  boot();")
+	if setLang < 0 || boot < 0 || setLang > boot {
+		t.Error("app.js must apply the language before boot() shows a dialog")
+	}
+	if !strings.Contains(funcBody(t, js, "applyLanguage"), "document.documentElement.lang") {
+		t.Error("applyLanguage does not set <html lang>")
+	}
+	if strings.Contains(funcBody(t, js, "applyLanguage"), "location.reload") {
+		t.Error("switching the language reloads the page, losing unsaved edits")
+	}
+	han := regexp.MustCompile(`\p{Han}`)
+	for _, name := range []string{"index.html", "app.js", "app.css", "theme.js"} {
+		if han.MatchString(read(name)) {
+			t.Errorf("%s holds Chinese text; it belongs in i18n.js", name)
+		}
+	}
+	if !strings.Contains(funcBody(t, js, "makePane"), "data-i18n-skip") {
+		t.Error("terminals are not marked data-i18n-skip")
+	}
+	for _, id := range []string{"device-list", "device-name", "device-meta", "device-menu", "timeline", "whoami", "mesh-activity", "ble-events", "devices-rows", "users-rows"} {
+		if !regexp.MustCompile(`id="` + id + `"[^>]*data-i18n-skip`).MatchString(page) {
+			t.Errorf("#%s shows names or logs but is not marked data-i18n-skip", id)
+		}
 	}
 }

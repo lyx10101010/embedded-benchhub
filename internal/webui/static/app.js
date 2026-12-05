@@ -185,6 +185,163 @@
   // theme.js marks and applies the choice; this only opens the menu.
   popupMenu($("theme-btn"), $("theme-switch"), (box) => box.querySelector('[aria-checked="true"]'));
 
+  // ---- language ---------------------------------------------------------------
+  //
+  // The page is written in English; I18N (i18n.js) holds the other languages,
+  // keyed by the English text. translatePage swaps the page's own text in
+  // place and t() translates what app.js writes, so switching the language
+  // keeps unsaved form edits and the open consoles: nothing reloads.
+
+  const LANG_KEY = "benchhub.lang";
+  // I18N_ATTRS are the attributes people read or hear.
+  const I18N_ATTRS = ["title", "placeholder", "aria-label", "alt"];
+  // I18N_SKIP is never translated: the contents of an element marked
+  // data-i18n-skip (terminals, logs, names of boards and users), and code,
+  // keys and what was typed.
+  const I18N_SKIP = "code, kbd, pre, textarea, script, style";
+  // englishText keeps the English a text node showed before translatePage
+  // changed it, so that switching back finds the key again.
+  const englishText = new WeakMap();
+  // fromTranslation leads from a translation back to its English key, for
+  // text that t() wrote. A translation that several keys share is left out.
+  const fromTranslation = new Map();
+  for (const table of Object.values(I18N)) {
+    for (const [en, tr] of Object.entries(table)) {
+      fromTranslation.set(tr, fromTranslation.has(tr) && fromTranslation.get(tr) !== en ? null : en);
+    }
+  }
+  let lang = "en";
+  // langOverride is the choice made while localStorage is blocked.
+  let langOverride = "";
+  applyLanguage();
+  popupMenu($("lang-btn"), $("lang-switch"), (box) => box.querySelector('[aria-checked="true"]'));
+  for (const b of $("lang-switch").querySelectorAll("[data-lang]")) {
+    b.onclick = () => {
+      try {
+        if (b.dataset.lang === "auto") localStorage.removeItem(LANG_KEY);
+        else localStorage.setItem(LANG_KEY, b.dataset.lang);
+      } catch (_) {
+        // Storage blocked: the choice holds until the page reloads.
+        langOverride = b.dataset.lang;
+      }
+      switchLanguage();
+    };
+  }
+  // Auto follows the browser when its languages change.
+  window.addEventListener("languagechange", () => {
+    if (langChoice() === "auto") switchLanguage();
+  });
+
+  // langChoice is the language chosen in this browser: "auto", "en" or a
+  // language I18N has.
+  function langChoice() {
+    let v = langOverride;
+    try {
+      v = localStorage.getItem(LANG_KEY) || v;
+    } catch (_) {}
+    return v === "en" || Object.hasOwn(I18N, v) ? v : "auto";
+  }
+
+  // resolveLang turns a choice into a language. Auto takes the first of the
+  // browser's preferred languages that is Chinese or English, in any variant.
+  function resolveLang(choice) {
+    if (choice !== "auto") return choice;
+    for (const l of navigator.languages?.length ? navigator.languages : [navigator.language || ""]) {
+      if (/^zh\b/i.test(l)) return "zh-CN";
+      if (/^en\b/i.test(l)) return "en";
+    }
+    return "en";
+  }
+
+  // applyLanguage sets the page's language from the choice and translates
+  // the page. It runs before boot(), so that the sign-in and setup dialogs
+  // open in the right language.
+  function applyLanguage() {
+    const choice = langChoice();
+    lang = resolveLang(choice);
+    document.documentElement.lang = lang;
+    translatePage(document.body);
+    for (const b of $("lang-switch").querySelectorAll("[data-lang]")) {
+      b.setAttribute("aria-checked", String(b.dataset.lang === choice));
+    }
+  }
+
+  // switchLanguage applies a new choice and draws again what app.js wrote
+  // and can draw without losing anything. Forms keep what was typed; text
+  // a form or panel wrote itself follows when it is next drawn.
+  function switchLanguage() {
+    applyLanguage();
+    if (!state.you) return;
+    refreshTargets();
+    if (state.page === "users" && !state.editor) renderUsers();
+  }
+
+  // t translates s, an English text, into the page's language and fills in
+  // its {placeholders} from vars. A text without a translation stays English.
+  function t(s, vars) {
+    let out = I18N[lang]?.[s] || s;
+    if (vars) out = out.replace(/\{(\w+)\}/g, (m, k) => (Object.hasOwn(vars, k) ? String(vars[k]) : m));
+    return out;
+  }
+
+  // englishOf finds the English of shown, a text on the page. known is the
+  // English remembered for it, which holds while shown is that text or one
+  // of its translations; otherwise the text changed since.
+  function englishOf(shown, known) {
+    if (known !== undefined && known !== null && (shown === known || Object.values(I18N).some((d) => d[known] === shown))) {
+      return known;
+    }
+    return fromTranslation.get(shown) || shown;
+  }
+
+  // isKey says whether some language translates s.
+  function isKey(s) {
+    return Object.values(I18N).some((d) => Object.hasOwn(d, s));
+  }
+
+  // translatePage translates the text nodes and the I18N_ATTRS under root
+  // into the page's language. The English is kept, on the node (text) or in
+  // a data-i18n-<attribute> copy (attributes), so that it can run again
+  // after a switch or on nodes added later. Runs of white space count as
+  // one space, as the keys are written.
+  function translatePage(root) {
+    if (root.parentElement?.closest("[data-i18n-skip], " + I18N_SKIP) || root.matches?.(I18N_SKIP)) return;
+    if (root.nodeType === Node.ELEMENT_NODE) translateAttrs(root);
+    if (root.hasAttribute?.("data-i18n-skip")) return;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+      acceptNode(n) {
+        if (n.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
+        if (n.matches(I18N_SKIP)) return NodeFilter.FILTER_REJECT;
+        translateAttrs(n);
+        // A skipped element's own attributes are translated; what it holds is not.
+        return n.hasAttribute("data-i18n-skip") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+      },
+    });
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const shown = n.data.replace(/\s+/g, " ").trim();
+      if (!shown) continue;
+      const en = englishOf(shown, englishText.get(n));
+      if (!isKey(en)) continue;
+      englishText.set(n, en);
+      const out = t(en);
+      if (out !== shown) n.data = n.data.match(/^\s*/)[0] + out + n.data.match(/\s*$/)[0];
+    }
+  }
+
+  // translateAttrs translates e's I18N_ATTRS, keeping their English in
+  // data-i18n-<attribute>.
+  function translateAttrs(e) {
+    for (const a of I18N_ATTRS) {
+      const shown = e.getAttribute(a);
+      if (!shown) continue;
+      const en = englishOf(shown, e.getAttribute("data-i18n-" + a));
+      if (!isKey(en)) continue;
+      e.setAttribute("data-i18n-" + a, en);
+      const out = t(en);
+      if (out !== shown) e.setAttribute(a, out);
+    }
+  }
+
   // popupMenu opens box under button. fill, when given, builds the items
   // each time and may return the one to focus.
   function popupMenu(button, box, fill) {
@@ -4241,6 +4398,8 @@
       pickKey: "",
     };
     p.pick.setAttribute("aria-label", "Console in this pane");
+    // Console names and what the board prints are never translated.
+    for (const n of [p.pick, p.body]) n.setAttribute("data-i18n-skip", "");
     p.head.append(p.pick, p.port, p.ctl);
     p.body.appendChild(p.box);
     p.el.append(p.head, p.body);

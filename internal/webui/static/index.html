@@ -30,12 +30,12 @@
       <div class="menu-wrap">
         <button id="open-about" type="button" class="version-btn" title="Version and updates" aria-controls="version-pop">
           <span class="status-dot" aria-hidden="true"></span>
-          <span id="whoami" class="whoami"></span>
+          <span id="whoami" class="whoami" data-i18n-skip></span>
           <span id="update-dot" class="update-dot" title="A newer release is available" hidden></span>
         </button>
         <div id="version-pop" class="menu version-pop" role="dialog" aria-label="Version" hidden>
           <dl class="facts">
-            <dt>benchhub</dt><dd id="vp-version"></dd>
+            <dt>benchhub</dt><dd id="vp-version" data-i18n-skip></dd>
           </dl>
           <p class="hint">Releases and source code: <a href="https://github.com/lyx10101010/embedded-benchhub/releases" target="_blank" rel="noopener">github.com/lyx10101010/embedded-benchhub</a></p>
         </div>
@@ -61,6 +61,17 @@
           </button>
         </div>
       </div>
+      <div class="menu-wrap">
+        <button id="lang-btn" type="button" class="icon-btn lang-btn" title="Language" aria-label="Language" aria-haspopup="menu" aria-expanded="false" aria-controls="lang-switch">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2c1.7 1.7 2.5 3.7 2.5 6S9.7 12.3 8 14M8 2C6.3 3.7 5.5 5.7 5.5 8s.8 4.3 2.5 6"/></svg>
+        </button>
+        <!-- The languages are named in their own language, never translated. -->
+        <div id="lang-switch" class="menu theme-switch lang-switch" role="menu" aria-label="Language" hidden>
+          <button type="button" role="menuitemradio" data-lang="auto">Auto <span>Follow the browser</span></button>
+          <button type="button" role="menuitemradio" data-lang="en"><span lang="en" data-i18n-skip>English</span></button>
+          <button type="button" role="menuitemradio" data-lang="zh-CN"><span lang="zh-CN">&#x4E2D;&#x6587;</span></button>
+        </div>
+      </div>
       <button id="sign-out" type="button" class="top-link" title="Sign out" hidden>
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 2.5h-3v11h3M10 5l3 3-3 3M13 8H6"/></svg>
         <span>Sign out</span>
@@ -74,7 +85,7 @@
       <div class="side-head">
         <span>Devices</span>
       </div>
-      <nav id="device-list" class="device-list"></nav>
+      <nav id="device-list" class="device-list" data-i18n-skip></nav>
     </aside>
     <div class="side-resizer" id="side-resizer" role="separator" aria-orientation="vertical" aria-label="Width of the device list" title="Drag to change the width; double-click to reset"></div>
     <div class="scrim" id="scrim"></div>
@@ -87,10 +98,10 @@
         <div class="device-title">
           <span id="crumb" class="crumb" aria-hidden="true" hidden>Devices<i>/</i></span>
           <div class="menu-wrap device-pick">
-            <h1><button id="device-switch" type="button" class="device-switch" aria-haspopup="menu" aria-expanded="false" aria-controls="device-menu" title="Switch to another device" disabled><span id="device-name">benchhub</span><span class="caret" aria-hidden="true">▾</span></button></h1>
-            <div id="device-menu" class="menu left" role="menu" hidden></div>
+            <h1><button id="device-switch" type="button" class="device-switch" aria-haspopup="menu" aria-expanded="false" aria-controls="device-menu" title="Switch to another device" disabled><span id="device-name" data-i18n-skip>benchhub</span><span class="caret" aria-hidden="true">▾</span></button></h1>
+            <div id="device-menu" class="menu left" role="menu" data-i18n-skip hidden></div>
           </div>
-          <span id="device-meta" class="meta"></span>
+          <span id="device-meta" class="meta" data-i18n-skip></span>
         </div>
         <span id="port-state" class="pill" hidden></span>
         <button id="conn" type="button" class="btn" hidden>Connect</button>
@@ -136,7 +147,7 @@
       </div>
 
       <div id="sub-bar" class="sub-bar" hidden>
-        <div id="console-tabs" class="console-tabs" role="tablist" aria-label="Consoles"></div>
+        <div id="console-tabs" class="console-tabs" role="tablist" aria-label="Consoles" data-i18n-skip></div>
         <div class="menu-wrap" id="layout-wrap" hidden>
           <button id="layout-btn" type="button" class="btn small layout-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="layout-menu" aria-label="Console layout" title="Show several consoles at once"></button>
           <div id="layout-menu" class="menu left layout-menu" role="menu" aria-label="Console layout" hidden></div>
@@ -184,7 +195,7 @@
         </section>
         <aside id="activity" class="activity" aria-label="Activity">
           <div class="activity-head">Activity</div>
-          <ol id="timeline" class="timeline"></ol>
+          <ol id="timeline" class="timeline" data-i18n-skip></ol>
         </aside>
       </div>
 
@@ -203,14 +214,14 @@
         <p class="page-intro">Devices on this bench.</p>
         <a href="#/add" class="btn admin-only"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>Add device</a>
       </div>
-      <div id="devices-rows" class="card dev-rows"></div>
+      <div id="devices-rows" class="card dev-rows" data-i18n-skip></div>
     </div>
 
     <!-- A device's settings: #/devices/<name>/<tab>, or a new device's #/add/device/<tab> -->
     <form id="device-form" class="device-page" novalidate hidden>
       <div class="page-body">
         <header class="editor-head">
-          <h1 id="device-page-title">New device</h1>
+          <h1 id="device-page-title" data-i18n-skip>New device</h1>
           <a id="device-open-console" class="btn" href="#/console" hidden>
             <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M5 6.5L7 8l-2 1.5M8.5 10H11"/></svg>
             <span>Open console</span>
@@ -239,7 +250,7 @@
           </div>
         </section>
         <section class="d-panel" id="d-consoles" role="tabpanel" hidden>
-          <div class="sub-tabs" id="f-consoles" role="tablist" aria-label="Consoles"></div>
+          <div class="sub-tabs" id="f-consoles" role="tablist" aria-label="Consoles" data-i18n-skip></div>
           <p id="no-console" class="hint" hidden>This device has no console. Add one, or turn on the debug probe in its tab for a board that is reached only through its debug probe.</p>
           <div id="console-editor" class="console-editor">
           <div class="cols">
@@ -260,7 +271,7 @@
           <label class="field">
             <span>Serial port</span>
             <div class="row">
-              <select id="f-port-select"></select>
+              <select id="f-port-select" data-i18n-skip></select>
               <button id="f-port-refresh" type="button" class="icon-btn" title="Refresh the list" aria-label="Refresh the list">
                 <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 11-1.5-3.5M13 2.5v3h-3"/></svg>
               </button>
@@ -349,7 +360,7 @@
           <div class="grid2">
             <label class="field"><span>When the console shows</span>
               <input id="f-lpwprompt" autocomplete="off" spellcheck="false" placeholder="Password: $">
-              <small>Answered only right after the user name, not for <code>su</code> or <code>sudo</code>.</small></label>
+              <small>Not for <code>su</code> or <code>sudo</code>: answered only right after the user name.</small></label>
             <label class="field"><span>Type the password</span>
               <input id="f-lpw" type="password" autocomplete="new-password">
               <label class="check"><input type="checkbox" id="f-lnopw"> <span>No password: just press Enter</span></label></label>
@@ -408,7 +419,7 @@
               <input id="f-oadapter-custom" autocomplete="off" spellcheck="false" placeholder="interface/ftdi/esp32_devkitj_v1.cfg" hidden></label>
             <label class="field"><span>Chip or board script</span>
               <input id="f-otarget" list="openocd-targets" autocomplete="off" spellcheck="false" placeholder="target/stm32f4x.cfg">
-              <small>A script of your OpenOCD, as after <code>-f</code>.</small></label>
+              <small>A script of your OpenOCD: what follows <code>-f</code> on its command line.</small></label>
           </div>
           <datalist id="openocd-targets">
             <option value="target/stm32f0x.cfg"><option value="target/stm32f1x.cfg"><option value="target/stm32f4x.cfg"><option value="target/stm32g0x.cfg">
@@ -451,7 +462,7 @@
                 <small>The program or its folder. ESP32 chips need Espressif's OpenOCD.</small></label>
               <label class="field ocd-only"><span>Extra OpenOCD commands</span>
                 <textarea id="f-ocommands" rows="2" spellcheck="false" autocomplete="off" placeholder="transport select swd"></textarea>
-                <small>One per line, run before <code>init</code>.</small></label>
+                <small>One per line; they run before <code>init</code>, in order.</small></label>
               <label class="check ocd-only"><input type="checkbox" id="f-oreset"> <span>Reset the chip after connecting: for chips whose running firmware does not survive OpenOCD connecting, such as the RP2350 (Raspberry Pi Pico 2)</span></label>
               <label class="field jl-only"><span>J-Link software folder</span>
                 <input id="f-jtools" autocomplete="off" spellcheck="false" placeholder="Found automatically">
@@ -530,7 +541,7 @@
           <h3>Grants</h3>
           <table id="f-grants-table" class="grid-table">
             <thead><tr><th>User</th><th>Level</th><th>Consoles</th><th></th></tr></thead>
-            <tbody id="f-grants"></tbody>
+            <tbody id="f-grants" data-i18n-skip></tbody>
           </table>
           <p id="f-grants-none" class="hint">No grants: every user has the level above.</p>
           <div class="row"><button id="f-grant-add" type="button" class="btn small">Add a grant</button></div>
@@ -578,7 +589,7 @@
         <p class="page-intro">People and AI agents who may use this bench, and what they may do on each device.</p>
         <a id="users-add" href="#/users/_new" class="btn"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>Add user</a>
       </div>
-      <div id="users-rows" class="card dev-rows"></div>
+      <div id="users-rows" class="card dev-rows" data-i18n-skip></div>
       <p class="page-note">People sign in with their name and password, or their token; agents use their token. Open a user to change what they may do on each device.</p>
     </div>
 
@@ -586,7 +597,7 @@
     <form id="user-form" class="device-page" novalidate hidden>
       <div class="page-body">
         <header class="editor-head">
-          <h1 id="user-page-title">New user</h1>
+          <h1 id="user-page-title" data-i18n-skip>New user</h1>
           <span id="user-page-kind" class="chip"></span>
         </header>
 
@@ -630,7 +641,7 @@
 
         <div id="user-boards-section">
           <h2 class="section-label">Boards</h2>
-          <div class="card form-card" id="user-boards"></div>
+          <div class="card form-card" id="user-boards" data-i18n-skip></div>
         </div>
 
         <div id="user-delete-section">
@@ -662,7 +673,7 @@
       <div class="card form-card" id="connect-address-field">
         <label class="field">
           <span>Address other computers use</span>
-          <select id="connect-address"></select>
+          <select id="connect-address" data-i18n-skip></select>
         </label>
       </div>
 
@@ -671,7 +682,7 @@
         <p class="hint">Each agent is a user of its own, with its own token and the boards it may use. Boards of linked hubs show as hub/board.</p>
         <label class="field">
           <span>Agent</span>
-          <select id="connect-agent"></select>
+          <select id="connect-agent" data-i18n-skip></select>
         </label>
         <div id="new-agent" hidden>
           <label class="field">
@@ -761,7 +772,7 @@
           <h3>Web page</h3>
           <div class="grid2">
             <label class="field"><span>Listen on</span>
-              <select id="s-host"></select>
+              <select id="s-host" data-i18n-skip></select>
               <small>Where other computers reach benchhub. This computer's browser always reaches it at 127.0.0.1.</small></label>
             <label class="field"><span>Web page port</span>
               <input id="s-port" type="number" min="1" max="65535" required>
@@ -815,12 +826,12 @@
           <p class="hint">A link joins this hub to one other hub. Boards of every hub the links reach show as hub/board. Link only hubs whose owners you trust with the users you let through.</p>
           <table id="mesh-links-table" class="grid-table mesh-links">
             <thead><tr><th>Hub</th><th>Address</th><th>State</th><th>Users</th><th></th></tr></thead>
-            <tbody id="mesh-links"></tbody>
+            <tbody id="mesh-links" data-i18n-skip></tbody>
           </table>
           <p id="mesh-links-none" class="hint" hidden>No hub is linked yet.</p>
           <div id="mesh-link-form" class="mesh-link-form" hidden>
-            <h3 id="ml-title">Link</h3>
-            <p id="ml-id" class="hint mono"></p>
+            <h3 id="ml-title" data-i18n-skip>Link</h3>
+            <p id="ml-id" class="hint mono" data-i18n-skip></p>
             <div class="grid2">
               <label class="field"><span>Its address</span>
                 <input id="ml-address" autocomplete="off" spellcheck="false" placeholder="host:7300">
@@ -836,18 +847,18 @@
           <div class="row"><button id="mesh-link-add" type="button" class="btn small">Add a hub</button></div>
           <h3>Hubs reached</h3>
           <p id="mesh-version-note" class="notice" hidden></p>
-          <div id="mesh-hubs" class="mesh-list"></div>
+          <div id="mesh-hubs" class="mesh-list" data-i18n-skip></div>
           <h3>Activity</h3>
-          <ol id="mesh-activity" class="timeline mesh-activity"></ol>
+          <ol id="mesh-activity" class="timeline mesh-activity" data-i18n-skip></ol>
         </section>
         <section class="d-panel" id="s-panel-about" role="tabpanel" hidden>
           <h3>benchhub</h3>
           <dl class="facts about-facts">
-            <dt>Version</dt><dd id="ab-version"></dd>
-            <dt>Latest release</dt><dd id="ab-latest"></dd>
-            <dt>Checked</dt><dd id="ab-checked"></dd>
-            <dt>Listening on</dt><dd id="s-listen"></dd>
-            <dt>Configuration</dt><dd id="s-config"></dd>
+            <dt>Version</dt><dd id="ab-version" data-i18n-skip></dd>
+            <dt>Latest release</dt><dd id="ab-latest" data-i18n-skip></dd>
+            <dt>Checked</dt><dd id="ab-checked" data-i18n-skip></dd>
+            <dt>Listening on</dt><dd id="s-listen" data-i18n-skip></dd>
+            <dt>Configuration</dt><dd id="s-config" data-i18n-skip></dd>
           </dl>
           <p id="ab-message" class="ab-message"></p>
           <p id="ab-error" class="form-error" hidden></p>
@@ -885,22 +896,22 @@
             <button id="ble-scan" type="button" class="btn small primary">Scan</button>
           </header>
           <p id="ble-scan-note" class="ble-hint">Scan to list what advertises near the bench, strongest first. A connected device usually stops advertising.</p>
-          <div id="ble-found" class="ble-list"></div>
+          <div id="ble-found" class="ble-list" data-i18n-skip></div>
         </section>
         <section class="ble-card" aria-labelledby="ble-conn-title">
           <header><h2 id="ble-conn-title">Connections</h2><span id="ble-conn-count" class="ble-hint"></span></header>
-          <div id="ble-conns" class="ble-list"></div>
+          <div id="ble-conns" class="ble-list" data-i18n-skip></div>
           <div id="ble-detail" class="ble-detail" hidden>
-            <h3 id="ble-detail-title"></h3>
-            <div id="ble-services" class="ble-services"></div>
+            <h3 id="ble-detail-title" data-i18n-skip></h3>
+            <div id="ble-services" class="ble-services" data-i18n-skip></div>
             <h3>Recent notifications</h3>
-            <ol id="ble-notes" class="ble-notes"></ol>
+            <ol id="ble-notes" class="ble-notes" data-i18n-skip></ol>
           </div>
         </section>
       </div>
       <aside class="activity" aria-label="Bluetooth activity">
         <div class="activity-head">Activity</div>
-        <ol id="ble-events" class="timeline"></ol>
+        <ol id="ble-events" class="timeline" data-i18n-skip></ol>
       </aside>
     </section>
   </section>
@@ -1007,7 +1018,7 @@
         <div id="login-token" hidden>
           <label class="field"><span>Token</span>
             <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="bh_…">
-            <small>Your personal token, or a link that ends in <code>#token=…</code>.</small></label>
+            <small>Your personal token, or a link with <code>#token=…</code> at its end.</small></label>
         </div>
         <p id="login-error" class="form-error" hidden></p>
         <button id="login-mode" type="button" class="link-btn">Use a token instead</button>
@@ -1022,7 +1033,7 @@
       <header><h2>Add a hub</h2></header>
       <div class="dialog-body">
         <h3 class="dialog-sub">Nearby hubs</h3>
-        <div id="mesh-nearby" class="mesh-list"></div>
+        <div id="mesh-nearby" class="mesh-list" data-i18n-skip></div>
         <h3 class="dialog-sub">Or by its ID</h3>
         <label class="field"><span>Hub ID</span>
           <input id="ma-id" maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="3f9c-0e12-…">
@@ -1040,7 +1051,7 @@
   <!-- A hub asked to link with this one -->
   <dialog id="mesh-accept-dialog" class="dialog">
     <form id="mesh-accept-form" method="dialog" novalidate>
-      <header><h2 id="mq-title">Add this hub?</h2></header>
+      <header><h2 id="mq-title" data-i18n-skip>Add this hub?</h2></header>
       <div class="dialog-body">
         <p>Compare this ID with the one in that hub's Settings → Mesh before you add it:</p>
         <div class="copy-box"><code id="mq-id" class="mesh-id"></code><button id="mq-copy" type="button" class="btn small" data-copy="mq-id">Copy</button></div>
@@ -1061,6 +1072,7 @@
 
   <script src="vendor/xterm.js"></script>
   <script src="vendor/addon-fit.js"></script>
+  <script src="i18n.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
