@@ -1010,7 +1010,7 @@
         <label class="field"><span>Address (optional)</span>
           <input id="ma-address" autocomplete="off" spellcheck="false" placeholder="host:7300">
           <small>Its web page's host and port, for a hub on another subnet or a VPN.</small></label>
-        <p class="hint">That hub shows a request to add this one. Until it accepts, the link says it is waiting.</p>
+        <p class="hint">Next you compare its ID with the one that hub shows, and choose the users it may speak for here.</p>
         <p id="ma-error" class="form-error" hidden></p>
       </div>
       <footer><div class="spacer"></div><button type="button" class="btn" data-close>Cancel</button><button id="ma-go" type="submit" class="btn primary">Add hub</button></footer>
@@ -1025,10 +1025,12 @@
         <p>Compare this ID with the one in that hub's Settings → Mesh before you add it:</p>
         <div class="copy-box"><code id="mq-id" class="mesh-id"></code><button id="mq-copy" type="button" class="btn small" data-copy="mq-id">Copy</button></div>
         <p id="mq-address" class="hint" hidden></p>
+        <p id="mq-warn" class="notice mesh-warn" hidden></p>
         <label class="field"><span>Users it may speak for here</span>
           <input id="mq-users" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Everyone">
           <small>User names, separated by commas. Empty: every user.</small></label>
         <p class="notice">A grant to a user name applies to whoever this hub says is that user; limit the users if you do not trust its owner with all of them.</p>
+        <p id="mq-next" class="hint" hidden></p>
         <p id="mq-error" class="form-error" hidden></p>
       </div>
       <footer><div class="spacer"></div><button type="button" class="btn" data-close>Cancel</button><button id="mq-go" type="submit" class="btn primary">Add</button></footer>

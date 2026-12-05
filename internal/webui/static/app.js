@@ -79,6 +79,7 @@
     meshBusy: false, // an ask for the mesh is on its way
     meshAdd: null, // a hub being added, so that its button cannot be pressed twice
     meshRequest: null, // the request the accept dialog is about
+    meshAddHub: null, // the hub the accept dialog adds, when it is not a request
     agents: [], // agent users, for the Connect page
     hostKey: "",
     page: "", // the page shown, as in PAGES
@@ -3449,11 +3450,15 @@
     const out = {};
     const name = $("s-mesh-name").value.trim();
     if (name !== m.name) {
-      if (name && !HUB_NAME.test(name)) {
+      if (!name) {
+        settingsError("mesh", "A hub always has a name in the mesh: give it one.");
+        return null;
+      }
+      if (!HUB_NAME.test(name)) {
         settingsError("mesh", "A hub's name has lower-case letters, digits and '-', and starts with a letter or digit.");
         return null;
       }
-      if (m.name && (m.links || []).length && !confirm(`Rename this hub from ${m.name} to ${name || "nothing"}?\n\nEvery link closes and comes back by itself; the other hubs learn the new name.`)) return null;
+      if (m.name && (m.links || []).length && !confirm(`Rename this hub from ${m.name} to ${name}?\n\nEvery link closes and comes back by itself; the other hubs learn the new name.`)) return null;
       out.name = name;
     }
     if ($("s-mesh-grace").value !== m.holder_grace) out.holder_grace = $("s-mesh-grace").value;
@@ -3541,10 +3546,13 @@
   // openAcceptRequest asks for the confirmation of adding request r.
   function openAcceptRequest(r) {
     state.meshRequest = r.id;
+    state.meshAddHub = null;
     $("mq-title").textContent = `Add ${hubLabel(r.name, r.id)}?`;
     $("mq-id").textContent = groupedID(r.id);
     $("mq-address").hidden = !r.address;
     $("mq-address").textContent = r.address ? `It asked from ${r.address}.` : "";
+    $("mq-warn").hidden = true;
+    $("mq-next").hidden = true;
     $("mq-users").value = "";
     $("mq-error").hidden = true;
     $("mq-go").disabled = false;
@@ -3556,10 +3564,11 @@
   // to it, which comes up within a few seconds.
   async function onAcceptRequest(e) {
     e.preventDefault();
+    const users = $("mq-users").value.split(",").map((u) => u.trim()).filter(Boolean);
+    if (state.meshAddHub) return addHub(state.meshAddHub, users);
     const id = state.meshRequest;
     if (!id) return;
     const r = ((state.mesh && state.mesh.pending) || []).find((x) => x.id === id);
-    const users = $("mq-users").value.split(",").map((u) => u.trim()).filter(Boolean);
     $("mq-go").disabled = true;
     try {
       await api("POST", `/api/v1/admin/mesh/pending/${encodeURIComponent(id)}/accept`, { users });
@@ -3675,7 +3684,9 @@
   }
 
   // renderNearby lists the hubs heard on the local network that are not
-  // linked yet; a click on one adds it, at the address it was heard at.
+  // linked yet; Add on one asks for the same confirmation as a request.
+  // Anyone on the LAN can announce any name, so a name that another hub,
+  // heard or linked, also presents is marked.
   function renderNearby() {
     const m = state.mesh || {};
     const nearby = (m.nearby || []).filter((h) => !h.linked && h.id !== m.id);
@@ -3686,41 +3697,101 @@
       return;
     }
     showNodes($("mesh-nearby"), nearby.map((h) => {
-      const row = el("div", "mesh-nearby-row");
+      const shared = nameShared(m, h.name, h.id);
+      const row = el("div", "mesh-nearby-row" + (shared ? " shared" : ""));
       row.append(el("span", "mono hub", hubLabel(h.name, h.id)), el("span", "mono path", h.address), el("span", "mono id", shortID(h.id)));
       const b = el("button", "btn small primary", "Add");
       b.type = "button";
-      b.onclick = () => addHub(h.id, h.address, hubLabel(h.name, h.id));
+      b.onclick = () => openConfirmAdd({ id: h.id, name: h.name, heard: h.address, nearby: true, shared });
       row.append(b);
+      if (shared) row.append(el("small", "shared-name", `Another hub also calls itself ${h.name}: compare its ID before you add it.`));
       return row;
     }));
   }
 
-  // onAddHub adds the hub whose ID, and address if any, the dialog holds.
-  async function onAddHub(e) {
+  // nameShared tells whether a hub other than id presents name: one heard
+  // on the local network, a linked hub, or this hub.
+  function nameShared(m, name, id) {
+    if (!name) return false;
+    const others = [...(m.nearby || []), ...(m.links || []), { id: m.id, name: m.name }];
+    return others.some((o) => o.id !== id && o.name === name);
+  }
+
+  // onAddHub asks for the confirmation of adding the hub whose ID, and
+  // address if any, the dialog holds.
+  function onAddHub(e) {
     e.preventDefault();
     const id = hubIDOf($("ma-id").value);
     if (!id) return formError("ma-error", "Enter the other hub's ID: 32 hex digits, as its Settings → Mesh shows it.");
-    if (state.mesh && id === state.mesh.id) return formError("ma-error", "That is this hub's own ID.");
-    await addHub(id, $("ma-address").value.trim(), shortID(id));
+    const m = state.mesh || {};
+    if (id === m.id) return formError("ma-error", "That is this hub's own ID.");
+    $("ma-error").hidden = true;
+    const heard = (m.nearby || []).find((h) => h.id === id);
+    openConfirmAdd({
+      id, name: heard ? heard.name : "", address: $("ma-address").value.trim(),
+      heard: heard ? heard.address : "", nearby: !!heard, shared: heard ? nameShared(m, heard.name, id) : false,
+    });
   }
 
-  // addHub links to hub id, which then shows the request to the other
-  // side's administrator.
-  async function addHub(id, address, label) {
+  // openConfirmAdd asks for the confirmation of adding hub h ({id, name,
+  // address, heard, nearby, shared}), as for a request: the full ID to
+  // compare with that hub's own Settings → Mesh, the users it may speak
+  // for here, and the warning. A name or an announcement proves nothing;
+  // the ID does.
+  function openConfirmAdd(h) {
+    state.meshRequest = null;
+    state.meshAddHub = h;
+    const label = hubLabel(h.name, h.id);
+    $("mq-title").textContent = `Add ${label}?`;
+    $("mq-id").textContent = groupedID(h.id);
+    $("mq-address").hidden = false;
+    $("mq-address").textContent = h.address
+      ? `This hub dials it at ${h.address}.`
+      : h.nearby
+        ? `Heard on the local network${h.heard ? ` at ${h.heard}` : ""}. Anyone there can announce any name and ID: only the ID you compare tells who it is.`
+        : "No address: this hub waits for it to dial in.";
+    $("mq-warn").hidden = !h.shared;
+    $("mq-warn").textContent = h.shared ? `Another hub also calls itself ${h.name}. Make sure this ID is the one ${h.name} shows in its own Settings → Mesh.` : "";
+    $("mq-next").hidden = false;
+    $("mq-next").textContent = addNext(h, label);
+    $("mq-users").value = "";
+    $("mq-error").hidden = true;
+    $("mq-go").disabled = false;
+    $("mesh-accept-dialog").showModal();
+    $("mq-users").focus();
+  }
+
+  // addNext says what happens once hub h, called label, is added: a hub
+  // this one can find (an address, or heard nearby) sees a request; for
+  // any other, this hub waits to be dialed.
+  function addNext(h, label) {
+    return h.address || h.nearby
+      ? `${label} will see a request to add this hub; the link comes up once it adds this one.`
+      : `This hub waits for ${label} to add it; give it an address if it is on another network.`;
+  }
+
+  // addHub links to hub h, with the users it may speak for here. A hub
+  // heard nearby is added without an address: discovery, and where it
+  // last dialed from, find it.
+  async function addHub(h, users) {
     if (state.meshAdd) return;
-    state.meshAdd = id;
-    $("ma-go").disabled = true;
+    state.meshAdd = h.id;
+    $("mq-go").disabled = true;
+    const body = { id: h.id, users };
+    if (h.address) body.address = h.address;
     try {
-      await api("POST", "/api/v1/admin/mesh/links", address ? { id, address } : { id });
+      await api("POST", "/api/v1/admin/mesh/links", body);
     } catch (err) {
       state.meshAdd = null;
-      $("ma-go").disabled = false;
-      return formError("ma-error", err.message);
+      $("mq-go").disabled = false;
+      return formError("mq-error", err.message);
     }
     state.meshAdd = null;
+    state.meshAddHub = null;
+    $("mesh-accept-dialog").close();
     $("mesh-add-dialog").close();
-    toast(`Added ${label}. It shows a request to add this hub.`);
+    const label = hubLabel(h.name, h.id);
+    toast(`Added ${label}. ${addNext(h, label)}`);
     loadMesh();
   }
 

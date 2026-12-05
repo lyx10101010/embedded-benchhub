@@ -948,3 +948,52 @@ func TestMeshLinkingPage(t *testing.T) {
 		}
 	}
 }
+
+// TestMeshAddIsConfirmed checks that adding a hub, from Nearby hubs or by
+// its ID, goes through the confirmation that accepting a request has: an
+// announcement anyone on the LAN can send must not link with one click.
+// A nearby hub is added without the address it was heard at, a nearby
+// name another hub also uses is marked, what happens next is said by
+// case, and no hub can be renamed to nothing.
+func TestMeshAddIsConfirmed(t *testing.T) {
+	read := func(name string) string {
+		t.Helper()
+		data, err := files.ReadFile("static/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	page, js := read("index.html"), read("app.js")
+	nearby := funcBody(t, js, "renderNearby")
+	if !strings.Contains(nearby, "openConfirmAdd(") || strings.Contains(nearby, "addHub(") || regexp.MustCompile(`openConfirmAdd\(\{[^}]*\baddress:`).MatchString(nearby) {
+		t.Errorf("Nearby Add does not open the confirmation, or passes the heard address:\n%s", nearby)
+	}
+	if !strings.Contains(nearby, "Another hub also calls itself") {
+		t.Error("a nearby name that another hub also uses is not marked")
+	}
+	if !strings.Contains(funcBody(t, js, "onAddHub"), "openConfirmAdd(") {
+		t.Error("adding a hub by its ID does not open the confirmation")
+	}
+	confirmAdd := funcBody(t, js, "openConfirmAdd")
+	for _, want := range []string{`"mesh-accept-dialog"`, "groupedID(", `"mq-users"`} {
+		if !strings.Contains(confirmAdd, want) {
+			t.Errorf("openConfirmAdd lacks %s", want)
+		}
+	}
+	if !strings.Contains(funcBody(t, js, "addHub"), "users") {
+		t.Error("adding a hub does not send the users it may speak for")
+	}
+	for _, want := range []string{"will see a request to add this hub", "give it an address if it is on another network"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js lacks %q", want)
+		}
+	}
+	if strings.Contains(page, "That hub shows a request to add this one") {
+		t.Error("the Add a hub dialog still promises a request")
+	}
+	save := funcBody(t, js, "meshToSave")
+	if strings.Contains(save, `"nothing"`) || !strings.Contains(save, "A hub always has a name in the mesh") {
+		t.Error("a hub can still be renamed to nothing")
+	}
+}
