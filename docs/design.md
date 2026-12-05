@@ -272,6 +272,16 @@ Other measures:
 - The SSH server is off by default, so a bench opens one port unless someone needs SSH. Settings moves either port while benchhub runs: the new port is opened first, so a port in use changes nothing; then the old port and its connections close.
 - The web UI is served with a strict Content-Security-Policy.
 
+## Languages of the web UI
+
+The page is in English or Chinese: the globe menu in the top bar (Auto follows the browser), and the sign-in and setup dialogs have the same choice. The browser keeps it in `localStorage`. Only the page's own words change; device and user names, paths, console output, log entries and messages from the server stay as they are.
+
+Adding a language:
+
+- `internal/webui/static/i18n.js` holds one table per language, keyed by the exact English text, with `{name}` placeholders kept as they are.
+- `app.js` wraps every word it shows in `t("…")`, with values as `t("… {name} …", { name })`; English kept in tables is marked with `tKey("…")`. `registerPage` and `translatePage` are only for the static text of `index.html`.
+- The Go tests in `internal/webui` read both files: every text `app.js` shows goes through `t`, and every key has a translation. Add a table and add the language to the menus in `index.html`.
+
 ## Packages
 
 | Package | Role |
