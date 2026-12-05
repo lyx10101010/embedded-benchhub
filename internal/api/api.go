@@ -66,6 +66,9 @@ type Server struct {
 	// middleware: other hubs open their links there, proving themselves
 	// with the link's secret.
 	MeshLink http.Handler
+	// Setup creates the first administrator with the setup code; nil
+	// leaves GET and POST /api/v1/setup out.
+	Setup Setup
 	// Web serves the browser UI at / when set.
 	Web     http.Handler
 	Version string
@@ -97,6 +100,11 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("/api/", s.Auth.Middleware(s.forward(api)))
 	// Signing in is how a browser gets its credentials.
 	mux.HandleFunc("POST /api/v1/login", s.login)
+	if s.Setup != nil {
+		// So is creating the first administrator, while nobody can.
+		mux.HandleFunc("GET /api/v1/setup", s.setupNeeded)
+		mux.HandleFunc("POST /api/v1/setup", s.setup)
+	}
 	// Browsers authenticate the WebSocket with a ticket, not a header.
 	mux.HandleFunc("GET /ws/targets/{target}/consoles/{console}", s.websocket)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -192,6 +200,12 @@ func Classify(err error) (int, ErrorBody) {
 	case errors.Is(err, ErrBadLogin):
 		body.Code = "bad_login"
 		return http.StatusUnauthorized, body
+	case errors.Is(err, ErrBadSetupCode):
+		body.Code = "bad_setup_code"
+		return http.StatusUnauthorized, body
+	case errors.Is(err, ErrSetupDone):
+		body.Code = "setup_done"
+		return http.StatusConflict, body
 	case errors.As(err, &held):
 		body.Code, body.Holder, body.Resource = "held", &held.Holder, held.Resource
 		return http.StatusConflict, body
@@ -428,6 +442,62 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session, p, err := s.Auth.Login(remoteIP(r.RemoteAddr), req.Name, req.Password)
+	if err != nil {
+		var many *auth.TooManyAttemptsError
+		if errors.As(err, &many) {
+			w.Header().Set("Retry-After", strconv.Itoa(many.RetrySeconds()))
+		}
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"token": session, "actor": p.Actor, "admin": p.Admin})
+}
+
+// Setup creates the first administrator: while no user can sign in to
+// the page as an administrator, anyone with the setup code, which
+// benchhub printed when it started, may create one. internal/app
+// implements it.
+type Setup interface {
+	// SetupNeeded says no user can sign in as an administrator.
+	SetupNeeded() bool
+	// CompleteSetup checks the setup code from the address from and
+	// creates the administrator name with password, or gives a person of
+	// that name without a password both. It returns a session for the
+	// new administrator. It fails with ErrSetupDone when setup is not
+	// needed, with ErrBadSetupCode, or with a *auth.TooManyAttemptsError.
+	CompleteSetup(from, code, name, password string) (session string, p auth.Principal, err error)
+}
+
+var (
+	// ErrSetupDone refuses a setup when an administrator can sign in.
+	ErrSetupDone = errors.New("benchhub already has an administrator; sign in instead")
+	// ErrBadSetupCode refuses a setup with the wrong setup code. It
+	// never says what the code is.
+	ErrBadSetupCode = errors.New("wrong setup code; it is in the window or log benchhub started in, and in setup-code.txt next to its configuration")
+)
+
+// setupNeeded tells the page whether to offer setup. It never shows the
+// code.
+func (s *Server) setupNeeded(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]bool{"needed": s.Setup.SetupNeeded()})
+}
+
+// setupRequest is the body of POST /api/v1/setup.
+type setupRequest struct {
+	Code     string `json:"code"`
+	Name     string `json:"name"`
+	Password string `json:"password"`
+}
+
+// setup creates the first administrator and signs the page in as them,
+// as login does.
+func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
+	var req setupRequest
+	if err := decode(r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	session, p, err := s.Setup.CompleteSetup(remoteIP(r.RemoteAddr), req.Code, req.Name, req.Password)
 	if err != nil {
 		var many *auth.TooManyAttemptsError
 		if errors.As(err, &many) {

@@ -7,6 +7,8 @@
 # Local configuration holds access tokens and keys; never commit it.
 benchhub.yaml
 ssh_host_ed25519_key
+sessions.json
+setup-code.txt
 /logs/
 /uploads/
 

@@ -250,6 +250,9 @@ func (a *App) changeUsers(change func(*config.Config) error) (*config.Config, er
 	// watch as soon as the users change.
 	a.applyAccessLocked()
 	a.Auth.SetUsers(usersOf(next))
+	// The last administrator who could sign in may be gone, or the first
+	// one here.
+	a.syncSetupLocked(true)
 	if err := a.setSSHKeys(next); err != nil {
 		// CheckUsers parsed the keys already.
 		a.logger.Warn("could not install the SSH keys", "error", err)

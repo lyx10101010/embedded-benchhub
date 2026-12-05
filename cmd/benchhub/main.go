@@ -308,6 +308,9 @@ func runServe(args []string) error {
 	default:
 		fmt.Printf("  ssh     ssh -p %d <user>+<device>@<this machine>   (password: your own)\n", st.SSHPort)
 	}
+	// While nobody can sign in as an administrator, the setup code
+	// creates the first one: printed here and logged, once.
+	a.AnnounceSetup(os.Stdout)
 	fmt.Println("Press Ctrl+C to stop.")
 	if !*noBrowser && !restarted {
 		// After an update the page that asked for it reloads by itself.
@@ -317,13 +320,19 @@ func runServe(args []string) error {
 			wait = 0
 		}
 		go func() {
-			if !openUnlessShown(ctx, a.PageSeen(), wait, func() { openBrowser(local) }) && ctx.Err() == nil {
+			if !openUnlessShown(ctx, a.PageSeen(), wait, func() { openBrowser(launchURL(local, a.SetupCode())) }) && ctx.Err() == nil {
 				logger.Info("the web page is already open in a browser; not opening another")
 			}
 		}()
 	}
 	if !*noTray {
-		stopTray := startTray(trayOptions{URL: localURL, LogFile: logFile, Quit: func() {
+		setupPage := func() string {
+			if code := a.SetupCode(); code != "" {
+				return launchURL(localURL(), code)
+			}
+			return ""
+		}
+		stopTray := startTray(trayOptions{URL: localURL, SetupURL: setupPage, LogFile: logFile, Quit: func() {
 			logger.Info("stopping", "reason", "Quit in the tray menu")
 			cancel()
 		}})

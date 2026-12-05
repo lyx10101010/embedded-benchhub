@@ -152,23 +152,23 @@ func TestLookupTokenAndSession(t *testing.T) {
 
 	// Lookup extends the session; an expired one is refused.
 	a.mu.Lock()
-	s := a.sessions[session]
+	s := a.sessions[sessionKey(session)]
 	s.expires = time.Now().Add(time.Minute)
-	a.sessions[session] = s
+	a.sessions[sessionKey(session)] = s
 	a.mu.Unlock()
 	if _, ok := a.Lookup(session); !ok {
 		t.Fatal("session refused before it expired")
 	}
 	a.mu.Lock()
-	extended := a.sessions[session].expires
+	extended := a.sessions[sessionKey(session)].expires
 	a.mu.Unlock()
 	if time.Until(extended) < SessionTTL-time.Minute {
 		t.Fatalf("session not extended: expires in %v", time.Until(extended))
 	}
 	a.mu.Lock()
-	s = a.sessions[session]
+	s = a.sessions[sessionKey(session)]
 	s.expires = time.Now().Add(-time.Second)
-	a.sessions[session] = s
+	a.sessions[sessionKey(session)] = s
 	a.mu.Unlock()
 	if _, ok := a.Lookup(session); ok {
 		t.Fatal("expired session accepted")

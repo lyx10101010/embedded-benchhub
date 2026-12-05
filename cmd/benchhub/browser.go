@@ -33,6 +33,16 @@ func openUnlessShown(ctx context.Context, seen <-chan struct{}, wait time.Durati
 	return true
 }
 
+// launchURL is the page base opens on the bench machine. While setup is
+// needed it carries the setup code after "#": a fragment never reaches
+// the server or its logs, and the page fills the code in by itself.
+func launchURL(base, code string) string {
+	if code == "" {
+		return base
+	}
+	return base + "#setup=" + code
+}
+
 // openBrowser opens url in the default browser. Failures are ignored: the
 // URL is printed on the console anyway.
 func openBrowser(url string) {

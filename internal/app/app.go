@@ -7,6 +7,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -66,6 +67,14 @@ type App struct {
 	upd      *selfUpdate
 	ble      *bluetooth.Hub
 	bleLog   *audit.Log
+
+	// setupCode is the code that creates the first administrator while
+	// setup is needed, else "" (setup.go). announce is where a new one is
+	// printed, besides the log: stdout once AnnounceSetup was called.
+	setupCode string
+	announce  io.Writer
+	// setupMu makes setups wait for each other, so only one wins.
+	setupMu sync.Mutex
 
 	// node is this hub's place in the mesh; it is in no mesh when its
 	// name is empty.
@@ -146,6 +155,12 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 	}
 	a.Auth = auth.New(usersOf(cfg))
 	a.Auth.SetLogger(logger)
+	a.mu.Lock()
+	if path := a.besideConfigLocked(sessionsFile); path != "" {
+		a.Auth.KeepSessionsIn(path)
+	}
+	a.syncSetupLocked(false)
+	a.mu.Unlock()
 	if a.node, err = a.newMesh(cfg); err != nil {
 		a.Close()
 		return nil, err
@@ -179,6 +194,7 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 			Groups: a.localGroups, Hub: a.node.Self, FromContext: true,
 		}),
 		MeshLink: http.HandlerFunc(a.node.Accept),
+		Setup:    a,
 		Web:      webui.Handler(),
 		Version:  version,
 	}

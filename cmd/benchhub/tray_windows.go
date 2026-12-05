@@ -44,6 +44,17 @@ func startTray(o trayOptions) (stop func()) {
 		systray.SetTooltip("benchhub")
 		systray.SetOnTapped(func() { openBrowser(o.URL()) })
 		open := systray.AddMenuItem("Open benchhub", "Open the web page in the browser")
+		// Shown only while nobody can sign in as an administrator.
+		setup := systray.AddMenuItem("Show setup code", "Open the web page with the setup code filled in, to create the first administrator")
+		showSetup := func() {
+			if setupURL(o) != "" {
+				setup.Show()
+			} else {
+				setup.Hide()
+			}
+		}
+		showSetup()
+		recheck := time.NewTicker(2 * time.Second)
 		var logClicked chan struct{}
 		if o.LogFile != "" {
 			logClicked = systray.AddMenuItem("Open log file", "benchhub's messages").ClickedCh
@@ -58,11 +69,18 @@ func startTray(o trayOptions) (stop func()) {
 				select {
 				case <-open.ClickedCh:
 					openBrowser(o.URL())
+				case <-setup.ClickedCh:
+					if u := setupURL(o); u != "" {
+						openBrowser(u)
+					}
+				case <-recheck.C:
+					showSetup()
 				case <-logClicked:
 					openBrowser(o.LogFile)
 				case <-quit.ClickedCh:
 					o.Quit()
 				case <-done:
+					recheck.Stop()
 					return
 				}
 			}

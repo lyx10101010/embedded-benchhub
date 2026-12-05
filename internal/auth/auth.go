@@ -66,10 +66,18 @@ type Principal struct {
 
 // Auth checks credentials.
 type Auth struct {
-	mu       sync.RWMutex
-	users    []User
+	mu    sync.RWMutex
+	users []User
+	// sessions are the browser sessions, by sessionKey of their secret.
 	sessions map[string]session
-	tickets  map[string]ticket
+	// sessionsPath is the file the sessions are saved in; empty keeps
+	// them in memory only (sessionfile.go).
+	sessionsPath string
+	// sessionsSaved is when the sessions were last saved, and
+	// sessionsFailed says the last save failed and was logged.
+	sessionsSaved  time.Time
+	sessionsFailed bool
+	tickets        map[string]ticket
 	// changed is closed, and replaced, when the users change.
 	changed chan struct{}
 	// throttle slows down password logins (throttle.go).
@@ -161,12 +169,17 @@ func (a *Auth) SetUsers(users []User) {
 		}
 		return list[i].PasswordHash, true
 	}
+	dropped := false
 	for id, s := range a.sessions {
 		now, ok := passwordOf(a.users, s.user)
 		was, _ := passwordOf(before, s.user)
 		if !ok || now != was {
 			delete(a.sessions, id)
+			dropped = true
 		}
+	}
+	if dropped {
+		a.saveSessionsLocked()
 	}
 }
 

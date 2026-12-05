@@ -26,7 +26,11 @@ const MinPasswordLength = 8
 // session is a person's login from a browser. It names the user rather
 // than holding a principal, so changes to the user apply at once.
 type session struct {
-	user    string
+	user string
+	// stamp is passwordStamp of the user's password when the session
+	// started.
+	stamp   string
+	created time.Time
 	expires time.Time
 }
 
@@ -95,12 +99,6 @@ func (a *Auth) Login(from, name, password string) (string, Principal, error) {
 	if !found {
 		return "", Principal{}, ErrBadLogin
 	}
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		panic(err)
-	}
-	id := sessionPrefix + hex.EncodeToString(b)
-	now := time.Now()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	// The password may have changed while it was compared: then it is no
@@ -109,21 +107,52 @@ func (a *Auth) Login(from, name, password string) (string, Principal, error) {
 	if !found {
 		return "", Principal{}, ErrBadLogin
 	}
+	ok = true
+	return a.startSessionLocked(u), u.Principal(), nil
+}
+
+// StartSession starts a browser session for the user name without a
+// password, for a caller that checked who it is some other way: the setup
+// code that created the user. The user must have a password, as every
+// session's user does.
+func (a *Auth) StartSession(name string) (string, Principal, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	u, found := a.userLocked(name)
+	if !found || u.PasswordHash == "" || u.Kind != target.KindHuman {
+		return "", Principal{}, ErrBadLogin
+	}
+	return a.startSessionLocked(u), u.Principal(), nil
+}
+
+// startSessionLocked starts a session for u, drops expired ones and saves
+// them. a.mu must be held for writing.
+func (a *Auth) startSessionLocked(u User) string {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	id := sessionPrefix + hex.EncodeToString(b)
+	now := time.Now()
 	for k, s := range a.sessions {
 		if now.After(s.expires) {
 			delete(a.sessions, k)
 		}
 	}
-	a.sessions[id] = session{user: u.Name, expires: now.Add(SessionTTL)}
-	ok = true
-	return id, u.Principal(), nil
+	a.sessions[sessionKey(id)] = session{user: u.Name, stamp: passwordStamp(u.PasswordHash), created: now, expires: now.Add(SessionTTL)}
+	a.saveSessionsLocked()
+	return id
 }
 
 // Logout ends a session.
 func (a *Auth) Logout(id string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	delete(a.sessions, id)
+	k := sessionKey(id)
+	if _, ok := a.sessions[k]; ok {
+		delete(a.sessions, k)
+		a.saveSessionsLocked()
+	}
 }
 
 // Password checks a person's name and password without starting a
@@ -209,21 +238,22 @@ func logName(name string) string {
 // sessionLocked resolves and extends a session. a.mu must be held for
 // writing.
 func (a *Auth) sessionLocked(id string) (Principal, bool) {
-	s, ok := a.sessions[id]
+	k := sessionKey(id)
+	s, ok := a.sessions[k]
 	if !ok {
 		return Principal{}, false
 	}
 	now := time.Now()
-	if now.After(s.expires) {
-		delete(a.sessions, id)
-		return Principal{}, false
-	}
 	u, ok := a.userLocked(s.user)
-	if !ok {
-		delete(a.sessions, id)
+	if !ok || now.After(s.expires) {
+		delete(a.sessions, k)
+		a.saveSessionsLocked()
 		return Principal{}, false
 	}
 	s.expires = now.Add(SessionTTL)
-	a.sessions[id] = s
+	a.sessions[k] = s
+	if now.Sub(a.sessionsSaved) >= sessionSaveEvery {
+		a.saveSessionsLocked()
+	}
 	return u.Principal(), true
 }

@@ -38,3 +38,15 @@ func TestOpenUnlessShown(t *testing.T) {
 		t.Fatal("a page was opened while stopping")
 	}
 }
+
+// The page the launcher opens while setup is needed carries the setup
+// code after "#", which never reaches the server or its logs, so the
+// person at the bench never types it.
+func TestLauncherURLCarriesSetupCode(t *testing.T) {
+	if got := launchURL("http://localhost:7300/", "ABCD-EFGH-JKMN"); got != "http://localhost:7300/#setup=ABCD-EFGH-JKMN" {
+		t.Fatalf("launch URL while setup is needed: %q", got)
+	}
+	if got := launchURL("http://localhost:7300/", ""); got != "http://localhost:7300/" {
+		t.Fatalf("launch URL after setup: %q", got)
+	}
+}
