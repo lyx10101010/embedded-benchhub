@@ -261,6 +261,8 @@ a.btn { text-decoration: none; }
 }
 .badge.human { color: var(--human); background: var(--human-soft); }
 .badge.agent { color: var(--agent); background: var(--agent-soft); }
+/* Several actors hold parts of the board. */
+.badge.partial { color: var(--accent); background: var(--accent-soft); }
 .device-list .none { color: var(--muted); padding: 8px; font-size: var(--fs-md); }
 
 /* Segmented controls: a track with a raised thumb on the chosen option. */
@@ -372,6 +374,10 @@ a.btn { text-decoration: none; }
 .pill.human::before { background: var(--human); }
 .pill.agent { color: var(--agent); background: var(--agent-soft); }
 .pill.agent::before { background: var(--agent); }
+/* The menu with the whole board's control actions opens from a narrow
+   button next to Take control. */
+.btn.control-more { padding: 0 6px; }
+.btn.control-more .caret { margin-left: 0; }
 
 .banner {
   display: flex; align-items: center; gap: 10px;
@@ -380,6 +386,7 @@ a.btn { text-decoration: none; }
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--agent) 25%, transparent);
 }
 .banner::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--agent); flex-shrink: 0; }
+.banner .btn { margin-left: auto; }
 
 .stage { flex: 1; min-height: 0; display: flex; gap: 10px; padding: 0 13px 13px; }
 /* Console panes: one to four terminals in a grid, as data-layout says.
@@ -403,6 +410,8 @@ a.btn { text-decoration: none; }
   display: flex; align-items: center; gap: 8px; flex: none;
   padding: 4px 8px 4px 5px; background: var(--card); border-bottom: 1px solid var(--line);
 }
+/* Who holds the pane's console, at the header's right end. */
+.pane-head .pane-control { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .pane-head select.pane-pick { width: auto; min-width: 0; max-width: 60%; height: var(--ctl-h-sm); padding: 0 6px; font-size: var(--fs-sm); font-weight: 500; }
 .pane-body { flex: 1; min-height: 0; padding: 10px 5px 5px 11px; }
 .pane-term { height: 100%; }

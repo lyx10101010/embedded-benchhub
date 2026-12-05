@@ -132,27 +132,17 @@
     focusedPane()?.send(msg);
     focusTerm();
   };
-  // Control changes go over a console stream, preferably the focused
-  // pane's; a device without a console (a probe without RTT) uses the REST
-  // API instead.
-  const controlAction = (type) => async () => {
-    const p = focusedPane()?.ws ? focusedPane() : state.panes.find((x) => x.ws);
-    if (p) {
-      p.send({ type });
-      return focusTerm();
-    }
-    const t = currentTarget();
-    if (!t) return;
-    try {
-      const path = `/api/v1/targets/${encodeURIComponent(t.name)}/control/${type === "take" ? "acquire" : "release"}`;
-      setControl(await api("POST", path));
-      loadEvents(t.name);
-    } catch (err) {
-      toast(err.message, "error");
-    }
-  };
-  $("take").onclick = controlAction("take");
-  $("release").onclick = controlAction("release");
+  // The header's control buttons act on the focused pane's console; the
+  // menu next to them on the whole board. "Hand to AI" releases everything
+  // a person holds, so that an agent can take whichever console it needs.
+  $("take").onclick = () => changeControl("take", "console");
+  $("release").onclick = () => changeControl("release", state.you && state.you.kind === "agent" ? "console" : "board");
+  $("banner-take").onclick = () => changeControl("take", "console");
+  $("take-board").onclick = takeBoard;
+  $("release-all").onclick = () => changeControl("release", "board");
+  $("probe-take").onclick = takeBoard;
+  $("power-take").onclick = takeBoard;
+  popupMenu($("control-more"), $("control-menu"));
   $("break").onclick = action({ type: "break", ms: 250 });
   $("key-esc").onclick = () => typeKey("\x1b");
   $("key-ctrlc").onclick = () => typeKey("\x03");
@@ -892,7 +882,6 @@
       }
       if (!t.consoles.length) cons.appendChild(el("span", "chip", "no console"));
       const ctl = controlBadge(t.control);
-      ctl.title = "Who has control";
       const chev = svgIcon("M6 3.5l4.5 4.5L6 12.5");
       chev.classList.add("chev");
       row.append(text, cons, ctl, chev);
@@ -919,17 +908,21 @@
     return [c.port, c.baud && (long ? c.baud + " baud" : c.baud)].filter(Boolean).join(" · ");
   }
 
+  // controlBadge sums up who holds a device: Free, the holder when one
+  // actor holds all that is held, or Shared when several hold parts of it.
   function controlBadge(ctl) {
     const b = el("span", "badge");
-    if (!ctl || ctl.state === "free" || !ctl.holder) {
-      b.textContent = "free";
-    } else if (isMe(ctl.holder)) {
-      b.textContent = "you";
-      b.classList.add(ctl.state);
+    const holders = holdersOf(ctl);
+    if (!holders.length) {
+      b.textContent = "Free";
+    } else if (holders.length > 1) {
+      b.textContent = "Shared";
+      b.classList.add("partial");
     } else {
-      b.textContent = ctl.state === "agent" ? "AI" : shortName(ctl.holder);
-      b.classList.add(ctl.state);
+      b.textContent = holderLabel(holders[0]);
+      b.classList.add(holders[0].kind || "partial");
     }
+    b.title = controlText(ctl);
     return b;
   }
 
@@ -1087,7 +1080,7 @@
     $("power-error").textContent = p.last_error || "";
     $("power-error").title = p.last_error || "";
     $("power-actions").hidden = readOnly(t);
-    const blocked = heldByOther() ? `${who(state.control.holder)} has control` : !t.connected ? "Connect the device first" : "";
+    const blocked = othersText() || (!t.connected ? "Connect the device first" : "");
     for (const id of ["power-cycle", "power-off", "power-on"]) {
       const b = $(id);
       b.disabled = !!blocked || !!state.powerBusy;
@@ -1097,10 +1090,11 @@
     $("power-on").hidden = p.state === "on";
     $("power-off").hidden = p.state === "off";
     $("power-cycle").hidden = p.state === "off";
+    offerBoard($("power-take"), t);
   }
 
-  // powerAction switches the board's supply. People take control on the fly
-  // when nobody holds it, as they do by typing.
+  // powerAction switches the board's supply. It needs the whole board,
+  // which people take on the fly when nobody else holds any part of it.
   async function powerAction(op, done, busy) {
     const t = currentTarget();
     if (!t || !t.power) return;
@@ -1159,7 +1153,7 @@
     $("probe-error").title = p.last_error || "";
     const viewer = readOnly(t);
     $("probe-actions").hidden = viewer;
-    const blocked = heldByOther() ? `${who(state.control.holder)} has control` : "";
+    const blocked = othersText();
     const ready = p.state === "ready" && !state.probeBusy && !p.busy && !p.debugger;
     for (const id of ["probe-flash", "probe-reset", "probe-halt", "probe-go", "probe-erase"]) {
       const b = $(id);
@@ -1169,6 +1163,7 @@
     }
     $("probe-halt").hidden = p.run === "halted";
     $("probe-go").hidden = p.run !== "halted";
+    offerBoard($("probe-take"), t);
     $("probe-memory").disabled = p.state !== "ready" || !!p.debugger;
     // A person's own GDB attaches to this port; clicking copies the command.
     const gdb = $("probe-gdb");
@@ -1179,7 +1174,7 @@
         ? `${p.debugger} has a debugger attached. benchhub and agents get the probe back when it disconnects.`
         : `Attach your own GDB: target remote localhost:${p.gdb_port} (click to copy). ` +
           `From another computer, tunnel through benchhub's SSH server first: ssh -p <ssh port> -N -L ${p.gdb_port}:gdb:1 ${t.name}@<this PC>. ` +
-          "Attaching takes control; agents cannot use the probe meanwhile.";
+          "Attaching takes the whole board, and is refused while anyone else holds part of it; agents cannot use the probe meanwhile.";
       gdb.onclick = () => copy(`target remote localhost:${p.gdb_port}`, gdb);
     }
   }
@@ -1188,8 +1183,8 @@
     return `/api/v1/targets/${encodeURIComponent(t.name)}/probe`;
   }
 
-  // probeAction runs a probe operation. People take control on the fly when
-  // nobody holds it, as they do by typing.
+  // probeAction runs a probe operation. It needs the whole board, which
+  // people take on the fly when nobody else holds any part of it.
   async function probeAction(op, body, done, busy) {
     const t = currentTarget();
     if (!t || !t.probe) return;
@@ -3485,7 +3480,19 @@
       p.pick.title = c ? connectionText(c, true) : "";
       p.port.hidden = !c || !t.connected;
       if (c) p.setPort(c);
+      paneControl(p);
     });
+  }
+
+  // paneControl shows in pane p's header who holds its console.
+  function paneControl(p) {
+    const name = p.console;
+    const h = name ? consoleHolder(name) : null;
+    p.ctl.hidden = !name;
+    p.ctl.className = "pill pane-control" + (h ? " " + consoleControl(name).state : "");
+    p.ctl.textContent = holderLabel(h);
+    p.ctl.title = !h ? `Nobody has control of ${name}. Typing here takes it.`
+      : isMe(h) ? `You have control of ${name}` : `${who(h)} has control of ${name}`;
   }
 
   // makePane adds a pane to the console page: a terminal with its own
@@ -3496,6 +3503,7 @@
       head: el("div", "pane-head"),
       pick: el("select", "pane-pick"),
       port: el("span", "pill"),
+      ctl: el("span", "pill pane-control"), // who holds the pane's console
       body: el("div", "pane-body"),
       box: el("div", "pane-term"),
       term: null,
@@ -3513,7 +3521,7 @@
       pickKey: "",
     };
     p.pick.setAttribute("aria-label", "Console in this pane");
-    p.head.append(p.pick, p.port);
+    p.head.append(p.pick, p.port, p.ctl);
     p.body.appendChild(p.box);
     p.el.append(p.head, p.body);
     // Before the overlays, so that the panes are the grid's first cells.
@@ -3536,17 +3544,16 @@
     term.onData((data) => {
       if (!p.ws || p.ws.readyState !== WebSocket.OPEN) return;
       if (REPORT.test(data)) {
-        if (!p.replaying && holdsControl()) p.send({ type: "input", data });
+        if (!p.replaying && holdsConsole(p.console)) p.send({ type: "input", data });
         return;
       }
       if (readOnly(currentTarget())) {
         showBanner("You may only watch this device.");
         return;
       }
-      if (heldByOther()) {
-        showBanner(`${who(state.control.holder)} has control. Your keys are not sent — use Take control.`);
-        return;
-      }
+      // Typing takes this pane's console when it is free (the server does
+      // that); keys for a console someone else holds are not sent.
+      if (refusedKeys(p.console)) return;
       p.send({ type: "input", data });
     });
     term.attachCustomKeyEventHandler((e) => {
@@ -3791,17 +3798,158 @@
   }
 
   // ---- control & status -----------------------------------------------------
+  //
+  // Control is held per console; the whole board is every console together
+  // with the probe and the power switch. state.control is the shown
+  // device's Control as the server sends it: a summary (state, and holder
+  // when one actor holds the whole board) and an entry per console.
+
+  // SOMEONE stands for a holder the user may not see: the server leaves out
+  // who holds a console the user may not watch.
+  const SOMEONE = { kind: "", name: "" };
 
   function isMe(a) {
     return !!a && !!state.you && a.name === state.you.name && a.kind === state.you.kind;
   }
 
-  function holdsControl() {
+  // consoleControl is console name's entry in the shown device's Control.
+  function consoleControl(name) {
+    return (state.control.consoles || []).find((c) => c.name === name) || null;
+  }
+
+  // consoleHolder is who holds console name of the shown device, SOMEONE
+  // when the user may not see who, or null when it is free.
+  function consoleHolder(name) {
+    const c = consoleControl(name);
+    return !c || c.state === "free" ? null : c.holder || SOMEONE;
+  }
+
+  // holdsConsole says the user holds console name. A device without a
+  // console has only the whole board to hold.
+  function holdsConsole(name) {
+    return name ? isMe(consoleHolder(name)) : holdsBoard();
+  }
+
+  // holdsBoard says the user holds the whole board.
+  function holdsBoard() {
     return isMe(state.control.holder);
   }
 
-  function heldByOther() {
-    return !!state.control.holder && !holdsControl();
+  // holdsAny says the user holds part of the shown device, or all of it.
+  function holdsAny() {
+    return holdsBoard() || (state.control.consoles || []).some((c) => isMe(c.holder));
+  }
+
+  // othersHolding lists what others hold of the shown device, in board
+  // order: {holder, what} per console, or the board itself when it has
+  // none.
+  function othersHolding() {
+    const ctl = state.control;
+    const cons = ctl.consoles || [];
+    const out = cons.filter((c) => c.state !== "free" && !isMe(c.holder)).map((c) => ({ holder: c.holder || SOMEONE, what: c.name }));
+    if (!cons.length && ctl.state !== "free" && !isMe(ctl.holder)) out.push({ holder: ctl.holder || SOMEONE, what: "the board" });
+    return out;
+  }
+
+  // othersText says who else holds what of the shown device, for the
+  // title of a button that needs the whole board; "" when nobody does.
+  function othersText() {
+    return othersHolding().map((h) => `${who(h.holder)} has ${h.what}`).join("; ");
+  }
+
+  // holdersOf lists the actors holding a device, each once. A holder the
+  // user may not see counts as one more, unless one actor holds the whole
+  // board.
+  function holdersOf(ctl) {
+    if (!ctl || ctl.state === "free") return [];
+    const whole = ctl.state === "human" || ctl.state === "agent";
+    const cons = ctl.consoles || [];
+    const known = ctl.holder || cons.find((c) => c.holder)?.holder;
+    if (whole) return [known || SOMEONE];
+    const out = [];
+    for (const c of cons) {
+      if (c.holder && !out.some((a) => a.name === c.holder.name && a.kind === c.holder.kind)) out.push(c.holder);
+    }
+    if (cons.some((c) => c.state !== "free" && !c.holder)) out.push(SOMEONE);
+    return out;
+  }
+
+  // controlText describes who holds what of a device.
+  function controlText(ctl) {
+    const holders = holdersOf(ctl);
+    if (!holders.length) return "Nobody has control";
+    if (ctl.state === "human" || ctl.state === "agent") return `${isMe(holders[0]) ? "You have" : who(holders[0]) + " has"} the whole board`;
+    return (ctl.consoles || []).filter((c) => c.state !== "free")
+      .map((c) => `${isMe(c.holder) ? "You have" : who(c.holder || SOMEONE) + " has"} ${c.name}`).join("; ");
+  }
+
+  // holderLabel is the short text of a control pill: Free, You, or the
+  // holder.
+  function holderLabel(h) {
+    if (!h) return "Free";
+    if (isMe(h)) return "You";
+    return h.kind === "agent" ? `AI: ${h.name}` : shortName(h);
+  }
+
+  // managesConsole says the user may take console name of the shown device
+  // from someone else.
+  function managesConsole(name) {
+    const c = currentTarget()?.consoles.find((x) => x.name === name);
+    return !!c && c.your_level === "manage";
+  }
+
+  // mayTakeBoard says the user may take the whole of board t from those
+  // holding parts of it: they manage the board and every console taken.
+  function mayTakeBoard(t) {
+    return !!t && t.your_level === "manage" && othersHolding().every((h) => h.what === "the board" || managesConsole(h.what));
+  }
+
+  // offerBoard shows button b, next to buttons that need the whole board,
+  // when someone else holds part of it and the user may take it.
+  function offerBoard(b, t) {
+    const others = othersText();
+    b.hidden = !others || readOnly(t) || !mayTakeBoard(t);
+    b.title = others && `${others}. Take the whole board from them.`;
+  }
+
+  // changeControl takes or releases the focused pane's console (scope
+  // "console") or the whole board ("board"). It goes over the focused
+  // pane's stream, or for the whole board any live one; without one (a
+  // device without a console, or the streams are down) over the REST API.
+  async function changeControl(type, scope) {
+    const f = focusedPane();
+    const p = f && f.live ? f : scope === "board" ? state.panes.find((x) => x.live) : null;
+    if (p) {
+      p.send(scope === "board" ? { type, scope: "board" } : { type });
+      return focusTerm();
+    }
+    const t = currentTarget();
+    if (!t) return;
+    const c = scope === "board" ? null : currentConsole(t);
+    try {
+      const path = `/api/v1/targets/${encodeURIComponent(t.name)}/control/${type === "take" ? "acquire" : "release"}`;
+      setControl(await api("POST", path, c ? { consoles: [c.name] } : undefined));
+      loadEvents(t.name);
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
+  // takeBoard takes the whole board, after asking when someone else loses
+  // part of it.
+  function takeBoard() {
+    const lost = othersHolding().map((h) => `${who(h.holder)} loses ${h.what}`);
+    if (lost.length && !confirm(`Take the whole board? ${lost.join("; ")}.`)) return;
+    changeControl("take", "board");
+  }
+
+  // refusedKeys says keys for console name are not sent, because someone
+  // else holds it, and says so in the banner.
+  function refusedKeys(name) {
+    const h = name ? consoleHolder(name) : othersHolding()[0]?.holder;
+    if (!h || isMe(h)) return false;
+    showBanner(`${who(h)} has control of ${name || "the board"}. Your keys are not sent.`, managesConsole(name));
+    return true;
   }
 
   // readOnly says the user may only watch board t. The server decides each
@@ -3813,59 +3961,70 @@
 
   function who(a) {
     if (!a) return "Nobody";
+    if (!a.name) return "Someone";
     if (a.kind === "agent") return `AI agent "${a.name}"`;
     return a.name === "local" ? "The person at the bench machine" : a.name;
   }
 
   function shortName(a) {
+    if (!a.name) return "Someone";
     return a.name === "local" ? "Bench PC" : a.name;
   }
 
   function typeKey(data) {
     focusTerm();
     if (readOnly(currentTarget())) return;
-    if (heldByOther()) {
-      showBanner(`${who(state.control.holder)} has control. Your keys are not sent — use Take control.`);
-      return;
-    }
-    focusedPane()?.send({ type: "input", data });
+    const p = focusedPane();
+    if (!p || refusedKeys(p.console)) return;
+    p.send({ type: "input", data });
   }
 
-  // setControl updates the control pill, buttons and banner. quiet skips
-  // re-rendering the device list (used while rendering it).
+  // setControl updates the control pills, buttons and banner. The header
+  // shows the focused pane's console. quiet skips re-rendering the device
+  // list (used while rendering it).
   function setControl(c, quiet) {
     state.control = c || { state: "free" };
-    const pill = $("control");
-    pill.className = "pill control";
-    const mine = holdsControl();
-    if (state.control.state === "free" || !state.control.holder) {
-      pill.textContent = "Free";
-      pill.title = "Nobody has control. Start typing to take it, or let an AI agent acquire it.";
-    } else if (mine) {
-      pill.textContent = "You have control";
-      pill.classList.add(state.control.state);
-      pill.title = "";
-    } else {
-      pill.textContent = state.control.state === "agent" ? `AI: ${state.control.holder.name}` : `${shortName(state.control.holder)} has control`;
-      pill.classList.add(state.control.state);
-      pill.title = "";
-    }
     const t = currentTarget();
     const viewer = readOnly(t);
+    const name = currentConsole(t)?.name || null;
+    const h = name ? consoleHolder(name) : holdersOf(state.control)[0] || null;
+    const pill = $("control");
+    pill.className = "pill control";
+    if (h) pill.classList.add(name ? consoleControl(name).state : state.control.state);
+    pill.textContent = !h ? "Free" : isMe(h) ? "You have control" : h.kind === "agent" ? `AI: ${h.name}` : `${shortName(h)} has control`;
+    pill.title = !h ? `Nobody has control${name ? " of " + name : ""}. Start typing to take it, or let an AI agent acquire it.`
+      : `${controlText(state.control)}.`;
+    const mine = holdsConsole(name);
+    const agent = !!state.you && state.you.kind === "agent";
     $("take").hidden = viewer || mine;
-    $("release").hidden = viewer || !mine;
-    $("release").textContent = state.you && state.you.kind === "agent" ? "Release" : "Hand to AI";
-    for (const id of ["key-esc", "key-ctrlc", "break", "send-file", "flash-chip"]) $(id).disabled = viewer;
-    if (heldByOther() && !viewer) {
-      showBanner(`${who(state.control.holder)} has control.`);
+    $("take").title = name ? `Take control of ${name}` : "Take control of the board";
+    // People hand everything they hold to an agent; an agent releases the
+    // console it is looking at.
+    $("release").hidden = viewer || (agent ? !mine : !holdsAny());
+    $("release").textContent = agent ? "Release" : "Hand to AI";
+    $("release").title = agent ? `Release ${name || "the board"}` : "Release everything you hold on this board, so that an AI agent can take it";
+    $("take-board").hidden = holdsBoard();
+    $("release-all").hidden = !holdsAny();
+    $("control-more-wrap").hidden = viewer || !name || ($("take-board").hidden && $("release-all").hidden);
+    for (const id of ["key-esc", "key-ctrlc", "break", "send-file"]) $(id).disabled = viewer;
+    // Flashing over a serial port needs the whole board.
+    const flash = $("flash-chip");
+    const others = othersText();
+    flash.disabled = viewer || !!others;
+    flash.dataset.title ??= flash.title;
+    flash.title = others || flash.dataset.title;
+    if (h && !isMe(h) && !viewer) {
+      showBanner(`${who(h)} has control of ${name || "the board"}.`, managesConsole(name));
     } else {
       hideBanner();
     }
+    for (const p of state.panes) paneControl(p);
     if (t && !quiet) {
       t.control = state.control;
       renderDeviceList();
     }
     if (t && t.probe) renderProbe(t, t.probe);
+    if (t && t.power) renderPower(t, t.power);
   }
 
   // portLabel says how a console's port is doing (ConsoleStatus.state):
@@ -3900,8 +4059,11 @@
     pill.title = l.title;
   }
 
-  function showBanner(text) {
+  // showBanner shows text above the consoles; take offers to take the
+  // focused pane's console.
+  function showBanner(text, take) {
     $("banner-text").textContent = text;
+    $("banner-take").hidden = !take;
     if ($("banner").hidden) {
       $("banner").hidden = false;
       fitSoon();

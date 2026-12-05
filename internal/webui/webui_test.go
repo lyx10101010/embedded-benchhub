@@ -767,3 +767,41 @@ func TestNothingCoversTheControls(t *testing.T) {
 		t.Error("About & updates shows the settings' Save and Cancel")
 	}
 }
+
+// TestControlPerPane checks that the page shows and takes control per
+// console: each pane knows its console's holder, the header acts on the
+// focused pane's console with a menu for the whole board, and the device
+// list says "Shared" when several actors hold parts of a board. The board-
+// wide helpers of one holder per board are gone.
+func TestControlPerPane(t *testing.T) {
+	read := func(name string) string {
+		t.Helper()
+		data, err := files.ReadFile("static/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	page, js := read("index.html"), read("app.js")
+	for _, want := range []string{
+		"function consoleHolder(",
+		"function holdsConsole(",
+		"function holdsBoard(",
+		`scope: "board"`,
+		"Take the whole board",
+		"Release everything",
+		"Shared",
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js lacks %q", want)
+		}
+	}
+	if !strings.Contains(page, `id="control-menu"`) {
+		t.Error(`index.html lacks id="control-menu"`)
+	}
+	for _, gone := range []string{"function heldByOther(", "function holdsControl("} {
+		if strings.Contains(js, gone) {
+			t.Errorf("app.js still has %q: control is held per console", gone)
+		}
+	}
+}

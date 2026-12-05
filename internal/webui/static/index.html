@@ -99,6 +99,13 @@
           <span id="control" class="pill control">Free</span>
           <button id="take" type="button" class="btn primary">Take control</button>
           <button id="release" type="button" class="btn">Hand to AI</button>
+          <div class="menu-wrap" id="control-more-wrap">
+            <button id="control-more" type="button" class="btn control-more" aria-haspopup="menu" aria-expanded="false" aria-controls="control-menu" aria-label="More control actions" title="Take or release the whole board"><span class="caret" aria-hidden="true">▾</span></button>
+            <div id="control-menu" class="menu" role="menu" hidden>
+              <button id="take-board" type="button" role="menuitem" title="Take every console, the probe and the power switch. Someone holding a console loses it.">Take the whole board</button>
+              <button id="release-all" type="button" role="menuitem" title="Release every console you hold on this board">Release everything</button>
+            </div>
+          </div>
         </div>
         <div class="cluster keys" id="key-cluster" hidden>
           <div class="menu-wrap">
@@ -125,6 +132,7 @@
 
       <div id="banner" class="banner" hidden>
         <span id="banner-text"></span>
+        <button id="banner-take" type="button" class="btn small" hidden>Take control</button>
       </div>
 
       <div id="sub-bar" class="sub-bar" hidden>
@@ -145,6 +153,7 @@
             <button id="probe-halt" type="button" class="btn small" title="Halt the CPU">Halt</button>
             <button id="probe-go" type="button" class="btn small" title="Resume the CPU" hidden>Run</button>
             <button id="probe-erase" type="button" class="btn small danger" title="Erase the whole chip">Erase…</button>
+            <button id="probe-take" type="button" class="btn small" hidden>Take the whole board…</button>
           </div>
           <button id="probe-memory" type="button" class="btn small" title="Read the target's memory without halting it">Memory…</button>
           <button id="probe-gdb" type="button" class="btn small" hidden></button>
@@ -157,6 +166,7 @@
             <button id="power-cycle" type="button" class="btn small" title="Turn the board off and on again, like pulling the plug">Power cycle…</button>
             <button id="power-off" type="button" class="btn small danger" title="Turn the board off until you turn it on again">Off…</button>
             <button id="power-on" type="button" class="btn small primary" title="Turn the board on">On</button>
+            <button id="power-take" type="button" class="btn small" hidden>Take the whole board…</button>
           </div>
         </div>
       </div>
