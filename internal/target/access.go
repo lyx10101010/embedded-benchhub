@@ -99,13 +99,21 @@ func (t *Target) SetAccess(acc Access) {
 // who an actor is now, or false for a user who was removed. An actor
 // carries its admin flag from when it acquired control, so a demoted
 // administrator would otherwise keep managing the board. A holder who is
-// gone loses everything; one who may no longer operate a resource loses
-// that, as SetAccess does.
+// gone, or is now of another kind, loses everything; one who may no
+// longer operate a resource loses that, as SetAccess does.
 func (t *Target) RefreshHolder(current func(Actor) (Actor, bool)) {
 	for _, hd := range t.holdings() {
 		now, ok := current(hd.actor)
 		if !ok {
 			t.drop(hd.actor, hd.hs, "control released: user removed")
+			continue
+		}
+		if !now.Same(hd.actor) {
+			// The kind changed, as for a user of another hub whose kind
+			// a person of the same name here decided until that person
+			// went. Nobody is that holder any more: its own requests no
+			// longer match it, and what a person held is not an agent's.
+			t.drop(hd.actor, hd.hs, "control released: user changed")
 			continue
 		}
 		t.mu.Lock()

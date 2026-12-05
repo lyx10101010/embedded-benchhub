@@ -34,6 +34,12 @@ type Actor struct {
 	// Origin is the hub the actor signed in on, for a user who arrived
 	// over the mesh; empty for this hub's own users.
 	Origin string `json:"origin,omitempty"`
+	// Claimed is the kind the actor's hub claimed for a user of another
+	// hub. Kind follows this hub's user of the same name while there is
+	// one, so the kind is decided again from Claimed whenever the users
+	// change (auth.Auth.Current), also for a holder of control. It is
+	// never sent anywhere and not compared.
+	Claimed Kind `json:"-"`
 }
 
 // Same reports whether a and b are the same caller. Admin describes the

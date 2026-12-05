@@ -62,10 +62,6 @@ type Principal struct {
 	target.Actor
 	// BLE says the caller may use the bench's Bluetooth adapter.
 	BLE bool `json:"ble,omitempty"`
-	// claimed is the kind another hub claimed for a user of that hub
-	// (Remote). Current decides the kind again from it, not from Kind,
-	// which a local user of the same name may have changed.
-	claimed target.Kind
 }
 
 // Auth checks credentials.
@@ -126,7 +122,9 @@ func (a *Auth) Changed() <-chan struct{} {
 // off.
 func (a *Auth) Current(p Principal) (Principal, bool) {
 	if p.Origin != "" {
-		claimed := p.claimed
+		// Not Kind: a user of this hub of the same name may have
+		// changed it, and may be gone now.
+		claimed := p.Claimed
 		if claimed == "" {
 			claimed = p.Kind
 		}

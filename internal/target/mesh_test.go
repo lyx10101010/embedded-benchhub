@@ -119,3 +119,29 @@ func TestReleaseWhere(t *testing.T) {
 		t.Fatal("a second ReleaseWhere released something")
 	}
 }
+
+// A holder whose kind changed is nobody's any more: it loses everything.
+func TestRefreshHolderDropsAHolderOfAnotherKind(t *testing.T) {
+	tg := consolesTarget(t, Access{Default: LevelNone, Mesh: LevelManage}, "uart", "shell")
+	carl := Actor{Kind: KindHuman, Name: "carl", Origin: "lab-a", Claimed: KindAgent}
+	mustAcquire(t, tg, carl)
+	var asked Actor
+	tg.RefreshHolder(func(a Actor) (Actor, bool) {
+		asked = a
+		a.Kind = a.Claimed
+		return a, true
+	})
+	if asked.Claimed != KindAgent {
+		t.Errorf("RefreshHolder asked about %+v, without the claimed kind", asked)
+	}
+	if c := tg.Control(); c.State != "free" {
+		t.Fatalf("control after carl became an agent: %+v", c)
+	}
+	evs, _ := tg.Events().Since(0)
+	if e := evs[len(evs)-1]; e.Detail != "control released: user changed" {
+		t.Errorf("last event %+v", e)
+	}
+	if !carl.Same(Actor{Kind: KindHuman, Name: "carl"}) {
+		t.Error("Same compares the claimed kind")
+	}
+}
