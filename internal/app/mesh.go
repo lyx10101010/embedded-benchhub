@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -72,7 +73,32 @@ func (a *App) newMesh(cfg *config.Config) (*mesh.Node, error) {
 		OnEvent: func(e mesh.Event) {
 			events.Add(target.Event{Kind: "mesh", Time: e.Time, Detail: e.Detail})
 		},
+		OnLinkName: a.learnLinkName,
 	})
+}
+
+// errNoChange stops a change of the configuration that turned out to
+// change nothing.
+var errNoChange = errors.New("nothing to change")
+
+// learnLinkName saves name as the name of the link to the hub id: the
+// name that hub presented when its link came up. The node keeps the link
+// up, as only the name changed.
+func (a *App) learnLinkName(id, name string) {
+	_, err := a.changeMesh(func(c *config.Config) error {
+		l, ok := c.Mesh.LinkByID(id)
+		if !ok || l.Name == name {
+			return errNoChange // removed meanwhile, or saved already
+		}
+		l.Name = name
+		return nil
+	})
+	switch {
+	case err == nil:
+		a.logger.Info("mesh link name learned", "id", id, "name", name)
+	case !errors.Is(err, errNoChange):
+		a.logger.Warn("the name of a mesh link is not saved", "id", id, "name", name, "error", err)
+	}
 }
 
 // holderGrace is how long control held by users of a hub is kept after

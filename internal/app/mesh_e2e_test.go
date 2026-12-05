@@ -113,12 +113,12 @@ func newMeshBenches(t *testing.T, links [][2]string, setup map[string]func(*conf
 			f(h.cfg, dev)
 		}
 	}
-	// Each link carries the other hub's name as if it had been learned,
-	// so a test can name a link by it.
+	// Links are made by ID only, as people make them: each hub learns
+	// and saves the other's name when the link comes up.
 	for _, l := range links {
 		a, b := mb.hubs[l[0]], mb.hubs[l[1]]
-		a.cfg.Mesh.Links = append(a.cfg.Mesh.Links, config.Link{ID: hubIDOf(t, b.cfg), Name: b.cfg.Mesh.Name, Address: b.addr})
-		b.cfg.Mesh.Links = append(b.cfg.Mesh.Links, config.Link{ID: hubIDOf(t, a.cfg), Name: a.cfg.Mesh.Name})
+		a.cfg.Mesh.Links = append(a.cfg.Mesh.Links, config.Link{ID: hubIDOf(t, b.cfg), Address: b.addr})
+		b.cfg.Mesh.Links = append(b.cfg.Mesh.Links, config.Link{ID: hubIDOf(t, a.cfg)})
 	}
 	for _, k := range mb.keys {
 		mb.start(mb.hubs[k])
@@ -668,9 +668,10 @@ func testLinkBackWithinGrace(t *testing.T) {
 	time.Sleep(time.Second)
 	mb.restart("lab-b")
 	deadline := time.Now().Add(15 * time.Second)
-	for !c.app.node.Reachable("lab-a") {
+	// Both ways: the release below goes from lab-a to lab-c.
+	for !c.app.node.Reachable("lab-a") || !a.app.node.Reachable("lab-c") {
 		if time.Now().After(deadline) {
-			t.Fatal("lab-c never reached lab-a again")
+			t.Fatal("lab-a and lab-c never reached each other again")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -705,6 +706,11 @@ func TestNarrowedLinkReleasesHolder(t *testing.T) {
 		},
 	})
 	b, c := mb.hub("lab-b"), mb.hub("lab-c")
+	// lab-c's link to lab-b was made by ID; lab-b's name is the one it
+	// presented, learned and saved.
+	if l, ok := savedMesh(t, c).LinkByID(hubIDOf(t, mb.hubs["lab-b"].cfg)); !ok || l.Name != "lab-b" {
+		t.Fatalf("lab-c's saved link to lab-b: %+v", l)
+	}
 	claudeB := target.Actor{Kind: target.KindAgent, Name: "claude", Origin: "lab-b"}
 	if out, isErr := call(t, b.mcp(agentSecret), "acquire_control", map[string]any{"target": "lab-c/board-01", "consoles": []string{"uart0"}}); isErr {
 		t.Fatalf("acquire: %s", out)
@@ -759,6 +765,88 @@ func TestNarrowedLinkReleasesHolder(t *testing.T) {
 		return e.Kind != "control" || !strings.HasPrefix(e.Detail, "control released")
 	})); n != 1 {
 		t.Fatalf("%d releases, want 1: %+v", n, evs)
+	}
+}
+
+// A narrowed link releases the holders of the hub on it by the name that
+// hub presents on the live link, not by a saved name that went stale: a
+// holder of the stale name, another hub, keeps its console.
+func TestNarrowedLinkUsesLiveName(t *testing.T) {
+	mb := newMeshBenches(t, [][2]string{{"lab-b", "lab-c"}}, map[string]func(*config.Config, *fakedev.Device){
+		"lab-c": func(cfg *config.Config, _ *fakedev.Device) {
+			dev, err := fakedev.New(100 * time.Millisecond)
+			if err != nil {
+				t.Skipf("no pty: %v", err)
+			}
+			t.Cleanup(func() { _ = dev.Close() })
+			cfg.Targets[0].Consoles = append(cfg.Targets[0].Consoles, config.Console{
+				Name: "other", Driver: "serial", Port: dev.Path, Baud: 57600, Newline: `\r`,
+			})
+		},
+	})
+	c := mb.hub("lab-c")
+	idB := hubIDOf(t, mb.hubs["lab-b"].cfg)
+	waitUntil(t, 5*time.Second, "lab-b's name saved", func() bool {
+		l, ok := savedMesh(t, c).LinkByID(idB)
+		return ok && l.Name == "lab-b"
+	})
+	// The saved name goes stale; the live link still presents lab-b.
+	if _, err := c.app.changeMesh(func(cfg *config.Config) error {
+		l, _ := cfg.Mesh.LinkByID(idB)
+		l.Name = "lab-old"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tg := board(t, c)
+	claudeB := target.Actor{Kind: target.KindAgent, Name: "claude", Origin: "lab-b"}
+	claudeOld := target.Actor{Kind: target.KindAgent, Name: "claude", Origin: "lab-old"}
+	if _, err := tg.Acquire(claudeB, []string{"uart0"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tg.Acquire(claudeOld, []string{"other"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.app.UpdateLink(idB, api.LinkUpdate{Users: &[]string{"alice"}}); err != nil {
+		t.Fatal(err)
+	}
+	if tg.Holds(claudeB, "uart0") {
+		t.Errorf("claude of lab-b kept uart0: %+v", tg.Control())
+	}
+	if !tg.Holds(claudeOld, "other") {
+		t.Errorf("claude of lab-old lost its console: %+v", tg.Control())
+	}
+}
+
+// Links made by ID learn and save the name the other hub presents, and
+// saving it does not restart them.
+func TestLearnedNameDoesNotRestartLink(t *testing.T) {
+	mb := newMeshBenches(t, [][2]string{{"lab-a", "lab-b"}}, nil)
+	a, b := mb.hub("lab-a"), mb.hub("lab-b")
+	idA, idB := hubIDOf(t, mb.hubs["lab-a"].cfg), hubIDOf(t, mb.hubs["lab-b"].cfg)
+	waitUntil(t, 5*time.Second, "both names saved", func() bool {
+		la, okA := savedMesh(t, a).LinkByID(idB)
+		lb, okB := savedMesh(t, b).LinkByID(idA)
+		return okA && okB && la.Name == "lab-b" && lb.Name == "lab-a"
+	})
+	time.Sleep(300 * time.Millisecond)
+	for k, h := range map[string]*bench{"lab-a": a, "lab-b": b} {
+		var ups, downs int
+		for _, e := range h.app.MeshActivity() {
+			switch {
+			case strings.Contains(e.Detail, " up ("):
+				ups++
+			case strings.Contains(e.Detail, " down"):
+				downs++
+			}
+		}
+		if ups != 1 || downs != 0 {
+			t.Errorf("%s: %d links up, %d down: %+v", k, ups, downs, h.app.MeshActivity())
+		}
+	}
+	// The saved name names the link.
+	if _, err := b.app.UpdateLink("lab-a", api.LinkUpdate{}); err != nil {
+		t.Fatalf("the link by its learned name: %v", err)
 	}
 }
 

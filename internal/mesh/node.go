@@ -50,6 +50,11 @@ type Options struct {
 	// FullTableEvery is how often every neighbour gets the full route
 	// table, changed or not; 0 means every 5 minutes.
 	FullTableEvery time.Duration
+	// OnLinkName is called when the hub of a link comes up presenting
+	// a name other than the link's saved one, so the name can be saved.
+	// It runs without the node's locks held, and may call SetConfig: a
+	// link whose only change is its name stays up.
+	OnLinkName func(id, name string)
 }
 
 // LinkStatus is the state of one configured link, for Settings → Mesh.
@@ -82,6 +87,16 @@ type linkState struct {
 	since   time.Time
 	version string
 	name    string // the name the hub last presented
+	// seen is where the hub was last found: the source IP of its last
+	// session here, with the web port it presented, or the address of
+	// its request; the link dials it when it has no address of its own.
+	seen string
+	// bad are addresses, other than the configured one, where a hub with
+	// another key answered, and until when they are skipped.
+	bad map[string]time.Time
+	// wake makes the dial loop look again at once: an address became
+	// known, or a session came up.
+	wake chan struct{}
 }
 
 // Node is this hub's place in the mesh: its links, its route table, and
@@ -96,8 +111,13 @@ type Node struct {
 	// fullTablesIn counts the full tables received, for tests.
 	fullTablesIn atomic.Int64
 	inbound      atomic.Pointer[http.Handler]
-	// refusals rate-limits refused claims in the activity log.
-	refusals refusalLog
+	// refusals rate-limits refused claims in the activity log, and
+	// handshakeRefusals refused handshakes, per hub ID or, before the
+	// ID is known, per address.
+	refusals          refusalLog
+	handshakeRefusals refusalLog
+	// reqs are the link requests of hubs without a link here.
+	reqs requests
 	// http carries every request to another hub, from this hub as the
 	// edge and in transit.
 	http *http.Transport
@@ -203,19 +223,98 @@ func idSet(ids []string) map[string]bool {
 // held, or n is not shared yet.
 func (n *Node) newLinkLocked(l config.Link) *linkState {
 	n.nextGen++
-	return &linkState{cfg: l, gen: n.nextGen, state: idleState(l), since: time.Now(), name: l.Name}
+	ls := &linkState{cfg: l, gen: n.nextGen, since: time.Now(), name: l.Name, wake: make(chan struct{}, 1)}
+	ls.state = n.idleStateLocked(ls)
+	return ls
 }
 
-// idleState is the state of a link without a session: off, listening
-// when it has no address to dial, or connecting, as its dial loop will.
-func idleState(l config.Link) string {
+// idleStateLocked is the state of a link without a session: off,
+// listening when it has no address to dial, or connecting, as its dial
+// loop will.
+func (n *Node) idleStateLocked(ls *linkState) string {
 	switch {
-	case l.Off:
+	case ls.cfg.Off:
 		return "off"
-	case l.Address == "":
+	case len(n.addressesLocked(ls)) == 0:
 		return "listening"
 	}
 	return "connecting"
+}
+
+// badFor is how long an address where a hub with another key answered is
+// skipped.
+const badFor = 5 * time.Minute
+
+// addressesLocked are the addresses to dial the hub of ls at, in order:
+// the configured address, where the hub was last found, and where
+// discovery saw it. Addresses other than the configured one are skipped
+// for a while once a hub with another key answered there.
+func (n *Node) addressesLocked(ls *linkState) []string {
+	now := time.Now()
+	var out []string
+	add := func(a string, skippable bool) {
+		if a == "" || slices.Contains(out, a) || (skippable && now.Before(ls.bad[a])) {
+			return
+		}
+		out = append(out, a)
+	}
+	add(ls.cfg.Address, false)
+	add(ls.seen, true)
+	for _, a := range n.discovered(ls.cfg.ID) {
+		add(a, true)
+	}
+	return out
+}
+
+// discovered returns the addresses where LAN discovery saw the hub id:
+// none until there is discovery.
+func (n *Node) discovered(id string) []string { return nil }
+
+// markBadLocked skips address for the link ls for a while: a hub with
+// another key answered there.
+func (n *Node) markBadLocked(ls *linkState, address string) {
+	if address == ls.cfg.Address {
+		return
+	}
+	if ls.bad == nil {
+		ls.bad = map[string]time.Time{}
+	}
+	now := time.Now()
+	for a, until := range ls.bad {
+		if now.After(until) {
+			delete(ls.bad, a)
+		}
+	}
+	ls.bad[address] = now.Add(badFor)
+}
+
+// wakeLocked makes the dial loop of ls look again at once.
+func wakeLocked(ls *linkState) {
+	select {
+	case ls.wake <- struct{}{}:
+	default:
+	}
+}
+
+// DialNow dials the hub of the link to id at address at once, as when an
+// admin accepted its request: address is where the request came from.
+// The dial checks the hub's key like every other, and an address where
+// another hub answers is skipped for a while.
+func (n *Node) DialNow(id, address string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	ls := n.links[id]
+	if ls == nil || ls.cfg.Off {
+		return
+	}
+	if address != "" {
+		ls.seen = address
+		delete(ls.bad, address)
+	}
+	if ls.sess == nil && !failedState(ls.state) {
+		n.setStateLocked(ls, n.idleStateLocked(ls), ls.err)
+	}
+	wakeLocked(ls)
 }
 
 // setStateLocked changes a link's state; Since moves when the state does.
@@ -226,9 +325,10 @@ func (n *Node) setStateLocked(ls *linkState, state, err string) {
 	ls.state, ls.err = state, err
 }
 
-// startDialLocked starts the dial loop of a link that has an address.
+// startDialLocked starts the dial loop of a link. A link with no address
+// to dial waits in it for one.
 func (n *Node) startDialLocked(ls *linkState) {
-	if !n.running || n.closed || n.self.Name == "" || n.key == nil || ls.cfg.Off || ls.cfg.Address == "" {
+	if !n.running || n.closed || n.self.Name == "" || n.key == nil || ls.cfg.Off {
 		return
 	}
 	ctx, cancel := context.WithCancel(n.ctx)
@@ -275,7 +375,7 @@ func (n *Node) ownerHandler() http.Handler {
 	return http.NotFoundHandler()
 }
 
-// Run dials the links that have an address, and sends route changes,
+// Run dials the links, and sends route changes,
 // until ctx ends or Close is called; then it closes the node.
 func (n *Node) Run(ctx context.Context) {
 	n.mu.Lock()
@@ -454,6 +554,7 @@ func (n *Node) SetConfig(cfg config.Mesh) error {
 		delete(n.lostSince, m.Name)
 	}
 	n.ignored = idSet(m.Ignored)
+	ignored := n.ignored
 	want := map[string]config.Link{}
 	for _, l := range m.Links {
 		want[l.ID] = l
@@ -468,7 +569,7 @@ func (n *Node) SetConfig(cfg config.Mesh) error {
 			detach(ls, "the link's settings changed")
 			n.nextGen++
 			ls.cfg, ls.gen = l, n.nextGen
-			ls.state, ls.err, ls.since = idleState(l), "", time.Now()
+			ls.state, ls.err, ls.since = n.idleStateLocked(ls), "", time.Now()
 			n.startDialLocked(ls)
 		default:
 			ls.cfg = l // a learned name: the link stays as it is
@@ -482,6 +583,8 @@ func (n *Node) SetConfig(cfg config.Mesh) error {
 		}
 	}
 	n.mu.Unlock()
+	// A hub linked or ignored now is no request any more.
+	n.reqs.dropWhere(func(id string) bool { _, linked := want[id]; return linked || ignored[id] })
 
 	for _, d := range downs {
 		go d.s.farewell(d.reason)

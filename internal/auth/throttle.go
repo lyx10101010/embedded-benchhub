@@ -214,6 +214,23 @@ func (th *throttle) recordAddr(from string, ok bool) {
 	th.recordKeys(from, "", false, ok)
 }
 
+// skipAddr ends an attempt that took its turn with waitAddr without
+// counting it: its address's failures stay as they were, and the next
+// turn is no further away than they make it.
+func (th *throttle) skipAddr(from string) {
+	th.mu.Lock()
+	defer th.mu.Unlock()
+	now := th.now()
+	f := th.addrs.currentLocked(from, now)
+	f.pending = max(0, f.pending-1)
+	// The turn counted this attempt as a failure in advance; take that
+	// back, but never move the next turn later.
+	if next := now.Add(th.delayLocked(f.n + f.pending)); next.Before(f.next) {
+		f.next = next
+	}
+	th.addrs.putLocked(from, f, now)
+}
+
 // recordKeys is record, by the address and, with byName, by the name.
 func (th *throttle) recordKeys(from, name string, byName, ok bool) {
 	th.mu.Lock()

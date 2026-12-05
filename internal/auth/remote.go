@@ -53,7 +53,7 @@ func (a *Auth) Remote(name, kind, origin string) (Principal, error) {
 // logged. Call done with the outcome once the handshake is checked. When
 // the turn is too far away it logs a warning and fails with a
 // *TooManyAttemptsError.
-func (a *Auth) LinkTurn(from, hub string) (done func(ok bool), err error) {
+func (a *Auth) LinkTurn(from, hub string) (done func(LinkResult), err error) {
 	retry, ok := a.throttle.waitAddr(from)
 	if !ok {
 		a.logger().Warn("mesh link refused: too many failed handshakes from this address",
@@ -61,7 +61,28 @@ func (a *Auth) LinkTurn(from, hub string) (done func(ok bool), err error) {
 		return nil, &TooManyAttemptsError{RetryAfter: retry}
 	}
 	var once sync.Once
-	return func(ok bool) {
-		once.Do(func() { a.throttle.recordAddr(from, ok) })
+	return func(r LinkResult) {
+		once.Do(func() {
+			if r == LinkUncounted {
+				a.throttle.skipAddr(from)
+				return
+			}
+			a.throttle.recordAddr(from, r == LinkSucceeded)
+		})
 	}, nil
 }
+
+// LinkResult is how a link handshake ended, for the throttle of LinkTurn.
+type LinkResult int
+
+const (
+	// LinkFailed slows down the next handshakes from the address.
+	LinkFailed LinkResult = iota
+	// LinkSucceeded forgets the address's failures.
+	LinkSucceeded
+	// LinkUncounted is neither: the handshake is left out, as if it had
+	// not taken a turn. A hub that asks again to link while its request
+	// waits for an admin is no guesser, but it must not reset the
+	// failures of others at its address either.
+	LinkUncounted
+)

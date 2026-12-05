@@ -216,6 +216,72 @@ func (a *App) RemoveLink(link string) error {
 	return nil
 }
 
+// pendingRequest finds the link request of the hub with the ID raw, which
+// people may type grouped. A malformed ID is errConfig; no request, or
+// one that expired, is target.ErrUnknown.
+func (a *App) pendingRequest(raw string) (mesh.Request, error) {
+	id, err := config.ParseHubID(raw)
+	if err != nil {
+		return mesh.Request{}, errConfig{err}
+	}
+	for _, r := range a.node.Pending() {
+		if r.ID == id {
+			return r, nil
+		}
+	}
+	return mesh.Request{}, fmt.Errorf("%w: no hub %s asks to link with this hub", target.ErrUnknown, config.FormatHubID(id))
+}
+
+// AcceptRequest links the hub whose request has the ID id: with the name
+// it presented, no address, and the users it may speak for (none for
+// all). It dials that hub back at the request's address at once, which
+// still checks the hub's key; with no address the link listens until the
+// hub dials again.
+func (a *App) AcceptRequest(id string, users []string) (api.LinkInfo, error) {
+	r, err := a.pendingRequest(id)
+	if err != nil {
+		return api.LinkInfo{}, err
+	}
+	nl := config.Link{ID: r.ID, Name: r.Name, Users: slices.Clone(users)}
+	m, err := a.changeMesh(func(c *config.Config) error {
+		if _, ok := c.Mesh.LinkByID(r.ID); ok {
+			return errConfig{fmt.Errorf("there is already a link to hub %s", config.FormatHubID(r.ID))}
+		}
+		c.Mesh.Links = append(c.Mesh.Links, nl)
+		c.Mesh.Ignored = slices.DeleteFunc(c.Mesh.Ignored, func(i string) bool { return i == r.ID })
+		return nil
+	})
+	if err != nil {
+		return api.LinkInfo{}, err
+	}
+	a.node.Forget(r.ID)
+	if r.Address != "" {
+		a.node.DialNow(r.ID, r.Address)
+	}
+	a.logger.Info("mesh link request accepted", "id", r.ID, "name", r.Name, "address", r.Address)
+	return a.savedLink(m, r.ID), nil
+}
+
+// IgnoreRequest ignores the hub whose request has the ID id: its request
+// goes, and its handshakes are refused from now on without a request.
+func (a *App) IgnoreRequest(id string) error {
+	r, err := a.pendingRequest(id)
+	if err != nil {
+		return err
+	}
+	if _, err := a.changeMesh(func(c *config.Config) error {
+		if !slices.Contains(c.Mesh.Ignored, r.ID) {
+			c.Mesh.Ignored = append(c.Mesh.Ignored, r.ID)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	a.node.Forget(r.ID)
+	a.logger.Info("mesh link request ignored", "id", r.ID, "name", r.Name)
+	return nil
+}
+
 // MeshActivity is the recent mesh activity, oldest first.
 func (a *App) MeshActivity() []target.Event {
 	evs, _ := a.meshEvents.Since(0)
@@ -229,9 +295,14 @@ func (a *App) MeshActivity() []target.Event {
 // the mesh now in use, a copy. Nothing changes when change or the check
 // fails; a failed check is errConfig.
 func (a *App) changeMesh(change func(*config.Config) error) (*config.Mesh, error) {
+	// The names the hubs present, read before a changed link closes.
+	presented := map[string]string{}
+	for _, st := range a.node.Links() {
+		presented[st.ID] = st.Name
+	}
 	m, err := a.applyMesh(change)
 	if err == nil {
-		a.releaseDisallowed(m)
+		a.releaseDisallowed(m, presented)
 	}
 	return m, err
 }
@@ -239,8 +310,14 @@ func (a *App) changeMesh(change func(*config.Config) error) (*config.Mesh, error
 // releaseDisallowed releases, on every board, what users of a linked hub
 // hold whom that link may no longer speak for: a holder must not keep a
 // board until the idle release once its owner narrowed the link.
-func (a *App) releaseDisallowed(m *config.Mesh) {
+// presented holds, by hub ID, the name each linked hub presents on its
+// live link, or presented last; it wins over the saved name, which may
+// not be saved yet or may have gone stale.
+func (a *App) releaseDisallowed(m *config.Mesh, presented map[string]string) {
 	for _, l := range m.Links {
+		if presented[l.ID] != "" {
+			l.Name = presented[l.ID]
+		}
 		// Holders name the hub they signed in to, so a link whose hub
 		// has not presented a name yet has none of them.
 		if len(l.Users) == 0 || l.Name == "" {

@@ -32,6 +32,8 @@ type testHub struct {
 	srv               *httptest.Server
 	node              atomic.Pointer[Node]
 	tweak             func(*Options)
+	// webPort is the web port the node tells other hubs; 0 for none.
+	webPort int
 
 	mu     sync.Mutex
 	events []Event
@@ -115,6 +117,7 @@ func (h *testHub) start(t *testing.T, links ...config.Link) *Node {
 	if err != nil {
 		t.Fatal(err)
 	}
+	n.webPort.Store(int64(h.webPort))
 	h.node.Store(n)
 	ctx, cancel := context.WithCancel(context.Background())
 	go n.Run(ctx)

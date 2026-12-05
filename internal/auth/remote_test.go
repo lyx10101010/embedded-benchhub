@@ -115,7 +115,7 @@ func TestLinkTurnThrottles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	done(false)
+	done(LinkFailed)
 	start := time.Now()
 	done, err = a.LinkTurn("192.0.2.7", "lab-b")
 	if err != nil {
@@ -124,7 +124,54 @@ func TestLinkTurnThrottles(t *testing.T) {
 	if waited := time.Since(start); waited < 40*time.Millisecond {
 		t.Fatalf("the turn after a failure came after %v", waited)
 	}
-	done(true)
+	done(LinkSucceeded)
+}
+
+// A handshake that ends uncounted, such as a hub asking again to link
+// while its request is recorded, neither slows down the address nor
+// makes it forget its earlier failures.
+func TestLinkTurnUncounted(t *testing.T) {
+	a := New(nil)
+	a.SetLoginBackoff(time.Second, 8*time.Second)
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	var slept time.Duration
+	a.throttle.now = func() time.Time { return now }
+	a.throttle.sleep = func(d time.Duration) { slept += d; now = now.Add(d) }
+	turn := func(r LinkResult) time.Duration {
+		t.Helper()
+		slept = 0
+		done, err := a.LinkTurn("192.0.2.7", "lab-b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		done(r)
+		return slept
+	}
+	for i := range 5 {
+		if w := turn(LinkUncounted); w != 0 {
+			t.Fatalf("uncounted handshake %d waited %v", i+1, w)
+		}
+	}
+	// After a failure the next handshake waits 1 s, and uncounted ones
+	// keep waiting 1 s instead of 2 s, 4 s...
+	turn(LinkFailed)
+	for i := range 3 {
+		if w := turn(LinkUncounted); w != time.Second {
+			t.Fatalf("uncounted handshake %d after a failure waited %v, want 1s", i+1, w)
+		}
+	}
+	// ...but the failure is not forgotten: a second one doubles the wait.
+	if w := turn(LinkFailed); w != time.Second {
+		t.Fatalf("the second failure waited %v", w)
+	}
+	if w := turn(LinkUncounted); w != 2*time.Second {
+		t.Fatalf("after two failures an uncounted handshake waited %v, want 2s", w)
+	}
+	// A success forgets them.
+	turn(LinkSucceeded)
+	if w := turn(LinkFailed); w != 0 {
+		t.Fatalf("after a success the next handshake waited %v", w)
+	}
 }
 
 func TestLinkTurnCountsByAddressOnly(t *testing.T) {
@@ -136,7 +183,7 @@ func TestLinkTurnCountsByAddressOnly(t *testing.T) {
 		if err != nil {
 			break
 		}
-		done(false)
+		done(LinkFailed)
 	}
 	// ...do not delay another address claiming lab-b.
 	start := time.Now()
@@ -147,7 +194,7 @@ func TestLinkTurnCountsByAddressOnly(t *testing.T) {
 	if waited := time.Since(start); waited > 100*time.Millisecond {
 		t.Fatalf("another address waited %v", waited)
 	}
-	done(true)
+	done(LinkSucceeded)
 	// The failing address itself is still held back.
 	if _, err := a.LinkTurn("192.0.2.7", "lab-c"); !errors.Is(err, ErrTooManyAttempts) {
 		t.Fatalf("the failing address claiming another hub: %v, want ErrTooManyAttempts", err)
@@ -163,7 +210,7 @@ func TestLinkTurnRefusalIsLogged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	done(false)
+	done(LinkFailed)
 	// The next turn is a minute away, past the longest wait.
 	if _, err := a.LinkTurn("192.0.2.8", "lab-b"); !errors.Is(err, ErrTooManyAttempts) {
 		t.Fatalf("second turn: %v, want ErrTooManyAttempts", err)

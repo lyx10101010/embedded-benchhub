@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -362,5 +363,105 @@ func TestMeshAdminActivityIsAList(t *testing.T) {
 	out, raw := meshJSON(t, b, "GET", "/api/v1/admin/mesh", nil, http.StatusOK)
 	if out["name"] != "" || !strings.Contains(raw, `"links":[]`) || !strings.Contains(raw, `"hubs":[]`) {
 		t.Fatalf("not in a mesh: %s", raw)
+	}
+}
+
+// waitUntil waits up to d for ok.
+func waitUntil(t *testing.T, d time.Duration, what string, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(d)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatalf("not within %v: %s", d, what)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// requestingPair is lab-a and lab-b, where lab-b removed its link to
+// lab-a: lab-a waits for lab-b to accept it, and lab-b holds its request.
+// It returns lab-a's ID.
+func requestingPair(t *testing.T) (a, b *bench, idA string) {
+	t.Helper()
+	mb := newMeshBenches(t, [][2]string{{"lab-a", "lab-b"}}, nil)
+	a, b = mb.hub("lab-a"), mb.hub("lab-b")
+	idA = hubIDOf(t, mb.hubs["lab-a"].cfg)
+	if err := b.app.RemoveLink(idA); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 10*time.Second, "lab-a asks lab-b", func() bool {
+		return len(b.app.node.Pending()) == 1 && linkState(a.app, "lab-b") == "pending"
+	})
+	return a, b, idA
+}
+
+func TestAcceptRequest(t *testing.T) {
+	a, b, idA := requestingPair(t)
+	if _, err := b.app.AcceptRequest(idC, nil); !errors.Is(err, target.ErrUnknown) {
+		t.Fatalf("a hub that never asked: %v", err)
+	}
+	if _, err := b.app.AcceptRequest("not-an-id", nil); !errors.As(err, new(errConfig)) {
+		t.Fatalf("not an ID: %v", err)
+	}
+	info, err := b.app.AcceptRequest(config.FormatHubID(idA), []string{"alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.ID != idA || info.Name != "lab-a" || info.Address != "" || len(info.Users) != 1 || info.Users[0] != "alice" {
+		t.Fatalf("the new link: %+v", info)
+	}
+	m := savedMesh(t, b)
+	l, ok := m.LinkByID(idA)
+	if !ok || l.Name != "lab-a" || l.Address != "" || len(l.Users) != 1 || l.Users[0] != "alice" || len(m.Ignored) != 0 {
+		t.Fatalf("saved: %+v", m)
+	}
+	if reqs := b.app.node.Pending(); len(reqs) != 0 {
+		t.Fatalf("the request stayed: %+v", reqs)
+	}
+	// Without a web port to dial back, lab-a's next attempt, within 6 s,
+	// brings the link up; neither hub restarts.
+	waitUntil(t, 10*time.Second, "both connected", func() bool {
+		return linkState(a.app, "lab-b") == "connected" && linkState(b.app, "lab-a") == "connected"
+	})
+	want := "lab-a (ID " + config.ShortHubID(idA) + ") at 127.0.0.1 asks to link with this hub"
+	if evs := b.app.MeshActivity(); !slices.ContainsFunc(evs, func(e target.Event) bool { return e.Detail == want }) {
+		t.Fatalf("no %q in %+v", want, evs)
+	}
+	if _, err := b.app.AcceptRequest(idA, nil); !errors.Is(err, target.ErrUnknown) {
+		t.Fatalf("accepting it again: %v", err)
+	}
+}
+
+func TestIgnoreRequest(t *testing.T) {
+	a, b, idA := requestingPair(t)
+	if err := b.app.IgnoreRequest(idC); !errors.Is(err, target.ErrUnknown) {
+		t.Fatalf("a hub that never asked: %v", err)
+	}
+	if err := b.app.IgnoreRequest("not-an-id"); !errors.As(err, new(errConfig)) {
+		t.Fatalf("not an ID: %v", err)
+	}
+	if err := b.app.IgnoreRequest(idA); err != nil {
+		t.Fatal(err)
+	}
+	if m := savedMesh(t, b); len(m.Ignored) != 1 || m.Ignored[0] != idA || len(m.Links) != 0 {
+		t.Fatalf("saved: %+v", m)
+	}
+	if reqs := b.app.node.Pending(); len(reqs) != 0 {
+		t.Fatalf("the request stayed: %+v", reqs)
+	}
+	// From now on lab-b refuses lab-a, and records no request.
+	waitUntil(t, 10*time.Second, "lab-a refused", func() bool {
+		for _, l := range a.app.node.Links() {
+			if l.State == "refused" && l.Error == "lab-b refused the link: this hub does not accept links from it" {
+				return true
+			}
+		}
+		return false
+	})
+	if reqs := b.app.node.Pending(); len(reqs) != 0 {
+		t.Fatalf("an ignored hub left a request: %+v", reqs)
+	}
+	if err := b.app.IgnoreRequest(idA); !errors.Is(err, target.ErrUnknown) {
+		t.Fatalf("ignoring it again: %v", err)
 	}
 }

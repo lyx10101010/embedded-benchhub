@@ -55,7 +55,8 @@ const claimWindow = 10 * time.Minute
 // the refusals of a neighbour's further users share one entry.
 const maxRefusalKeys = 1024
 
-// refusalLog decides which refused claims reach the activity log.
+// refusalLog decides which refused claims, or refused handshakes, reach
+// the activity log: one entry per pair in claimWindow.
 type refusalLog struct {
 	mu   sync.Mutex
 	now  func() time.Time

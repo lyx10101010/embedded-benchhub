@@ -6,13 +6,14 @@ import (
 	"unicode"
 )
 
-// Event is one entry of the mesh activity log: a link up or down, a
-// refused handshake or claim, a name in conflict. It never holds a key.
+// Event is one entry of the mesh activity log: a link up or down, a hub
+// asking to link, a refused handshake or claim, a name in conflict. It
+// never holds a key.
 type Event struct {
 	// Time is when it happened.
 	Time time.Time `json:"time"`
-	// Kind is link_up, link_down, handshake_refused, claim_refused or
-	// conflict.
+	// Kind is link_up, link_down, link_requested, handshake_refused,
+	// claim_refused or conflict.
 	Kind string `json:"kind"`
 	// Hub is the hub it is about; empty when the name was not valid.
 	Hub string `json:"hub,omitempty"`

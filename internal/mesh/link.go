@@ -18,6 +18,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/hashicorp/yamux"
+	"github.com/lyx10101010/embedded-benchhub/internal/auth"
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
 )
 
@@ -176,6 +177,7 @@ type session struct {
 	// hub come up, the one dialed by the lower ID stays.
 	dialerID string
 	from     string // the address dialed, or the address it came from
+	webPort  int    // the web port the neighbour presented; 0 for none
 	version  string // the neighbour's benchhub version
 	self     peer
 
@@ -569,18 +571,30 @@ func (n *Node) Accept(w http.ResponseWriter, r *http.Request) {
 	key, self := n.key, n.self
 	n.mu.Unlock()
 	refuse := func(p peer, why string) {
-		who := ""
+		// Closing waits for the other side's close, so it comes last.
+		defer c.Close(websocket.StatusPolicyViolation, "refused")
+		who, key := "", "address "+from
 		if p.ID != "" {
 			who = fmt.Sprintf(" (%s, ID %s)", orOtherHub(p.Name), config.ShortHubID(p.ID))
+			key = p.ID
 		}
-		n.emit("handshake_refused", p.Name, fmt.Sprintf("handshake refused from %s%s: %s", from, who, why))
-		c.Close(websocket.StatusPolicyViolation, "refused")
+		// Said once a while per hub and reason: a refused hub keeps
+		// trying, with backoff, and each attempt is refused alike.
+		more, log := n.handshakeRefusals.note(key, why)
+		if !log {
+			return
+		}
+		detail := fmt.Sprintf("handshake refused from %s%s: %s", from, who, why)
+		if more > 0 {
+			detail += fmt.Sprintf(" (%d more refused since the last entry)", more)
+		}
+		n.emit("handshake_refused", p.Name, detail)
 	}
 	if key == nil || self.Name == "" {
 		refuse(peer{}, "this hub is in no mesh")
 		return
 	}
-	done := func(bool) {}
+	done := func(auth.LinkResult) {}
 	if n.opts.Auth != nil {
 		d, err := n.opts.Auth.LinkTurn(from, "")
 		if err != nil {
@@ -615,12 +629,20 @@ func (n *Node) Accept(w http.ResponseWriter, r *http.Request) {
 	}
 	tc, p, err := acceptHandshake(n.ctx, raw, key, hello, decide)
 	if err != nil {
-		done(false)
 		if errors.Is(err, errPending) {
-			n.log.Debug("mesh: a hub without a link here asked to link", "id", p.ID, "name", p.Name, "from", from)
+			// A new request counts as a failed handshake, so a flood of
+			// new keys from one address slows down; a hub asking again
+			// while its request waits for an admin does not.
+			if n.noteRequest(p, from) {
+				done(auth.LinkUncounted)
+			} else {
+				done(auth.LinkFailed)
+			}
+			// Last: closing waits for the other side's close.
 			raw.Close()
 			return
 		}
+		done(auth.LinkFailed)
 		why := err.Error()
 		var rf *refusal
 		if errors.As(err, &rf) {
@@ -632,7 +654,7 @@ func (n *Node) Accept(w http.ResponseWriter, r *http.Request) {
 		refuse(p, why)
 		return
 	}
-	done(true)
+	done(auth.LinkSucceeded)
 	if _, err := n.startSession(tc, p, self, false, gen, from); err != nil {
 		n.log.Debug("mesh: link not set up", "hub", p.Name, "id", p.ID, "from", from, "err", err)
 	}
@@ -667,7 +689,7 @@ func (n *Node) startSession(tc *tls.Conn, p, self peer, dialed bool, gen int, fr
 		return nil, err
 	}
 	s := &session{
-		n: n, id: p.ID, hub: p.Name, gen: gen, dialed: dialed, from: from, self: self,
+		n: n, id: p.ID, hub: p.Name, gen: gen, dialed: dialed, from: from, webPort: p.WebPort, self: self,
 		ys: ys, kick: make(chan struct{}, 1), done: make(chan struct{}),
 	}
 	s.dialerID = p.ID
@@ -806,13 +828,30 @@ func (n *Node) register(s *session) error {
 	ls.sess = s
 	ls.version = s.version
 	ls.name = s.hub
+	if !s.dialed && s.webPort > 0 {
+		// Where to dial it back once this session ends, when the link
+		// has no address of its own.
+		ls.seen = net.JoinHostPort(s.from, fmt.Sprint(s.webPort))
+		delete(ls.bad, ls.seen)
+	}
+	learned := s.hub != ls.cfg.Name
 	n.byName[s.hub] = s
 	n.setStateLocked(ls, "connected", "")
+	if !s.dialed {
+		// The dial loop, perhaps waiting out a backoff, now waits for
+		// this session instead.
+		wakeLocked(ls)
+	}
 	keeper := n.dialerName(s)
 	n.mu.Unlock()
 
 	if renamed {
 		n.tableChanged()
+	}
+	// Before the session starts: once routes flow, people may name the
+	// link by this name.
+	if learned && n.opts.OnLinkName != nil {
+		n.opts.OnLinkName(s.id, s.hub)
 	}
 	if loser != nil {
 		loser.farewell("duplicate")
@@ -854,7 +893,7 @@ func (n *Node) sessionEnded(s *session) {
 			delete(n.byName, s.hub)
 		}
 		n.table.forget(s.hub)
-		state := idleState(ls.cfg)
+		state := n.idleStateLocked(ls)
 		if s.refused.Load() && !ls.cfg.Off {
 			state = "refused"
 		}
@@ -925,9 +964,12 @@ func (n *Node) current(hub string) *session {
 
 // dialLoop keeps the link to the hub with the ID id up, for one
 // configuration of it (gen): it dials when there is no link, and waits
-// with backoff after a failure.
+// with backoff after a failure. A hub that answered pending is asked
+// again every 5 s, and every 30 s after 10 minutes. With no address to
+// dial the link listens: it waits for the other hub, or for an address.
 func (n *Node) dialLoop(ctx context.Context, id string, gen int) {
 	attempt := 0
+	var pendingSince time.Time
 	for {
 		n.mu.Lock()
 		ls := n.links[id]
@@ -935,13 +977,23 @@ func (n *Node) dialLoop(ctx context.Context, id string, gen int) {
 			n.mu.Unlock()
 			return
 		}
-		cur, address := ls.sess, ls.cfg.Address
+		cur, addresses, wake := ls.sess, n.addressesLocked(ls), ls.wake
+		// What woke the loop before now is in what it reads here.
+		select {
+		case <-wake:
+		default:
+		}
 		if cur == nil && !failedState(ls.state) {
-			n.setStateLocked(ls, "connecting", ls.err)
+			state := "connecting"
+			if len(addresses) == 0 {
+				state = "listening"
+			}
+			n.setStateLocked(ls, state, ls.err)
 		}
 		n.mu.Unlock()
 
 		if cur != nil {
+			pendingSince = time.Time{}
 			select {
 			case <-cur.done:
 			case <-ctx.Done():
@@ -950,7 +1002,7 @@ func (n *Node) dialLoop(ctx context.Context, id string, gen int) {
 			if lasted(cur) {
 				attempt = 0
 			}
-			if !sleep(ctx, backoff(attempt, rnd)) {
+			if !sleep(ctx, backoff(attempt, rnd), nil) {
 				return
 			}
 			if !lasted(cur) {
@@ -958,10 +1010,20 @@ func (n *Node) dialLoop(ctx context.Context, id string, gen int) {
 			}
 			continue
 		}
-		s, err := n.dial(ctx, id, address, gen)
+		if len(addresses) == 0 {
+			// Looked at again now and then: an address to skip may be
+			// due again, or discovery may have seen the hub.
+			if !sleep(ctx, listenRecheck, wake) {
+				return
+			}
+			continue
+		}
+		s, err := n.dialAny(ctx, id, addresses, gen)
 		failed := err != nil
+		wait := time.Duration(0)
 		switch {
 		case err == nil:
+			pendingSince = time.Time{}
 			select {
 			case <-s.done:
 			case <-ctx.Done():
@@ -977,16 +1039,71 @@ func (n *Node) dialLoop(ctx context.Context, id string, gen int) {
 			}
 		case errors.Is(err, errDuplicate):
 			continue
+		case errors.Is(err, errPending):
+			n.dialFailed(id, gen, err)
+			if pendingSince.IsZero() {
+				pendingSince = time.Now()
+			}
+			wait = pendingRetry(time.Since(pendingSince), rnd)
+			failed = false
 		default:
+			pendingSince = time.Time{}
 			n.dialFailed(id, gen, err)
 		}
-		if !sleep(ctx, backoff(attempt, rnd)) {
+		if wait == 0 {
+			wait = backoff(attempt, rnd)
+		}
+		// Woken early when the other hub links first, or an address
+		// becomes known.
+		if !sleep(ctx, wait, wake) {
 			return
 		}
 		if failed {
 			attempt++
 		}
 	}
+}
+
+// listenRecheck is how often a link with no address to dial looks for
+// one again.
+const listenRecheck = 5 * time.Second
+
+// dialAny dials the hub with the ID id at each address in turn, until one
+// answers as that hub: it links, or says it is pending or refuses. An
+// address where a hub with another key answers is skipped for a while,
+// unless it is the configured one. When none answers, the error is the
+// first address's.
+func (n *Node) dialAny(ctx context.Context, id string, addresses []string, gen int) (*session, error) {
+	var first error
+	for _, address := range addresses {
+		s, err := n.dial(ctx, id, address, gen)
+		if err == nil || answered(err) {
+			return s, err
+		}
+		var w *wrongIDError
+		if errors.As(err, &w) {
+			n.mu.Lock()
+			if ls := n.links[id]; ls != nil && ls.gen == gen {
+				n.markBadLocked(ls, address)
+			}
+			n.mu.Unlock()
+		}
+		if first == nil {
+			first = err
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return nil, first
+}
+
+// answered reports whether a failed dial reached the hub it was for, which
+// gave its answer: there is no point in dialing it at another address.
+func answered(err error) bool {
+	var re *refusedError
+	var nt *nameTakenError
+	return errors.Is(err, errPending) || errors.Is(err, errDuplicate) || errors.As(err, &re) || errors.As(err, &nt)
 }
 
 // lasted reports whether a session that ended stayed up for stableAfter.
@@ -1053,16 +1170,31 @@ func linkLabel(name, id string) string {
 	return fmt.Sprintf("%s (ID %s)", name, config.ShortHubID(id))
 }
 
-// sleep waits d, or until ctx ends; it reports whether it waited.
-func sleep(ctx context.Context, d time.Duration) bool {
+// sleep waits d, or until wake (nil for none) fires, or until ctx ends;
+// it reports whether ctx is still on.
+func sleep(ctx context.Context, d time.Duration, wake <-chan struct{}) bool {
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
 	case <-t.C:
 		return true
+	case <-wake:
+		return true
 	case <-ctx.Done():
 		return false
 	}
+}
+
+// pendingRetry is the wait before asking again a hub that has answered
+// pending for pendingFor: 5 s for the first 10 minutes, then 30 s, with
+// ±20% jitter from rnd (0 to 1).
+func pendingRetry(pendingFor time.Duration, rnd func() float64) time.Duration {
+	d := 5 * time.Second
+	if pendingFor >= 10*time.Minute {
+		d = 30 * time.Second
+	}
+	f := 0.8 + 0.4*max(0, min(1, rnd()))
+	return time.Duration(float64(d) * f)
 }
 
 // backoff is the wait before dial attempt+1: 1 s doubling to 60 s, with
