@@ -675,20 +675,52 @@ func testLinkBackWithinGrace(t *testing.T) {
 
 // When the owner narrows a link's users, a holder from that hub who is
 // no longer allowed is released at once, not left to the idle release.
+// Everyone else keeps what they hold: lab-c's own user of the same name,
+// the same name from another hub, and users of a link that allows all.
 func TestNarrowedLinkReleasesHolder(t *testing.T) {
-	mb := newMeshBenches(t, [][2]string{{"lab-b", "lab-c"}}, nil)
+	mb := newMeshBenches(t, [][2]string{{"lab-b", "lab-c"}}, map[string]func(*config.Config, *fakedev.Device){
+		"lab-c": func(cfg *config.Config, _ *fakedev.Device) {
+			for _, name := range []string{"local", "same-name", "open-link"} {
+				dev, err := fakedev.New(100 * time.Millisecond)
+				if err != nil {
+					t.Skipf("no pty: %v", err)
+				}
+				t.Cleanup(func() { _ = dev.Close() })
+				cfg.Targets[0].Consoles = append(cfg.Targets[0].Consoles, config.Console{
+					Name: name, Driver: "serial", Port: dev.Path, Baud: 57600, Newline: `\r`,
+				})
+			}
+		},
+	})
 	b, c := mb.hub("lab-b"), mb.hub("lab-c")
 	claudeB := target.Actor{Kind: target.KindAgent, Name: "claude", Origin: "lab-b"}
 	if out, isErr := call(t, b.mcp(agentSecret), "acquire_control", map[string]any{"target": "lab-c/board-01", "consoles": []string{"uart0"}}); isErr {
 		t.Fatalf("acquire: %s", out)
 	}
 	tg := board(t, c)
-	// A list that still holds claude keeps what it holds.
-	if _, err := c.app.UpdateLink("lab-b", api.LinkUpdate{Users: &[]string{"claude", "alice"}}); err != nil {
+	// lab-a has a link to lab-c that allows everyone; it need not be up.
+	if _, err := c.app.AddLink(api.LinkUpdate{Hub: "lab-a"}); err != nil {
 		t.Fatal(err)
 	}
-	if !tg.Holds(claudeB, "uart0") {
-		t.Fatalf("claude lost uart0 to a link that still allows it: %+v", tg.Control())
+	kept := map[string]target.Actor{
+		"local":     {Kind: target.KindAgent, Name: "claude"},
+		"same-name": claudeAt,
+		"open-link": {Kind: target.KindHuman, Name: "alice", Origin: "lab-a"},
+	}
+	for console, a := range kept {
+		if _, err := tg.Acquire(a, []string{console}); err != nil {
+			t.Fatalf("%s acquires %s: %v", a, console, err)
+		}
+	}
+	// An empty list allows everyone, and so does a list that still holds
+	// claude.
+	for _, users := range [][]string{{}, {"claude", "alice"}} {
+		if _, err := c.app.UpdateLink("lab-b", api.LinkUpdate{Users: &users}); err != nil {
+			t.Fatal(err)
+		}
+		if !tg.Holds(claudeB, "uart0") {
+			t.Fatalf("claude lost uart0 to users %v, which allow it: %+v", users, tg.Control())
+		}
 	}
 	if _, err := c.app.UpdateLink("lab-b", api.LinkUpdate{Users: &[]string{"alice"}}); err != nil {
 		t.Fatal(err)
@@ -696,12 +728,22 @@ func TestNarrowedLinkReleasesHolder(t *testing.T) {
 	if h := holderOfConsole(tg, "uart0"); h != nil {
 		t.Fatalf("uart0 still held by %+v after lab-b may no longer speak for claude", h)
 	}
+	for console, a := range kept {
+		if !tg.Holds(a, console) {
+			t.Errorf("%s lost %s when lab-b's link narrowed: %+v", a, console, tg.Control())
+		}
+	}
 	evs, _ := tg.Events().Since(0)
 	const want = "control released: lab-b may no longer speak for claude here"
 	if !slices.ContainsFunc(evs, func(e target.Event) bool {
 		return e.Kind == "control" && e.Detail == want && e.Actor != nil && e.Actor.Same(claudeB)
 	}) {
 		t.Fatalf("no timeline entry %q: %+v", want, evs)
+	}
+	if n := len(slices.DeleteFunc(evs, func(e target.Event) bool {
+		return e.Kind != "control" || !strings.HasPrefix(e.Detail, "control released")
+	})); n != 1 {
+		t.Fatalf("%d releases, want 1: %+v", n, evs)
 	}
 }
 
