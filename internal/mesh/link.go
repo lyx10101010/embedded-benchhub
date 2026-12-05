@@ -872,10 +872,20 @@ func (n *Node) sessionEnded(s *session) {
 }
 
 // learn takes routes the neighbour of s sent, if s is still its link.
+// The neighbour's route to itself must carry the ID its key showed: it
+// may not announce itself as another hub.
 func (n *Node) learn(s *session, routes []Route, full bool) (dropped int, ok bool) {
+	kept := routes[:0:0]
+	for _, r := range routes {
+		if len(r.Path) == 1 && r.Path[0] == s.hub && r.ID != s.id {
+			dropped++
+			continue
+		}
+		kept = append(kept, r)
+	}
 	n.mu.Lock()
 	if ok = n.isCurrentLocked(s); ok {
-		dropped = n.table.learn(s.hub, routes, full)
+		dropped += n.table.learn(s.hub, kept, full)
 	}
 	n.mu.Unlock()
 	if ok {

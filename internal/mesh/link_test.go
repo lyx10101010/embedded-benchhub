@@ -577,6 +577,27 @@ func upLinks(t *testing.T) (*testHub, *testHub, *Node, *Node) {
 	return a, b, an, bn
 }
 
+// A neighbour's route to itself must carry the ID its key shows: a
+// neighbour cannot announce itself under another hub's ID.
+func TestNeighbourRouteCarriesItsID(t *testing.T) {
+	_, b, an, _ := upLinks(t)
+	eventually(t, "a knows b", func() bool { _, ok := hubNamed(an, "lab-b"); return ok })
+	s := an.current("lab-b")
+	if dropped, ok := an.learn(s, []Route{route("lab-b", id(99), "lab-b")}, false); !ok || dropped != 1 {
+		t.Fatalf("a one-hop route with another ID: dropped %d, current %v", dropped, ok)
+	}
+	if h, ok := hubNamed(an, "lab-b"); !ok || h.ID != b.id || h.Conflict {
+		t.Fatalf("a's lab-b: %+v", h)
+	}
+	// Routes through it to other hubs carry those hubs' IDs.
+	if dropped, _ := an.learn(s, []Route{route("lab-z", id(98), "lab-b", "lab-z")}, false); dropped != 0 {
+		t.Fatalf("a route through lab-b dropped")
+	}
+	if dropped, _ := an.learn(s, []Route{route("lab-b", b.id, "lab-b")}, false); dropped != 0 {
+		t.Fatalf("lab-b's own route dropped")
+	}
+}
+
 func TestStreamBackpressure(t *testing.T) {
 	_, _, an, bn := upLinks(t)
 	var written atomic.Int64
