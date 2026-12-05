@@ -127,6 +127,33 @@ func TestLinkTurnThrottles(t *testing.T) {
 	done(true)
 }
 
+func TestLinkTurnCountsByAddressOnly(t *testing.T) {
+	a := New(nil)
+	a.SetLoginBackoff(time.Minute, time.Minute)
+	// Failures from one address claiming lab-b...
+	for range 2 {
+		done, err := a.LinkTurn("192.0.2.7", "lab-b")
+		if err != nil {
+			break
+		}
+		done(false)
+	}
+	// ...do not delay another address claiming lab-b.
+	start := time.Now()
+	done, err := a.LinkTurn("192.0.2.9", "lab-b")
+	if err != nil {
+		t.Fatalf("another address: %v", err)
+	}
+	if waited := time.Since(start); waited > 100*time.Millisecond {
+		t.Fatalf("another address waited %v", waited)
+	}
+	done(true)
+	// The failing address itself is still held back.
+	if _, err := a.LinkTurn("192.0.2.7", "lab-c"); !errors.Is(err, ErrTooManyAttempts) {
+		t.Fatalf("the failing address claiming another hub: %v, want ErrTooManyAttempts", err)
+	}
+}
+
 func TestLinkTurnRefusalIsLogged(t *testing.T) {
 	a := New(nil)
 	var buf bytes.Buffer

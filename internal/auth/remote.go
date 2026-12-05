@@ -47,20 +47,21 @@ func (a *Auth) Remote(name, kind, origin string) (Principal, error) {
 
 // LinkTurn waits for the turn of a link handshake from the address from
 // that presents itself as hub, throttled like password logins: a failed
-// handshake slows down the next ones from that address and for that hub.
-// Call done with the outcome once the handshake is checked. When the turn
-// is too far away it logs a warning and fails with a
+// handshake slows down the next ones from that address. Failures are not
+// counted per hub name: anyone on the network could otherwise keep
+// failing as hub and hold up that hub's real reconnects. hub is only
+// logged. Call done with the outcome once the handshake is checked. When
+// the turn is too far away it logs a warning and fails with a
 // *TooManyAttemptsError.
 func (a *Auth) LinkTurn(from, hub string) (done func(ok bool), err error) {
-	key := "mesh link " + hub
-	retry, ok := a.throttle.wait(from, key)
+	retry, ok := a.throttle.waitAddr(from)
 	if !ok {
-		a.logger().Warn("mesh link refused: too many failed handshakes for this hub or from this address",
+		a.logger().Warn("mesh link refused: too many failed handshakes from this address",
 			"hub", logName(hub), "from", from, "via", "mesh", "retry_after", retry.Round(time.Second))
 		return nil, &TooManyAttemptsError{RetryAfter: retry}
 	}
 	var once sync.Once
 	return func(ok bool) {
-		once.Do(func() { a.throttle.record(from, key, ok) })
+		once.Do(func() { a.throttle.recordAddr(from, ok) })
 	}, nil
 }

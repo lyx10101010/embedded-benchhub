@@ -322,6 +322,29 @@ func TestSimultaneousDialKeepsLowerIDs(t *testing.T) {
 	eventually(t, "still one link, dialed by lab-a", stable)
 }
 
+func TestSessionEndedBeforeRegisterIsNotKept(t *testing.T) {
+	// The first link lab-a dials dies after the hellos, before it is
+	// registered.
+	var once atomic.Bool
+	beforeRegister = func(s *session) {
+		if s.dialed && once.CompareAndSwap(false, true) {
+			s.ys.Close()
+			<-s.done
+		}
+	}
+	t.Cleanup(func() { beforeRegister = nil })
+	a, b := newHub(t, "lab-a", 1), newHub(t, "lab-b", 2)
+	bn := b.start(t, b.to(a, false))
+	an := a.start(t, a.to(b, true))
+	live := func(n *Node, hub string) bool {
+		s := n.current(hub)
+		return s != nil && !s.ys.IsClosed() && connected(n)
+	}
+	eventually(t, "lab-a redials and both sides have a live link", func() bool {
+		return once.Load() && live(an, "lab-b") && live(bn, "lab-a") && an.Reachable("lab-b")
+	})
+}
+
 func TestProtoMismatchRefused(t *testing.T) {
 	a, b := newHub(t, "lab-a", 1), newHub(t, "lab-b", 2)
 	bn := b.start(t, b.to(a, false))

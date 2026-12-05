@@ -150,6 +150,16 @@ func (b backoff) makeRoomLocked(now time.Time) {
 // away it returns at once with ok false and how long until an attempt
 // would have a turn again; the attempt then fails without taking one.
 func (th *throttle) wait(from, name string) (retry time.Duration, ok bool) {
+	return th.turn(from, name, true)
+}
+
+// waitAddr is wait for an attempt counted by its address only.
+func (th *throttle) waitAddr(from string) (retry time.Duration, ok bool) {
+	return th.turn(from, "", false)
+}
+
+// turn is wait, by the address and, with byName, by the name.
+func (th *throttle) turn(from, name string, byName bool) (retry time.Duration, ok bool) {
 	th.mu.Lock()
 	if th.first <= 0 {
 		th.mu.Unlock()
@@ -158,7 +168,10 @@ func (th *throttle) wait(from, name string) (retry time.Duration, ok bool) {
 	now := th.now()
 	key := nameKey(name)
 	fa := th.addrs.currentLocked(from, now)
-	fn := th.names.currentLocked(key, now)
+	var fn failures
+	if byName {
+		fn = th.names.currentLocked(key, now)
+	}
 	slot := now
 	if fa.next.After(slot) {
 		slot = fa.next
@@ -178,7 +191,9 @@ func (th *throttle) wait(from, name string) (retry time.Duration, ok bool) {
 		f.last = now
 	}
 	th.addrs.putLocked(from, fa, now)
-	th.names.putLocked(key, fn, now)
+	if byName {
+		th.names.putLocked(key, fn, now)
+	}
 	th.mu.Unlock()
 	if d := slot.Sub(now); d > 0 {
 		th.sleep(d)
@@ -191,13 +206,28 @@ func (th *throttle) wait(from, name string) (retry time.Duration, ok bool) {
 // address and that name only: signing in to one's own account does not
 // reset another's. Turns other attempts in flight took stay as they are.
 func (th *throttle) record(from, name string, ok bool) {
+	th.recordKeys(from, name, true, ok)
+}
+
+// recordAddr is record for an attempt that took its turn with waitAddr.
+func (th *throttle) recordAddr(from string, ok bool) {
+	th.recordKeys(from, "", false, ok)
+}
+
+// recordKeys is record, by the address and, with byName, by the name.
+func (th *throttle) recordKeys(from, name string, byName, ok bool) {
 	th.mu.Lock()
 	defer th.mu.Unlock()
 	now := th.now()
-	for _, e := range []struct {
+	type entry struct {
 		b   backoff
 		key string
-	}{{th.addrs, from}, {th.names, nameKey(name)}} {
+	}
+	entries := []entry{{th.addrs, from}}
+	if byName {
+		entries = append(entries, entry{th.names, nameKey(name)})
+	}
+	for _, e := range entries {
 		f := e.b.currentLocked(e.key, now)
 		f.pending = max(0, f.pending-1)
 		if ok {
