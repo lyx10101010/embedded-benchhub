@@ -505,6 +505,14 @@ func (t *tools) connect(ctx context.Context, req *mcp.CallToolRequest, in connec
 		return nil, nil, toolErr(err, "")
 	}
 	if err := tg.Connect(ctx, a, in.TakeOver); err != nil {
+		// Over the mesh the device in the way is named hub/device, as
+		// a user of another hub addresses it.
+		var inUse *target.InUseError
+		if errors.As(err, &inUse) && inUse.Device != "" {
+			q := *inUse
+			q.Device = t.qualify(q.Device)
+			err = &q
+		}
 		return nil, nil, toolErr(err, "")
 	}
 	return text("connected; ports are opening\n" + asJSON(t.statusFor(a, tg))), nil, nil

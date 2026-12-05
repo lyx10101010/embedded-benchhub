@@ -536,6 +536,33 @@ func TestOwnerQualifiesNames(t *testing.T) {
 	}
 }
 
+// inUseConnector is a disconnected board whose port another device has.
+type inUseConnector struct{}
+
+func (inUseConnector) Connect(target.Actor, bool) error {
+	return &target.InUseError{Resource: "COM5", Device: "other"}
+}
+func (inUseConnector) Disconnect()     {}
+func (inUseConnector) Connected() bool { return false }
+
+// The owner names the board in the way hub/board, as REST does: an agent
+// of another hub that disconnects "other" would act on its own namesake.
+func TestOwnerQualifiesBoardInUse(t *testing.T) {
+	opts := ownerOptions()
+	board := newBoard("board", "")
+	board.SetConnector(inUseConnector{})
+	opts.Registry = target.NewRegistry(board, newBoard("other", ""))
+	srv := httptest.NewServer(withPrincipal(Handler(opts), remoteClaude()))
+	t.Cleanup(srv.Close)
+	if out, isErr := callTool(t, srv.URL, "", "acquire_control", map[string]any{"target": "board"}); isErr {
+		t.Fatal(out)
+	}
+	out, isErr := callTool(t, srv.URL, "", "connect", map[string]any{"target": "board"})
+	if !isErr || !strings.Contains(out, "in use by device lab-c/other;") {
+		t.Fatalf("error %v, text %q", isErr, out)
+	}
+}
+
 // Without a target the owner does not list its boards either.
 func TestOwnerNeedsATarget(t *testing.T) {
 	opts := ownerOptions()
