@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"errors"
 	"flag"
 	"fmt"
@@ -29,10 +30,14 @@ const userUsage = `usage:
 Every command takes -config FILE.
 `
 
-// runningMessage is what a command that would change the configuration
-// says when benchhub is serving it: the running server would overwrite the
-// change on its next save.
-const runningMessage = "benchhub is running with this configuration; stop it first (systemctl --user stop benchhub) or change users in Settings, Users"
+// runningUsers and runningMesh are what a command that would change the
+// configuration says when benchhub is serving it: the running server
+// would overwrite the change on its next save. Each names the part of
+// Settings that makes the same change while it runs.
+const (
+	runningUsers = "benchhub is running with this configuration; stop it first (systemctl --user stop benchhub) or change users in Settings, Users"
+	runningMesh  = "benchhub is running with this configuration; stop it first (systemctl --user stop benchhub) or change the mesh in Settings, Mesh"
+)
 
 // runUser is the "benchhub user" command: it edits the users in the
 // configuration file, which is how the first administrator is made on a
@@ -68,6 +73,9 @@ type userCmd struct {
 	stdin  io.Reader
 	stdout io.Writer
 	stderr io.Writer
+	// running is the refusal while benchhub serves the file; empty is
+	// runningUsers.
+	running string
 }
 
 // fail prints an error and returns the exit code for it.
@@ -117,7 +125,7 @@ func (u *userCmd) open(path string, create bool) (*config.Config, error) {
 		}
 	}
 	if serverRunning(cfg) {
-		return nil, errors.New(runningMessage)
+		return nil, errors.New(cmp.Or(u.running, runningUsers))
 	}
 	return cfg, nil
 }

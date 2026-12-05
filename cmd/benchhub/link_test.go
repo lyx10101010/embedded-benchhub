@@ -179,17 +179,19 @@ func TestLinkRefusesWhileTheServerRuns(t *testing.T) {
 	if err := c.Save(); err != nil {
 		t.Fatal(err)
 	}
+	// Links are changed in Settings, Mesh, not in Settings, Users.
+	const wantRunning = "benchhub is running with this configuration; stop it first (systemctl --user stop benchhub) or change the mesh in Settings, Mesh"
 	for _, args := range [][]string{
 		{"add", "lab-c"},
 		{"rm", "lab-b"},
 		{"secret", "lab-b"},
 	} {
 		code, out, errOut := link(config.NewLinkSecret()+"\n", append(args, "-config", path)...)
-		if code != exitError || !strings.Contains(errOut, runningMessage) || out != "" {
+		if code != exitError || !strings.Contains(errOut, wantRunning) || out != "" {
 			t.Errorf("link %v while running: exit %d, %q, %q", args, code, out, errOut)
 		}
 	}
-	if code, _, errOut := meshCmd("", "name", "lab-z", "-config", path); code != exitError || !strings.Contains(errOut, runningMessage) {
+	if code, _, errOut := meshCmd("", "name", "lab-z", "-config", path); code != exitError || !strings.Contains(errOut, wantRunning) {
 		t.Errorf("mesh name while running: exit %d, %q", code, errOut)
 	}
 	if m := load(t, path).Mesh; m.Name != "lab-a" || len(m.Links) != 1 {

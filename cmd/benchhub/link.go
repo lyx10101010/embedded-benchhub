@@ -32,7 +32,7 @@ var errNoName = errors.New("set this hub's name first: benchhub mesh name <name>
 // runMesh is the "benchhub mesh" command: it sets this hub's name in the
 // mesh in the configuration file. It returns the exit code.
 func runMesh(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	c := &linkCmd{userCmd{stdin: stdin, stdout: stdout, stderr: stderr}, "mesh", meshUsage}
+	c := &linkCmd{userCmd{stdin: stdin, stdout: stdout, stderr: stderr, running: runningMesh}, "mesh", meshUsage}
 	if len(args) == 0 {
 		fmt.Fprint(stderr, meshUsage)
 		return exitUsage
@@ -53,7 +53,7 @@ func runMesh(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 // other hubs in the configuration file. It returns the exit code. A
 // secret is printed only when add or secret generated it, never by list.
 func runLink(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	c := &linkCmd{userCmd{stdin: stdin, stdout: stdout, stderr: stderr}, "link", linkUsage}
+	c := &linkCmd{userCmd{stdin: stdin, stdout: stdout, stderr: stderr, running: runningMesh}, "link", linkUsage}
 	if len(args) == 0 {
 		fmt.Fprint(stderr, linkUsage)
 		return exitUsage
