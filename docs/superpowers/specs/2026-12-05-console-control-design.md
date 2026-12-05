@@ -1,6 +1,6 @@
 # Control per console
 
-Status: draft for approval, 2026-12-05. Phase 2 of
+Status: approved, 2026-12-05. Phase 2 of
 [users, per-console control and a mesh of hubs](2026-12-04-users-console-control-mesh-design.md),
 which fixed this phase's boundaries. Breaking changes are allowed: the API
 and MCP shapes below replace today's.
@@ -238,9 +238,9 @@ Timeline events name what changed:
     tooltip naming who holds what, for example "agent:x has shell".
   - **The user manages the board:** they also get "Take the whole board"
     behind a confirmation that names who loses what.
-- **The device list badge** shows the summary: free, a holder of the whole
-  board, or "Shared" when consoles are held by different users or the board
-  is partly held.
+- **The device list badge** shows the summary: free; the holder's name
+  when one actor holds everything that is held (the whole board or only
+  some consoles); "Shared" when two or more actors hold resources.
 - **Activity** shows the new event texts.
 
 ### Audit
