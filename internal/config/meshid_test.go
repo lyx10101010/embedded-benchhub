@@ -44,6 +44,44 @@ func TestParseHubID(t *testing.T) {
 	}
 }
 
+func TestParseHubIDHidesPastedText(t *testing.T) {
+	// A key pasted where an ID belongs must not land in an error, a log
+	// or a page: only text that looks like an ID is shown back.
+	key := NewMeshKey()
+	for _, in := range []string{key, "secret: " + key, "ab-cd SECRET"} {
+		_, err := ParseHubID(in)
+		if err == nil || strings.Contains(err.Error(), in) || strings.Contains(err.Error(), "SECRET") || strings.Contains(err.Error(), key[:8]) {
+			t.Errorf("ParseHubID(%q): %v", in, err)
+		}
+		if err != nil && !strings.Contains(err.Error(), fmt.Sprintf("%d characters", len([]rune(in)))) {
+			t.Errorf("ParseHubID(%q) does not give the length: %v", in, err)
+		}
+		cfg := meshConfig(&Mesh{Name: "lab-a", Key: NewMeshKey(), Links: []Link{{ID: in}}})
+		if err := cfg.CheckMesh(); err == nil || strings.Contains(err.Error(), in) || strings.Contains(err.Error(), key[:8]) {
+			t.Errorf("CheckMesh with link ID %q: %v", in, err)
+		}
+		cfg = meshConfig(&Mesh{Name: "lab-a", Key: NewMeshKey(), Ignored: []string{in}})
+		if err := cfg.CheckMesh(); err == nil || strings.Contains(err.Error(), in) || strings.Contains(err.Error(), key[:8]) {
+			t.Errorf("CheckMesh with ignored %q: %v", in, err)
+		}
+	}
+	// Text shaped like an ID is shown, so a typo can be found.
+	if _, err := ParseHubID("3f9c-0e12-abc"); err == nil || !strings.Contains(err.Error(), "3f9c-0e12-abc") {
+		t.Errorf("a short ID: %v", err)
+	}
+}
+
+func TestMeshKeyDecodedStrictly(t *testing.T) {
+	// The zero seed is 43 "A"s; a last character whose unused bits are
+	// set encodes the same bytes, and is not the key benchhub wrote.
+	if _, _, err := (&Mesh{Key: strings.Repeat("A", 42) + "B"}).Identity(); err == nil {
+		t.Fatal("a key with stray bits was accepted")
+	}
+	if _, _, err := (&Mesh{Key: strings.Repeat("A", 43)}).Identity(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestHubIDOfKnownKey(t *testing.T) {
 	pub := ed25519.NewKeyFromSeed(make([]byte, 32)).Public().(ed25519.PublicKey)
 	if got := HubIDOf(pub); got != zeroSeedID {

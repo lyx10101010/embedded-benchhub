@@ -237,7 +237,12 @@ func (c *Config) CheckMesh() error {
 		l.Address = strings.TrimSpace(l.Address)
 		if strings.TrimSpace(l.ID) != "" {
 			if err := checkIDLink(own, l); err != nil {
-				return fmt.Errorf("mesh: link %d (%s): %w", i+1, clip(l.ID), err)
+				// The ID is named only once it parsed: before, it may be
+				// anything pasted, a key included.
+				if hubID.MatchString(l.ID) {
+					return fmt.Errorf("mesh: link to hub %s: %w", FormatHubID(l.ID), err)
+				}
+				return fmt.Errorf("mesh: link %d: %w", i+1, err)
 			}
 			if seenID[l.ID] {
 				return fmt.Errorf("mesh: two links to hub %s; give each hub one", FormatHubID(l.ID))

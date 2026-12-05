@@ -42,7 +42,9 @@ func (m *Mesh) Identity() (ed25519.PrivateKey, string, error) {
 	if m == nil || strings.TrimSpace(m.Key) == "" {
 		return nil, "", errors.New("mesh: this hub has no key yet")
 	}
-	seed, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(m.Key))
+	// Strict: a key with stray bits in its last character is not the one
+	// benchhub wrote.
+	seed, err := base64.RawURLEncoding.Strict().DecodeString(strings.TrimSpace(m.Key))
 	if err != nil || len(seed) != ed25519.SeedSize {
 		return nil, "", errBadKey
 	}
@@ -60,11 +62,33 @@ func HubIDOf(pub ed25519.PublicKey) string {
 // ParseHubID reads a hub ID as a person writes it: dashes, spaces and
 // upper case are accepted. It returns the 32 lower-case hex digits.
 func ParseHubID(s string) (string, error) {
-	t := strings.ToLower(strings.NewReplacer("-", "", " ", "", "\t", "", "\r", "", "\n", "").Replace(s))
+	t := strings.ToLower(idSeparators.Replace(s))
 	if !hubID.MatchString(t) {
-		return "", fmt.Errorf("hub ID %q: want 32 hex digits, which may be grouped with dashes", clip(s))
+		return "", fmt.Errorf("hub ID %s: want 32 hex digits, which may be grouped with dashes", shownID(s))
 	}
 	return t, nil
+}
+
+// idSeparators are what a person may put between the digits of a hub ID.
+var idSeparators = strings.NewReplacer("-", "", " ", "", "\t", "", "\r", "", "\n", "")
+
+// shownID is pasted text that should have been a hub ID, as an error may
+// show it: quoted when it looks like one (hex digits and separators), so
+// a typo can be found, and otherwise only its length. Anything else may
+// be a key pasted into the wrong field.
+func shownID(s string) string {
+	t := idSeparators.Replace(s)
+	hex := t != ""
+	for _, r := range t {
+		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f' || r >= 'A' && r <= 'F') {
+			hex = false
+			break
+		}
+	}
+	if hex {
+		return fmt.Sprintf("%q", clip(s))
+	}
+	return fmt.Sprintf("(%d characters)", len([]rune(s)))
 }
 
 // clip keeps an error message about pasted text short.
@@ -209,7 +233,11 @@ func (m *Mesh) FindLink(nameOrID string) (*Link, error) {
 			return found, nil
 		}
 	}
-	return nil, fmt.Errorf("%w: %q is neither a linked hub's name nor its ID", ErrNoLink, clip(nameOrID))
+	shown := shownID(nameOrID)
+	if CheckHubName(nameOrID) == nil {
+		shown = fmt.Sprintf("%q", nameOrID)
+	}
+	return nil, fmt.Errorf("%w: %s is neither a linked hub's name nor its ID", ErrNoLink, shown)
 }
 
 // DiscoveryOn reports whether this hub announces itself on the LAN and
