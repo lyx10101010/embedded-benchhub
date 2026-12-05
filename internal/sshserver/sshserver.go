@@ -7,7 +7,8 @@
 // the same as over HTTP: what the device's access grants them. A user's
 // public keys may log in instead of a password. A login without a user
 // ("<device>") works with a personal token alone, which names its owner.
-// Ctrl-] opens a small menu (take control, hand to AI, break, quit).
+// Ctrl-] opens a small menu: then t takes this console, w the whole board,
+// r releases, b sends a break, q quits.
 package sshserver
 
 import (
@@ -470,7 +471,7 @@ func (s *Server) attach(ctx context.Context, ch ssh.Channel, device string, p au
 			s.send(ctx, ch, &wmu, t, console.Name(), actor, data[:i], &lastDenied)
 			menu = true
 			wmu.Lock()
-			_, _ = io.WriteString(ch, "\r\n\x1b[36m[benchhub] t: take control · r: hand to AI · b: break · c: connect · d: disconnect · q: quit · any other key: back\x1b[0m\r\n")
+			_, _ = io.WriteString(ch, "\r\n\x1b[36m[benchhub] t: take this console · w: take the whole board · r: release · b: break · c: connect · d: disconnect · q: quit · any other key: back\x1b[0m\r\n")
 			wmu.Unlock()
 			if rest := data[i+1:]; len(rest) > 0 {
 				menu = false
@@ -506,7 +507,7 @@ func (s *Server) send(ctx context.Context, ch ssh.Channel, wmu *sync.Mutex, t *t
 	case errors.Is(err, target.ErrForbidden):
 		s.notice(ch, "this login can only watch")
 	case errors.As(err, &held):
-		s.notice(ch, "%s has control; your keys are not sent. Ctrl-] then t takes control", held.Holder)
+		s.notice(ch, "%s has control of %s; your keys are not sent. Ctrl-] then t takes control", held.Holder, held.Resource)
 	default:
 		s.notice(ch, "%v", err)
 	}
@@ -518,12 +519,20 @@ func (s *Server) menuChoice(ctx context.Context, ch ssh.Channel, wmu *sync.Mutex
 	defer wmu.Unlock()
 	switch key {
 	case 't', 'T':
+		if _, err := t.Acquire(actor, []string{console}); err != nil {
+			s.notice(ch, "%v", err)
+		} else {
+			s.notice(ch, "you have control of %s", console)
+		}
+	case 'w', 'W':
 		if _, err := t.Acquire(actor, nil); err != nil {
 			s.notice(ch, "%v", err)
 		} else {
-			s.notice(ch, "you have control")
+			s.notice(ch, "you have control of the whole board")
 		}
 	case 'r', 'R':
+		// Everything the user holds on the board, not only this console:
+		// the menu's way of handing the bench to an AI agent.
 		t.Release(actor, nil)
 		s.notice(ch, "control released; an AI agent can take it now")
 	case 'b', 'B':

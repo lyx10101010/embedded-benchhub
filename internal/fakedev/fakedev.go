@@ -12,6 +12,7 @@ import (
 	"hash/crc32"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -450,6 +451,20 @@ func (d *Device) answer(mode, cmd string) bool {
 		reply.WriteString(strings.TrimPrefix(cmd, "printf ")) // no newline, like printf
 	case mode == "shell" && strings.HasPrefix(cmd, "echo "):
 		reply.WriteString(strings.TrimPrefix(cmd, "echo ") + "\r\n")
+	case mode == "shell" && strings.HasPrefix(cmd, "sleep "):
+		// "sleep <seconds>; echo <text>": a command that takes a while, so
+		// tests can act on the board meanwhile.
+		secs, then, _ := strings.Cut(strings.TrimPrefix(cmd, "sleep "), ";")
+		if n, err := strconv.ParseFloat(strings.TrimSpace(secs), 64); err == nil {
+			select {
+			case <-time.After(time.Duration(n * float64(time.Second))):
+			case <-d.done:
+				return false
+			}
+		}
+		if text, ok := strings.CutPrefix(strings.TrimSpace(then), "echo "); ok {
+			reply.WriteString(text + "\r\n")
+		}
 	case mode == "shell" && cmd == "seq":
 		for i := 1; i <= 200; i++ {
 			reply.WriteString(strings.Repeat("x", 70) + "\r\n")

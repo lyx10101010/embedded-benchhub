@@ -41,9 +41,7 @@ How to work:
 2. Reading never needs control: console_read with no "since" shows the
    most recent output (what is on screen); then pass the returned "next" as
    "since" to follow new output.
-3. Before any tool that writes to a board (console_write, console_exec,
-   console_expect_send and every other tool that says it needs control)
-   call acquire_control. You only get control when nobody holds it.
+3. Before any tool that writes to a board, call acquire_control. Pass consoles: ["shell"] to take only the consoles you use, so a human can keep working on the others; leave consoles out for power, the probe, serial_flash, connect and disconnect, which need the whole board. You only get what nobody else holds.
 4. A human can take control back at any moment. Your pending call then fails
    with code "revoked". Stop, read the console, and ask the human before
    acquiring control again.
@@ -320,13 +318,13 @@ func rw() *mcp.ToolAnnotations {
 
 func (t *tools) register(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "list_targets", Annotations: ro(),
-		Description: "List boards: connected or not, their consoles (port open?, output offsets) and who controls each board."}, t.listTargets)
+		Description: "List boards: connected or not, their consoles (port open?, output offsets) and who controls each console."}, t.listTargets)
 	mcp.AddTool(s, &mcp.Tool{Name: "status", Annotations: ro(),
 		Description: "Show one board: control holder and console state."}, t.status)
 	mcp.AddTool(s, &mcp.Tool{Name: "acquire_control",
-		Description: "Take control of a board so you can write to it. Fails if a human or another agent holds it."}, t.acquire)
+		Description: "Take control of some consoles of a board, or of the whole board when you leave consoles out, so you can write to it. Fails if a human or another agent holds what you ask for."}, t.acquire)
 	mcp.AddTool(s, &mcp.Tool{Name: "release_control",
-		Description: "Give control of a board back."}, t.release)
+		Description: "Give back control of some consoles, or of everything you hold on the board when you leave consoles out."}, t.release)
 	mcp.AddTool(s, &mcp.Tool{Name: "connect", Annotations: rw(),
 		Description: "Open a board's ports: its serial or SSH consoles and its debug probe (requires control). Boards start disconnected. Fails with code in_use when another connected board uses the same serial port or J-Link; take_over disconnects that board first."}, t.connect)
 	mcp.AddTool(s, &mcp.Tool{Name: "disconnect", Annotations: rw(),
@@ -391,7 +389,13 @@ func (t *tools) status(_ context.Context, req *mcp.CallToolRequest, in statusIn)
 	return text(asJSON(tg.StatusFor(a))), nil, nil
 }
 
-func (t *tools) acquire(_ context.Context, req *mcp.CallToolRequest, in statusIn) (*mcp.CallToolResult, any, error) {
+// controlIn is the input of acquire_control and release_control.
+type controlIn struct {
+	Target   string   `json:"target,omitempty" jsonschema:"target name; may be omitted when there is only one target"`
+	Consoles []string `json:"consoles,omitempty" jsonschema:"consoles to acquire, for example [\"shell\"]; leave out for the whole board (power, probe, serial_flash, connect need it)"`
+}
+
+func (t *tools) acquire(_ context.Context, req *mcp.CallToolRequest, in controlIn) (*mcp.CallToolResult, any, error) {
 	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
@@ -401,11 +405,10 @@ func (t *tools) acquire(_ context.Context, req *mcp.CallToolRequest, in statusIn
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	c, err := tg.Acquire(a, nil)
-	if err != nil {
+	if _, err := tg.Acquire(a, in.Consoles); err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	return text("control acquired\n" + asJSON(c)), nil, nil
+	return text("control acquired\n" + asJSON(tg.ControlFor(a))), nil, nil
 }
 
 type connectIn struct {
@@ -445,7 +448,7 @@ func (t *tools) disconnect(ctx context.Context, req *mcp.CallToolRequest, in sta
 	return text("disconnected\n" + asJSON(tg.StatusFor(a))), nil, nil
 }
 
-func (t *tools) release(_ context.Context, req *mcp.CallToolRequest, in statusIn) (*mcp.CallToolResult, any, error) {
+func (t *tools) release(_ context.Context, req *mcp.CallToolRequest, in controlIn) (*mcp.CallToolResult, any, error) {
 	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
@@ -455,7 +458,8 @@ func (t *tools) release(_ context.Context, req *mcp.CallToolRequest, in statusIn
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	return text("control state now\n" + asJSON(tg.Release(a, nil))), nil, nil
+	tg.Release(a, in.Consoles)
+	return text("control state now\n" + asJSON(tg.ControlFor(a))), nil, nil
 }
 
 type readIn struct {

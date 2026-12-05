@@ -91,6 +91,7 @@ type bench struct {
 	t    *testing.T
 	addr string
 	tg   *target.Target
+	duo  *target.Target
 	port *shellPort
 	auth *auth.Auth
 }
@@ -129,7 +130,10 @@ func newBench(t *testing.T) *bench {
 		{Console: stream.NewConsole(stream.ConsoleOptions{Name: "shell", Open: func() (stream.Port, error) { return newShellPort(), nil }})},
 		{Console: stream.NewConsole(stream.ConsoleOptions{Name: "uart", Open: func() (stream.Port, error) { return newShellPort(), nil }})},
 	}, nil)
-	duo.SetAccess(target.Access{Default: target.LevelNone, Grants: []target.Grant{{User: "bob", Level: target.LevelOperate, Consoles: []string{"shell"}}}})
+	duo.SetAccess(target.Access{Default: target.LevelNone, Grants: []target.Grant{
+		{User: "bob", Level: target.LevelOperate, Consoles: []string{"shell"}},
+		{User: "share", Level: target.LevelManage},
+	}})
 	a := auth.New([]auth.User{
 		{Name: "share", Kind: target.KindHuman, Token: humanTok},
 		{Name: "claude", Kind: target.KindAgent, Token: agentTok},
@@ -159,7 +163,7 @@ func newBench(t *testing.T) *bench {
 	for !con.Status().Connected {
 		time.Sleep(5 * time.Millisecond)
 	}
-	return &bench{t: t, addr: ln.Addr().String(), tg: tg, port: port, auth: a}
+	return &bench{t: t, addr: ln.Addr().String(), tg: tg, duo: duo, port: port, auth: a}
 }
 
 // term is one interactive SSH session.
@@ -270,7 +274,7 @@ func TestPersonTypesAndUsesTheMenu(t *testing.T) {
 	}
 	before := b.port.Written()
 	me.send("x")
-	me.waitFor("has control; your keys are not sent")
+	me.waitFor("agent:claude has control of uart0; your keys are not sent")
 	time.Sleep(50 * time.Millisecond)
 	if b.port.Written() != before {
 		t.Fatal("keys reached the device while the agent held control")
@@ -296,6 +300,34 @@ func TestPersonTypesAndUsesTheMenu(t *testing.T) {
 	}
 	if err := me.session.Wait(); err != nil {
 		t.Fatalf("exit: %v", err)
+	}
+}
+
+// The menu takes this console with t, the whole board with w, and
+// releases everything with r.
+func TestSSHMenuTakesConsoleOrBoard(t *testing.T) {
+	b := newBench(t)
+	me, err := b.login("duo/uart", humanTok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	me.waitFor("Ctrl-] for the menu")
+	share := target.Actor{Kind: target.KindHuman, Name: "share"}
+
+	me.send("\x1dt")
+	me.waitFor("you have control of uart")
+	if !b.duo.Holds(share, "uart") || b.duo.Holds(share, "shell") || b.duo.Holds(share, "") {
+		t.Fatalf("t took more or less than uart: %+v", b.duo.Control())
+	}
+	me.send("\x1dw")
+	me.waitFor("you have control of the whole board")
+	if !b.duo.Holds(share, "") || !b.duo.Holds(share, "shell") {
+		t.Fatalf("w did not take the whole board: %+v", b.duo.Control())
+	}
+	me.send("\x1dr")
+	me.waitFor("control released")
+	if c := b.duo.Control(); c.State != "free" {
+		t.Fatalf("r left something held: %+v", c)
 	}
 }
 
