@@ -206,10 +206,12 @@ func Handler(opts Options) http.Handler {
 	}
 	if opts.FromContext {
 		// The caller is the one the mesh dispatcher put in the context;
-		// a token in the request counts for nothing.
+		// a token in the request counts for nothing. Only a user of
+		// another hub, without rights on this one, comes this way, so a
+		// mistaken mount on the public port serves nobody.
 		verify = func(_ context.Context, _ string, r *http.Request) (*mcpauth.TokenInfo, error) {
 			p, ok := auth.From(r.Context())
-			if !ok {
+			if !ok || p.Origin == "" || p.Admin {
 				return nil, mcpauth.ErrInvalidToken
 			}
 			return info(p), nil

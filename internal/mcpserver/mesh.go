@@ -50,6 +50,19 @@ var toolGroup = func() map[string]string {
 	return m
 }()
 
+// basicBoardTools are the basic tools that take a target.
+var basicBoardTools = []string{"status", "acquire_control", "release_control", "connect", "disconnect",
+	"console_read", "console_write", "console_expect", "console_expect_send", "console_exec"}
+
+// boardTool says whether tool is one this hub knows to take a target, so
+// a call of it may be routed by the target's hub. Any other call, a tool
+// without a target or one this hub does not know, is answered here: a
+// newer hub's tools never pass by this hub's switches.
+func boardTool(tool string) bool {
+	_, grouped := toolGroup[tool]
+	return grouped || slices.Contains(basicBoardTools, tool)
+}
+
 // self is this hub's name in the mesh: the edge's from Remote, the
 // owner's from Hub; "" when it is in none.
 func (t *tools) self() string {
@@ -113,7 +126,7 @@ func (t *tools) forward(next mcp.MethodHandler) mcp.MethodHandler {
 			return next(ctx, method, req)
 		}
 		call, ok := req.(*mcp.CallToolRequest)
-		if !ok || call.Params == nil {
+		if !ok || call.Params == nil || !boardTool(call.Params.Name) {
 			return next(ctx, method, req)
 		}
 		self := t.self()
@@ -254,10 +267,21 @@ func (t *tools) send(ctx context.Context, who auth.Principal, hub, tool string, 
 	if err != nil {
 		return lost(err)
 	}
+	var reply struct {
+		Result *mcp.CallToolResult `json:"result"`
+		Error  *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		var eb api.ErrorBody
 		if json.Unmarshal(raw, &eb) == nil && eb.Code != "" && eb.Error != "" {
 			return errorResult(eb.Code, eb.Error)
+		}
+		// go-sdk answers a protocol error, such as a tool the owner does
+		// not have, with a 4xx status and the JSON-RPC error.
+		if json.Unmarshal(raw, &reply) == nil && reply.Error != nil {
+			return errorResult("bad_request", fmt.Sprintf("%s: %s", hub, reply.Error.Message))
 		}
 		code := "mesh_unreachable"
 		switch resp.StatusCode {
@@ -270,12 +294,6 @@ func (t *tools) send(ctx context.Context, who auth.Principal, hub, tool string, 
 	}
 	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 		raw = lastEvent(raw)
-	}
-	var reply struct {
-		Result *mcp.CallToolResult `json:"result"`
-		Error  *struct {
-			Message string `json:"message"`
-		} `json:"error"`
 	}
 	switch err := json.Unmarshal(raw, &reply); {
 	case err != nil, reply.Result == nil && reply.Error == nil:

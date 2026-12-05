@@ -19,6 +19,8 @@ import (
 
 	"github.com/lyx10101010/embedded-benchhub/internal/api"
 	"github.com/lyx10101010/embedded-benchhub/internal/auth"
+	"github.com/lyx10101010/embedded-benchhub/internal/bluetooth"
+	"github.com/lyx10101010/embedded-benchhub/internal/fakedev"
 	"github.com/lyx10101010/embedded-benchhub/internal/stream"
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
@@ -627,5 +629,88 @@ func TestForwardKeepsProgress(t *testing.T) {
 	}
 	if progress.Load() == 0 {
 		t.Fatal("no progress while the owner was working")
+	}
+}
+
+// An owner's protocol error is passed on as the owner's, not as a lost
+// link: here the owner does not have a tool the edge thinks it offers.
+func TestForwardOwnerProtocolError(t *testing.T) {
+	opts := ownerOptions()
+	opts.Groups = func() []string { return allBut(GroupLine) }
+	srv, remote := meshEdge(t, map[string]http.Handler{"lab-c": meshOwner(opts)})
+	out, isErr := callTool(t, srv.URL, claudeToken, "console_break", map[string]any{"target": "lab-c/board"})
+	if !isErr || out != `[bad_request] lab-c: unknown tool "console_break"` {
+		t.Fatalf("error %v, text %q", isErr, out)
+	}
+	if n := len(remote.calls("lab-c")); n != 1 {
+		t.Fatalf("the owner got %d calls", n)
+	}
+}
+
+// Only tools the edge knows to take a board are forwarded, so the edge's
+// switches always apply: a tool without a target, and a tool the edge
+// does not know, are answered here.
+func TestForwardOnlyKnownBoardTools(t *testing.T) {
+	srv, remote := meshEdge(t, nil)
+	if out, isErr := callTool(t, srv.URL, claudeToken, "list_targets", map[string]any{"target": "lab-c/board"}); !isErr || strings.Contains(out, "lab-c:") {
+		t.Errorf("list_targets: error %v, text %q", isErr, out)
+	}
+	code, reply := rpc(t, srv.URL, claudeToken, ForwardProtocol, "tools/call",
+		map[string]any{"name": "gdb_attach", "arguments": map[string]any{"target": "lab-c/board"}})
+	if e, _ := reply["error"].(map[string]any); e == nil || !strings.Contains(fmt.Sprint(e["message"]), `unknown tool "gdb_attach"`) {
+		t.Errorf("gdb_attach: status %d, reply %v", code, reply)
+	}
+	if n := len(remote.calls("lab-c")); n != 0 {
+		t.Fatalf("the owner got %d calls", n)
+	}
+}
+
+// The owner's handler fails closed if it is ever reached with a
+// principal that did not come over the mesh, or with rights on this hub.
+func TestFromContextRefusesLocalPrincipals(t *testing.T) {
+	list := map[string]any{"name": "list_targets", "arguments": map[string]any{}}
+	for name, p := range map[string]*auth.Principal{
+		"no origin": {Actor: target.Actor{Kind: target.KindAgent, Name: "claude"}},
+		"admin":     {Actor: target.Actor{Kind: target.KindHuman, Name: "alice", Origin: "lab-a", Admin: true}},
+	} {
+		srv := httptest.NewServer(withPrincipal(Handler(ownerOptions()), p))
+		if code, reply := rpc(t, srv.URL, "", ForwardProtocol, "tools/call", list); code != http.StatusUnauthorized {
+			t.Errorf("%s: status %d, reply %v", name, code, reply)
+		}
+		srv.Close()
+	}
+}
+
+// boardTool knows exactly the tools that take a target.
+func TestBoardToolsAreThoseWithATarget(t *testing.T) {
+	hub := bluetooth.New(fakedev.NewRadio())
+	defer hub.Close()
+	st, ct := mcp.NewInMemoryTransports()
+	ctx := context.Background()
+	ss, err := NewServer(Options{Registry: target.NewRegistry(), Bluetooth: hub}, Groups...).Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	res, err := cs.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range res.Tools {
+		b, _ := json.Marshal(tool.InputSchema)
+		var schema struct {
+			Properties map[string]any `json:"properties"`
+		}
+		_ = json.Unmarshal(b, &schema)
+		_, hasTarget := schema.Properties["target"]
+		// Bluetooth tools have no target but are refused with one.
+		if want := hasTarget || toolGroup[tool.Name] == GroupBLE; boardTool(tool.Name) != want {
+			t.Errorf("%s: boardTool %v, takes a target %v", tool.Name, boardTool(tool.Name), hasTarget)
+		}
 	}
 }
