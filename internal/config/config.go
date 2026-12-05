@@ -853,7 +853,8 @@ const fileHeader = `# benchhub configuration. benchhub edits this file when you 
 #            token; people may also have a password and SSH keys
 #   access - per device: what users without a grant may do (default: none,
 #            view, operate or manage) and each user's grant
-# The browser on this machine needs no login and may do everything.
+# Every request needs a sign-in. The first administrator is made with the
+# setup code that benchhub prints when it starts.
 
 `
 
