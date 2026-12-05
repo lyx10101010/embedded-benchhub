@@ -178,6 +178,8 @@ Designed in [2026-12-05-console-control-design.md](2026-12-05-console-control-de
 
 ## Phase 3: mesh (direction only; designed separately before building)
 
+Designed in [2026-12-05-hub-mesh-design.md](2026-12-05-hub-mesh-design.md); what follows is the direction it started from.
+
 - **Links.** An owner links two hubs with the other's address and a shared
   secret. Either side may dial. The link is then symmetric: one WebSocket
   with multiplexed streams.

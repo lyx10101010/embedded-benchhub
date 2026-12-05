@@ -179,6 +179,12 @@ benchhub release router-01
 
 The rules are the server's: you may type only where your access allows it, and `exec` needs control of its console. Exit codes tell scripts why a command failed: `3` when it was refused (someone else holds the console, you may only watch, a busy console) and `124` when a command did not return in time, with what it printed so far on standard output. `-json` prints the server's reply, `-console NAME` picks another console than the first.
 
+### A mesh of hubs
+
+When boards hang off several PCs, each with its own benchhub, link the hubs. In **Settings → Mesh**, give each hub a name and add a link with the other hub's address and a secret that one side makes and the other pastes (or use `benchhub mesh name` and `benchhub link add`). The boards of every linked hub then show in the page, in `benchhub list` and in `list_targets` as `hub/board`, for example `lab-b/imx`, and an agent connected to any one hub can use them, as can the people signed in to it. Links chain: a board two hubs away works too.
+
+The hub a board is plugged into still decides everything about it: who may see and do what, who holds control, and its session log. Linking shows nobody's boards until their owner opens them: the device's **Access** tab sets the level of **Users of other hubs** (none by default), and a grant to a user by name applies on whichever hub they sign in to. Administrator rights never cross a link, and each link names the users the other hub may speak for. Links are encrypted; keep them on a LAN or a VPN. Bluetooth, GDB, SSH logins and administration stay with each hub. Details: [docs/mesh.md](docs/mesh.md).
+
 ### Updating
 
 Click the version at the top right (**This machine · v0.1.0**), which opens **Settings → About & updates**, and **Check for updates**. When GitHub has a newer release, **Update to …** downloads the package for this PC, checks it against the release's checksums, replaces the program and restarts benchhub. The devices that were connected are connected again, and the open page reloads by itself. benchhub also looks once a day and shows a dot next to the version when there is a new release; it never installs one on its own. Only an administrator can update, and **Settings → General** turns the daily check off for a bench without internet access. No server of your own is needed: releases come from GitHub.
@@ -218,7 +224,7 @@ benchhub can run on a Linux machine without a screen, start with it, and be admi
 
 ## Roadmap
 
-- **Done**: serial and SSH consoles, serial ports found by USB serial number, automatic login on serial consoles, a command-line client, a tray icon on Windows, an SSH server for your own terminal, power control with USB relays, Kermit and YMODEM file transfer to bootloaders, GDB access for people, other probes through OpenOCD (experimental), flashing ESP32 boards over the serial port with esptool (experimental), Bluetooth LE through the PC's adapter, for any device in range (experimental), SEGGER J-Link (flash, erase, reset, halt, memory, registers, RTT console), control per console and handover, web terminal, MCP and REST, named users with per-board access levels, a systemd service setup.
+- **Done**: serial and SSH consoles, serial ports found by USB serial number, automatic login on serial consoles, a command-line client, a tray icon on Windows, an SSH server for your own terminal, power control with USB relays, Kermit and YMODEM file transfer to bootloaders, GDB access for people, other probes through OpenOCD (experimental), flashing ESP32 boards over the serial port with esptool (experimental), Bluetooth LE through the PC's adapter, for any device in range (experimental), SEGGER J-Link (flash, erase, reset, halt, memory, registers, RTT console), control per console and handover, web terminal, MCP and REST, named users with per-board access levels, a mesh of linked hubs whose boards are used as `hub/board`, a systemd service setup.
 - **P3**: OpenOCD on real hardware: ST-Link, CMSIS-DAP, ESP32. esptool flashing on real hardware. Bluetooth LE connections on real hardware.
 
 ## License

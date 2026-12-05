@@ -4,7 +4,7 @@ Guidance for AI coding agents (and humans) working in this repository.
 
 ## What this is
 
-**embedded-benchhub** (binary and MCP server name: `benchhub`) is an open-source Go program that runs on the PC next to the hardware and shares it between humans in a browser and AI agents over MCP. Serial and SSH consoles, debug probes (J-Link, and others through OpenOCD), flashing over a serial port (esptool), power switches (USB relays) and Bluetooth LE through the PC's adapter are implemented. Read `docs/design.md` before changing behaviour.
+**embedded-benchhub** (binary and MCP server name: `benchhub`) is an open-source Go program that runs on the PC next to the hardware and shares it between humans in a browser and AI agents over MCP. Serial and SSH consoles, debug probes (J-Link, and others through OpenOCD), flashing over a serial port (esptool), power switches (USB relays) and Bluetooth LE through the PC's adapter are implemented. Hubs can be linked into a mesh, so the boards of other hubs are used as `hub/board` (`docs/mesh.md`). Read `docs/design.md` before changing behaviour.
 
 ## Language
 
@@ -15,7 +15,7 @@ Guidance for AI coding agents (and humans) working in this repository.
 
 - Conventional Commits: `type(scope): subject`, imperative mood, lower-case subject, no trailing period.
   - Types: `feat`, `fix`, `docs`, `refactor`, `test`, `build`, `ci`, `chore`, `perf`.
-  - Scopes: `stream`, `hub` (targets and control), `serial`, `ssh`, `jlink`, `openocd`, `ble`, `api`, `mcp`, `web`, `audit`, `config`, `cli`, `update`, `build`, `docs`. The scope may be omitted for repository-wide changes.
+  - Scopes: `stream`, `hub` (targets and control), `serial`, `ssh`, `jlink`, `openocd`, `ble`, `mesh`, `api`, `mcp`, `web`, `audit`, `config`, `cli`, `update`, `build`, `docs`. The scope may be omitted for repository-wide changes.
 - `feat` and `fix` commits must end the subject with the GitHub issue they belong to, for example `feat(mcp): add console_exec tool (#1)`. Put the number in the subject only, not again in the body.
   - If no issue exists, open one first in `lyx10101010/embedded-benchhub`. Agents do this through the GitHub REST API with the `GITHUB_TOKEN` environment variable, and never print the token.
   - Other types may reference an issue when there is one.

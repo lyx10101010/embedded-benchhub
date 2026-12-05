@@ -11,7 +11,7 @@ The server keeps no session between requests. It speaks MCP `2026-07-28`, where 
 
 What an agent may do is decided per board by its owner (levels `none`, `view`, `operate`, `manage`; an agent never has more than `operate`). `list_targets` and `status` list only the boards the agent may see, each with `your_level`, the agent's level on it. A board the agent may not see is reported as not found, as if it did not exist. Acquiring control and writing need `operate`; a grant limited to some consoles allows acquiring and writing those consoles only, not the whole board and so not whole-board operations such as `connect`, power, flashing and reset. Reading needs `view` on what is read: `console_read` and `console_expect` on that console, `get_log` shows only the consoles the agent may view (and the board's own events only with `view` on the whole board), and the probe's reads (`probe_status`, `probe_read_memory`, `probe_registers`, `probe_log`) and `power_status` need `view` on the whole board. A call the agent's level does not allow fails with `[forbidden]`.
 
-All tools accept `target` and `console`. Both can be omitted when there is only one target, and the console defaults to the target's first one. Errors start with a stable code in brackets, for example `[held]`.
+All tools accept `target` and `console`. Both can be omitted when there is only one target, and the console defaults to the target's first one. `target` is a board name, or `hub/board` for a board of another hub linked to this one (see [Boards of other hubs](#boards-of-other-hubs)); a bare name is always a board of this hub, and only this hub's boards count for leaving it out. Errors start with a stable code in brackets, for example `[held]`.
 
 ## Which tools an agent is offered
 
@@ -134,6 +134,18 @@ A connection belongs to whoever opened it. "Owner only" below means another agen
 
 At most four devices are connected at once. A connection whose owner makes no Bluetooth call for 10 minutes is closed. A device that resets drops the connection; the next call on it says so, and `ble_connect` opens a new one. Subscriptions do not survive that.
 
+## Boards of other hubs
+
+When the bench's hub is linked to other hubs ([mesh.md](mesh.md)), the agent uses their boards through the hub it is connected to; its MCP setup does not change.
+
+- `list_targets` lists this hub's boards, then the boards of every reachable hub that the agent may see there, named `hub/board`, each with `hub` and `path` (the hubs a request passes, ending with the board's hub). When a hub did not answer in time, or two hubs claim its name, the text ends with a line such as `unreachable hubs: lab-d (no_answer)`.
+- Use the name exactly as `list_targets` shows it, for example `target: "lab-b/imx"`. A tool that takes a board's `target` is passed on to the hub that owns the board, and its answer comes back as that hub gave it: its texts, its `[code]` errors, its partial output. Names in the answer carry the hub, so a name copied from it reaches the same board again.
+- That hub decides what the agent may do, with the same rules. The agent is `name@hub` there (`claude@lab-a`): it has the level a grant to its name gives it on the board, otherwise the board's level for users of other hubs, which is `none` (not found) unless the owner opened the board. Agents never get more than `operate` anywhere.
+- Waits, `console_expect_send` and `power_cycle` with `expect` run on the owning hub, so a short autoboot window is still caught two hops away. Progress notifications keep coming while the call waits.
+- The switches of both hubs apply: a group that is off on the agent's hub, or that the owning hub does not offer agents, fails with `[tool_off]` naming the hub (`the flash tools are turned off for agents on this hub`, `lab-b does not offer the flash tools to agents`). The agent's hub offers the groups of its own hardware and those the reachable hubs offer, as far as its own owner leaves them on: a bench without a probe offers the probe tools when a linked hub has one.
+- Bluetooth is always the adapter of the hub the agent is connected to: a `ble_*` tool with another hub's board fails with `[bad_request]`. GDB and the admin API are not passed on either.
+- If the link breaks, the call fails with `[mesh_unreachable]`. Wait and retry; do not look for the board elsewhere. Control the agent holds there is kept for a while (2 minutes by default) after the owning hub loses the link, so the agent can carry on when it comes back.
+
 ## Error codes
 
 | Code | Meaning | What to do |
@@ -152,7 +164,7 @@ At most four devices are connected at once. A connection whose owner makes no Bl
 | `unsupported` | The port lacks the feature (for example break). | — |
 | `not_found` | Unknown target or console, a board hidden from you (access `none`), or an unknown upload id. | Check `list_targets`; upload the file again. |
 | `no_probe` | The board has no debug probe. | — |
-| `tool_off` | REST only: the owner has not turned on flashing or Bluetooth LE for agents. Over MCP the tools are not offered at all. | Ask the owner to turn it on under **Settings → AI tools**. |
+| `tool_off` | REST: the owner has not turned on flashing or Bluetooth LE for agents; over MCP such tools are not offered at all. For a board of another hub, over MCP too: the group is off on this hub, or the board's hub does not offer it to agents; the message names the hub. | Ask that hub's owner to turn it on under **Settings → AI tools**. |
 | `no_flasher` | `serial_flash`: the console has no flashing tool. | Use a console that `list_targets` shows with `flasher`, or ask the human to set one. |
 | `flash_running` | `serial_flash`, `probe_flash` or `probe_erase` while the chip is being flashed already, or another probe tool while esptool has the chip. One chip takes one flash at a time, whichever port or probe it comes through. | Wait for the other flash to end. |
 | `transfer_running` | A file is being sent on this console; nothing else can be typed until it ends. | Wait for it. |
@@ -167,6 +179,10 @@ At most four devices are connected at once. A connection whose owner makes no Bl
 | `probe_not_ready` | The probe is not connected (yet). The message has the reason, for example the J-Link software or OpenOCD is missing, the board is off, or benchhub lost its connection to OpenOCD and is starting it again. | Check `probe_status`; ask the human. |
 | `debugger_attached` | A person's own debugger (GDB) has the probe. | Wait for the person; `probe_status` shows who. Consoles still work. |
 | `target_running` | Registers need a halted CPU. | `probe_halt` first. |
+| `mesh_unreachable` | A board of another hub: no route to that hub, or the link to it broke during the call. HTTP 502. | Wait and retry; do not look for the board elsewhere. Control you held there is kept for a while. |
+| `mesh_conflict` | Two hubs claim that hub's name, so benchhub uses neither. HTTP 409. | Ask the humans to rename one of the hubs. |
+| `mesh_busy` | Too many requests at once on the link to that hub. HTTP 503. | Retry shortly. |
+| `mesh_loop` | A request came back to a hub it already passed, while the links were changing. HTTP 508. | Retry shortly. |
 
 ## Consoles that ask for a login
 
@@ -196,7 +212,7 @@ release_control
 
 ## REST equivalents
 
-Every tool has a REST endpoint under `/api/v1/targets/{target}`:
+Every tool has a REST endpoint under `/api/v1/targets/{target}`. For a board of another hub `{target}` is `hub%2Fboard`, the slash escaped, and the request is passed on to that hub like the tool call. `GET /api/v1/mesh/hubs` lists the other hubs with their `path` and `state` (`ok`, `no_answer`, `conflict`).
 
 | Method and path | Body |
 |---|---|
@@ -235,4 +251,4 @@ Every tool has a REST endpoint under `/api/v1/targets/{target}`:
 | `POST …/probe/monitor` | `{"command": "regs"}` → `{"output"}` |
 | `GET …/probe/log` | → `{"log"}` |
 
-Errors use HTTP status codes (401, 403, 404, 408 timeout, 409 control, 501, 503) with a JSON body `{"error", "code", "holder"?, "resource"?, "partial"?}`; a refused control request names the `resource` (a console) and its `holder`.
+Errors use HTTP status codes (401, 403, 404, 408 timeout, 409 control or `mesh_conflict`, 501, 502 `mesh_unreachable`, 503, 508 `mesh_loop`) with a JSON body `{"error", "code", "holder"?, "resource"?, "partial"?}`; a refused control request names the `resource` (a console) and its `holder`.

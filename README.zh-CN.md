@@ -179,6 +179,12 @@ benchhub release router-01
 
 规则以服务端为准：只能在你的权限允许的地方敲键，`exec` 要先有它那个控制台的控制权。退出码告诉脚本失败的原因：被拒绝是 `3`（别人持有这个控制台、你只有查看权限、控制台正忙），命令没有按时返回是 `124`，此时已经打印出来的内容照样写到标准输出。`-json` 输出服务端的原始应答，`-console 名字` 选第一个以外的控制台。
 
+### 多个 hub 组网
+
+板子分散在好几台电脑上、每台各跑一个 benchhub 时，可以把这些 hub 连起来。在 **Settings → Mesh** 里给每个 hub 起个名字，再添加一条连接，填上对方 hub 的地址和一个密钥：密钥由一边生成，另一边粘贴（也可以用 `benchhub mesh name` 和 `benchhub link add`）。之后，所有连上的 hub 的板子都会以 `hub/board` 的形式出现在网页、`benchhub list` 和 `list_targets` 里，比如 `lab-b/imx`；连到任何一个 hub 的 agent 都能用它们，登录到这个 hub 的人也一样。连接可以串起来：隔着两个 hub 的板子也能用。
+
+板子插在哪个 hub 上，就由哪个 hub 说了算：谁能看、能做什么，谁持有控制权，会话日志也记在那里。连上之后，谁的板子都不会自动露出来，要等板子的主人放开：设备的 **Access** 标签页里设置 **Users of other hubs** 的级别（默认 none）；按用户名的授权，不管这个用户在哪个 hub 登录都有效。管理员权限永远不会跨过连接，每条连接还规定了对方 hub 可以代表哪些用户。连接是加密的；只在局域网或 VPN 里使用。蓝牙、GDB、SSH 登录和管理功能都只在各自的 hub 上用。详见 [docs/mesh.md](docs/mesh.md)。
+
 ### 在线更新
 
 点右上角的版本号（**This machine · v0.1.0**），会打开 **Settings → About & updates**，再点 **Check for updates**。GitHub 上有新版本时，点 **Update to …**：benchhub 下载适合这台电脑的包，用 Release 里的校验和核对，替换程序后自动重启。之前连着的设备会重新连上，打开着的页面也会自己刷新。benchhub 每天还会自动查一次，有新版本时在版本号旁边显示一个点，但不会自己安装。只有管理员能更新；没有外网的 bench 可以在 **Settings → General** 里关掉每天的检查。不需要自己搭服务器，新版本直接从 GitHub 下载。
@@ -218,7 +224,7 @@ benchhub 可以跑在没有屏幕的 Linux 机器上，随开机启动，再从�
 
 ## 路线图
 
-- **已完成**：串口和 SSH 控制台，按 USB 序列号认串口，串口自动登录，命令行客户端，Windows 托盘图标，给自己的终端用的 SSH 服务，USB 继电器电源控制，给 bootloader 传文件（Kermit、YMODEM），给人用的 GDB 接入，通过 OpenOCD 支持其它调试器（实验性），用 esptool 通过串口烧录 ESP32（实验性），用电脑自带蓝牙访问附近任何低功耗蓝牙设备（实验性），SEGGER J-Link（烧录、擦除、复位、暂停、读写内存和寄存器、RTT 控制台），按控制台的控制权和交接，网页终端，MCP 和 REST，带每块板子访问级别的具名用户，systemd 服务部署。
+- **已完成**：串口和 SSH 控制台，按 USB 序列号认串口，串口自动登录，命令行客户端，Windows 托盘图标，给自己的终端用的 SSH 服务，USB 继电器电源控制，给 bootloader 传文件（Kermit、YMODEM），给人用的 GDB 接入，通过 OpenOCD 支持其它调试器（实验性），用 esptool 通过串口烧录 ESP32（实验性），用电脑自带蓝牙访问附近任何低功耗蓝牙设备（实验性），SEGGER J-Link（烧录、擦除、复位、暂停、读写内存和寄存器、RTT 控制台），按控制台的控制权和交接，网页终端，MCP 和 REST，带每块板子访问级别的具名用户，多个 hub 组网（以 `hub/board` 使用其它 hub 的板子），systemd 服务部署。
 - **P3**：OpenOCD 在真实硬件上验证：ST-Link、CMSIS-DAP、ESP32。esptool 烧录在真实硬件上验证。低功耗蓝牙连接在真实硬件上验证。
 
 ## 许可证
