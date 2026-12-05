@@ -455,7 +455,9 @@ func TestEdgeAgentMayUse(t *testing.T) {
 	e := newEdge(t, map[string]http.Handler{"lab-c": owner.MeshHandler()})
 	e.agentsMayFlash.Store(false)
 
-	for _, path := range []string{"probe/flash", "probe/erase", "consoles/uart/flash"} {
+	// A console name may hold "/" (escaped), and any segment may be
+	// escaped: the owner's router unescapes each segment.
+	for _, path := range []string{"probe/flash", "probe/erase", "consoles/uart/flash", "consoles/a%2Fb/flash", "%70robe/flash", "consoles/uart/%66lash"} {
 		resp, b := e.do("POST", "/api/v1/targets/lab-c%2Fboard/"+path, agentToken, `{"file_id":"x"}`)
 		if resp.StatusCode != http.StatusForbidden || bodyError(t, b).Code != "tool_off" {
 			t.Fatalf("agent %s with the edge refusing: %d %s", path, resp.StatusCode, b)

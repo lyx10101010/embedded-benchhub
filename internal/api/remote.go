@@ -109,7 +109,7 @@ func (s *Server) forward(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if group, ok := agentGroup(plainTail); ok && !s.agentMayUse(w, r, group) {
+		if group, ok := agentGroup(tail); ok && !s.agentMayUse(w, r, group) {
 			return
 		}
 		rt, err := s.Remote.Transport(principal(r), hub)
@@ -141,14 +141,22 @@ func withPath(r *http.Request, path, raw string) *http.Request {
 }
 
 // agentGroup is the group of tools off for agents that a board route,
-// given by what follows the board's name, belongs to: the edge's owner
-// keeps its agents from flashing on any hub.
-func agentGroup(tail string) (string, bool) {
+// given by what follows the board's name as it is escaped, belongs to:
+// the edge's owner keeps its agents from flashing on any hub. It splits
+// the path and unescapes each segment, as the owner's router matches
+// it: a console name may hold an escaped "/".
+func agentGroup(escTail string) (string, bool) {
+	segs := strings.Split(strings.TrimPrefix(escTail, "/"), "/")
+	for i, seg := range segs {
+		var err error
+		if segs[i], err = url.PathUnescape(seg); err != nil {
+			return "", false
+		}
+	}
 	switch {
-	case tail == "/probe/flash", tail == "/probe/erase":
+	case len(segs) == 2 && segs[0] == "probe" && (segs[1] == "flash" || segs[1] == "erase"):
 		return groupFlash, true
-	case strings.HasPrefix(tail, "/consoles/") && strings.HasSuffix(tail, "/flash") &&
-		strings.Count(tail, "/") == 3:
+	case len(segs) == 3 && segs[0] == "consoles" && segs[2] == "flash":
 		return groupSerialFlash, true
 	}
 	return "", false
