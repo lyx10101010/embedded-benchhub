@@ -39,6 +39,9 @@ type Server struct {
 	// Updater checks for and installs newer releases, for
 	// administrators; nil leaves the update endpoints out.
 	Updater Updater
+	// MeshAdmin administers this hub's links, for administrators; nil
+	// leaves the mesh's admin endpoints out.
+	MeshAdmin MeshManager
 	// Uploads stores firmware files for flashing; may be nil.
 	Uploads *uploads.Store
 	// AgentsMayUse says whether the bench's owner lets agents use a group
@@ -84,6 +87,11 @@ func (s *Server) Handler() http.Handler {
 	s.bleRoutes(api)
 	if s.Manager != nil {
 		s.adminRoutes(api)
+	}
+	if s.MeshAdmin != nil {
+		s.meshAdminRoutes(func(pattern string, h http.HandlerFunc) {
+			api.Handle(pattern, auth.RequireAdmin(h))
+		})
 	}
 
 	mux.Handle("/api/", s.Auth.Middleware(s.forward(api)))

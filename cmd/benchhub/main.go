@@ -48,6 +48,17 @@ Usage:
                          list users, change a password, give a user a new
                          token, remove a user. These edit the file, so
                          stop benchhub first (list may run any time).
+  benchhub mesh name NAME
+                         name this hub in a mesh of hubs; links need it.
+  benchhub link add HUB [--address host:port] [--users a,b] [--secret-stdin]
+                         link this hub to another, so its boards can be
+                         used here as HUB/BOARD. Without --secret-stdin it
+                         prints a new secret (shown once) to paste into
+                         the other hub's link add --secret-stdin.
+  benchhub link list | rm HUB | secret HUB
+                         list the links (never their secrets), remove one,
+                         give one a new secret. Like user, these edit the
+                         file: stop benchhub first (list may run any time).
   benchhub version       print the version
 
 Client commands talk to a running benchhub (-url, or $BENCHHUB_URL; default
@@ -103,6 +114,10 @@ func main() {
 		err = runInit(args)
 	case "user":
 		os.Exit(runUser(args, os.Stdin, os.Stdout, os.Stderr))
+	case "mesh":
+		os.Exit(runMesh(args, os.Stdin, os.Stdout, os.Stderr))
+	case "link":
+		os.Exit(runLink(args, os.Stdin, os.Stdout, os.Stderr))
 	case "ports":
 		err = runPorts(os.Stdout)
 	case "version":

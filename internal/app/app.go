@@ -161,6 +161,7 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 		ListRelays:   func() (any, error) { return relay.ListHID() },
 		Manager:      a,
 		Updater:      a,
+		MeshAdmin:    a,
 		Uploads:      a.uploads,
 		AgentsMayUse: a.agentsMayUse,
 		Bluetooth:    a.ble,
