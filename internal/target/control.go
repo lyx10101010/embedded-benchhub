@@ -32,8 +32,9 @@ var (
 
 // HeldError reports that someone else holds a resource the caller needs.
 type HeldError struct {
-	// Resource is a console name, or ResourceBoard on a board without
-	// consoles.
+	// Resource is a console name, or ResourceBoard: on a board without
+	// consoles, or when the caller may take every console but not the
+	// board itself.
 	Resource string
 	Holder   Actor
 	Since    time.Time

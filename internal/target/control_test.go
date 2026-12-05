@@ -480,6 +480,52 @@ func TestNotHolderSaysWhatToAcquire(t *testing.T) {
 	}
 }
 
+// A user who manages only uart takes it from a whole-board holder, who
+// keeps shell and loses the board.
+func TestConsoleManagerTakesConsoleFromWholeBoard(t *testing.T) {
+	tg := uartShell(t)
+	mustAcquire(t, tg, ctlX)
+	mustAcquire(t, tg, ctlCarol, "uart")
+	if !tg.Holds(ctlCarol, "uart") || tg.Holds(ctlX, "uart") {
+		t.Fatalf("uart did not go to carol: %+v", tg.Control())
+	}
+	if !tg.Holds(ctlX, "shell") {
+		t.Fatal("x lost shell, which carol does not manage")
+	}
+	if tg.Holds(ctlX, "") {
+		t.Fatal("x still holds the whole board")
+	}
+	tg.mu.Lock()
+	b := tg.holders[ResourceBoard]
+	tg.mu.Unlock()
+	if b != nil {
+		t.Fatalf("someone holds the board resource: %s", b.actor)
+	}
+	if got := lastControl(t, tg); got != "took control of uart from agent:x" {
+		t.Errorf("event %q", got)
+	}
+}
+
+// Managing every console is not managing the board: the board resource
+// itself is refused while someone else holds it.
+func TestManagingEveryConsoleDoesNotTakeTheBoard(t *testing.T) {
+	tg := consolesTarget(t, Access{Default: LevelOperate, Grants: []Grant{
+		{User: "dave", Level: LevelManage, Consoles: []string{"uart", "shell"}},
+	}}, "uart", "shell")
+	if tg.Level(ctlDave, "") != LevelOperate || tg.Level(ctlDave, "uart") != LevelManage || tg.Level(ctlDave, "shell") != LevelManage {
+		t.Fatalf("dave's levels: board %s, uart %s, shell %s", tg.Level(ctlDave, ""), tg.Level(ctlDave, "uart"), tg.Level(ctlDave, "shell"))
+	}
+	mustAcquire(t, tg, ctlX)
+	_, err := tg.Acquire(ctlDave, nil)
+	var held *HeldError
+	if !errors.As(err, &held) || held.Resource != ResourceBoard || !held.Holder.Same(ctlX) {
+		t.Fatalf("dave takes the whole board from x: %v", err)
+	}
+	if !tg.Holds(ctlX, "") {
+		t.Fatalf("a refused acquire changed control: %+v", tg.Control())
+	}
+}
+
 // Connecting, disconnecting and yielding act on the whole board: a user
 // who may not operate a console may not do them, and is not told who
 // holds that console.
