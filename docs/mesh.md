@@ -16,18 +16,19 @@ You need an administrator on both hubs (the browser on the bench PC is one).
 
 1. On `lab-a`, open **Settings → Mesh** and click **Add a hub**.
 2. Under **Nearby hubs**, click **Add** next to `lab-b`. If `lab-b` is not listed (another subnet, a VPN, discovery off), type its ID under **Hub ID** instead, as `lab-b` shows it in its own **Settings → Mesh**, and its host and port under **Address (optional)**, `192.0.2.20:7300`, then click **Add hub**.
-3. `lab-a` now shows `lab-b` as "Waiting for lab-b to accept this hub", in amber. That is not a failure: `lab-b` has not answered yet.
-4. On `lab-b`, a dot appears on the **Settings** tab. In **Settings → Mesh**, a card at the top says "lab-a wants to link with this hub", with its address and ID. Compare that ID with the one `lab-a` shows in its own **Settings → Mesh** (see [Requests](#requests-and-the-id-you-compare)), then click **Add**. A dialog repeats the ID and asks **Users it may speak for here**; leave it empty for everyone, or limit it (see [The trust model](#the-trust-model)), and click **Add**.
+3. Either way a dialog shows the full ID of the hub you are adding. Compare it with the ID `lab-b` shows in its own **Settings → Mesh**: anyone on the LAN can announce a hub called `lab-b`, and a name marked "Another hub also calls itself lab-b" is one that two hubs present. Fill in **Users it may speak for here** (empty for everyone; see [The trust model](#the-trust-model)) and click **Add**. A hub picked from Nearby hubs is added without an address: discovery, and the address it last dialed from, find it (see [Dynamic addresses](#dynamic-addresses)).
+4. `lab-a` now shows `lab-b` as "Waiting for lab-b to accept this hub", in amber. That is not a failure: `lab-b` has not answered yet.
+5. On `lab-b`, a dot appears on the **Settings** tab. In **Settings → Mesh**, a card at the top says "lab-a wants to link with this hub", with its address and ID. Compare that ID with the one `lab-a` shows in its own **Settings → Mesh** (see [Requests](#requests-and-the-id-you-compare)), then click **Add**. A dialog repeats the ID and asks **Users it may speak for here**; leave it empty for everyone, or limit it (see [The trust model](#the-trust-model)), and click **Add**.
 
 Within a few seconds the link shows **Connected** on both sides, and **Hubs reached** lists the other hub with its version. `lab-b` needs no address for `lab-a`: it learns where `lab-a` is from the request.
 
-Each hub can rename itself in **Settings → Mesh** under **Name in the mesh**: lower-case letters, digits and `-`, up to 32. Until then it has a name made from its host name. Other hubs know a hub by its ID and show whatever name it presents.
+Each hub can rename itself in **Settings → Mesh** under **Name in the mesh**: lower-case letters, digits and `-`, up to 32. Until then it has a name made from its host name. A hub always has a name: an empty one is refused. Other hubs know a hub by its ID and show whatever name it presents.
 
 ### On the command line
 
-The same, for hubs without a browser. Like `benchhub user`, these commands edit `benchhub.yaml`, so stop benchhub first. `benchhub mesh` (printing) and `benchhub link list` may run any time.
+The same, for hubs without a browser. Like `benchhub user`, these commands edit `benchhub.yaml`, so stop benchhub first. `benchhub link list` may run any time, and so may `benchhub mesh` once the hub has an ID: run on a file with no key yet, it writes the key into the file first, which is refused while benchhub runs.
 
-On each hub, print its name and ID. The first run makes the hub's key, so the ID is the one the hub will use:
+On each hub, print its name and ID. The first run makes the hub's key, so the ID is the one the hub will use. It also gives the hub a name, which `link add` needs:
 
 ```sh
 benchhub mesh
@@ -43,9 +44,9 @@ benchhub link add 91d2-5c07-e8b3-4f16-a2d9-7704-bb3e-c5a8 --address 192.0.2.20:7
 # link to hub 91d2-5c07-e8b3-4f16-a2d9-7704-bb3e-c5a8 added
 ```
 
-Start both hubs. `lab-b` then shows a request from `lab-a` in its page: click **Add** there. (To skip the click, run `benchhub link add <lab-a's ID>` on `lab-b` too, before starting it: each side having added the other is a link.) Also available:
+Start both hubs. `lab-b` then shows a request from `lab-a` in its page: click **Add** there. (To skip the click, run `benchhub link add <lab-a's ID>` on `lab-b` too, before starting it: each side having added the other is a link.) `link add` of an ID this hub ignores lifts the ignore, as **Add a hub** does.
 
-`link add` needs this hub to have a name, which `benchhub mesh` (above) makes.
+Also available:
 
 ```sh
 benchhub link list          # ID, name, address or "dynamic", users or "everyone", off
@@ -68,8 +69,8 @@ Every hub makes an Ed25519 key on its first start and keeps it as `mesh.key` in 
 A hub with no link to the one that dials it is not turned away blindly: it is told "pending", and records a **request** in memory with the name the dialer gave, the address it came from and its ID. Requests are shown in **Settings → Mesh**, above everything else, and as a dot on the **Settings** tab, to administrators only. Add or **Ignore** each one.
 
 - **Compare the ID before you click Add.** The name and address of a request are only what the dialer said, and anyone on your LAN can call themselves `lab-a`. The ID is derived from the key, so it cannot be copied. Open **Settings → Mesh** on the real `lab-a` (or run `benchhub mesh` there) and check that its ID is the one in the request. If it is not, **Ignore** it.
-- The other direction is protected without your help: a hub you add by ID (or from Nearby hubs) is dialed with that ID, and a hub at that address that has another key is refused before it hears anything. The link shows "unreachable: the hub at 192.0.2.30:7300 has another ID".
-- **Add** makes the link, with the users you chose, and dials the requester at once; the dial still checks the ID. **Ignore** drops the request and adds the ID to `mesh.ignored`: from then on that hub is refused, with the reason "this hub does not accept links from it", and records no request. Adding the ID by hand under **Add a hub** undoes it.
+- A hub you add is dialed with the ID you added, and a hub at that address that has another key is refused before it hears anything. The link shows "unreachable: the hub at 192.0.2.30:7300 has another ID". That protects you only when the ID is the right one: one typed from what the other hub's administrator gave you is, but one from **Nearby hubs** is only what a broadcast said, and anyone on the LAN can announce their own key under the name `lab-b`. So the dialog that adds a hub shows its full ID: compare it with the other hub's **Settings → Mesh** before you click **Add**, as you do for a request. The short ID in the list (8 digits) is not enough to tell two keys apart.
+- **Add** makes the link, with the users you chose, and dials the requester at once; the dial still checks the ID. **Ignore** drops the request and adds the ID to `mesh.ignored`: from then on that hub is refused, with the reason "this hub does not accept links from it", and records no request. Adding the ID by hand under **Add a hub**, or with `benchhub link add`, undoes it. Up to 256 hubs are ignored; ignoring one more drops the one ignored longest ago.
 - A hub keeps asking while it is waiting, so a request you did not answer reappears after it expires (15 minutes after the last attempt) and after a restart. At most 16 requests are kept, 2 per address; the first stay. Each new request is one line in the activity log ("lab-a (ID 3f9c0e12) at 192.0.2.10 asks to link with this hub"), and, like a failed login, it slows down the next handshakes from that address.
 
 ### Mesh always on, and discovery
@@ -77,7 +78,7 @@ A hub with no link to the one that dials it is not turned away blindly: it is to
 There is no switch for the mesh itself. Every hub accepts link handshakes and records requests; a hub nobody links to only ever shows a request or nothing. What the **Show this hub to other hubs on the local network** switch controls is whether this hub announces itself, and listens for others, on the LAN.
 
 - Discovery is on by default, and runs only while the web server listens on a network address (**Settings → Network → Listen on**, not "this computer only"). The switch is in **Settings → Mesh**, under **This hub**; change it and click **Save**.
-- A hub announces its ID, name, web port and version by UDP broadcast, at start and about every 30 s. Listening hubs show what they hear under **Nearby hubs** in **Add a hub**, for 90 s after the last announcement. Announcements are only hints: they link nothing, and a link needs each side to add the other. They reach only the local subnet; across subnets or a VPN add the hub by its ID and address.
+- A hub announces its ID, name, web port and version by UDP broadcast, at start and about every 30 s. Listening hubs show what they hear under **Nearby hubs** in **Add a hub**, for 90 s after the last announcement; one host on the LAN is listed at most twice, however many hubs it announces. Announcements are only hints: they link nothing, a link needs each side to add the other, and adding a nearby hub asks you to compare its full ID first. They reach only the local subnet; across subnets or a VPN add the hub by its ID and address.
 - The port is always **UDP 7300**, whatever the web port is. Where a firewall is on, allow UDP 7300 in for benchhub. Windows asks once, the first time discovery starts, whether to allow benchhub through its firewall: allow it on private networks. If the port cannot be opened, or nothing can be sent, the hub carries on and says so once in the activity log; links with an address still work.
 
 ### Dynamic addresses
@@ -86,7 +87,9 @@ A link's **Address** is optional. Without one the link is "dynamic", and a hub's
 
 1. the configured address, if any;
 2. the address the other hub last connected from (its source IP, with the web port it presented);
-3. the hubs heard by discovery under that ID.
+3. the hubs heard by discovery under that ID, the four heard last.
+
+A hub whose web page listens on this computer only (**Settings → Network**) presents no web port to hubs on other machines, because they could not dial it there. Such a hub's request has no address, and **Add** on the other side does not dial it back: the link comes up when it asks again, within a few seconds.
 
 A dynamic link with none of these yet shows **Waiting to be dialed**: it waits for the other hub to dial in, or to be heard on the LAN. Give a link an address on both sides and either side can dial; the link is made by whichever gets there first.
 
@@ -122,7 +125,7 @@ mesh:
   key: Zk3...               # generated on the first start; a secret, never edited or shared
   discovery: true           # false: do not announce or listen on the LAN; omitted: on
   holder_grace: 2m          # 0s to 1h; see "When a link drops"
-  ignored:                  # hubs that may not ask again (up to 256 IDs)
+  ignored:                  # hubs that may not ask again (up to 256 IDs; the oldest goes first)
     - 5a07c3e19b2d48f6a1c0d7e3b9f2486c
   links:
     - id: 91d25c07e8b34f16a2d97704bb3ec5a8   # the other hub's ID
@@ -180,7 +183,7 @@ User names are meant to be unique across the team. A grant to `bob` is a grant t
 - **Accepting a request is the decision to trust.** A hub you link to can speak for any user its link allows, including users signed in to hubs behind it, and it can announce routes to any hub name. A grant to a user name (`bob`) applies to whoever a linked hub says is `bob`. So add only hubs whose owners you trust with those users, compare the ID before you click **Add**, and narrow the link's `users` to the people and agents who need your boards from there. `local@lab-a` in a list is the person at `lab-a`'s bench PC. When you narrow a link, what that hub's users who are no longer on the list hold on your boards is released at once, with the entry "control released: lab-a may no longer speak for bob here" in the board's timeline. **Remove** a link, or **Ignore** a hub, to end the trust.
 - **No secrets are shared.** Hubs know each other by the hash of a public key, the ID; nothing a hub gives another can be used to impersonate either of them, and nothing needs to be copied between hubs but a public ID. A hub's private key never leaves its `benchhub.yaml`.
 - **Links are encrypted and authenticated.** A link is a WebSocket on the hub's web port with mutual TLS 1.3 inside it. Each side presents a certificate of its key, and the ID is the hash of that key, so each side knows whose key the other holds. A hub that dials checks the ID of the hub it reaches before it says anything, so a hub at that address with another key learns nothing. What a listener on the network sees is encrypted; a man in the middle without a linked hub's key cannot take its place, and a recorded session cannot be replayed. Only a hub the acceptor has a link to, that is on, reaches a session; any other gets "pending" or "refused" and no session. Failed handshakes and new requests slow down the next ones from the same address, as failed password logins do.
-- **Discovery is a hint.** What a LAN broadcast says (a name, a port) can be said by anyone on the LAN, and it only fills the **Nearby hubs** list. It links nothing and proves nothing: the ID decides.
+- **Discovery is a hint.** What a LAN broadcast says (a name, an ID, a port) can be said by anyone on the LAN, and it only fills the **Nearby hubs** list. It links nothing and proves nothing: adding a nearby hub shows its full ID to compare with that hub's own **Settings → Mesh**, and the ID decides.
 - **What it does not change.** Browsers and agents still reach their own hub over plain HTTP; the advice in [linux-service.md](linux-service.md) (an SSH tunnel, or a TLS reverse proxy) stands.
 - **Never on the internet.** Links are for a LAN or a VPN, like the hubs themselves.
 
