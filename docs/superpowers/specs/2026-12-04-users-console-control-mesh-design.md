@@ -156,6 +156,8 @@ targets:
 
 ## Phase 2: control per console (boundaries only)
 
+Designed in [2026-12-05-console-control-design.md](2026-12-05-console-control-design.md); what follows are the boundaries it started from.
+
 - The resources you acquire are consoles. The whole board means every
   console, plus exclusive use of whole-board operations.
 - These need the whole board:

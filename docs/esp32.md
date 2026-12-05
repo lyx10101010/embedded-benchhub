@@ -58,7 +58,7 @@ What happens:
 2. esptool puts the chip into its bootloader, writes and verifies the files, and leaves the chip there.
 3. benchhub opens the port again and resets the chip itself with a pulse on RTS. Doing the reset after reopening means the boot log is in the console from its first line.
 
-If the tool fails, its own output is shown, and the port comes back all the same. Taking control while it runs stops it; the chip may then hold half an image and has to be flashed again.
+If the tool fails, its own output is shown, and the port comes back all the same. Taking any part of the board while it runs stops it; the chip may then hold half an image and has to be flashed again.
 
 One chip takes one flash at a time. While esptool runs, a flash or erase through the debug probe, or through the board's other serial port, is refused (`flash_running`), and so are the probe's other operations: esptool has reset the chip into its loader, and a halt or reset would break the flash. The same holds the other way round while the probe flashes.
 
@@ -73,10 +73,10 @@ benchhub flash -erase-all esp-board          # erase only
 
 Agents get the tool `serial_flash`, but only after you tick **Flash over the serial port** under **Settings → AI tools**: like flashing through a debug probe, it is off until the bench's owner turns it on, and while it is off the REST API refuses an agent's token too (`tool_off`).
 
-A typical run:
+Flashing needs the whole board (it also resets the chip), so call `acquire_control` without `consoles`; it is refused while someone else holds any console. A typical run:
 
 ```text
-acquire_control
+acquire_control                                → the whole board
 serial_flash   files: [{file_id: "…", address: "0x0"}, {file_id: "…", address: "0x8000"}, {file_id: "…", address: "0x10000"}]
                → "the chip was reset; its output starts at since=18234"
 console_expect pattern: "app_main|Guru Meditation" since: 18234

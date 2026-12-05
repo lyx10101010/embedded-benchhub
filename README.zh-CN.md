@@ -7,7 +7,7 @@
 <h3 align="center">工作台上的硬件，你和 AI agent 共用。</h3>
 
 <p align="center">
-  <b>串口和 SSH 控制台、调试器、烧录、电源开关、低功耗蓝牙：你在浏览器里，agent 走 MCP，同一时刻只有一方在操作。</b>
+  <b>串口和 SSH 控制台、调试器、烧录、电源开关、低功耗蓝牙：你在浏览器里，agent 走 MCP，每个控制台同一时刻只有一方在操作。</b>
 </p>
 
 <p align="center">
@@ -32,7 +32,7 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
 
 - 你在浏览器终端里看、也能敲，本机或局域网里哪台电脑都行；
 - agent 通过 MCP 工具读输出、等关键字、执行命令；
-- 同一时刻只有一方持有控制权。你随时可以收回，agent 正在等的调用立即停止。
+- 控制权按控制台分别持有，所以 agent 可以在板子的 Linux shell 里干活，你同时在串口控制台上盯着 U-Boot。只有电源、烧录和调试器需要整块板子。你随时可以收回一个控制台，agent 正在等的调用立即停止。
 
 如果 agent 本来就跑在插串口的那台机器上，你也不需要在旁边看，那用本地的串口 MCP 就够了。
 
@@ -47,7 +47,7 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
    ```
 
 2. 运行它。Windows 上双击 `benchhub.exe`，Linux、macOS 上直接运行 `benchhub`。第一次启动会在程序旁边生成 `benchhub.yaml`，并自动打开浏览器。以后再启动时，只有页面还没打开才会去打开：之前留着的标签页会继续工作，更新版本后会自己重新加载。Windows 会弹出防火墙提示，允许专用网络即可；之后 benchhub 收在通知区域的图标后面，菜单里的 **Quit benchhub** 用来停止它。
-3. 在网页里打开 **Add device** 标签页，点你的串口那张卡片，设好波特率，点 **Add device**，再点 **Connect**，控制台就出来了。一个设备可以有多个控制台：在 **Devices** 下打开这个设备自己的页面（终端上方的铅笔图标也能打开），进 **Consoles** 标签页，点 **+ SSH**，就能在串口之外再加一个走网络的 shell（填地址、用户，以及密码或密钥文件，板子不要密码的话两个都可以不填）；点 **+ Serial** 可以再加一个串口。它们是同一个设备，控制权一次管住全部，每个控制台一个标签页，也可以同时并排显示最多四个。板子接了 SEGGER J-Link 的，打开该设备页面的 **Debug probe** 标签页，勾上 **This board has a debug probe**，填芯片名，比如 `nRF54L10_M33`（先装好 [J-Link 软件](https://www.segger.com/downloads/jlink/)）。
+3. 在网页里打开 **Add device** 标签页，点你的串口那张卡片，设好波特率，点 **Add device**，再点 **Connect**，控制台就出来了。一个设备可以有多个控制台：在 **Devices** 下打开这个设备自己的页面（终端上方的铅笔图标也能打开），进 **Consoles** 标签页，点 **+ SSH**，就能在串口之外再加一个走网络的 shell（填地址、用户，以及密码或密钥文件，板子不要密码的话两个都可以不填）；点 **+ Serial** 可以再加一个串口。它们是同一个设备，控制权按控制台分别持有，每个控制台一个标签页，也可以同时并排显示最多四个。板子接了 SEGGER J-Link 的，打开该设备页面的 **Debug probe** 标签页，勾上 **This board has a debug probe**，填芯片名，比如 `nRF54L10_M33`（先装好 [J-Link 软件](https://www.segger.com/downloads/jlink/)）。
 
    benchhub 不会自己打开任何端口：设备默认是断开的，点 **Connect** / **Disconnect** 打开或关闭这个设备的全部端口（串口或 SSH 控制台、J-Link）。所以你可以给共用同一个 COM 口或 J-Link 的不同板子各建一个设备配置，用哪个连哪个；端口被占用时 benchhub 会问你要不要切换过去。
 4. 打开 **Connect** 标签页，选一个 agent（或新建一个，并勾选它可以操作的板子），复制 `claude mcp add …` 命令，到 agent 所在的机器上运行。同事则在 **Users** 标签页里给他添加一个用户：他打开 `http://<工作台电脑>:7300/`，用用户名和密码登录。
@@ -68,8 +68,8 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
 ```
 
 - **一个环形缓冲，多个读者。** 板子发来的每个字节都有偏移量。网页、agent、脚本各自记游标，谁也不会抢走别人的输出。
-- **人优先的控制权。** 一块板子有三种状态：空闲、人在用、agent 在用。agent 要先申请，只有空闲时才能拿到；对这块板子有 `manage` 权限的人（比如管理员）随时可以拿走。
-- **设备 → 资源 → 驱动。** 一块板子下面挂若干资源：现在有控制台（串口、走 SSH 的 shell、固件的 J-Link RTT 通道）、调试器（SEGGER J-Link）、电源开关（USB 继电器）。控制权一次管住全部资源。bench 电脑的蓝牙属于整个 bench，不属于某块板子：谁建立连接，连接就归谁。
+- **人优先的、按控制台的控制权。** 板子的每个控制台有三种状态：空闲、人在用、agent 在用。agent 要先申请它要用的，只有空闲时才能拿到，所以 agent 可以在 shell 里干活，同时有人在串口控制台上敲键。电源、调试器、串口烧录、连接和断开需要整块板子：每个控制台加上板子自己的操作。对某个控制台有 `manage` 权限的人（比如管理员）随时可以拿走它。
+- **设备 → 资源 → 驱动。** 一块板子下面挂若干资源：现在有控制台（串口、走 SSH 的 shell、固件的 J-Link RTT 通道）、调试器（SEGGER J-Link）、电源开关（USB 继电器）。控制权按控制台分别持有，整块板子就是每个控制台加上板子自己的操作（电源、调试器、烧录、连接）。bench 电脑的蓝牙属于整个 bench，不属于某块板子：谁建立连接，连接就归谁。
 
 详见 [docs/design.md](docs/design.md)。
 
@@ -79,10 +79,15 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
 
 | 你的操作 | 结果 |
 |---|---|
-| 在空闲的板子上打字 | 自动拿到控制权，和普通终端一样 |
-| 点 **Hand to AI** | 交出控制权，agent 可以申请 |
-| agent 持有时打字 | 不发送，顶部出现 **Take back** 按钮 |
-| 点 **Take back** | 拿回控制权，前提是你对这块板子有 `manage` 权限（管理员和工作台电脑上的浏览器都有）。agent 正在等的 `exec`、`expect_send` 立即以 `revoked` 失败。只有 `operate` 权限时要等对方释放 |
+| 在没人持有的控制台里打字 | 自动拿到这个控制台的控制权，和普通终端一样；板子的其它控制台不受影响 |
+| 点 **Hand to AI** | 交出你在这块板子上持有的全部，agent 可以申请 |
+| 在 agent 持有的控制台里打字 | 不发送，顶部出现 **Take control** 按钮 |
+| 点 **Take control**（横幅里的，或顶部栏里的，顶部栏作用于你点过的那个窗格） | 拿到那个控制台，前提是你对它有 `manage` 权限（管理员和工作台电脑上的浏览器都有）。agent 正在等的 `exec`、`expect_send` 立即以 `revoked` 失败，agent 的其它控制台不受影响。只有 `operate` 权限时要等对方释放 |
+| 打开顶部栏的 **▾** 菜单，点 **Take the whole board** | 拿到每个控制台和板子自己的操作，前提是你对它们都有 `manage` 权限 |
+| 打开 **▾** 菜单，点 **Release everything** | 交出你在这块板子上持有的全部 |
+| 点电源、调试器或烧录按钮 | 每个控制台都空闲或已经是你的时，它会替你拿下整块板子。别人持有某个控制台时，按钮变灰，提示文字说明谁持有哪个；你对这块板子有 `manage` 权限时，旁边会出现 **Take the whole board**，点了要先确认 |
+
+每个窗格的标题栏显示它的控制台由谁持有（**Free**、**You**，或持有者的名字，agent 显示为 **AI: 名字**）；设备列表显示 **Free**、持有者的名字，或者几个人或 agent 分别持有不同控制台时的 **Shared**。
 
 ### 给 agent 的工具
 
@@ -95,7 +100,7 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
 | `console_write` | 发原始按键：`\r`、`\x03`（Ctrl-C）…… |
 | `console_break`、`console_set_lines`、`console_config` | Break、DTR/RTS、波特率 |
 | `console_send_file` | 通过串口把文件发给 bootloader：Kermit（U-Boot 的 `loadb`）或 YMODEM（`loady`） |
-| `acquire_control`、`release_control`、`list_targets`、`get_log` | 控制权和查看状态 |
+| `acquire_control`、`release_control`、`list_targets`、`get_log` | 控制权和查看状态。`acquire_control` 带 `consoles: ["shell"]` 只拿那个控制台，不带 `consoles` 就是整块板子；`connect`、`disconnect`、电源、调试器和 `serial_flash` 需要整块板子。`list_targets` 显示每个控制台由谁持有 |
 | `connect`、`disconnect` | 打开或关闭板子的端口（默认断开）；`take_over` 把共用的端口从另一块板子切过来 |
 | `probe_flash`、`probe_erase` | 烧录 `.hex`、`.elf`、`.bin`、`.srec`，烧完复位运行；整片擦除。默认关闭，在 **Settings → AI tools** 里打开 |
 | `serial_flash` | 通过串口控制台用 esptool 烧录芯片（ESP32），烧完复位。默认关闭，在 **Settings → AI tools** 里打开 |
@@ -121,11 +126,11 @@ benchhub 调用你自己安装的 SEGGER J-Link 软件：为调试器常驻一�
 
 ### 用自己的调试器
 
-想打断点、单步的时候，不用断开设备，直接把自己的 GDB 或 VS Code 连到 **GDB** 按钮上的端口（`target remote localhost:3331`）。你接入期间 benchhub 让出调试器，你断开后它再接回去；这段时间 agent 的调试器工具会得到 `debugger_attached`。从别的电脑调试要走 benchhub 的 SSH 服务，所以网络上不会多出一个没有认证的端口。详见 [docs/debugging.md](docs/debugging.md)。
+想打断点、单步的时候，不用断开设备，直接把自己的 GDB 或 VS Code 连到 **GDB** 按钮上的端口（`target remote localhost:3331`）。你接入期间 benchhub 让出调试器，你断开后它再接回去；这段时间 agent 的调试器工具会得到 `debugger_attached`。接入需要整块板子，且只在没有别人持有板子的任何一部分时才拿得到；别人持有某个控制台时要调试，先拿下整块板子。从别的电脑调试要走 benchhub 的 SSH 服务，所以网络上不会多出一个没有认证的端口。详见 [docs/debugging.md](docs/debugging.md)。
 
 ### 电源控制（USB 继电器）
 
-板子死机了，或者网络不通了，就得拔一下电源。把一块便宜的 USB 继电器（串口型的 LCUS-1，或者免驱的 USB HID 继电器）串进板子的直流供电线，再在设备设置里勾上 **This board's power goes through a USB relay**。终端上方会出现 **Power cycle**、**Off**、**On**；agent 则多了 `power_cycle`，它还能等到 "Hit any key to stop autoboot" 并在服务端内部立刻回应，所以 agent 自己就能进 bootloader。开关电源和敲键一样，需要控制权。买什么、怎么接线见 [docs/power.md](docs/power.md)。
+板子死机了，或者网络不通了，就得拔一下电源。把一块便宜的 USB 继电器（串口型的 LCUS-1，或者免驱的 USB HID 继电器）串进板子的直流供电线，再在设备设置里勾上 **This board's power goes through a USB relay**。终端上方会出现 **Power cycle**、**Off**、**On**；agent 则多了 `power_cycle`，它还能等到 "Hit any key to stop autoboot" 并在服务端内部立刻回应，所以 agent 自己就能进 bootloader。开关电源需要整块板子：每个控制台都得空闲或已经是你的。买什么、怎么接线见 [docs/power.md](docs/power.md)。
 
 ### 没有网络时给 bootloader 传文件
 
@@ -145,11 +150,11 @@ benchhub 调用你自己安装的 SEGGER J-Link 软件：为调试器常驻一�
 
 ### 网页终端和时间线
 
-网页打包在可执行文件里，不用另外安装。顶部是一排标签页：**Console**（终端）、**Devices**（每个设备一个页面：控制台、调试器、电源继电器，以及谁可以使用它）、**Add device**（电脑上找到的每个串口一张卡片，另有 SSH 控制台和空设备）、**Users**、**Connect**、**Settings**，电脑上有你可以使用的蓝牙适配器时还有 **Bluetooth**。不是管理员的人只看到 **Console**（允许时还有 **Bluetooth**）。每个页面都有自己的地址，所以后退、前进和书签都管用。改动保存到 `benchhub.yaml`。USB 转串口带序列号的，benchhub 按序列号找它，所以它换成别的 `COM` 口或 `/dev/ttyUSB` 编号后，设备照样能连上。在 **Console** 标签页里，左侧的设备列表可以隐藏，也可以拖动边缘调整宽度；点终端上方的设备名可以切换设备。布局菜单可以同时显示一个设备的最多四个控制台（一个、左右两个或上下两个、三个、四个）：每个窗格有自己的控制台选择器，按键送到你点过的那个窗格，浏览器会为每个设备记住布局。页面上有控制台、当前控制者，以及一条时间线：每次写入、Break、exec、控制权变化都在上面，agent 的操作会高亮。工具栏上的 **Keys** 菜单可以发送会被浏览器或扩展拦走的按键（装了 Vimium 时的 Esc、Ctrl-C、Ctrl-W）以及串口 Break；浏览器把 Ctrl+W 留作关闭标签页，所以在终端里按 Ctrl+Backspace 也会发送 Ctrl-W；终端一旦失去键盘焦点，页面上会出现提示。
+网页打包在可执行文件里，不用另外安装。顶部是一排标签页：**Console**（终端）、**Devices**（每个设备一个页面：控制台、调试器、电源继电器，以及谁可以使用它）、**Add device**（电脑上找到的每个串口一张卡片，另有 SSH 控制台和空设备）、**Users**、**Connect**、**Settings**，电脑上有你可以使用的蓝牙适配器时还有 **Bluetooth**。不是管理员的人只看到 **Console**（允许时还有 **Bluetooth**）。每个页面都有自己的地址，所以后退、前进和书签都管用。改动保存到 `benchhub.yaml`。USB 转串口带序列号的，benchhub 按序列号找它，所以它换成别的 `COM` 口或 `/dev/ttyUSB` 编号后，设备照样能连上。在 **Console** 标签页里，左侧的设备列表可以隐藏，也可以拖动边缘调整宽度；点终端上方的设备名可以切换设备。布局菜单可以同时显示一个设备的最多四个控制台（一个、左右两个或上下两个、三个、四个）：每个窗格有自己的控制台选择器，按键送到你点过的那个窗格，浏览器会为每个设备记住布局。页面上有控制台、每个控制台由谁持有，以及一条时间线：每次写入、Break、exec、控制权变化都在上面，agent 的操作会高亮。工具栏上的 **Keys** 菜单可以发送会被浏览器或扩展拦走的按键（装了 Vimium 时的 Esc、Ctrl-C、Ctrl-W）以及串口 Break；浏览器把 Ctrl+W 留作关闭标签页，所以在终端里按 Ctrl+Backspace 也会发送 Ctrl-W；终端一旦失去键盘焦点，页面上会出现提示。
 
 ### 用自己的终端走 SSH
 
-习惯用 PuTTY 或 `ssh`？先在 **Settings → Network** 里打开 SSH（默认关闭），然后执行 `ssh -p 7322 <用户名>+<设备名>@<工作台电脑>`，比如 `alice+router-01`，就直接进入该设备的控制台。密码是该用户自己的密码或个人令牌；填在 **Users** 标签页里该用户名下的公钥可以免密码登录。密码是个人令牌时，也可以只写 `<设备名>@<工作台电脑>`，因为令牌本身就说明了是谁。网页的会话令牌不能当 SSH 密码用。用户能看、能敲的范围由设备的访问权限决定，控制权规则和网页一样，<kbd>Ctrl</kbd>+<kbd>]</kbd> 弹出菜单，可以拿控制权、交给 AI、发 Break、连接、断开、退出。具体命令在 **Connect** 标签页里。
+习惯用 PuTTY 或 `ssh`？先在 **Settings → Network** 里打开 SSH（默认关闭），然后执行 `ssh -p 7322 <用户名>+<设备名>@<工作台电脑>`，比如 `alice+router-01`，就直接进入该设备的控制台。密码是该用户自己的密码或个人令牌；填在 **Users** 标签页里该用户名下的公钥可以免密码登录。密码是个人令牌时，也可以只写 `<设备名>@<工作台电脑>`，因为令牌本身就说明了是谁。网页的会话令牌不能当 SSH 密码用。用户能看、能敲的范围由设备的访问权限决定，控制权规则和网页一样：接入时只拿它的那个控制台，且要它空闲。<kbd>Ctrl</kbd>+<kbd>]</kbd> 弹出菜单：`t` 拿这个控制台，`w` 拿整块板子，`r` 交出你持有的全部（交给 AI），`b` 发 Break，`c` 连接，`d` 断开，`q` 退出。具体命令在 **Connect** 标签页里。
 
 ### 命令行
 
@@ -159,19 +164,20 @@ benchhub 调用你自己安装的 SEGGER J-Link 软件：为调试器常驻一�
 export BENCHHUB_URL=http://<工作台电脑>:7300
 export BENCHHUB_TOKEN=<你的个人令牌>   # 在工作台电脑本机上不需要
 
-benchhub list                         # 设备列表，谁在控制
+benchhub list                         # 设备列表，每个控制台谁在控制
 benchhub connect router-01            # 打开它的端口
-benchhub take router-01               # 拿控制权
+benchhub take router-01               # 拿整块板子
+benchhub take router-01 shell         # 只拿控制台 "shell"
 benchhub exec router-01 uname -a      # 执行一条命令，打印输出
 benchhub read router-01               # 控制台最新的输出
-benchhub attach router-01             # 在当前终端里打开控制台；Ctrl+] 再按 q 退出
+benchhub attach router-01             # 在当前终端里打开控制台；Ctrl+] 再按 t 拿它、w 拿整块板子、r 交出、q 退出
 benchhub send -command loadb router-01 uImage.bin   # 通过串口把文件发给 bootloader
 benchhub power router-01 cycle        # 断电再上电（需要 USB 继电器）
 benchhub ble scan                     # bench 附近正在广播的低功耗蓝牙设备
 benchhub release router-01
 ```
 
-规则以服务端为准：只能在你的权限允许的地方敲键，`exec` 要先有控制权。退出码告诉脚本失败的原因：被拒绝是 `3`（别人持有控制权、你只有查看权限、控制台正忙），命令没有按时返回是 `124`，此时已经打印出来的内容照样写到标准输出。`-json` 输出服务端的原始应答，`-console 名字` 选第一个以外的控制台。
+规则以服务端为准：只能在你的权限允许的地方敲键，`exec` 要先有它那个控制台的控制权。退出码告诉脚本失败的原因：被拒绝是 `3`（别人持有这个控制台、你只有查看权限、控制台正忙），命令没有按时返回是 `124`，此时已经打印出来的内容照样写到标准输出。`-json` 输出服务端的原始应答，`-console 名字` 选第一个以外的控制台。
 
 ### 在线更新
 
@@ -195,16 +201,16 @@ benchhub release router-01
   |---|---|
   | `none` | 完全看不到这块板子 |
   | `view` | 读它的控制台、状态和日志 |
-  | `operate` | 另外：空闲时拿控制权、敲键、使用它的调试器和电源开关 |
+  | `operate` | 另外：拿空闲的控制权、敲键、使用它的调试器和电源开关（这些需要整块板子） |
   | `manage` | 另外：从任何持有者手里拿走控制权 |
 
-  没有设置访问权限的板子，每个登录用户都能查看，管理员能操作。授权可以只针对某几个控制台：这样的用户只能在那里敲键，不能断电、烧录、复位、连接或断开整块板子。读也按同样的规则：用户只能看到自己有查看权限的控制台的输出和会话日志；调试器、电源开关和整块板子的事件，要对整块板子有 `view` 才看得到。agent 最高只有 `operate`。看不到某块板子的用户会被告知它不存在；能看到却不能做某件事，会得到 `forbidden`。蓝牙属于这台电脑，不属于某块板子：每个用户有一个蓝牙权限（默认关闭，管理员始终有）。
+  没有设置访问权限的板子，每个登录用户都能查看，管理员能操作。授权可以只针对某几个控制台：这样的用户只能在那里敲键，不能断电、烧录、复位、连接或断开整块板子，也不能拿整块板子。读也按同样的规则：用户只能看到自己有查看权限的控制台的输出和会话日志；调试器、电源开关和整块板子的事件，要对整块板子有 `view` 才看得到。agent 最高只有 `operate`。看不到某块板子的用户会被告知它不存在；能看到却不能做某件事，会得到 `forbidden`。蓝牙属于这台电脑，不属于某块板子：每个用户有一个蓝牙权限（默认关闭，管理员始终有）。
 - 密码登录失败后，同一地址的下一次尝试、以及从任何地址对同一用户名的下一次尝试都要等一会儿：从 250 毫秒起每次翻倍，最多 5 秒。同时发来的尝试要排队轮流进行，登录自己的账号也不会清掉别的账号的等待，所以没法快速猜密码。失败次数多到下一次机会要等 30 秒以上时，登录会被立即拒绝，提示“too many failed logins”（HTTP 429），benchhub 还会在日志里记一条警告，写明用户名和来源地址，方便你发现有人在猜密码。
 - 工作台电脑上的每个账户都是它的管理员：本机浏览器不需要登录，在本机运行的任何程序都能做浏览器能做的事。在多人共用的服务器上，请用一个专门的账户运行 benchhub，详见 [docs/linux-service.md](docs/linux-service.md)。
 - benchhub 走的是明文 HTTP，在局域网里输入的密码可能被旁人看到。要共享给别人用的 bench，请让 benchhub 只监听 `127.0.0.1` 并用 SSH 隧道访问，或者在前面放一个带 TLS 的反向代理，详见 [docs/linux-service.md](docs/linux-service.md)。
 - 默认监听局域网（`0.0.0.0:7300`），这样其它机器上的 agent 才连得上。只想这一次本机用，加参数 `-listen 127.0.0.1:7300`。监听地址（所有网络、仅本机，或本机的某一个地址；本机浏览器始终可以从 `127.0.0.1` 访问）、网页端口、SSH 服务（端口 7322）的开关和端口都在 **Settings → Network** 里改，保存后立即生效。SSH 默认关闭，要用时再打开。
 - **不要暴露到公网。**
-- 人连续 10 分钟没有敲键，控制权会自动交出来，agent 不会被一直挡在外面；agent 连续 10 分钟没有操作，也会自动交出来。两个时间都可以在 **Settings → General** 里改，从 1 分钟到 1 小时，也可以设成从不。
+- 人连续 10 分钟没有敲键，他在这块板子上持有的全部会自动交出来，agent 不会被一直挡在外面；agent 连续 10 分钟没有操作，也会自动交出来。两个时间都可以在 **Settings → General** 里改，从 1 分钟到 1 小时，也可以设成从不。
 
 ## 在 Linux 上作为服务运行
 
@@ -212,7 +218,7 @@ benchhub 可以跑在没有屏幕的 Linux 机器上，随开机启动，再从�
 
 ## 路线图
 
-- **已完成**：串口和 SSH 控制台，按 USB 序列号认串口，串口自动登录，命令行客户端，Windows 托盘图标，给自己的终端用的 SSH 服务，USB 继电器电源控制，给 bootloader 传文件（Kermit、YMODEM），给人用的 GDB 接入，通过 OpenOCD 支持其它调试器（实验性），用 esptool 通过串口烧录 ESP32（实验性），用电脑自带蓝牙访问附近任何低功耗蓝牙设备（实验性），SEGGER J-Link（烧录、擦除、复位、暂停、读写内存和寄存器、RTT 控制台），控制权交接，网页终端，MCP 和 REST，带每块板子访问级别的具名用户，systemd 服务部署。
+- **已完成**：串口和 SSH 控制台，按 USB 序列号认串口，串口自动登录，命令行客户端，Windows 托盘图标，给自己的终端用的 SSH 服务，USB 继电器电源控制，给 bootloader 传文件（Kermit、YMODEM），给人用的 GDB 接入，通过 OpenOCD 支持其它调试器（实验性），用 esptool 通过串口烧录 ESP32（实验性），用电脑自带蓝牙访问附近任何低功耗蓝牙设备（实验性），SEGGER J-Link（烧录、擦除、复位、暂停、读写内存和寄存器、RTT 控制台），按控制台的控制权和交接，网页终端，MCP 和 REST，带每块板子访问级别的具名用户，systemd 服务部署。
 - **P3**：OpenOCD 在真实硬件上验证：ST-Link、CMSIS-DAP、ESP32。esptool 烧录在真实硬件上验证。低功耗蓝牙连接在真实硬件上验证。
 
 ## 许可证

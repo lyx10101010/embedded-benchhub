@@ -47,13 +47,13 @@ With the port reachable on `localhost` (directly on the bench PC, or through the
 
 ## What happens on the bench
 
-- **Attaching takes control**, as typing does. You can attach at any time; an agent that held the board loses control (its pending call fails with `revoked`).
+- **Attaching needs the whole board**, and takes it on the fly: only when nobody else holds any part of it, every console as well as the probe. If someone does, for example an agent working in the shell, the attach is refused and the message names the console and who holds it. Attach after they release, or, if you manage the board, take the whole board first on purpose: **Take the whole board** in the control menu of the page (it asks first and names who loses what), Ctrl-] then `w` in an SSH session, or `benchhub take <device>`. Then attach. An agent that held a console loses it (its pending call fails with `revoked`). Only people attach; an agent uses the probe tools.
 - **The probe is yours while you are attached.** The probe buttons in the web UI are disabled, and probe tools and REST calls fail with `debugger_attached`; `probe_status` and the page say who is attached. Consoles are not affected: everyone can still read them, and RTT keeps flowing.
 - **One debugger at a time.**
-- **When you disconnect**, benchhub takes the probe back within a second. Control stays with you until you release it or the idle time passes; being attached does not count as idle.
+- **When you disconnect**, benchhub takes the probe back within a second. Control of the whole board stays with you until you release it or the idle time passes; being attached does not count as idle.
 - The CPU is left as your debugger left it (GDB's `detach` lets it run, `kill` may not), so the state shows **Connected** rather than **Running** until the next reset or halt.
 - The timeline records who attached and detached.
-- Disconnecting the device, or someone else taking control, ends the debug session.
+- Disconnecting the device, or someone else taking any part of the board, ends the debug session.
 
 ## When it does not work
 
@@ -61,6 +61,6 @@ With the port reachable on `localhost` (directly on the bench PC, or through the
 |---|---|
 | No **GDB** button | The device has no debug probe, is disconnected, or the GDB port is set to `-1`. |
 | `Connection refused` on the bench PC | The device is disconnected, or another program took the port; the activity panel says "no GDB port for people". |
-| GDB connects and is closed at once | Another debugger is attached, or the device was just disconnected. |
+| GDB connects and is closed at once | Another debugger is attached, the device was just disconnected, or someone else holds a console or the probe (the activity panel says who). Take the whole board first, or wait until it is released. |
 | `ssh: … administratively prohibited` | The forward is not to `gdb:1`, your user may not operate the whole board (or is an agent), or the device has no probe. |
 | "Remote 'g' packet reply is too long" or wrong registers | The GDB is for another architecture. Use `arm-none-eabi-gdb` or `gdb-multiarch` and load the firmware's ELF file first. |

@@ -9,7 +9,7 @@ claude mcp add --transport http benchhub http://<bench-pc>:7300/mcp \
 
 The server keeps no session between requests. It speaks MCP `2026-07-28`, where a client asks without a handshake (`server/discover`, then `tools/list` and `tools/call` that carry the version themselves), and the versions before it back to `2024-11-05`, where a client starts with `initialize`.
 
-What an agent may do is decided per board by its owner (levels `none`, `view`, `operate`, `manage`; an agent never has more than `operate`). `list_targets` and `status` list only the boards the agent may see, each with `your_level`, the agent's level on it. A board the agent may not see is reported as not found, as if it did not exist. Acquiring control and writing need `operate`; a grant limited to some consoles allows writing there only, not whole-board operations such as `connect`, power, flashing and reset. Reading needs `view` on what is read: `console_read` and `console_expect` on that console, `get_log` shows only the consoles the agent may view (and the board's own events only with `view` on the whole board), and the probe's reads (`probe_status`, `probe_read_memory`, `probe_registers`, `probe_log`) and `power_status` need `view` on the whole board. A call the agent's level does not allow fails with `[forbidden]`.
+What an agent may do is decided per board by its owner (levels `none`, `view`, `operate`, `manage`; an agent never has more than `operate`). `list_targets` and `status` list only the boards the agent may see, each with `your_level`, the agent's level on it. A board the agent may not see is reported as not found, as if it did not exist. Acquiring control and writing need `operate`; a grant limited to some consoles allows acquiring and writing those consoles only, not the whole board and so not whole-board operations such as `connect`, power, flashing and reset. Reading needs `view` on what is read: `console_read` and `console_expect` on that console, `get_log` shows only the consoles the agent may view (and the board's own events only with `view` on the whole board), and the probe's reads (`probe_status`, `probe_read_memory`, `probe_registers`, `probe_log`) and `power_status` need `view` on the whole board. A call the agent's level does not allow fails with `[forbidden]`.
 
 All tools accept `target` and `console`. Both can be omitted when there is only one target, and the console defaults to the target's first one. Errors start with a stable code in brackets, for example `[held]`.
 
@@ -39,24 +39,26 @@ In `benchhub.yaml` the settings are `mcp_tools_off: [probe, log]` and `mcp_tools
 
 ## Tools
 
+Control is held per console. A tool that writes to a console needs that console; a tool that acts on the whole board (`connect`, `disconnect`, power, everything that changes the probe, `serial_flash`) needs the whole board: every console and the board's own operations. `acquire_control` with `consoles` takes those consoles, without `consoles` the whole board.
+
 | Tool | Needs control | What it does |
 |---|---|---|
-| `list_targets` | no | The boards the agent may see, with `your_level` on each, consoles (connected, offsets, byte counts, and `your_level` on each console) and control state. Of a console the agent may not view, only its name, state and level are shown. A console's `state` is `connecting` while its port is being opened, `open`, `reconnecting` after the port was lost, `failed` when it has not opened within 10 seconds (benchhub keeps trying; `last_error` says why), `paused` while a flashing tool has it, or `closed` when the board is disconnected. |
+| `list_targets` | no | The boards the agent may see, with `your_level` on each, consoles (connected, offsets, byte counts, `your_level` and the holder of each console) and control state: the board's summary (`free`, `human`, `agent`, or `partial` when parts of it are held by different users) and who holds each console. Of a console the agent may not view, only its name, state and level are shown. A console's `state` is `connecting` while its port is being opened, `open`, `reconnecting` after the port was lost, `failed` when it has not opened within 10 seconds (benchhub keeps trying; `last_error` says why), `paused` while a flashing tool has it, or `closed` when the board is disconnected. |
 | `status` | no | The same for one board. |
-| `acquire_control` | — | Take control. Fails with `[held]` if a person or another agent holds it, and with `[forbidden]` when the agent may only view the board. Control an agent holds is released after `agent_idle_release` (10 minutes by default) without a write. |
-| `release_control` | — | Give control back. |
-| `connect` | yes | Open the board's ports: serial or SSH consoles and the J-Link. Boards start disconnected (`"connected": false`). Fails with `[in_use]` naming the board that uses the same serial port or J-Link; `take_over: true` disconnects that board first, unless someone else holds its control. |
-| `disconnect` | yes | Close the board's ports, so another board profile or program can use them. Old output stays readable. |
+| `acquire_control` | — | Take control of the consoles in `consoles` (for example `["shell"]`), or of the whole board when `consoles` is left out. Atomic: the agent gets all of it or nothing. Fails with `[held]` if a person or another agent holds any of it (the error names the console and the holder), and with `[forbidden]` when the agent may not operate it, for example when it may only view the board or has `operate` on some consoles only (so it cannot take the whole board). An agent never takes control from anyone. Control an agent holds, on all its consoles together, is released after `agent_idle_release` (10 minutes by default) without a write. |
+| `release_control` | — | Give control of the consoles in `consoles` back, or everything the agent holds on the board when `consoles` is left out. Releasing a console of a whole-board hold also gives up the board's own operations; the other consoles stay. |
+| `connect` | the whole board | Open the board's ports: serial or SSH consoles and the J-Link. Boards start disconnected (`"connected": false`). Fails with `[in_use]` naming the board that uses the same serial port or J-Link; `take_over: true` disconnects that board first, unless someone else holds its control. |
+| `disconnect` | the whole board | Close the board's ports, so another board profile or program can use them. Old output stays readable. |
 | `console_read` | no | Without `since`: the latest output. With `since`: output after that offset, waiting up to `wait_ms` if nothing is new. Returns `next`. |
-| `console_write` | yes | Send keys. C escapes: `\r` Enter, `\x03` Ctrl-C, `\x04` Ctrl-D, `\e` Escape. Set `literal` to send the text unchanged. |
+| `console_write` | its console | Send keys. C escapes: `\r` Enter, `\x03` Ctrl-C, `\x04` Ctrl-D, `\e` Escape. Set `literal` to send the text unchanged. |
 | `console_expect` | no | Wait for a regexp in clean output. Without `since`, only new output counts. |
-| `console_expect_send` | yes | Wait for a regexp and send a reply from inside the server the moment it matches. |
-| `console_exec` | yes | Send a command line, skip the echo, wait for the prompt, return the output. Shells limit the length of a line (busybox to about 510 characters) and run what they keep; when the device echoes only part of the command, the result carries a `warning` saying so. Split long commands. A command may span several lines, such as a here-document that writes a script: the echo of every line is skipped and `output` holds what all of them printed. It writes nothing while an earlier command has not returned to the prompt (`console_busy`) or the shell shows its `>` continuation prompt (`continuation_prompt`); `interrupt: true` sends Ctrl-C first. A command that leaves the shell at `>` fails as soon as the output settles there, not at the timeout. |
-| `console_break` | yes | Send a line break (`ms`, default 250, max 5000). |
-| `console_send_file` | yes | Send a file to a bootloader over the serial line: `protocol` `kermit` (U-Boot `loadb`) or `ymodem` (U-Boot `loady`); `command` is typed first to start the receiver; `file_id` from an upload to `POST /api/v1/targets/<target>/files?name=…`, or `content_base64` with `file_name`. The call lasts as long as the transfer. See [file-transfer.md](file-transfer.md). |
-| `serial_flash` (Serial flash group) | yes | Program a chip through its serial console with the console's flashing tool (esptool for ESP32), then reset it. `files`: each with `file_id` (or `content_base64` and `file_name`) and the flash offset `address`; `erase_all` wipes the flash first, or alone only erases. The console is closed while the tool runs; the result names the offset of the new firmware's output. See [esp32.md](esp32.md). |
-| `console_set_lines` | yes | Set DTR and/or RTS. |
-| `console_config` | yes | Change the baud rate. |
+| `console_expect_send` | its console | Wait for a regexp and send a reply from inside the server the moment it matches. |
+| `console_exec` | its console | Send a command line, skip the echo, wait for the prompt, return the output. Shells limit the length of a line (busybox to about 510 characters) and run what they keep; when the device echoes only part of the command, the result carries a `warning` saying so. Split long commands. A command may span several lines, such as a here-document that writes a script: the echo of every line is skipped and `output` holds what all of them printed. It writes nothing while an earlier command has not returned to the prompt (`console_busy`) or the shell shows its `>` continuation prompt (`continuation_prompt`); `interrupt: true` sends Ctrl-C first. A command that leaves the shell at `>` fails as soon as the output settles there, not at the timeout. |
+| `console_break` | its console | Send a line break (`ms`, default 250, max 5000). |
+| `console_send_file` | its console | Send a file to a bootloader over the serial line: `protocol` `kermit` (U-Boot `loadb`) or `ymodem` (U-Boot `loady`); `command` is typed first to start the receiver; `file_id` from an upload to `POST /api/v1/targets/<target>/files?name=…`, or `content_base64` with `file_name`. The call lasts as long as the transfer. See [file-transfer.md](file-transfer.md). |
+| `serial_flash` (Serial flash group) | the whole board | Program a chip through its serial console with the console's flashing tool (esptool for ESP32), then reset it. `files`: each with `file_id` (or `content_base64` and `file_name`) and the flash offset `address`; `erase_all` wipes the flash first, or alone only erases. The console is closed while the tool runs; the result names the offset of the new firmware's output. See [esp32.md](esp32.md). |
+| `console_set_lines` | its console | Set DTR and/or RTS. |
+| `console_config` | its console | Change the baud rate. |
 | `get_log` | no | Session log for a day: output, keys sent and by whom, control changes. |
 
 Limits: waits default to 10 s and are capped at 120 s per call. A read returns at most 256 KiB (16 KiB by default).
@@ -77,15 +79,15 @@ For boards with a J-Link (`list_targets` shows `probe`). They take `target` only
 | Tool | Needs control | What it does |
 |---|---|---|
 | `probe_status` | no | Probe state (`starting`, `ready`, `busy`, `error`), CPU state (`running`, `halted`, `unknown`), last error, the J-Link software in use and the flasher. With OpenOCD the CPU state also follows a chip that stopped by itself, at a fault handler's breakpoint or a watchpoint, within about a second. |
-| `probe_flash` (Flash group) | yes | Program firmware, then reset and run it. Pass `file_id` from an HTTP upload, or `content_base64` with `file_name`. A `.bin` needs `address`. Nordic chips go through nrfutil when it is installed (files are converted to Intel HEX for it), others through J-Link Commander; with OpenOCD, OpenOCD's `program`. The reply ends with what the flasher reported: one line per nrfutil task, or the end of J-Link Commander's or OpenOCD's output. When nrfutil cannot identify the chip (`Unknown device family`), benchhub runs it once more after two seconds; the reply then shows both attempts and says so. |
-| `probe_erase` (Flash group) | yes | Erase the whole chip. |
-| `probe_reset` | yes | Reset; the CPU runs again unless `halt` is true. |
-| `probe_halt`, `probe_go` | yes | Halt or resume the CPU. |
+| `probe_flash` (Flash group) | the whole board | Program firmware, then reset and run it. Pass `file_id` from an HTTP upload, or `content_base64` with `file_name`. A `.bin` needs `address`. Nordic chips go through nrfutil when it is installed (files are converted to Intel HEX for it), others through J-Link Commander; with OpenOCD, OpenOCD's `program`. The reply ends with what the flasher reported: one line per nrfutil task, or the end of J-Link Commander's or OpenOCD's output. When nrfutil cannot identify the chip (`Unknown device family`), benchhub runs it once more after two seconds; the reply then shows both attempts and says so. |
+| `probe_erase` (Flash group) | the whole board | Erase the whole chip. |
+| `probe_reset` | the whole board | Reset; the CPU runs again unless `halt` is true. |
+| `probe_halt`, `probe_go` | the whole board | Halt or resume the CPU. |
 | `probe_read_memory` | no | `address`, `length` (up to 64 KiB). Returns a hex dump. benchhub does not halt the CPU for it: an Arm chip is read while it runs, an ESP32 only while halted. Memory the probe cannot read is an error, never zeros; with OpenOCD the error carries OpenOCD's reason (`Failed to read memory at 0x60000000`), and `probe_log` has the rest. |
-| `probe_write_memory` | yes | `address`, `data` as hex bytes in memory order (`"efbeadde"` writes 0xdeadbeef). RAM and peripherals only; flash goes through `probe_flash`. A write that reaches flash, as the probe software's memory map marks it, is refused (`this is flash`): the chip would ignore it. |
+| `probe_write_memory` | the whole board | `address`, `data` as hex bytes in memory order (`"efbeadde"` writes 0xdeadbeef). RAM and peripherals only; flash goes through `probe_flash`. A write that reaches flash, as the probe software's memory map marks it, is refused (`this is flash`): the chip would ignore it. |
 | `probe_registers` | no | Core registers, by the core's own names: `r0`…`xpsr` on Arm (with OpenOCD also `msp`, `psp`, `primask`, `basepri`, `faultmask`, `control` and the FPU's), `pc`, `a0`…`a15`, `ps`, `exccause`, … on an ESP32's Xtensa core. The CPU must be halted. |
-| `probe_write_register` | yes | `name` as `probe_registers` shows it, `value`. The CPU must be halted. |
-| `probe_monitor` | yes | `command`: a J-Link GDB Server monitor command (`regs`, `memU32 0x20000000`, `reset 0`, …), or with OpenOCD an OpenOCD command (`reset init`, `mdw 0x20000000 4`, `wp 0x20000100 4 w`, …). Returns its output. |
+| `probe_write_register` | the whole board | `name` as `probe_registers` shows it, `value`. The CPU must be halted. |
+| `probe_monitor` | the whole board | `command`: a J-Link GDB Server monitor command (`regs`, `memU32 0x20000000`, `reset 0`, …), or with OpenOCD an OpenOCD command (`reset init`, `mdw 0x20000000 4`, `wp 0x20000100 4 w`, …). Returns its output. |
 | `probe_log` | no | The recent output of the J-Link GDB Server and of each flash or erase run (nrfutil or J-Link Commander), with their command lines, or OpenOCD's output; `lines` (default 60). The server logs each request and why one failed. |
 
 If the board's firmware uses SEGGER RTT, its channel 0 is a console named `rtt`: use `console_read`, `console_write` and `console_exec` on it as on a serial port.
@@ -107,9 +109,9 @@ For boards whose supply runs through a USB relay (`list_targets` shows `power`);
 | Tool | Needs control | What it does |
 |---|---|---|
 | `power_status` | no | `on`, `off` or `unknown` (a relay that cannot be read back and has not been set since benchhub started; the board is most likely on). |
-| `power_cycle` | yes | Off, wait (`off_ms`; default: the device's setting, usually 2000), on. With `expect` it then waits for that pattern in the console output from before the power went off, and with `send` replies inside the server the moment it matches; `console` and `timeout_ms` as in `console_expect_send`. Use this to stop in a bootloader: its autoboot window is shorter than the time until your next call. |
-| `power_off` | yes | Off, until `power_on`. Do not leave a board off when you are done. |
-| `power_on` | yes | On. |
+| `power_cycle` | the whole board | Off, wait (`off_ms`; default: the device's setting, usually 2000), on. With `expect` it then waits for that pattern in the console output from before the power went off, and with `send` replies inside the server the moment it matches; `console` and `timeout_ms` as in `console_expect_send`. Use this to stop in a bootloader: its autoboot window is shorter than the time until your next call. |
+| `power_off` | the whole board | Off, until `power_on`. Do not leave a board off when you are done. |
+| `power_on` | the whole board | On. |
 
 `power_on` and `power_cycle` say where the console output after them starts (`since=N`); pass it to `console_expect` or `console_read`.
 
@@ -136,9 +138,9 @@ At most four devices are connected at once. A connection whose owner makes no Bl
 
 | Code | Meaning | What to do |
 |---|---|---|
-| `not_holder` | You must call `acquire_control` first. | Acquire, then retry. |
-| `held` | Someone else holds control. | Do not take it; ask the human. |
-| `revoked` | A human took control while your call was waiting. | Stop, read the console, ask before acquiring again. |
+| `not_holder` | You do not hold what the call needs. The message says what: `call acquire_control with consoles ["shell"] (or for the whole board)` for a console tool, `this needs the whole board: call acquire_control without consoles` for `connect`, `disconnect`, power, probe and `serial_flash`. | Acquire that, then retry. |
+| `held` | Someone else holds a console, or part of the board, that you need. The message names the console and the holder. | Do not take it; ask the human. Another console may still be free. |
+| `revoked` | A human took the console (or the whole board) while your call was waiting. You keep the consoles that were not taken. | Stop, read the console, ask before acquiring again. |
 | `forbidden` | Your access to this device, or to this console, does not allow the operation: for example you may only view the board, your grant covers only some consoles, or your user has no Bluetooth permission. HTTP 403. | Do not retry. Ask the board's owner for access. |
 | `timeout` | The pattern or prompt did not appear in time. The message includes the output seen so far. | Read it; adjust the pattern or the timeout. After an `exec` timeout the command may still be running: send `\x03` and expect the prompt from the offset `console_write` returned. |
 | `disconnected` | The board is disconnected: its ports are closed. | `acquire_control`, then `connect`. |
@@ -181,8 +183,8 @@ Without an automatic login you have to answer the prompts yourself with `console
 
 ```text
 list_targets
-acquire_control
-connect                                        → if the board shows "connected": false
+acquire_control                                → the whole board; consoles: ["shell"] takes only the shell
+connect                                        → if the board shows "connected": false (needs the whole board)
 console_read                                   → see what is on screen, note next
 console_exec        cmd: "uname -a"
 console_write       data: "reboot\r"
@@ -199,7 +201,7 @@ Every tool has a REST endpoint under `/api/v1/targets/{target}`:
 | Method and path | Body |
 |---|---|
 | `GET /api/v1/targets` | → the boards you may see, each with `your_level`, and each console with its own `your_level` |
-| `POST …/control/acquire`, `POST …/control/release` | |
+| `POST …/control/acquire`, `POST …/control/release` | `{"consoles": ["shell"]}` (optional; an empty or missing body means the whole board) → the new `control`: `{"state": "free"\|"human"\|"agent"\|"partial", "holder", "since", "consoles": [{"name", "state", "holder", "since"}]}` |
 | `POST …/connect`, `POST …/disconnect` | `{"take_over": true}` (connect, optional) → the board's status |
 | `GET …/consoles/{console}/read?since=&max_bytes=&wait_ms=&raw=` | |
 | `POST …/consoles/{console}/write` | `{"data": "ls\\r"}` → `{"written", "since"}`; pass `since` to `expect` |
@@ -233,4 +235,4 @@ Every tool has a REST endpoint under `/api/v1/targets/{target}`:
 | `POST …/probe/monitor` | `{"command": "regs"}` → `{"output"}` |
 | `GET …/probe/log` | → `{"log"}` |
 
-Errors use HTTP status codes (401, 403, 404, 408 timeout, 409 control, 501, 503) with a JSON body `{"error", "code", "holder"?, "partial"?}`.
+Errors use HTTP status codes (401, 403, 404, 408 timeout, 409 control, 501, 503) with a JSON body `{"error", "code", "holder"?, "resource"?, "partial"?}`; a refused control request names the `resource` (a console) and its `holder`.

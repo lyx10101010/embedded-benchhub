@@ -34,7 +34,7 @@ Click **Send file…** in the header, or drop the file on the terminal of a boar
 ## For agents
 
 ```text
-acquire_control
+acquire_control                                                           → the whole board, for power_cycle
 power_cycle        expect: "Hit any key to stop autoboot"  send: "4"     → or reboot + console_expect_send
 console_exec       cmd: "help"                                           → loadb or loady?
 console_send_file  protocol: "kermit"  command: "loadb 0x80100000"  file_id: "3f2a…"
@@ -63,9 +63,9 @@ It prints the progress on standard error and the result on standard output.
 
 ## Rules
 
-- Sending needs control, like typing. A person takes it on the fly when the board is free.
+- Sending needs control of the console the file goes over, like typing; other consoles of the board may be held by someone else. A person takes it on the fly when that console is free. (`acquire_control` with `consoles: ["uart"]` is enough for an agent, unless the same session also power cycles the board.)
 - While a transfer runs, nothing else can be typed on that console (`transfer_running`), also not by the one who started it.
-- A person taking control back stops an agent's transfer at once (`revoked`); the bootloader is told to give up.
+- A person taking that console back stops an agent's transfer at once (`revoked`); the bootloader is told to give up.
 - The timeline says which file was sent, by whom, how large and how fast. The file's bytes are not in the session log.
 - Files up to 64 MiB.
 

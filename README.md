@@ -7,7 +7,7 @@
 <h3 align="center">Share the hardware on your bench between you and your AI agent.</h3>
 
 <p align="center">
-  <b>Serial and SSH consoles, debug probes, flashing, power switches and Bluetooth LE. You in the browser, the agent over MCP, and only one of you at the controls at a time.</b>
+  <b>Serial and SSH consoles, debug probes, flashing, power switches and Bluetooth LE. You in the browser, the agent over MCP, and only one of you at the controls of each console at a time.</b>
 </p>
 
 <p align="center">
@@ -32,7 +32,7 @@ benchhub runs on the PC with the serial adapter and becomes the only program tha
 
 - you watch and type in a browser terminal, from that PC or anywhere on the LAN;
 - your agent reads, waits for patterns and runs commands through MCP tools;
-- one of you holds control at a time. You can always take it back, and the agent's pending call stops at once.
+- control is held per console, so the agent can work in the board's Linux shell while you watch U-Boot on the serial console. Only power, flashing and the probe need the whole board. You can always take a console back, and the agent's pending call stops at once.
 
 It is probably not for you if the agent already runs on the machine with the serial port and you never need to watch. Use a local serial MCP server then.
 
@@ -47,7 +47,7 @@ It is probably not for you if the agent already runs on the machine with the ser
    ```
 
 2. Run it. Double-click `benchhub.exe` on Windows, or run `benchhub` on Linux or macOS. On first start it writes `benchhub.yaml` next to the program and opens your browser. Later starts open the page only when it is not open already: a tab left from before carries on, and loads itself again after an update. On Windows, allow the firewall prompt for private networks; benchhub then sits behind an icon in the notification area, where **Quit benchhub** stops it.
-3. In the browser, open the **Add device** tab and click the card of your serial port, set the baud rate and click **Add device**, then **Connect**. The console appears. A device can have several consoles: on its page under **Devices** (the pencil above the terminal opens it), **Consoles** tab, click **+ SSH** to add a shell over the network next to the serial console (address, user and password or key file, or neither for a board without a password), or **+ Serial** for a second serial port. They are one device under one control, with a tab per console, or up to four side by side. For a board with a SEGGER J-Link, open the **Debug probe** tab of its page, tick **This board has a debug probe** and enter the chip, for example `nRF54L10_M33` (install the [J-Link software](https://www.segger.com/downloads/jlink/) first).
+3. In the browser, open the **Add device** tab and click the card of your serial port, set the baud rate and click **Add device**, then **Connect**. The console appears. A device can have several consoles: on its page under **Devices** (the pencil above the terminal opens it), **Consoles** tab, click **+ SSH** to add a shell over the network next to the serial console (address, user and password or key file, or neither for a board without a password), or **+ Serial** for a second serial port. They are one device, with control held per console and a tab per console, or up to four side by side. For a board with a SEGGER J-Link, open the **Debug probe** tab of its page, tick **This board has a debug probe** and enter the chip, for example `nRF54L10_M33` (install the [J-Link software](https://www.segger.com/downloads/jlink/) first).
 
    benchhub never opens a port on its own: devices start disconnected, and **Connect** / **Disconnect** open and close all of a device's ports (serial or SSH console, J-Link). So you can keep several device profiles that share one COM port or J-Link and connect the one you need; benchhub offers to switch when the port is taken.
 4. Open the **Connect** tab, pick an agent (or create one and tick the boards it may operate), copy the `claude mcp add …` command and run it where your agent runs. For a colleague, add a user on the **Users** tab: they open `http://<bench-pc>:7300/` and sign in with their name and password.
@@ -68,8 +68,8 @@ bench PC: benchhub (the only program that opens them)
 ```
 
 - **One ring buffer, many readers.** Every byte from the board gets an offset. The browser, the agent and scripts each read from their own cursor, so nobody steals output from anyone else.
-- **Human-first control.** A board is free, held by a human, or held by an agent. Agents must acquire it, and get it only when it is free. Whoever has `manage` on the board, such as an administrator, can take it at any time.
-- **Target → resources → drivers.** A board owns resources: consoles (a serial port, a shell over SSH, or the firmware's J-Link RTT channel), a debug probe (SEGGER J-Link), and a power switch (a USB relay). Control covers all of them at once. The bench PC's Bluetooth adapter is the bench's, not a board's: whoever opens a connection owns it.
+- **Human-first control, per console.** Each console of a board is free, held by a human, or held by an agent. Agents must acquire what they use, and get it only when it is free, so one can work in the shell while a person types on the serial console. Power, the probe, flashing over serial, connecting and disconnecting need the whole board: every console and the board's own operations. Whoever has `manage` on a console, such as an administrator, can take it at any time.
+- **Target → resources → drivers.** A board owns resources: consoles (a serial port, a shell over SSH, or the firmware's J-Link RTT channel), a debug probe (SEGGER J-Link), and a power switch (a USB relay). Control is held per console, and the whole board is every console plus the board's own operations (power, the probe, flashing, connecting). The bench PC's Bluetooth adapter is the bench's, not a board's: whoever opens a connection owns it.
 
 More in [docs/design.md](docs/design.md).
 
@@ -79,10 +79,15 @@ More in [docs/design.md](docs/design.md).
 
 | You do | What happens |
 |---|---|
-| Type on a free board | You get control, like a normal terminal. |
-| Click **Hand to AI** | You release control, so the agent can acquire it. |
-| Type while the agent holds the board | Nothing is sent. A banner offers **Take back**. |
-| Click **Take back** | You get control, if you have `manage` on the board (administrators and the bench PC's browser do). The agent's pending `exec` or `expect_send` fails with `revoked`. With `operate` you wait until it is released. |
+| Type in a console nobody holds | You get control of that console, like a normal terminal. The board's other consoles stay as they were. |
+| Click **Hand to AI** | You release everything you hold on the board, so the agent can acquire it. |
+| Type in a console the agent holds | Nothing is sent. A banner offers **Take control**. |
+| Click **Take control** (in the banner, or in the header for the pane you clicked) | You get that console, if you have `manage` on it (administrators and the bench PC's browser do). The agent's pending `exec` or `expect_send` on it fails with `revoked`; the agent keeps its other consoles. With `operate` you wait until it is released. |
+| Open the header's **▾** menu and click **Take the whole board** | You get every console and the board's own operations, if you have `manage` on all of them. |
+| Open the **▾** menu and click **Release everything** | You release everything you hold on the board. |
+| Click a power, probe or flash button | It takes the whole board for you when every console is free or yours. When someone else holds a console, the button is disabled and its tooltip says who holds which one; with `manage` on the board, **Take the whole board** appears next to it, behind a confirmation. |
+
+Each pane's header shows who holds its console (**Free**, **You**, or the holder's name, for an agent **AI: name**), and the device list shows **Free**, the holder's name, or **Shared** when several people or agents hold different consoles.
 
 ### Tools for agents
 
@@ -95,7 +100,7 @@ More in [docs/design.md](docs/design.md).
 | `console_write` | Send raw keys: `\r`, `\x03` (Ctrl-C), … |
 | `console_break`, `console_set_lines`, `console_config` | Line break, DTR/RTS, baud rate. |
 | `console_send_file` | Send a file to a bootloader over the serial line: Kermit (U-Boot `loadb`) or YMODEM (`loady`). |
-| `acquire_control`, `release_control`, `list_targets`, `get_log` | Control and inspection. |
+| `acquire_control`, `release_control`, `list_targets`, `get_log` | Control and inspection. `acquire_control` with `consoles: ["shell"]` takes only that console; without `consoles` it takes the whole board, which `connect`, `disconnect`, power, probe and `serial_flash` need. `list_targets` shows who holds each console. |
 | `connect`, `disconnect` | Open or close a board's ports (it starts disconnected); `take_over` switches a shared port from another board. |
 | `probe_flash`, `probe_erase` | Program a `.hex`, `.elf`, `.bin` or `.srec`, then reset and run it; erase the chip. Off until you turn them on in **Settings → AI tools**. |
 | `serial_flash` | Program a chip over its serial console with esptool (ESP32), then reset it. Off until you turn it on in **Settings → AI tools**. |
@@ -121,11 +126,11 @@ Some boards ask for a user name and password on the serial console after every r
 
 ### Your own debugger
 
-When you want breakpoints and single steps, attach your own GDB or VS Code to the port on the **GDB** button (`target remote localhost:3331`), without disconnecting the device. benchhub steps aside while you are attached and takes the probe back when you leave; agents get `debugger_attached` meanwhile. From another computer the debugger comes through benchhub's SSH server, so nothing unauthenticated listens on the network. See [docs/debugging.md](docs/debugging.md).
+When you want breakpoints and single steps, attach your own GDB or VS Code to the port on the **GDB** button (`target remote localhost:3331`), without disconnecting the device. benchhub steps aside while you are attached and takes the probe back when you leave; agents get `debugger_attached` meanwhile. Attaching needs the whole board and takes it only when nobody else holds any part of it; to debug while someone holds a console, take the whole board first. From another computer the debugger comes through benchhub's SSH server, so nothing unauthenticated listens on the network. See [docs/debugging.md](docs/debugging.md).
 
 ### Power control (USB relay)
 
-A board that hangs, or whose network is gone, needs its plug pulled. Wire a cheap USB relay board (an LCUS-1 serial relay, or a USB HID relay) into the board's DC supply and tick **This board's power goes through a USB relay** in the device's settings. You get **Power cycle**, **Off** and **On** above the terminal; the agent gets `power_cycle`, which can also wait for "Hit any key to stop autoboot" and answer it inside the server, so it reaches the bootloader on its own. Switching needs control, like typing does. What to buy and how to wire it: [docs/power.md](docs/power.md).
+A board that hangs, or whose network is gone, needs its plug pulled. Wire a cheap USB relay board (an LCUS-1 serial relay, or a USB HID relay) into the board's DC supply and tick **This board's power goes through a USB relay** in the device's settings. You get **Power cycle**, **Off** and **On** above the terminal; the agent gets `power_cycle`, which can also wait for "Hit any key to stop autoboot" and answer it inside the server, so it reaches the bootloader on its own. Switching needs the whole board: every console must be free or yours. What to buy and how to wire it: [docs/power.md](docs/power.md).
 
 ### Files for a bootloader without network
 
@@ -145,11 +150,11 @@ Supported on Windows 10 or later and Linux. Pairing is not supported. Scanning w
 
 ### Browser terminal and timeline
 
-The web UI is embedded in the binary, so there is nothing to install. Tabs run along the top: **Console** (the terminals), **Devices** (a page for each device: its consoles, debug probe, power relay and who may use it), **Add device** (a card for every serial port found on the PC, plus an SSH console or an empty device), **Users**, **Connect**, **Settings** and, when the PC has a Bluetooth adapter you may use, **Bluetooth**. People who are not administrators see only **Console** (and **Bluetooth** when allowed). Every page has its own address, so Back, Forward and bookmarks work. Changes are saved to `benchhub.yaml`. A USB-serial adapter that has a serial number is found by it, so the device keeps working when the adapter turns up as another `COM` port or `/dev/ttyUSB` number. On the **Console** tab the device list can be hidden or dragged wider, and the device's name above the terminal switches devices. The layout menu shows up to four of a device's consoles at once (one, two side by side or stacked, three or four): each pane has its own console picker, keys go to the pane you clicked, and the browser remembers the layout for each device. The page shows the consoles, who holds control, and a timeline of every write, break, exec and control change, with agent actions highlighted. The **Keys** menu sends what the browser or an extension would take (Esc with Vimium, Ctrl-C, Ctrl-W) and a serial break; Ctrl+Backspace also sends Ctrl-W, since the browser keeps Ctrl+W for closing the tab, and a hint appears whenever the terminal loses keyboard focus.
+The web UI is embedded in the binary, so there is nothing to install. Tabs run along the top: **Console** (the terminals), **Devices** (a page for each device: its consoles, debug probe, power relay and who may use it), **Add device** (a card for every serial port found on the PC, plus an SSH console or an empty device), **Users**, **Connect**, **Settings** and, when the PC has a Bluetooth adapter you may use, **Bluetooth**. People who are not administrators see only **Console** (and **Bluetooth** when allowed). Every page has its own address, so Back, Forward and bookmarks work. Changes are saved to `benchhub.yaml`. A USB-serial adapter that has a serial number is found by it, so the device keeps working when the adapter turns up as another `COM` port or `/dev/ttyUSB` number. On the **Console** tab the device list can be hidden or dragged wider, and the device's name above the terminal switches devices. The layout menu shows up to four of a device's consoles at once (one, two side by side or stacked, three or four): each pane has its own console picker, keys go to the pane you clicked, and the browser remembers the layout for each device. The page shows the consoles, who holds each of them, and a timeline of every write, break, exec and control change, with agent actions highlighted. The **Keys** menu sends what the browser or an extension would take (Esc with Vimium, Ctrl-C, Ctrl-W) and a serial break; Ctrl+Backspace also sends Ctrl-W, since the browser keeps Ctrl+W for closing the tab, and a hint appears whenever the terminal loses keyboard focus.
 
 ### Your own terminal over SSH
 
-Prefer PuTTY or `ssh`? Turn on SSH in **Settings → Network** first (it is off until you do). Then `ssh -p 7322 <user>+<device>@<bench-pc>` attaches to a device's console, for example `alice+router-01`. The password is the user's own password or personal token; public keys listed under the user on the **Users** tab log in without one. A bare `<device>@<bench-pc>` works when the password is a personal token, which names its owner. A browser's session is not an SSH password. A user sees and may type only where the device's access allows; the control rules are the browser's, and <kbd>Ctrl</kbd>+<kbd>]</kbd> opens a menu: take control, hand to AI, break, connect, disconnect, quit. The exact command is on the **Connect** tab.
+Prefer PuTTY or `ssh`? Turn on SSH in **Settings → Network** first (it is off until you do). Then `ssh -p 7322 <user>+<device>@<bench-pc>` attaches to a device's console, for example `alice+router-01`. The password is the user's own password or personal token; public keys listed under the user on the **Users** tab log in without one. A bare `<device>@<bench-pc>` works when the password is a personal token, which names its owner. A browser's session is not an SSH password. A user sees and may type only where the device's access allows; the control rules are the browser's: attaching takes only that console, when it is free. <kbd>Ctrl</kbd>+<kbd>]</kbd> opens a menu: `t` takes this console, `w` the whole board, `r` releases everything you hold (hand to AI), `b` sends a break, `c` connects, `d` disconnects, `q` quits. The exact command is on the **Connect** tab.
 
 ### From the command line
 
@@ -159,19 +164,20 @@ The same program is also a client for a running benchhub, for scripts and for pe
 export BENCHHUB_URL=http://<bench-pc>:7300
 export BENCHHUB_TOKEN=<your personal token>   # not needed on the bench PC itself
 
-benchhub list                         # devices, who holds control
+benchhub list                         # devices, who holds each console
 benchhub connect router-01            # open its ports
-benchhub take router-01               # take control
+benchhub take router-01               # take the whole board
+benchhub take router-01 shell         # take only the console "shell"
 benchhub exec router-01 uname -a      # run a command, print its output
 benchhub read router-01               # the newest console output
-benchhub attach router-01             # the console in this terminal; Ctrl+] then q quits
+benchhub attach router-01             # the console in this terminal; Ctrl+] then t takes it, w the whole board, r releases, q quits
 benchhub send -command loadb router-01 uImage.bin   # a file to the bootloader, over the console
 benchhub power router-01 cycle        # pull the plug and put it back (with a USB relay)
 benchhub ble scan                     # Bluetooth LE devices advertising near the bench
 benchhub release router-01
 ```
 
-The rules are the server's: you may type only where your access allows it, and `exec` needs control. Exit codes tell scripts why a command failed: `3` when it was refused (someone else holds control, you may only watch, a busy console) and `124` when a command did not return in time, with what it printed so far on standard output. `-json` prints the server's reply, `-console NAME` picks another console than the first.
+The rules are the server's: you may type only where your access allows it, and `exec` needs control of its console. Exit codes tell scripts why a command failed: `3` when it was refused (someone else holds the console, you may only watch, a busy console) and `124` when a command did not return in time, with what it printed so far on standard output. `-json` prints the server's reply, `-console NAME` picks another console than the first.
 
 ### Updating
 
@@ -195,16 +201,16 @@ A serial console is usually a root shell. benchhub protects it like one:
   |---|---|
   | `none` | not see the board at all |
   | `view` | read its consoles, status and logs |
-  | `operate` | also take control when it is free, type, and use its probe and power switch |
+  | `operate` | also take control of what is free, type, and use its probe and power switch (which need the whole board) |
   | `manage` | also take control from whoever holds it |
 
-  A board with no access settings can be viewed by every signed-in user, and operated by administrators. A grant can name some consoles only: that user may type there but not power, flash, reset, connect or disconnect the board. Reading follows the same rule: a user sees the output and the session log of the consoles they may view, and the probe, power switch and the board's own events only with `view` on the whole board. Agents never get more than `operate`. A user who may not see a board is told it does not exist; one who may see it but not do something gets `forbidden`. Bluetooth belongs to the PC, not to a board: each user has a Bluetooth permission (off by default; administrators always have it).
+  A board with no access settings can be viewed by every signed-in user, and operated by administrators. A grant can name some consoles only: that user may type there but not power, flash, reset, connect or disconnect the board, or take the whole board. Reading follows the same rule: a user sees the output and the session log of the consoles they may view, and the probe, power switch and the board's own events only with `view` on the whole board. Agents never get more than `operate`. A user who may not see a board is told it does not exist; one who may see it but not do something gets `forbidden`. Bluetooth belongs to the PC, not to a board: each user has a Bluetooth permission (off by default; administrators always have it).
 - After a failed password login, the next attempt from the same address, and the next attempt for the same user name from any address, waits: from 250 ms, doubling up to 5 s. Attempts sent at the same time take turns, and signing in to your own account does not reset the delay for another, so passwords cannot be guessed quickly. When failures have pushed the next turn more than 30 s away, a login is refused at once with "too many failed logins" (HTTP 429), and benchhub logs a warning with the user name and the address, so you can see that someone is guessing.
 - Every account on the bench PC is its administrator: the bench PC's browser needs no sign-in, and any program run there can do what it does. On a shared server run benchhub under an account of its own; see [docs/linux-service.md](docs/linux-service.md).
 - benchhub serves plain HTTP, so a password typed on the LAN can be read by someone watching it. For a bench you share, keep benchhub on `127.0.0.1` and use an SSH tunnel, or put a TLS reverse proxy in front: see [docs/linux-service.md](docs/linux-service.md).
 - benchhub listens on your LAN (`0.0.0.0:7300`) so agents on other machines can reach it. Use `-listen 127.0.0.1:7300` to keep it on one machine for a run. **Settings → Network** changes where it listens (every network, this computer only, or one of its addresses; this computer's browser always keeps `127.0.0.1`), the web port, and turns the SSH server (port 7322) on or off; changes apply at once. SSH is off until you turn it on.
 - **Never expose it to the internet.**
-- A person who stops typing for 10 minutes gives control back automatically, so an agent is not locked out forever, and an agent that goes quiet for 10 minutes gives it back too. Change both in **Settings → General**, from 1 minute to 1 hour, or never.
+- A person who stops typing for 10 minutes gives back everything they hold on the board automatically, so an agent is not locked out forever, and an agent that goes quiet for 10 minutes gives it back too. Change both in **Settings → General**, from 1 minute to 1 hour, or never.
 
 ## Run as a service on Linux
 
@@ -212,7 +218,7 @@ benchhub can run on a Linux machine without a screen, start with it, and be admi
 
 ## Roadmap
 
-- **Done**: serial and SSH consoles, serial ports found by USB serial number, automatic login on serial consoles, a command-line client, a tray icon on Windows, an SSH server for your own terminal, power control with USB relays, Kermit and YMODEM file transfer to bootloaders, GDB access for people, other probes through OpenOCD (experimental), flashing ESP32 boards over the serial port with esptool (experimental), Bluetooth LE through the PC's adapter, for any device in range (experimental), SEGGER J-Link (flash, erase, reset, halt, memory, registers, RTT console), control handover, web terminal, MCP and REST, named users with per-board access levels, a systemd service setup.
+- **Done**: serial and SSH consoles, serial ports found by USB serial number, automatic login on serial consoles, a command-line client, a tray icon on Windows, an SSH server for your own terminal, power control with USB relays, Kermit and YMODEM file transfer to bootloaders, GDB access for people, other probes through OpenOCD (experimental), flashing ESP32 boards over the serial port with esptool (experimental), Bluetooth LE through the PC's adapter, for any device in range (experimental), SEGGER J-Link (flash, erase, reset, halt, memory, registers, RTT console), control per console and handover, web terminal, MCP and REST, named users with per-board access levels, a systemd service setup.
 - **P3**: OpenOCD on real hardware: ST-Link, CMSIS-DAP, ESP32. esptool flashing on real hardware. Bluetooth LE connections on real hardware.
 
 ## License
