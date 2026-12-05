@@ -624,8 +624,7 @@ func TestHandshakeMITM(t *testing.T) {
 	relay := meshKey(9)
 	go func() {
 		defer r1.Close()
-		var id string
-		cfg, err := acceptorConfig(relay, &id)
+		cfg, err := acceptorConfig(relay)
 		if err != nil {
 			return
 		}
@@ -656,10 +655,13 @@ func TestHandshakeMITM(t *testing.T) {
 	if acc.err == nil || acc.tc != nil {
 		t.Fatalf("acceptor through the relay: %v, %v", acc.tc, acc.err)
 	}
-	for _, p := range acc.asked() {
-		if p.ID != idOf(relay) {
-			t.Fatalf("decide saw %+v: the relay passed on another ID", p)
-		}
+	// The relay did reach decide, as itself: the check is not vacuous.
+	asked := acc.asked()
+	if len(asked) != 1 {
+		t.Fatalf("decide was asked %d times: %+v", len(asked), asked)
+	}
+	if asked[0].ID != idOf(relay) {
+		t.Fatalf("decide saw %+v: the relay passed on another ID", asked[0])
 	}
 }
 
@@ -723,12 +725,33 @@ func TestHandshakeNonEd25519ClientCert(t *testing.T) {
 			t.Fatalf("dialer: %v, %v", tc, err)
 		}
 	})
+	t.Run("acceptor with the right key and a second certificate", func(t *testing.T) {
+		d, a := connPair(t)
+		c := mustCert(t, keyB)
+		c.Certificate = append(c.Certificate, mustCert(t, meshKey(4)).Certificate[0])
+		go func() {
+			defer a.Close()
+			a.SetDeadline(time.Now().Add(5 * time.Second))
+			tls.Server(a, &tls.Config{
+				MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
+				Certificates: []tls.Certificate{c}, ClientAuth: tls.RequireAnyClientCert,
+			}).Handshake()
+		}()
+		tc, _, err := dialAs(d, keyA, idOf(keyB))
+		var w *wrongIDError
+		if !errors.As(err, &w) || tc != nil {
+			t.Fatalf("dialer: %v, %v", tc, err)
+		}
+		if msg := err.Error(); strings.Contains(msg, "no hub key") || !strings.Contains(msg, "2 certificates") {
+			t.Fatalf("error %q", msg)
+		}
+	})
 }
 
 func TestHandshakeTLS12Refused(t *testing.T) {
 	for _, cfg := range []func() (*tls.Config, error){
 		func() (*tls.Config, error) { return dialerConfig(keyA, idOf(keyB)) },
-		func() (*tls.Config, error) { var id string; return acceptorConfig(keyB, &id) },
+		func() (*tls.Config, error) { return acceptorConfig(keyB) },
 	} {
 		c, err := cfg()
 		if err != nil {
@@ -816,6 +839,9 @@ func TestHandshakeMalformedHello(t *testing.T) {
 		`{"name":"lab-a"} {}`,
 		`{"name":"lab-a","web_port":70000}`,
 		`{"name":"lab-a","web_port":-1}`,
+		"null",
+		` null`,
+		`"lab-a"`,
 	} {
 		t.Run(line, func(t *testing.T) {
 			d, a := connPair(t)
@@ -879,6 +905,57 @@ func TestHandshakePending(t *testing.T) {
 	}
 	if acc.p.ID != idOf(keyA) {
 		t.Fatalf("acceptor returned %+v", acc.p)
+	}
+}
+
+func TestHandshakeBadPortKeepsTheAnswer(t *testing.T) {
+	// A malformed web port matters only for a link that comes up: a
+	// pending or refused answer is still told as such.
+	for _, d := range []decision{{Result: resultPending}, {Result: resultRefused, Reason: "the link is off here"}} {
+		t.Run(d.Result, func(t *testing.T) {
+			dc, a := connPair(t)
+			self := helloB
+			self.WebPort = 70000
+			acc := startAcceptor(a, keyB, self, answer(d))
+			tc, got, err := dialAs(dc, keyA, idOf(keyB))
+			var pe *pendingError
+			var re *refusedError
+			switch {
+			case tc != nil:
+				t.Fatal("a connection")
+			case d.Result == resultPending && !errors.As(err, &pe):
+				t.Fatalf("want pending: %v", err)
+			case d.Result == resultRefused && (!errors.As(err, &re) || !strings.Contains(err.Error(), "the link is off here")):
+				t.Fatalf("want refused with the reason: %v", err)
+			}
+			if got.WebPort != 0 || got.Name != "lab-b" {
+				t.Fatalf("peer %+v", got)
+			}
+			acc.wait(t)
+		})
+	}
+	// An accepted answer with one is refused.
+	dc, a := connPair(t)
+	self := helloB
+	self.WebPort = -1
+	startAcceptor(a, keyB, self, answer(decision{Result: resultAccepted}))
+	if tc, _, err := dialAs(dc, keyA, idOf(keyB)); err == nil || tc != nil {
+		t.Fatalf("accepted with a bad port: %v, %v", tc, err)
+	}
+}
+
+func TestHandshakeAcceptorClearsInvalidName(t *testing.T) {
+	d, a := connPair(t)
+	acc := startAcceptor(a, keyB, helloB, answer(decision{Result: resultRefused, Reason: "a malformed name"}))
+	tc := helloClient(t, d)
+	go writeLine(tc, helloLine{Name: "Lab A\x1b", WebPort: 7301, Proto: 2})
+	readLine(tc, maxHandshakeLine)
+	acc.wait(t)
+	if asked := acc.asked(); len(asked) != 1 || asked[0].Name != "Lab A\x1b" {
+		t.Fatalf("decide was asked about %+v", asked)
+	}
+	if acc.p.Name != "" || acc.p.ID != idOf(keyA) {
+		t.Fatalf("returned peer %+v", acc.p)
 	}
 }
 

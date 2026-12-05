@@ -1,6 +1,7 @@
 package mesh
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/hmac"
@@ -37,9 +38,10 @@ const (
 	// proof cannot be sent back to the side that made it.
 	roleDialer   = "dialer"
 	roleAcceptor = "acceptor"
-	// certLifetime is how long the throwaway certificate is valid, and
-	// certRenew how old it may get before a new one is made. Nobody
-	// checks it; it only has to be a valid certificate.
+	// certLifetime is how long a hub's self-signed certificate is valid,
+	// and certRenew how old it may get before a new one is made. Nobody
+	// checks its dates, only its key; it only has to be a valid
+	// certificate.
 	certLifetime = 24 * time.Hour
 	certRenew    = 12 * time.Hour
 )
@@ -65,8 +67,9 @@ type proofLine struct {
 	Proof string `json:"proof"`
 }
 
-// errRefused is every refusal of the acceptor, whatever its reason: the
-// other side learns nothing from it.
+// errRefused is every refusal of the acceptor, whatever its reason. The
+// *refusal that wraps it holds the reason for this hub's log; the dialer
+// is told the reason in the result line.
 var errRefused = errors.New("mesh handshake refused")
 
 // refusal is the acceptor's reason for a refusal, for this hub's own log.
@@ -198,6 +201,11 @@ func readJSON(r io.Reader, v any) error {
 	b, err := readLine(r, maxHandshakeLine)
 	if err != nil {
 		return err
+	}
+	// Every message is an object: "null" would decode into nothing and
+	// leave v as it was.
+	if t := bytes.TrimLeft(b, " \t\r"); len(t) == 0 || t[0] != '{' {
+		return errors.New("a malformed message")
 	}
 	if err := json.Unmarshal(b, v); err != nil {
 		return errors.New("a malformed message")
@@ -401,11 +409,15 @@ func (e *pendingError) Unwrap() error { return errPending }
 
 // wrongIDError is a hub whose certificate does not have the key the link
 // expects: another hub at that address, or a man in the middle. got is
-// the ID it has, empty when it has no Ed25519 key at all.
-type wrongIDError struct{ got string }
+// the ID it has, empty when it has no Ed25519 key at all; problem says
+// what is wrong with a certificate chain that is not a hub's.
+type wrongIDError struct{ got, problem string }
 
 // Error says that the hub at the address is not the one wanted.
 func (e *wrongIDError) Error() string {
+	if e.problem != "" {
+		return "the hub there presented " + e.problem
+	}
 	if e.got == "" {
 		return "the hub there presented no hub key"
 	}
@@ -449,13 +461,19 @@ func dialHandshake(ctx context.Context, raw net.Conn, key ed25519.PrivateKey, wa
 	if err := readJSON(tc, &r); err != nil {
 		return nil, peer{}, fmt.Errorf("mesh handshake: reading the other hub's answer: %w", err)
 	}
-	if !validPort(r.WebPort) {
-		return nil, peer{}, errors.New("mesh handshake: the other hub sent a malformed answer")
+	// A bad web port only matters for a link that comes up: a pending or
+	// refused answer is still told as one, without the port.
+	port := r.WebPort
+	if !validPort(port) {
+		port = 0
 	}
-	p := peer{Name: validName(r.Name), ID: wantID, WebPort: r.WebPort, Proto: r.Proto, Version: printable(r.Version, maxVersionText)}
+	p := peer{Name: validName(r.Name), ID: wantID, WebPort: port, Proto: r.Proto, Version: printable(r.Version, maxVersionText)}
 	who := orOtherHub(p.Name)
 	switch r.Result {
 	case resultAccepted:
+		if !validPort(r.WebPort) {
+			return nil, p, errors.New("mesh handshake: the other hub sent a malformed answer")
+		}
 		if r.Proto != hello.Proto {
 			return nil, p, &refusedError{fmt.Sprintf("%s speaks mesh protocol %d; this hub speaks protocol %d", who, r.Proto, hello.Proto)}
 		}
@@ -485,14 +503,22 @@ func dialHandshake(ctx context.Context, raw net.Conn, key ed25519.PrivateKey, wa
 // failure the caller closes raw.
 func acceptHandshake(ctx context.Context, raw net.Conn, key ed25519.PrivateKey, self helloLine, decide func(p peer) decision) (*tls.Conn, peer, error) {
 	defer withDeadline(ctx, raw)()
-	var id string
-	cfg, err := acceptorConfig(key, &id)
+	cfg, err := acceptorConfig(key)
 	if err != nil {
 		return nil, peer{}, err
 	}
 	tc := tls.Server(raw, cfg)
 	if err := tc.HandshakeContext(ctx); err != nil {
 		return nil, peer{}, &refusal{why: "TLS: " + err.Error()}
+	}
+	// The ID is that of the certificate TLS checked the dialer's key
+	// against, read from the finished connection rather than kept from
+	// the callback.
+	var id string
+	if pc := tc.ConnectionState().PeerCertificates; len(pc) == 1 {
+		if pub, ok := pc[0].PublicKey.(ed25519.PublicKey); ok {
+			id = config.HubIDOf(pub)
+		}
 	}
 	if id == "" {
 		return nil, peer{}, &refusal{why: "TLS: no hub key"}
@@ -602,20 +628,18 @@ func keyTLS(key ed25519.PrivateKey) (*tls.Config, error) {
 }
 
 // acceptorConfig is the TLS configuration of the acceptor. It requires a
-// certificate of one Ed25519 key and sets *got to its hub ID; TLS has
-// then checked that the dialer holds the key.
-func acceptorConfig(key ed25519.PrivateKey, got *string) (*tls.Config, error) {
+// certificate of one Ed25519 key, and refuses any other during the
+// handshake; TLS then checks that the dialer holds the key.
+func acceptorConfig(key ed25519.PrivateKey) (*tls.Config, error) {
 	cfg, err := keyTLS(key)
 	if err != nil {
 		return nil, err
 	}
 	cfg.ClientAuth = tls.RequireAnyClientCert
 	cfg.VerifyPeerCertificate = func(raw [][]byte, _ [][]*x509.Certificate) error {
-		id, err := idOfChain(raw)
-		if err != nil {
-			return err
+		if _, problem := idOfChain(raw); problem != "" {
+			return errors.New(problem)
 		}
-		*got = id
 		return nil
 	}
 	return cfg, nil
@@ -636,30 +660,35 @@ func dialerConfig(key ed25519.PrivateKey, wantID string) (*tls.Config, error) {
 		for i, c := range cs.PeerCertificates {
 			raw[i] = c.Raw
 		}
-		id, err := idOfChain(raw)
-		if err != nil || id != wantID {
-			return &wrongIDError{got: id}
+		id, problem := idOfChain(raw)
+		if problem != "" || id != wantID {
+			return &wrongIDError{got: id, problem: problem}
 		}
 		return nil
 	}
 	return cfg, nil
 }
 
-// idOfChain returns the hub ID of a peer's certificates: exactly one, of
-// an Ed25519 key.
-func idOfChain(raw [][]byte) (string, error) {
-	if len(raw) != 1 {
-		return "", fmt.Errorf("%d certificates instead of one", len(raw))
+// idOfChain returns the hub ID of a peer's certificates, which must be
+// exactly one, of an Ed25519 key. Otherwise problem says what is wrong,
+// and id is the leaf's ID when the leaf has a hub key.
+func idOfChain(raw [][]byte) (id, problem string) {
+	if len(raw) == 0 {
+		return "", "no certificate"
 	}
 	c, err := x509.ParseCertificate(raw[0])
 	if err != nil {
-		return "", errors.New("a malformed certificate")
+		return "", "a malformed certificate"
 	}
-	pub, ok := c.PublicKey.(ed25519.PublicKey)
-	if !ok {
-		return "", errors.New("a certificate without an Ed25519 key")
+	if pub, ok := c.PublicKey.(ed25519.PublicKey); ok {
+		id = config.HubIDOf(pub)
+	} else {
+		return "", "no hub key"
 	}
-	return config.HubIDOf(pub), nil
+	if len(raw) != 1 {
+		return id, fmt.Sprintf("%d certificates instead of one", len(raw))
+	}
+	return id, ""
 }
 
 // decideLink is the acceptor's decision on a dialer p, in this order:
