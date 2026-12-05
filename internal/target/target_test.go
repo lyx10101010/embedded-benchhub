@@ -77,32 +77,32 @@ func newTarget(t *testing.T) (*Target, *loopPort, *io.PipeWriter) {
 
 func TestControlRules(t *testing.T) {
 	tg, _, _ := newTarget(t)
-	if _, err := tg.Acquire(viewer); !errors.Is(err, ErrForbidden) {
+	if _, err := tg.Acquire(viewer, nil); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("viewer acquire err = %v", err)
 	}
-	if _, err := tg.Acquire(claude); err != nil {
+	if _, err := tg.Acquire(claude, nil); err != nil {
 		t.Fatal(err)
 	}
 	var held *HeldError
-	if _, err := tg.Acquire(other); !errors.As(err, &held) || !held.Holder.Same(claude) {
+	if _, err := tg.Acquire(other, nil); !errors.As(err, &held) || !held.Holder.Same(claude) || held.Resource != "uart0" {
 		t.Fatalf("second agent err = %v", err)
 	}
 	// A human always wins.
-	c, err := tg.Acquire(alice)
+	c, err := tg.Acquire(alice, nil)
 	if err != nil || c.Holder == nil || !c.Holder.Same(alice) {
 		t.Fatalf("human acquire = %+v, %v", c, err)
 	}
-	if _, err := tg.Acquire(claude); !errors.As(err, &held) {
+	if _, err := tg.Acquire(claude, nil); !errors.As(err, &held) {
 		t.Fatalf("agent should not take from human, err = %v", err)
 	}
 	// Another human may take over from a human.
-	if _, err := tg.Acquire(bob); err != nil {
+	if _, err := tg.Acquire(bob, nil); err != nil {
 		t.Fatal(err)
 	}
-	if c := tg.Release(alice); c.State != "human" {
+	if c := tg.Release(alice, nil); c.State != "human" {
 		t.Fatalf("release by non-holder changed state: %+v", c)
 	}
-	if c := tg.Release(bob); c.State != "free" {
+	if c := tg.Release(bob, nil); c.State != "free" {
 		t.Fatalf("state after release = %+v", c)
 	}
 }
@@ -116,7 +116,7 @@ func TestAgentWriteRequiresControl(t *testing.T) {
 	if err := tg.Write(ctx, viewer, "", []byte("x"), WriteOptions{AutoAcquire: true}); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("viewer write err = %v", err)
 	}
-	if _, err := tg.Acquire(claude); err != nil {
+	if _, err := tg.Acquire(claude, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := tg.Write(ctx, claude, "uart0", []byte("ls\r"), WriteOptions{}); err != nil {
@@ -131,7 +131,7 @@ func TestAgentWriteRequiresControl(t *testing.T) {
 		t.Fatalf("typing while the agent holds control: err = %v", err)
 	}
 	// ...but on a free target a human just starts typing.
-	tg.Release(claude)
+	tg.Release(claude, nil)
 	if err := tg.Write(ctx, alice, "", []byte("q"), WriteOptions{AutoAcquire: true, Quiet: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestAgentWriteRequiresControl(t *testing.T) {
 
 func TestHumanTakeoverRevokesPendingAgentCall(t *testing.T) {
 	tg, _, _ := newTarget(t)
-	if _, err := tg.Acquire(claude); err != nil {
+	if _, err := tg.Acquire(claude, nil); err != nil {
 		t.Fatal(err)
 	}
 	errc := make(chan error, 1)
@@ -154,7 +154,7 @@ func TestHumanTakeoverRevokesPendingAgentCall(t *testing.T) {
 		errc <- err
 	}()
 	time.Sleep(30 * time.Millisecond)
-	if _, err := tg.Acquire(alice); err != nil {
+	if _, err := tg.Acquire(alice, nil); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -169,7 +169,7 @@ func TestHumanTakeoverRevokesPendingAgentCall(t *testing.T) {
 
 func TestExpectSendAndExecThroughTarget(t *testing.T) {
 	tg, port, feed := newTarget(t)
-	if _, err := tg.Acquire(claude); err != nil {
+	if _, err := tg.Acquire(claude, nil); err != nil {
 		t.Fatal(err)
 	}
 	go func() {
@@ -221,7 +221,7 @@ func TestPrintable(t *testing.T) {
 
 func TestReleaseIdleFreesIdleHumans(t *testing.T) {
 	tg, _, _ := newTarget(t)
-	if _, err := tg.Acquire(alice); err != nil {
+	if _, err := tg.Acquire(alice, nil); err != nil {
 		t.Fatal(err)
 	}
 	if tg.ReleaseIdle(time.Hour, 0) {
@@ -243,7 +243,7 @@ func TestReleaseIdleFreesIdleHumans(t *testing.T) {
 		t.Fatalf("idle human not released: %+v", tg.Control())
 	}
 	// The agent can now take over, and an agent limit of 0 never releases it.
-	if _, err := tg.Acquire(claude); err != nil {
+	if _, err := tg.Acquire(claude, nil); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(30 * time.Millisecond)
@@ -264,7 +264,7 @@ func TestReleaseIdleFreesIdleHumans(t *testing.T) {
 
 func TestCloseRevokesAndBlocks(t *testing.T) {
 	tg, _, _ := newTarget(t)
-	if _, err := tg.Acquire(claude); err != nil {
+	if _, err := tg.Acquire(claude, nil); err != nil {
 		t.Fatal(err)
 	}
 	errc := make(chan error, 1)
@@ -283,7 +283,7 @@ func TestCloseRevokesAndBlocks(t *testing.T) {
 	default:
 		t.Fatal("Done not closed")
 	}
-	if _, err := tg.Acquire(alice); !errors.Is(err, ErrRemoved) {
+	if _, err := tg.Acquire(alice, nil); !errors.Is(err, ErrRemoved) {
 		t.Fatalf("acquire after close: %v", err)
 	}
 }

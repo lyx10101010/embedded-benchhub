@@ -247,15 +247,15 @@ func (s *Server) wsReader(ctx context.Context, cancel context.CancelFunc, conn *
 			if IsTerminalReport(m.Data) {
 				// A terminal answering a query is not a person typing: never
 				// take control for it, and drop it unless we hold control.
-				if c := t.Control(); c.Holder == nil || !c.Holder.Same(actor) {
+				if !t.Holds(actor, console) {
 					continue
 				}
 			}
 			opErr = t.Write(ctx, actor, console, []byte(m.Data), target.WriteOptions{AutoAcquire: true, Quiet: true})
 		case "take":
-			_, opErr = t.Acquire(actor)
+			_, opErr = t.Acquire(actor, nil)
 		case "release":
-			t.Release(actor)
+			t.Release(actor, nil)
 		case "break":
 			opErr = t.Break(ctx, actor, console, time.Duration(m.MS)*time.Millisecond)
 		case "ping":

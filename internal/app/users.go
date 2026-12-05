@@ -117,7 +117,7 @@ func (a *App) RemoveUser(by auth.Principal, name string) error {
 		return err
 	}
 	for _, t := range a.Registry.All() {
-		t.Release(gone)
+		t.Release(gone, nil)
 	}
 	a.logger.Info("user removed", "user", name, "by", by.Actor.String())
 	return nil

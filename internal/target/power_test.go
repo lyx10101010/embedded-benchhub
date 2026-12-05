@@ -68,7 +68,7 @@ func TestPowerNeedsControl(t *testing.T) {
 	if err := tg.PowerCycle(ctx, claude, 0); !errors.Is(err, ErrNotHolder) {
 		t.Fatalf("agent cycle without control: %v", err)
 	}
-	if _, err := tg.Acquire(alice); err != nil {
+	if _, err := tg.Acquire(alice, nil); err != nil {
 		t.Fatal(err)
 	}
 	var held *HeldError
@@ -108,7 +108,7 @@ func TestPowerCycle(t *testing.T) {
 	p := &fakePower{}
 	tg.SetPower(p, 0)
 	ctx := context.Background()
-	if _, err := tg.Acquire(claude); err != nil {
+	if _, err := tg.Acquire(claude, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := tg.PowerCycle(ctx, claude, time.Hour); err == nil || !strings.Contains(err.Error(), "at most 1m0s") {
@@ -144,7 +144,7 @@ func TestPowerCycleTurnsBackOnWhenRevoked(t *testing.T) {
 	tg, _, _ := newTarget(t)
 	p := &fakePower{}
 	tg.SetPower(p, 0)
-	if _, err := tg.Acquire(claude); err != nil {
+	if _, err := tg.Acquire(claude, nil); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
@@ -153,7 +153,7 @@ func TestPowerCycleTurnsBackOnWhenRevoked(t *testing.T) {
 	for p.did() != "off" && time.Now().Before(deadline) {
 		time.Sleep(2 * time.Millisecond)
 	}
-	if _, err := tg.Acquire(alice); err != nil {
+	if _, err := tg.Acquire(alice, nil); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -173,7 +173,7 @@ func TestPowerFailureIsReported(t *testing.T) {
 	tg, _, _ := newTarget(t)
 	p := &fakePower{fail: errors.New("relay unplugged")}
 	tg.SetPower(p, 0)
-	if _, err := tg.Acquire(alice); err != nil {
+	if _, err := tg.Acquire(alice, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := tg.PowerSet(context.Background(), alice, false); err == nil || !strings.Contains(err.Error(), "relay unplugged") {

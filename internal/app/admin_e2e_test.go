@@ -362,7 +362,14 @@ func TestDeviceAccessFromTheConfiguration(t *testing.T) {
 	if code, _ := b.call("GET", "/api/v1/targets/open", viewerSecret, nil); code != 404 {
 		t.Fatalf("watcher sees a device with default none: %d", code)
 	}
-	b.json("POST", "/api/v1/targets/open/control/acquire", agentSecret, nil, 200)
+	// One console's grant gives that console, not the whole board.
+	if code, body := b.call("POST", "/api/v1/targets/open/control/acquire", agentSecret, nil); code != 403 {
+		t.Fatalf("agent with one console's grant acquired the whole board: %d %s", code, body)
+	}
+	tgOpen, _ := b.app.Registry.Get("open")
+	if _, err := tgOpen.Acquire(claudeActor, []string{"uart0"}); err != nil {
+		t.Fatalf("agent acquires its console: %v", err)
+	}
 
 	// An agent may not manage, and a grant must name consoles the device has.
 	for name, access := range map[string]map[string]any{

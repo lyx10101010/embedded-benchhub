@@ -130,7 +130,7 @@ func TestSerialFlashNeedsControl(t *testing.T) {
 	if _, err := tg.SerialFlash(ctx, claude, "uart0", app, false); !errors.Is(err, ErrNotHolder) {
 		t.Fatalf("agent without control: %v", err)
 	}
-	if _, err := tg.Acquire(alice); err != nil {
+	if _, err := tg.Acquire(alice, nil); err != nil {
 		t.Fatal(err)
 	}
 	var held *HeldError
@@ -157,7 +157,7 @@ func TestSerialFlashNeedsControl(t *testing.T) {
 func TestSerialFlashLendsThePortAndResets(t *testing.T) {
 	tg, f, lines := flashTarget(t, false)
 	f.wait = 100 * time.Millisecond
-	if _, err := tg.Acquire(claude); err != nil {
+	if _, err := tg.Acquire(claude, nil); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
@@ -214,7 +214,7 @@ func TestSerialFlashLendsThePortAndResets(t *testing.T) {
 func TestSerialFlashGivesThePortBack(t *testing.T) {
 	tg, f, lines := flashTarget(t, false)
 	f.fail = errors.New("exit status 2")
-	if _, err := tg.Acquire(claude); err != nil {
+	if _, err := tg.Acquire(claude, nil); err != nil {
 		t.Fatal(err)
 	}
 	res, err := tg.SerialFlash(context.Background(), claude, "uart0", app, false)
@@ -238,7 +238,7 @@ func TestSerialFlashGivesThePortBack(t *testing.T) {
 	for !strings.Contains(f.did(), "|") && time.Now().Before(deadline) {
 		time.Sleep(2 * time.Millisecond)
 	}
-	if _, err := tg.Acquire(alice); err != nil {
+	if _, err := tg.Acquire(alice, nil); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -262,7 +262,7 @@ func TestSerialFlashGivesThePortBack(t *testing.T) {
 // reset the chip; the flash still succeeded and says so.
 func TestSerialFlashWithoutModemLines(t *testing.T) {
 	tg, _, _ := flashTarget(t, true)
-	if _, err := tg.Acquire(alice); err != nil {
+	if _, err := tg.Acquire(alice, nil); err != nil {
 		t.Fatal(err)
 	}
 	res, err := tg.SerialFlash(context.Background(), alice, "uart0", app, false)

@@ -489,7 +489,7 @@ func (s *Server) send(ctx context.Context, ch ssh.Channel, wmu *sync.Mutex, t *t
 		return
 	}
 	if api.IsTerminalReport(string(data)) {
-		if c := t.Control(); c.Holder == nil || !c.Holder.Same(actor) {
+		if !t.Holds(actor, console) {
 			return
 		}
 	}
@@ -517,13 +517,13 @@ func (s *Server) menuChoice(ctx context.Context, ch ssh.Channel, wmu *sync.Mutex
 	defer wmu.Unlock()
 	switch key {
 	case 't', 'T':
-		if _, err := t.Acquire(actor); err != nil {
+		if _, err := t.Acquire(actor, nil); err != nil {
 			s.notice(ch, "%v", err)
 		} else {
 			s.notice(ch, "you have control")
 		}
 	case 'r', 'R':
-		t.Release(actor)
+		t.Release(actor, nil)
 		s.notice(ch, "control released; an AI agent can take it now")
 	case 'b', 'B':
 		if err := t.Break(ctx, actor, console, 250*time.Millisecond); err != nil {

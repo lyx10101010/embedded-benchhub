@@ -457,7 +457,7 @@ func (s *Server) acquire(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	c, err := t.Acquire(actor(r))
+	c, err := t.Acquire(actor(r), nil)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -511,7 +511,7 @@ func (s *Server) release(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, t.Release(actor(r)))
+	writeJSON(w, http.StatusOK, t.Release(actor(r), nil))
 }
 
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {

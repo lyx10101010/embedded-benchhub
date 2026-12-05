@@ -105,9 +105,9 @@ func (t *Target) Probe() (Probe, error) {
 	return t.probe, nil
 }
 
-// probeSession checks control like a console write: agents must hold
-// control, people take it on the fly when the target is free. It needs
-// operate access to the whole board, because it acts on the whole chip.
+// probeSession needs the whole board, because it acts on the whole chip:
+// agents must hold it, people take it on the fly when nobody else holds
+// any of it.
 func (t *Target) probeSession(ctx context.Context, a Actor) (Probe, context.Context, context.CancelFunc, error) {
 	p, err := t.Probe()
 	if err != nil {
@@ -342,10 +342,11 @@ func (t *Target) SetDebugPort(port int) {
 }
 
 // AttachDebugger gives the probe to a person's own debugger, such as GDB:
-// it returns the connection to the probe's GDB server. Attaching is taking
-// control, as Acquire does: a person who manages the board can do it at
-// any time, and whoever held the board loses it. While the debugger is
-// attached the probe operations of everyone else fail with ErrDebugger.
+// it returns the connection to the probe's GDB server. Attaching takes the
+// whole board on the fly: only when nobody else holds any of it, even for
+// someone who manages the board, who must take the whole board with
+// Acquire first. While the debugger is attached the probe operations of
+// everyone else fail with ErrDebugger.
 //
 // The returned context ends when the person loses control; the caller
 // must then close the connection. release gives the probe back.
@@ -370,7 +371,8 @@ func (t *Target) AttachDebugger(ctx context.Context, a Actor) (conn io.ReadWrite
 	if busy {
 		return nil, nil, nil, ErrDebugger
 	}
-	if _, err := t.Acquire(a); err != nil {
+	// On the fly: the whole board, only when nobody else holds any of it.
+	if _, err := t.acquire(a, nil, false); err != nil {
 		return nil, nil, nil, err
 	}
 	sctx, done, err := t.Session(ctx, a, "", false)

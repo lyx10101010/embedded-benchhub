@@ -1,0 +1,478 @@
+package target
+
+import (
+	"context"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/stream"
+)
+
+// The cast of the per-console control tests.
+var (
+	ctlX     = Actor{Kind: KindAgent, Name: "x"}
+	ctlBoss  = Actor{Kind: KindHuman, Name: "boss", Admin: true}
+	ctlCarol = Actor{Kind: KindHuman, Name: "carol"}
+	ctlDave  = Actor{Kind: KindHuman, Name: "dave"}
+	ctlEve   = Actor{Kind: KindHuman, Name: "eve"}
+)
+
+// ctlAccess: alice and x operate the board, carol manages uart only and
+// everyone else watches.
+var ctlAccess = Access{Default: LevelView, Grants: []Grant{
+	{User: "alice", Level: LevelOperate},
+	{User: "x", Level: LevelOperate},
+	{User: "carol", Level: LevelManage, Consoles: []string{"uart"}},
+}}
+
+// consolesTarget is a board with the named consoles, all open, in that
+// order.
+func consolesTarget(t *testing.T, acc Access, names ...string) *Target {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	var specs []ConsoleSpec
+	for _, name := range names {
+		pr, _ := io.Pipe()
+		port := &loopPort{r: pr}
+		c := stream.NewConsole(stream.ConsoleOptions{Name: name, Open: func() (stream.Port, error) { return port, nil }})
+		go c.Run(ctx)
+		specs = append(specs, ConsoleSpec{Console: c})
+	}
+	deadline := time.Now().Add(time.Second)
+	for _, s := range specs {
+		for !s.Console.Status().Connected && time.Now().Before(deadline) {
+			time.Sleep(2 * time.Millisecond)
+		}
+	}
+	tg := New("board", "", specs, NewEventLog(0))
+	tg.SetAccess(acc)
+	return tg
+}
+
+// uartShell is the board most tests use: uart, then shell.
+func uartShell(t *testing.T) *Target {
+	return consolesTarget(t, ctlAccess, "uart", "shell")
+}
+
+// lastControl is the detail of the latest control event.
+func lastControl(t *testing.T, tg *Target) string {
+	t.Helper()
+	evs, _ := tg.Events().Since(0)
+	for i := len(evs) - 1; i >= 0; i-- {
+		if evs[i].Kind == "control" {
+			return evs[i].Detail
+		}
+	}
+	t.Fatal("no control event")
+	return ""
+}
+
+func consoleControl(t *testing.T, c Control, name string) ConsoleControl {
+	t.Helper()
+	for _, cc := range c.Consoles {
+		if cc.Name == name {
+			return cc
+		}
+	}
+	t.Fatalf("no console %q in %+v", name, c)
+	return ConsoleControl{}
+}
+
+func mustAcquire(t *testing.T, tg *Target, a Actor, consoles ...string) Control {
+	t.Helper()
+	c, err := tg.Acquire(a, consoles)
+	if err != nil {
+		t.Fatalf("%s acquires %v: %v", a, consoles, err)
+	}
+	return c
+}
+
+func TestTwoUsersTwoConsoles(t *testing.T) {
+	tg := uartShell(t)
+	mustAcquire(t, tg, ctlX, "shell")
+	c := mustAcquire(t, tg, alice, "uart")
+	if c.State != "partial" || c.Holder != nil || !c.Since.IsZero() {
+		t.Fatalf("summary %+v", c)
+	}
+	if u := consoleControl(t, c, "uart"); u.State != "human" || u.Holder == nil || !u.Holder.Same(alice) || u.Since.IsZero() {
+		t.Errorf("uart %+v", u)
+	}
+	if s := consoleControl(t, c, "shell"); s.State != "agent" || s.Holder == nil || !s.Holder.Same(ctlX) {
+		t.Errorf("shell %+v", s)
+	}
+	if c.Consoles[0].Name != "uart" || c.Consoles[1].Name != "shell" {
+		t.Errorf("consoles not in board order: %+v", c.Consoles)
+	}
+}
+
+func TestWholeBoardRefusedWhileConsoleHeld(t *testing.T) {
+	tg := uartShell(t)
+	mustAcquire(t, tg, ctlX, "shell")
+	_, err := tg.Acquire(alice, nil)
+	var held *HeldError
+	if !errors.As(err, &held) || held.Resource != "shell" || !held.Holder.Same(ctlX) {
+		t.Fatalf("whole board while shell is held: %v", err)
+	}
+	if !strings.HasPrefix(err.Error(), "shell is controlled by agent:x since ") {
+		t.Errorf("error text %q", err)
+	}
+	if tg.Holds(alice, "uart") || tg.Holds(alice, "shell") || tg.Holds(alice, "") {
+		t.Fatal("a refused acquire left alice holding something")
+	}
+}
+
+func TestAtomicAcquire(t *testing.T) {
+	tg := uartShell(t)
+	mustAcquire(t, tg, ctlX, "shell")
+	var held *HeldError
+	if _, err := tg.Acquire(alice, []string{"uart", "shell"}); !errors.As(err, &held) || held.Resource != "shell" {
+		t.Fatalf("acquire of uart and shell: %v", err)
+	}
+	if tg.Holds(alice, "uart") {
+		t.Fatal("alice got uart from a refused acquire")
+	}
+	if c := tg.Control(); consoleControl(t, c, "uart").State != "free" {
+		t.Fatalf("uart after the refused acquire: %+v", c)
+	}
+}
+
+func TestManageTakesOneConsole(t *testing.T) {
+	tg := uartShell(t)
+	mustAcquire(t, tg, ctlX)
+	uctx, udone, err := tg.Session(context.Background(), ctlX, "uart", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udone()
+	sctx, sdone, err := tg.Session(context.Background(), ctlX, "shell", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sdone()
+
+	mustAcquire(t, tg, ctlBoss, "uart")
+	if !tg.Holds(ctlBoss, "uart") || tg.Holds(ctlX, "uart") {
+		t.Fatal("uart did not go to boss")
+	}
+	if !tg.Holds(ctlX, "shell") {
+		t.Fatal("x lost shell, which boss did not take")
+	}
+	if tg.Holds(ctlX, "") {
+		t.Fatal("x still holds the whole board")
+	}
+	select {
+	case <-uctx.Done():
+		if !errors.Is(context.Cause(uctx), ErrRevoked) {
+			t.Fatalf("uart session cause %v", context.Cause(uctx))
+		}
+	case <-time.After(time.Second):
+		t.Fatal("x's session on uart was not cancelled")
+	}
+	if sctx.Err() != nil {
+		t.Fatalf("x's session on shell ended: %v", context.Cause(sctx))
+	}
+	if got := lastControl(t, tg); got != "took control of uart from agent:x" {
+		t.Errorf("event %q", got)
+	}
+}
+
+func TestConsoleManageCannotTakeBoard(t *testing.T) {
+	tg := uartShell(t)
+	mustAcquire(t, tg, ctlX, "shell")
+	mustAcquire(t, tg, ctlCarol, "uart")
+	if _, err := tg.Acquire(ctlCarol, nil); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("carol takes the whole board: %v", err)
+	}
+	if !tg.Holds(ctlX, "shell") {
+		t.Fatal("x lost shell")
+	}
+}
+
+func TestAgentNeverTakes(t *testing.T) {
+	tg := uartShell(t)
+	mustAcquire(t, tg, alice, "uart")
+	bot := Actor{Kind: KindAgent, Name: "x", Admin: true}
+	var held *HeldError
+	if _, err := tg.Acquire(bot, []string{"uart"}); !errors.As(err, &held) || held.Resource != "uart" {
+		t.Fatalf("an admin agent acquires uart from a person: %v", err)
+	}
+	if !tg.Holds(alice, "uart") {
+		t.Fatal("alice lost uart to an agent")
+	}
+}
+
+func TestWholeBoardNeedsEveryConsole(t *testing.T) {
+	tg := consolesTarget(t, Access{Default: LevelOperate, Grants: []Grant{
+		{User: "dave", Level: LevelView, Consoles: []string{"shell"}},
+	}}, "uart", "shell")
+	if _, err := tg.Acquire(ctlDave, nil); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("dave takes the whole board: %v", err)
+	}
+	if c := tg.Control(); c.State != "free" {
+		t.Fatalf("a refused acquire changed control: %+v", c)
+	}
+	mustAcquire(t, tg, ctlDave, "uart")
+}
+
+func TestReleaseOneOfWholeBoard(t *testing.T) {
+	tg := uartShell(t)
+	mustAcquire(t, tg, ctlX)
+	if got := lastControl(t, tg); got != "acquired control of the whole board" {
+		t.Errorf("acquire event %q", got)
+	}
+	c := tg.Release(ctlX, []string{"uart"})
+	if !tg.Holds(ctlX, "shell") || tg.Holds(ctlX, "uart") || tg.Holds(ctlX, "") {
+		t.Fatalf("after releasing uart: %+v", c)
+	}
+	if c.State != "partial" {
+		t.Errorf("summary %+v", c)
+	}
+	if got := lastControl(t, tg); got != "released control of uart" {
+		t.Errorf("event %q", got)
+	}
+	if c := tg.Release(ctlX, nil); c.State != "free" {
+		t.Fatalf("after releasing everything: %+v", c)
+	}
+	if got := lastControl(t, tg); got != "released control of shell" {
+		t.Errorf("event %q", got)
+	}
+
+	mustAcquire(t, tg, ctlX)
+	tg.Release(ctlX, nil)
+	if got := lastControl(t, tg); got != "released control of the whole board" {
+		t.Errorf("event %q", got)
+	}
+}
+
+func TestOperateUserCannotDisturbOtherConsole(t *testing.T) {
+	tg := uartShell(t)
+	tg.SetPower(&fakePower{}, 0)
+	ctx := context.Background()
+	mustAcquire(t, tg, ctlX, "shell")
+	sctx, done, err := tg.Session(ctx, ctlX, "shell", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+
+	if err := tg.Write(ctx, alice, "uart", []byte("x"), WriteOptions{AutoAcquire: true, Quiet: true}); err != nil {
+		t.Fatalf("alice types on uart: %v", err)
+	}
+	if !tg.Holds(alice, "uart") || tg.Holds(alice, "shell") {
+		t.Fatal("typing on uart did not take just uart")
+	}
+	var held *HeldError
+	if err := tg.PowerSet(ctx, alice, false); !errors.As(err, &held) || held.Resource != "shell" {
+		t.Fatalf("alice's power button: %v", err)
+	}
+	if sctx.Err() != nil || !tg.Holds(ctlX, "shell") {
+		t.Fatalf("x was disturbed: %v", context.Cause(sctx))
+	}
+}
+
+func TestOnTheFlyNeverTakes(t *testing.T) {
+	tg := uartShell(t)
+	tg.SetPower(&fakePower{}, 0)
+	p := newSlowProbe()
+	tg.SetProbe(p)
+	ctx := context.Background()
+	mustAcquire(t, tg, ctlX, "shell")
+	for what, f := range map[string]func() error{
+		"power": func() error { return tg.PowerSet(ctx, ctlBoss, false) },
+		"session": func() error {
+			_, done, err := tg.Session(ctx, ctlBoss, "", true)
+			if err == nil {
+				done()
+			}
+			return err
+		},
+		"debugger": func() error {
+			_, _, release, err := tg.AttachDebugger(ctx, ctlBoss)
+			if err == nil {
+				release()
+			}
+			return err
+		},
+	} {
+		var held *HeldError
+		if err := f(); !errors.As(err, &held) || held.Resource != "shell" {
+			t.Errorf("%s: %v, want shell held", what, err)
+		}
+		if !tg.Holds(ctlX, "shell") {
+			t.Fatalf("%s took shell from x", what)
+		}
+		if tg.Holds(ctlBoss, "uart") {
+			t.Fatalf("%s left boss holding uart", what)
+		}
+	}
+	if len(p.ops) != 0 {
+		t.Fatalf("the probe was used: %v", p.ops)
+	}
+}
+
+func TestIdleReleaseIsPerActor(t *testing.T) {
+	tg := uartShell(t)
+	mustAcquire(t, tg, ctlX, "uart", "shell")
+	_, done, err := tg.Session(context.Background(), ctlX, "shell", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(10 * time.Millisecond)
+	if tg.ReleaseIdle(0, time.Millisecond) {
+		t.Fatal("released while an operation runs on shell")
+	}
+	if !tg.Holds(ctlX, "uart") {
+		t.Fatal("x lost uart while working on shell")
+	}
+	done()
+	time.Sleep(10 * time.Millisecond)
+	if !tg.ReleaseIdle(0, time.Millisecond) {
+		t.Fatal("an idle agent was not released")
+	}
+	if tg.Holds(ctlX, "uart") || tg.Holds(ctlX, "shell") || tg.Control().State != "free" {
+		t.Fatalf("after the idle release: %+v", tg.Control())
+	}
+	if got := lastControl(t, tg); !strings.Contains(got, "without activity") {
+		t.Errorf("event %q", got)
+	}
+}
+
+func TestSetAccessDropsOnlyLostConsoles(t *testing.T) {
+	tg := uartShell(t)
+	mustAcquire(t, tg, alice)
+	tg.SetAccess(Access{Default: LevelOperate, Grants: []Grant{
+		{User: "alice", Level: LevelView, Consoles: []string{"shell"}},
+	}})
+	if !tg.Holds(alice, "uart") {
+		t.Fatal("alice lost uart, which she may still operate")
+	}
+	if tg.Holds(alice, "shell") || tg.Holds(alice, "") {
+		t.Fatalf("alice keeps what she may no longer operate: %+v", tg.Control())
+	}
+	if got := lastControl(t, tg); got != "control released: access changed" {
+		t.Errorf("event %q", got)
+	}
+}
+
+func TestBoardWithoutConsoles(t *testing.T) {
+	tg := New("bare", "", nil, nil)
+	tg.SetAccess(ctlAccess)
+	c := mustAcquire(t, tg, alice)
+	if c.State != "human" || c.Holder == nil || c.Holder.Name != "alice" || len(c.Consoles) != 0 {
+		t.Fatalf("control %+v", c)
+	}
+	if !tg.Holds(alice, "") {
+		t.Fatal("alice does not hold the board")
+	}
+	var held *HeldError
+	if _, err := tg.Acquire(ctlX, nil); !errors.As(err, &held) || held.Resource != ResourceBoard {
+		t.Fatalf("x acquires a held board: %v", err)
+	}
+}
+
+func TestConsoleNamedBoardIsUnknown(t *testing.T) {
+	tg := uartShell(t)
+	if _, err := tg.Acquire(alice, []string{"board"}); !errors.Is(err, ErrUnknown) {
+		t.Fatalf("acquire board: %v", err)
+	}
+	if _, err := tg.Acquire(alice, []string{"nope"}); !errors.Is(err, ErrUnknown) {
+		t.Fatalf("acquire nope: %v", err)
+	}
+	if c := tg.Control(); c.State != "free" {
+		t.Fatalf("control %+v", c)
+	}
+	// Nor can the board be released on its own.
+	mustAcquire(t, tg, alice)
+	if tg.Release(alice, []string{"board"}); !tg.Holds(alice, "") {
+		t.Fatalf("releasing board changed control: %+v", tg.Control())
+	}
+}
+
+func TestEventNamesConsolesInBoardOrder(t *testing.T) {
+	tg := uartShell(t)
+	mustAcquire(t, tg, alice, "shell", "uart")
+	if got := lastControl(t, tg); got != "acquired control of the whole board" {
+		t.Errorf("two of two consoles: %q", got)
+	}
+	if !tg.Holds(alice, "") {
+		t.Error("naming every console did not give the whole board")
+	}
+
+	tg3 := consolesTarget(t, ctlAccess, "uart", "shell", "rtt")
+	mustAcquire(t, tg3, alice, "shell", "uart")
+	if got := lastControl(t, tg3); got != "acquired control of uart, shell" {
+		t.Errorf("two of three consoles: %q", got)
+	}
+	mustAcquire(t, tg3, alice, "rtt")
+	if got := lastControl(t, tg3); got != "acquired control of rtt" {
+		t.Errorf("one console: %q", got)
+	}
+}
+
+func TestConnectNeedsNothingHeldByOthers(t *testing.T) {
+	tg := uartShell(t)
+	conn := &fakeConnector{}
+	tg.SetConnector(conn)
+	ctx := context.Background()
+	mustAcquire(t, tg, ctlX, "shell")
+	var held *HeldError
+	if err := tg.Connect(ctx, alice, false); !errors.As(err, &held) || held.Resource != "shell" {
+		t.Fatalf("alice connects while x holds shell: %v", err)
+	}
+	if err := tg.Connect(ctx, ctlX, false); !errors.Is(err, ErrNotHolder) {
+		t.Fatalf("x connects holding only shell: %v", err)
+	}
+	if err := tg.Yield(alice, "COM5"); !errors.As(err, &held) {
+		t.Fatalf("alice yields while x holds shell: %v", err)
+	}
+	if conn.Connected() {
+		t.Fatal("a refused connect connected")
+	}
+	tg.Release(ctlX, nil)
+	if err := tg.Connect(ctx, alice, false); err != nil || !conn.Connected() {
+		t.Fatalf("alice connects a free board: %v", err)
+	}
+}
+
+func TestControlForHidesUnviewableHolders(t *testing.T) {
+	tg := consolesTarget(t, Access{Default: LevelView, Grants: []Grant{
+		{User: "x", Level: LevelOperate},
+		{User: "eve", Level: LevelNone, Consoles: []string{"shell"}},
+	}}, "uart", "shell")
+	mustAcquire(t, tg, ctlX, "shell")
+	if s := consoleControl(t, tg.ControlFor(ctlEve), "shell"); s.State != "agent" || s.Holder != nil {
+		t.Errorf("eve sees shell as %+v", s)
+	}
+	if s := consoleControl(t, tg.ControlFor(alice), "shell"); s.Holder == nil || !s.Holder.Same(ctlX) {
+		t.Errorf("alice sees shell as %+v", s)
+	}
+	if st := tg.StatusFor(ctlEve); consoleControl(t, st.Control, "shell").Holder != nil {
+		t.Errorf("eve's status shows shell's holder: %+v", st.Control)
+	}
+	// The summary of a whole-board hold names who holds shell too.
+	mustAcquire(t, tg, ctlX)
+	if c := tg.ControlFor(ctlEve); c.State != "agent" || c.Holder != nil {
+		t.Errorf("eve sees the whole board as %+v", c)
+	}
+}
+
+func TestNotHolderSaysWhatToAcquire(t *testing.T) {
+	tg := uartShell(t)
+	ctx := context.Background()
+	_, _, err := tg.Session(ctx, ctlX, "shell", false)
+	if !errors.Is(err, ErrNotHolder) || err.Error() != `you do not hold control of console "shell": call acquire_control with consoles ["shell"] (or for the whole board)` {
+		t.Errorf("console: %v", err)
+	}
+	mustAcquire(t, tg, ctlX, "shell")
+	_, _, err = tg.Session(ctx, ctlX, "", false)
+	if !errors.Is(err, ErrNotHolder) || err.Error() != "this needs the whole board: call acquire_control without consoles" {
+		t.Errorf("whole board: %v", err)
+	}
+	if ErrNotHolder.Error() != "you do not hold control" {
+		t.Errorf("ErrNotHolder %q", ErrNotHolder)
+	}
+}

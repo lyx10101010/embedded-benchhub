@@ -95,6 +95,22 @@ func TestPersonAttachesTheirOwnGDB(t *testing.T) {
 	b.json("POST", "/api/v1/targets/nrf-01/probe/memory", agent, map[string]any{"address": "0x20000000", "data": "efbeadde"}, 200)
 
 	port := gdbPort(t, tg)
+	// Attaching never takes the board from anyone, even for the bench
+	// PC's own user: the debugger is turned away while the agent holds it.
+	refused, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = refused.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if got, err := newGDB(t, refused).ask("m20000000,4"); err == nil {
+		t.Fatalf("a debugger attached while the agent held the board: %q", got)
+	}
+	_ = refused.Close()
+	if !tg.Holds(target.Actor{Kind: target.KindAgent, Name: "claude"}, "") {
+		t.Fatalf("the agent lost the board to a refused debugger: %+v", tg.Control())
+	}
+	// Someone who manages the board takes it on purpose, then attaches.
+	b.json("POST", "/api/v1/targets/nrf-01/control/acquire", "", nil, 200)
 	conn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		t.Fatal(err)
@@ -103,7 +119,6 @@ func TestPersonAttachesTheirOwnGDB(t *testing.T) {
 	if got, err := g.ask("m20000000,4"); err != nil || got != "efbeadde" {
 		t.Fatalf("the debugger read %q, %v", got, err)
 	}
-	// Attaching is taking control: the agent that held the board lost it.
 	st := tg.Status()
 	if st.Control.Holder == nil || st.Control.Holder.Kind != target.KindHuman {
 		t.Fatalf("control after attaching: %+v", st.Control)

@@ -56,7 +56,7 @@ func TestOneFlashAtATime(t *testing.T) {
 	p := newSlowProbe()
 	tg.SetProbe(p)
 	ctx := context.Background()
-	if _, err := tg.Acquire(claude); err != nil {
+	if _, err := tg.Acquire(claude, nil); err != nil {
 		t.Fatal(err)
 	}
 	addr := uint64(0x10000)

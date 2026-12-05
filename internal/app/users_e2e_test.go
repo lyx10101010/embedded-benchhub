@@ -82,6 +82,10 @@ func TestTwoAgentsExclude(t *testing.T) {
 	}
 }
 
+// claudeActor is the agent claude, for acquiring single consoles at the
+// target layer.
+var claudeActor = target.Actor{Kind: target.KindAgent, Name: "claude"}
+
 // An agent granted one console operates that console only, and a board it
 // has no grant on is hidden or read-only, as the board's default says.
 func TestAgentOnlyItsConsoleAndBoard(t *testing.T) {
@@ -108,8 +112,12 @@ func TestAgentOnlyItsConsoleAndBoard(t *testing.T) {
 			board1, _ := b.app.Registry.Get("board-01")
 			waitConnected(t, board1.Status)
 			cs := b.mcp(agentSecret)
-			if out, isErr := call(t, cs, "acquire_control", map[string]any{"target": "board-01"}); isErr {
-				t.Fatalf("acquire board-01: %s", out)
+			// One console's grant does not give the whole board.
+			if out, isErr := call(t, cs, "acquire_control", map[string]any{"target": "board-01"}); !isErr || !strings.HasPrefix(out, "[forbidden]") {
+				t.Fatalf("acquire the whole of board-01: %v %s", isErr, out)
+			}
+			if _, err := board1.Acquire(claudeActor, []string{"uart0"}); err != nil {
+				t.Fatalf("acquire uart0 of board-01: %v", err)
 			}
 			if out, isErr := call(t, cs, "console_write", map[string]any{"target": "board-01", "console": "uart1", "data": `\r`}); !isErr || !strings.HasPrefix(out, "[forbidden]") {
 				t.Fatalf("write to the other console: %v %s", isErr, out)
@@ -626,8 +634,8 @@ func TestShellOnlyAgentReadsOnlyItsConsole(t *testing.T) {
 			t.Errorf("%s: %v %s", name, isErr, out)
 		}
 	}
-	if out, isErr := call(t, cs, "acquire_control", nil); isErr {
-		t.Fatalf("claude acquires: %s", out)
+	if _, err := board.Acquire(claudeActor, []string{"uart1"}); err != nil {
+		t.Fatalf("claude acquires uart1: %v", err)
 	}
 	if out, isErr := call(t, cs, "console_write", map[string]any{"console": "uart1", "data": `hello-uart1\r`}); isErr {
 		t.Fatalf("claude writes uart1: %s", out)

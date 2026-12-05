@@ -401,7 +401,7 @@ func (t *tools) acquire(_ context.Context, req *mcp.CallToolRequest, in statusIn
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	c, err := tg.Acquire(a)
+	c, err := tg.Acquire(a, nil)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -455,7 +455,7 @@ func (t *tools) release(_ context.Context, req *mcp.CallToolRequest, in statusIn
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	return text("control state now\n" + asJSON(tg.Release(a))), nil, nil
+	return text("control state now\n" + asJSON(tg.Release(a, nil))), nil, nil
 }
 
 type readIn struct {

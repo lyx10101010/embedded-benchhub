@@ -72,21 +72,19 @@ func (t *Target) live() error {
 }
 
 // mayConnect checks Connect and Disconnect: a needs operate access to the
-// whole board. Agents must hold control. People may act while the device
-// is free, without taking control, so an AI agent can use a board a person
-// connected for it. Nobody may act while someone else holds control.
+// board. Agents must hold the whole board. People may act while nothing
+// on the board is held by anyone else, without taking control, so an AI
+// agent can use a board a person connected for it. Nobody may act while
+// someone else holds any of it.
 func (t *Target) mayConnect(a Actor) error {
 	if err := t.mayOperate(a, ""); err != nil {
 		return err
 	}
-	t.mu.Lock()
-	h := t.holder
-	t.mu.Unlock()
-	switch {
-	case h != nil && !h.actor.Same(a):
-		return &HeldError{Holder: h.actor, Since: h.since}
-	case h == nil && a.Kind != KindHuman:
-		return ErrNotHolder
+	if err := t.heldByOther(a); err != nil {
+		return err
+	}
+	if a.Kind != KindHuman && !t.Holds(a, "") {
+		return notHolder("")
 	}
 	t.touch(a)
 	return nil
@@ -125,17 +123,14 @@ func (t *Target) Disconnect(ctx context.Context, a Actor) error {
 
 // Yield disconnects the device so that another device can use resource.
 // a needs operate access but no control of this device, and nobody else
-// may hold it. The timeline does not name the other device: some who read
-// this one's may not see it.
+// may hold any of it. The timeline does not name the other device: some
+// who read this one's may not see it.
 func (t *Target) Yield(a Actor, resource string) error {
 	if err := t.mayOperate(a, ""); err != nil {
 		return err
 	}
-	t.mu.Lock()
-	h := t.holder
-	t.mu.Unlock()
-	if h != nil && !h.actor.Same(a) {
-		return &HeldError{Holder: h.actor, Since: h.since}
+	if err := t.heldByOther(a); err != nil {
+		return err
 	}
 	c := t.connectorOf()
 	if c == nil || !c.Connected() {

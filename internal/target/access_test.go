@@ -113,11 +113,11 @@ func TestOperateCannotTakeOver(t *testing.T) {
 		{User: "alice", Level: LevelOperate},
 		{User: "bob", Level: LevelOperate},
 	}})
-	if _, err := tg.Acquire(alice); err != nil {
+	if _, err := tg.Acquire(alice, nil); err != nil {
 		t.Fatal(err)
 	}
 	var held *HeldError
-	if _, err := tg.Acquire(bob); !errors.As(err, &held) || !held.Holder.Same(alice) {
+	if _, err := tg.Acquire(bob, nil); !errors.As(err, &held) || !held.Holder.Same(alice) || held.Resource != "shell" {
 		t.Fatalf("bob acquire err = %v", err)
 	}
 	if c := tg.Control(); c.Holder == nil || !c.Holder.Same(alice) {
@@ -130,7 +130,7 @@ func TestManageTakesOver(t *testing.T) {
 		{User: "agent-x", Level: LevelOperate},
 		{User: "manager", Level: LevelManage},
 	}})
-	if _, err := tg.Acquire(agentX); err != nil {
+	if _, err := tg.Acquire(agentX, nil); err != nil {
 		t.Fatal(err)
 	}
 	sctx, done, err := tg.Session(context.Background(), agentX, "shell", false)
@@ -138,7 +138,7 @@ func TestManageTakesOver(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer done()
-	c, err := tg.Acquire(manager)
+	c, err := tg.Acquire(manager, nil)
 	if err != nil || c.Holder == nil || !c.Holder.Same(manager) {
 		t.Fatalf("manager acquire = %+v, %v", c, err)
 	}
@@ -155,7 +155,7 @@ func TestManageTakesOver(t *testing.T) {
 func TestViewCannotAcquireOrWrite(t *testing.T) {
 	tg := twoConsoleTarget(t, Access{Default: LevelView})
 	ctx := context.Background()
-	if _, err := tg.Acquire(alice); !errors.Is(err, ErrForbidden) {
+	if _, err := tg.Acquire(alice, nil); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("acquire: %v", err)
 	}
 	if err := tg.Write(ctx, alice, "shell", []byte("x"), WriteOptions{AutoAcquire: true}); !errors.Is(err, ErrForbidden) {
@@ -176,7 +176,11 @@ func TestConsoleGrantLimitsWrites(t *testing.T) {
 	tg.SetPower(&fakePower{}, 0)
 	tg.SetProbe(newSlowProbe())
 	ctx := context.Background()
-	if _, err := tg.Acquire(agentX); err != nil {
+	// A grant limited to some consoles does not give the whole board.
+	if _, err := tg.Acquire(agentX, nil); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("whole board: %v", err)
+	}
+	if _, err := tg.Acquire(agentX, []string{"shell"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := tg.Write(ctx, agentX, "shell", []byte("ls\r"), WriteOptions{}); err != nil {
@@ -317,7 +321,7 @@ func (c *fakeConnector) Connected() bool {
 // and the idle time counts from its end.
 func TestReleaseIdleSparesAnOperationInFlight(t *testing.T) {
 	tg := twoConsoleTarget(t, Access{Default: LevelView, Grants: []Grant{{User: "agent-x", Level: LevelOperate}}})
-	if _, err := tg.Acquire(agentX); err != nil {
+	if _, err := tg.Acquire(agentX, nil); err != nil {
 		t.Fatal(err)
 	}
 	const limit = 20 * time.Millisecond
@@ -341,7 +345,7 @@ func TestReleaseIdleSparesAnOperationInFlight(t *testing.T) {
 
 func TestReleaseIdleAgents(t *testing.T) {
 	tg := twoConsoleTarget(t, Access{Default: LevelView, Grants: []Grant{{User: "agent-x", Level: LevelOperate}}})
-	if _, err := tg.Acquire(agentX); err != nil {
+	if _, err := tg.Acquire(agentX, nil); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(10 * time.Millisecond)
@@ -391,26 +395,27 @@ func TestAgentAdminIsCappedAtOperate(t *testing.T) {
 	if got := tg.Level(bot, ""); got > LevelOperate {
 		t.Fatalf("admin agent level %v, want at most operate", got)
 	}
-	if _, err := tg.Acquire(manager); err != nil {
+	if _, err := tg.Acquire(manager, nil); err != nil {
 		t.Fatal(err)
 	}
 	var held *HeldError
-	if _, err := tg.Acquire(bot); !errors.As(err, &held) {
+	if _, err := tg.Acquire(bot, nil); !errors.As(err, &held) {
 		t.Fatalf("an admin agent took control from a person: %v", err)
 	}
 }
 
-// Whoever holds control loses it when their access drops below operate
-// everywhere on the board, as removing them would.
+// Whoever holds control loses what their access no longer lets them
+// operate, and everything when it drops below operate everywhere on the
+// board, as removing them would.
 func TestLoweredHolderLosesControl(t *testing.T) {
 	tg := twoConsoleTarget(t, Access{Default: LevelView, Grants: []Grant{{User: "agent-x", Level: LevelOperate}}})
-	if _, err := tg.Acquire(agentX); err != nil {
+	if _, err := tg.Acquire(agentX, nil); err != nil {
 		t.Fatal(err)
 	}
-	// Operate on one console is still operate somewhere.
+	// Operate on one console keeps that console, and only that one.
 	tg.SetAccess(Access{Default: LevelView, Grants: []Grant{{User: "agent-x", Level: LevelOperate, Consoles: []string{"shell"}}}})
-	if c := tg.Control(); c.Holder == nil || !c.Holder.Same(agentX) {
-		t.Fatalf("control after narrowing the grant: %+v", c)
+	if !tg.Holds(agentX, "shell") || tg.Holds(agentX, "uart") || tg.Holds(agentX, "") {
+		t.Fatalf("control after narrowing the grant: %+v", tg.Control())
 	}
 	tg.SetAccess(Access{Default: LevelView})
 	if c := tg.Control(); c.State != "free" {
@@ -423,7 +428,7 @@ func TestLoweredHolderLosesControl(t *testing.T) {
 
 	// A demoted administrator is no longer one.
 	root := Actor{Kind: KindHuman, Name: "root", Admin: true}
-	if _, err := tg.Acquire(root); err != nil {
+	if _, err := tg.Acquire(root, nil); err != nil {
 		t.Fatal(err)
 	}
 	tg.RefreshHolder(func(a Actor) (Actor, bool) { a.Admin = false; return a, true })
@@ -432,7 +437,7 @@ func TestLoweredHolderLosesControl(t *testing.T) {
 	}
 	// Nor does a removed user keep control.
 	tg.SetAccess(Access{Default: LevelOperate})
-	if _, err := tg.Acquire(manager); err != nil {
+	if _, err := tg.Acquire(manager, nil); err != nil {
 		t.Fatal(err)
 	}
 	tg.RefreshHolder(func(a Actor) (Actor, bool) { return a, a.Name != "manager" })
@@ -487,7 +492,7 @@ func TestStatusGivesEachConsolesLevel(t *testing.T) {
 func TestRefreshHolderWhileTheHolderWorks(t *testing.T) {
 	tg := twoConsoleTarget(t, Access{Default: LevelOperate})
 	root := Actor{Kind: KindHuman, Name: "root", Admin: true}
-	if _, err := tg.Acquire(root); err != nil {
+	if _, err := tg.Acquire(root, nil); err != nil {
 		t.Fatal(err)
 	}
 	stop := make(chan struct{})
@@ -518,7 +523,7 @@ func TestRefreshHolderWhileTheHolderWorks(t *testing.T) {
 			t.Fatalf("session %d: %v", i, err)
 		}
 		done()
-		if _, err := tg.Acquire(root); err != nil {
+		if _, err := tg.Acquire(root, nil); err != nil {
 			t.Fatalf("acquire %d: %v", i, err)
 		}
 		_ = tg.Control()

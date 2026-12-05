@@ -258,14 +258,14 @@ func TestPersonTypesAndUsesTheMenu(t *testing.T) {
 	if c := b.tg.Control(); c.Holder == nil || c.Holder.Name != "share" {
 		t.Fatalf("control after typing: %+v", c)
 	}
-	if _, err := b.tg.Acquire(agent); err == nil {
+	if _, err := b.tg.Acquire(agent, nil); err == nil {
 		t.Fatal("agent took control from a person typing over SSH")
 	}
 
 	// Ctrl-] r hands control to the AI; keys are then held back.
 	me.send("\x1dr")
 	me.waitFor("control released")
-	if _, err := b.tg.Acquire(agent); err != nil {
+	if _, err := b.tg.Acquire(agent, nil); err != nil {
 		t.Fatal(err)
 	}
 	before := b.port.Written()

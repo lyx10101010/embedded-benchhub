@@ -631,6 +631,11 @@ func NormalizeTarget(t *Target) error {
 		if con.Name == "" {
 			con.Name = fmt.Sprintf("console%d", j)
 		}
+		// Control names the board's own operations "board", next to its
+		// consoles.
+		if con.Name == "board" {
+			return fmt.Errorf("target %q: the console name %q is reserved", t.Name, con.Name)
+		}
 		if names[con.Name] {
 			if con.Name == RTTConsole && t.Probe != nil {
 				return fmt.Errorf("target %q: the console name %q is taken by the probe's RTT console", t.Name, con.Name)

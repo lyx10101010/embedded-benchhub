@@ -104,25 +104,33 @@ func TestNormalizeTarget(t *testing.T) {
 
 func TestValidation(t *testing.T) {
 	cases := map[string]string{
-		"bad kind":       "users: [{name: a, kind: root, token: 0123456789abcdef}]",
-		"short token":    "users: [{name: a, kind: agent, token: short}]",
-		"bad prompt":     "targets: [{name: a, consoles: [{port: x, prompt: '('}]}]",
-		"unknown driver": "targets: [{name: a, consoles: [{port: x, driver: jlink}]}]",
-		"unknown field":  "targets: [{name: a, consoles: [{port: x, speed: 9}]}]",
-		"dup token":      "users: [{name: a, kind: agent, token: 0123456789abcdef}, {name: b, kind: human, token: 0123456789abcdef}]",
-		"bad idle":       "idle_release: soon",
-		"bad listen":     "listen: 7300",
-		"bad ssh port":   "ssh_listen: 0.0.0.0:99999",
-		"same ports":     "listen: 0.0.0.0:7300\nssh_listen: 127.0.0.1:7300",
-		"bad ssh key":    "users: [{name: a, kind: human, token: 0123456789abcdef, ssh_keys: [ssh-ed25519 notbase64 me]}]",
+		"bad kind":            "users: [{name: a, kind: root, token: 0123456789abcdef}]",
+		"short token":         "users: [{name: a, kind: agent, token: short}]",
+		"bad prompt":          "targets: [{name: a, consoles: [{port: x, prompt: '('}]}]",
+		"unknown driver":      "targets: [{name: a, consoles: [{port: x, driver: jlink}]}]",
+		"unknown field":       "targets: [{name: a, consoles: [{port: x, speed: 9}]}]",
+		"dup token":           "users: [{name: a, kind: agent, token: 0123456789abcdef}, {name: b, kind: human, token: 0123456789abcdef}]",
+		"bad idle":            "idle_release: soon",
+		"bad listen":          "listen: 7300",
+		"bad ssh port":        "ssh_listen: 0.0.0.0:99999",
+		"same ports":          "listen: 0.0.0.0:7300\nssh_listen: 127.0.0.1:7300",
+		"bad ssh key":         "users: [{name: a, kind: human, token: 0123456789abcdef, ssh_keys: [ssh-ed25519 notbase64 me]}]",
+		"console named board": "targets: [{name: a, consoles: [{name: board, port: x}]}]",
+	}
+	// messages are the errors whose wording matters.
+	messages := map[string]string{
+		"console named board": `the console name "board" is reserved`,
 	}
 	for name, body := range cases {
 		path := filepath.Join(t.TempDir(), "c.yaml")
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := Load(path); err == nil {
+		_, err := Load(path)
+		if err == nil {
 			t.Errorf("%s: expected an error", name)
+		} else if want := messages[name]; want != "" && !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", name, err, want)
 		}
 	}
 	path := filepath.Join(t.TempDir(), "empty.yaml")

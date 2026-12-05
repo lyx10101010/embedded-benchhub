@@ -78,64 +78,54 @@ type Access struct {
 // operation. Errors wrap it with detail.
 var ErrForbidden = errors.New("you may not do this on this device")
 
-// SetAccess replaces who may do what on the target. Whoever holds control
-// loses it when they may no longer operate anything on the board, as
-// removing them would.
+// SetAccess replaces who may do what on the target. Each holder loses the
+// resources they may no longer operate and keeps the rest; losing a
+// console of a whole-board hold loses the board with it.
 func (t *Target) SetAccess(acc Access) {
 	t.mu.Lock()
 	t.access = acc
-	h := t.holder
-	var now Actor
-	if h != nil {
-		now = h.actor
-		now.Admin = h.admin
-	}
+	hds := t.holdingsLocked()
 	t.mu.Unlock()
-	if h != nil && t.maxLevel(now) < LevelOperate {
-		t.releaseHolder(h, "control released: access changed")
+	for _, hd := range hds {
+		now := hd.actor
+		now.Admin = hd.admin
+		t.drop(hd.actor, t.lost(now, hd.hs), "control released: access changed")
 	}
 }
 
-// RefreshHolder brings the holder's rights up to date: current returns
+// RefreshHolder brings the holders' rights up to date: current returns
 // who an actor is now, or false for a user who was removed. An actor
 // carries its admin flag from when it acquired control, so a demoted
 // administrator would otherwise keep managing the board. A holder who is
-// gone, or who may no longer operate the board, loses control.
+// gone loses everything; one who may no longer operate a resource loses
+// that, as SetAccess does.
 func (t *Target) RefreshHolder(current func(Actor) (Actor, bool)) {
-	t.mu.Lock()
-	h := t.holder
-	t.mu.Unlock()
-	if h == nil {
-		return
-	}
-	now, ok := current(h.actor)
-	if !ok {
-		t.releaseHolder(h, "control released: user removed")
-		return
-	}
-	t.mu.Lock()
-	if t.holder == h {
-		h.admin = now.Admin
-	}
-	t.mu.Unlock()
-	if t.maxLevel(now) < LevelOperate {
-		t.releaseHolder(h, "control released: access changed")
+	for _, hd := range t.holdings() {
+		now, ok := current(hd.actor)
+		if !ok {
+			t.drop(hd.actor, hd.hs, "control released: user removed")
+			continue
+		}
+		t.mu.Lock()
+		for n, h := range hd.hs {
+			if t.holders[n] == h {
+				h.admin = now.Admin
+			}
+		}
+		t.mu.Unlock()
+		t.drop(hd.actor, t.lost(now, hd.hs), "control released: access changed")
 	}
 }
 
-// releaseHolder takes control from h, if h still holds it, and records
-// why.
-func (t *Target) releaseHolder(h *holder, why string) {
-	t.mu.Lock()
-	if t.holder != h {
-		t.mu.Unlock()
-		return
+// lost returns the holders in hs whose resource a may no longer operate.
+func (t *Target) lost(a Actor, hs map[string]*holder) map[string]*holder {
+	out := map[string]*holder{}
+	for n, h := range hs {
+		if t.levelOf(a, n) < LevelOperate {
+			out[n] = h
+		}
 	}
-	t.holder = nil
-	a := h.actor
-	t.mu.Unlock()
-	h.cancel(errors.New(why))
-	t.events.Add(Event{Kind: "control", Actor: &a, Detail: why})
+	return out
 }
 
 // Level returns a's level on console, or on the whole board when console
@@ -212,11 +202,26 @@ func forbidden(console string) error {
 	return fmt.Errorf("%w: you may only watch console %q", ErrForbidden, console)
 }
 
-// mayOperate fails unless a may operate console, or the whole board when
+// mayOperate fails unless a may operate console, or the board itself when
 // console is empty.
 func (t *Target) mayOperate(a Actor, console string) error {
 	if t.Level(a, console) < LevelOperate {
 		return forbidden(console)
+	}
+	return nil
+}
+
+// mayOperateAll fails unless a may operate the whole board: the board and
+// every console. Power or flashing would cut off the users of a console
+// a may not operate.
+func (t *Target) mayOperateAll(a Actor) error {
+	if err := t.mayOperate(a, ""); err != nil {
+		return err
+	}
+	for _, n := range t.order {
+		if t.Level(a, n) < LevelOperate {
+			return fmt.Errorf("%w: the whole board needs operate access to every console, and you may not operate console %q", ErrForbidden, n)
+		}
 	}
 	return nil
 }
