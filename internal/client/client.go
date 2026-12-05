@@ -51,10 +51,24 @@ type Actor struct {
 	Name string `json:"name"`
 }
 
-// Control says who may type.
+// Control says who may type. State is free, human or agent when nobody or
+// one actor holds the whole board, and partial when anything else is held.
+// Holder and Since are set only for a whole-board holder; Consoles says
+// who holds each console.
 type Control struct {
-	State  string `json:"state"`
-	Holder *Actor `json:"holder,omitempty"`
+	State    string           `json:"state"`
+	Holder   *Actor           `json:"holder,omitempty"`
+	Since    time.Time        `json:"since,omitzero"`
+	Consoles []ConsoleControl `json:"consoles,omitempty"`
+}
+
+// ConsoleControl is who controls one console. State is free, human or
+// agent; Holder is empty when it is free or the server hides it.
+type ConsoleControl struct {
+	Name   string    `json:"name"`
+	State  string    `json:"state"`
+	Holder *Actor    `json:"holder,omitempty"`
+	Since  time.Time `json:"since,omitzero"`
 }
 
 // Console is the status of one console.
@@ -261,16 +275,27 @@ func (c *Client) Disconnect(ctx context.Context, target string) (Target, error) 
 	return out, c.do(ctx, "POST", "/api/v1/targets/"+url.PathEscape(target)+"/disconnect", nil, &out)
 }
 
-// Acquire takes control of a device.
-func (c *Client) Acquire(ctx context.Context, target string) (Control, error) {
+// Acquire takes control of the named consoles of a device, or of the
+// whole board when none is named.
+func (c *Client) Acquire(ctx context.Context, target string, consoles ...string) (Control, error) {
 	var out Control
-	return out, c.do(ctx, "POST", "/api/v1/targets/"+url.PathEscape(target)+"/control/acquire", nil, &out)
+	return out, c.do(ctx, "POST", "/api/v1/targets/"+url.PathEscape(target)+"/control/acquire", consolesBody(consoles), &out)
 }
 
-// Release gives control of a device back.
-func (c *Client) Release(ctx context.Context, target string) (Control, error) {
+// Release gives control of the named consoles of a device back, or
+// everything held on the board when none is named.
+func (c *Client) Release(ctx context.Context, target string, consoles ...string) (Control, error) {
 	var out Control
-	return out, c.do(ctx, "POST", "/api/v1/targets/"+url.PathEscape(target)+"/control/release", nil, &out)
+	return out, c.do(ctx, "POST", "/api/v1/targets/"+url.PathEscape(target)+"/control/release", consolesBody(consoles), &out)
+}
+
+// consolesBody is the body of acquire and release: none for the whole
+// board, which is what the server takes a missing body to mean.
+func consolesBody(consoles []string) any {
+	if len(consoles) == 0 {
+		return nil
+	}
+	return map[string][]string{"consoles": consoles}
 }
 
 // Power does op on a device's power switch: "status", "on", "off" or
@@ -458,12 +483,24 @@ func (s *Session) Input(ctx context.Context, data []byte) error {
 	return s.send(ctx, map[string]any{"type": "input", "data": string(data)})
 }
 
-// Take asks for control.
-func (s *Session) Take(ctx context.Context) error { return s.send(ctx, map[string]any{"type": "take"}) }
+// scope is the WebSocket scope of an operation on this session's console
+// or on the whole board.
+func scope(wholeBoard bool) string {
+	if wholeBoard {
+		return "board"
+	}
+	return "console"
+}
 
-// Release gives control back.
-func (s *Session) Release(ctx context.Context) error {
-	return s.send(ctx, map[string]any{"type": "release"})
+// Take asks for control of this session's console, or of the whole board.
+func (s *Session) Take(ctx context.Context, wholeBoard bool) error {
+	return s.send(ctx, map[string]any{"type": "take", "scope": scope(wholeBoard)})
+}
+
+// Release gives control of this session's console back, or everything the
+// user holds on the board.
+func (s *Session) Release(ctx context.Context, wholeBoard bool) error {
+	return s.send(ctx, map[string]any{"type": "release", "scope": scope(wholeBoard)})
 }
 
 // Break sends a serial break.

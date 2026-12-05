@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/app"
+	"github.com/lyx10101010/embedded-benchhub/internal/client"
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/ble"
 	"github.com/lyx10101010/embedded-benchhub/internal/fakedev"
@@ -186,7 +187,8 @@ func TestClientCommands(t *testing.T) {
 // TestAttach types into a console like a terminal program and leaves with
 // the menu key.
 func TestAttach(t *testing.T) {
-	b := newCLIBench(t)
+	// A second console shows that t takes this one only.
+	b := newCLIBench(t, withShellConsole(t))
 	b.run(humanToken, "connect", "board-01")
 	b.waitShell()
 
@@ -210,10 +212,31 @@ func TestAttach(t *testing.T) {
 	waitFor(&out, ":/# ") // the history, as the device printed it
 	_, _ = keyboard.Write([]byte("echo typed-$((1))\r"))
 	waitFor(&out, "typed-$((1))\r\ntyped-")
-	// Typing took control for the person, as in the browser.
-	waitFor(&errOut, "control: human alice")
+	// Typing took this console for the person, as in the browser.
+	waitFor(&errOut, "control: uart0=human alice")
+	waitFor(&errOut, "t takes this console, w the whole board, r releases")
 	_, _ = keyboard.Write([]byte{escapeKey, 'r'})
 	waitFor(&errOut, "control: free")
+	// w takes the whole board, which the text shows as one holder.
+	_, _ = keyboard.Write([]byte{escapeKey, 'w'})
+	waitFor(&errOut, "control: human alice")
+	_, _ = keyboard.Write([]byte{escapeKey, 'r'})
+	deadline := time.Now().Add(5 * time.Second)
+	for strings.Count(errOut.String(), "control: free") < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("r did not release the board: %q", errOut.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// t takes only this console.
+	_, _ = keyboard.Write([]byte{escapeKey, 't'})
+	for strings.Count(errOut.String(), "control: uart0=human alice") < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("t did not take the console: %q", errOut.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	_, _ = keyboard.Write([]byte{escapeKey, 'r'})
 	_, _ = keyboard.Write([]byte{escapeKey, 'q'})
 	select {
 	case code := <-done:
@@ -234,7 +257,7 @@ func TestAttach(t *testing.T) {
 	waitFor(&out2, "typed-")
 	_, _ = keyboard.Write([]byte("x"))
 	waitFor(&errOut2, "[benchhub] ")
-	deadline := time.Now().Add(5 * time.Second)
+	deadline = time.Now().Add(5 * time.Second)
 	for !strings.Contains(strings.ToLower(errOut2.String()), "watch") && !strings.Contains(errOut2.String(), "read") {
 		if time.Now().After(deadline) {
 			t.Fatalf("viewer typing was not refused: %q", errOut2.String())
@@ -427,5 +450,82 @@ func TestBLEScanCommand(t *testing.T) {
 	}
 	if code, _, _ := b.run(viewerToken, "ble", "-seconds", "600", "scan"); code == exitOK {
 		t.Fatal("a ten-minute scan was accepted")
+	}
+}
+
+func TestControlTextPartial(t *testing.T) {
+	x := &client.Actor{Kind: "agent", Name: "x"}
+	y := &client.Actor{Kind: "human", Name: "yan"}
+	for _, tc := range []struct {
+		name string
+		c    client.Control
+		want string
+	}{
+		{"free", client.Control{State: "free", Consoles: []client.ConsoleControl{{Name: "uart", State: "free"}}}, "free"},
+		{"no state", client.Control{}, "free"},
+		{"whole board", client.Control{State: "agent", Holder: x}, "agent x"},
+		{"one console", client.Control{State: "partial", Consoles: []client.ConsoleControl{
+			{Name: "uart", State: "free"}, {Name: "shell", State: "agent", Holder: x},
+		}}, "shell=agent x"},
+		{"two holders in board order", client.Control{State: "partial", Consoles: []client.ConsoleControl{
+			{Name: "uart", State: "human", Holder: y}, {Name: "gps", State: "free"}, {Name: "shell", State: "agent", Holder: x},
+		}}, "uart=human yan, shell=agent x"},
+		{"a holder the viewer may not see", client.Control{State: "partial", Consoles: []client.ConsoleControl{
+			{Name: "uart", State: "human"}, {Name: "shell", State: "agent", Holder: x},
+		}}, "uart=human, shell=agent x"},
+		{"partial without consoles", client.Control{State: "partial"}, "partial"},
+	} {
+		if got := controlText(tc.c); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// withShellConsole gives board-01 a second console, shell, on another
+// simulated device.
+func withShellConsole(t *testing.T) func(*config.Config) {
+	return func(cfg *config.Config) {
+		second, err := fakedev.New(time.Second)
+		if err != nil {
+			t.Skipf("no pty: %v", err)
+		}
+		t.Cleanup(func() { _ = second.Close() })
+		t0 := &cfg.Targets[0]
+		t0.Consoles = append(t0.Consoles, config.Console{Name: "shell", Driver: "serial", Port: second.Path, Baud: 57600, Newline: `\r`})
+	}
+}
+
+// take and release name consoles; without any they act on the whole board.
+func TestTakeAndReleaseConsoles(t *testing.T) {
+	b := newCLIBench(t, withShellConsole(t))
+
+	if code, out, errOut := b.run(humanToken, "take", "board-01", "shell"); code != exitOK || strings.TrimSpace(out) != "board-01: control: shell=human alice" {
+		t.Fatalf("take shell: %d %q %q", code, out, errOut)
+	}
+	// Someone who only operates cannot take what a manager holds, and the
+	// refusal says which console.
+	if code, _, errOut := b.run(agentToken, "take", "board-01", "shell"); code != exitRefused || !strings.Contains(errOut, "shell") {
+		t.Fatalf("agent took shell: %d %q", code, errOut)
+	}
+	if code, out, errOut := b.run(agentToken, "take", "board-01", "uart0"); code != exitOK || strings.TrimSpace(out) != "board-01: control: uart0=agent claude, shell=human alice" {
+		t.Fatalf("take uart0: %d %q %q", code, out, errOut)
+	}
+	if code, out, _ := b.run(humanToken, "take", "-json", "board-01", "shell"); code != exitOK || !strings.Contains(out, `"consoles"`) || !strings.Contains(out, `"partial"`) {
+		t.Fatalf("take -json: %d %q", code, out)
+	}
+	if code, _, errOut := b.run(humanToken, "take", "board-01", "nope"); code != exitError || !strings.Contains(errOut, "nope") {
+		t.Fatalf("take unknown console: %d %q", code, errOut)
+	}
+	if code, out, errOut := b.run(humanToken, "release", "board-01", "shell"); code != exitOK || strings.TrimSpace(out) != "board-01: control: uart0=agent claude" {
+		t.Fatalf("release shell: %d %q %q", code, out, errOut)
+	}
+	if code, out, _ := b.run(agentToken, "release", "board-01"); code != exitOK || strings.TrimSpace(out) != "board-01: control: free" {
+		t.Fatalf("release everything: %d %q", code, out)
+	}
+	if code, out, _ := b.run(humanToken, "take", "board-01"); code != exitOK || strings.TrimSpace(out) != "board-01: control: human alice" {
+		t.Fatalf("take the board: %d %q", code, out)
+	}
+	if code, _, errOut := b.run(humanToken, "take"); code != exitUsage {
+		t.Fatalf("take without a device: %d %q", code, errOut)
 	}
 }

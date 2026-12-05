@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"regexp"
@@ -129,6 +130,9 @@ type ErrorBody struct {
 	Error  string        `json:"error"`
 	Code   string        `json:"code"`
 	Holder *target.Actor `json:"holder,omitempty"`
+	// Resource is what the holder holds that stood in the way ("held"): a
+	// console, or "board".
+	Resource string `json:"resource,omitempty"`
 	// Partial is the output seen before a timeout.
 	Partial string `json:"partial,omitempty"`
 	// Device is the device that uses a port this one needs ("in_use").
@@ -150,7 +154,7 @@ func Classify(err error) (int, ErrorBody) {
 		body.Code = "bad_login"
 		return http.StatusUnauthorized, body
 	case errors.As(err, &held):
-		body.Code, body.Holder = "held", &held.Holder
+		body.Code, body.Holder, body.Resource = "held", &held.Holder, held.Resource
 		return http.StatusConflict, body
 	case errors.As(err, &inUse):
 		body.Code, body.Device = "in_use", inUse.Device
@@ -457,12 +461,41 @@ func (s *Server) acquire(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	c, err := t.Acquire(actor(r), nil)
+	consoles, err := decodeConsoles(r)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, c)
+	if _, err := t.Acquire(actor(r), consoles); err != nil {
+		writeErr(w, err)
+		return
+	}
+	// Control as the caller may see it, not what Acquire answers for the
+	// whole bench.
+	writeJSON(w, http.StatusOK, t.ControlFor(actor(r)))
+}
+
+// consolesRequest is the optional body of POST .../control/acquire and
+// .../control/release.
+type consolesRequest struct {
+	// Consoles are the consoles to take or give back. None means the
+	// whole board.
+	Consoles []string `json:"consoles"`
+}
+
+// decodeConsoles reads the optional body of acquire and release: a missing
+// body, like an empty list, means the whole board (nil).
+func decodeConsoles(r *http.Request) ([]string, error) {
+	var req consolesRequest
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, nil
+		}
+		return nil, errors.New("invalid JSON body: " + err.Error())
+	}
+	return req.Consoles, nil
 }
 
 // connectRequest is the body of POST .../connect.
@@ -511,7 +544,20 @@ func (s *Server) release(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, t.Release(actor(r), nil))
+	consoles, err := decodeConsoles(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	// Release ignores what it does not know, which would hide a typo.
+	for _, n := range consoles {
+		if _, err := t.Console(n); err != nil || n == "" {
+			writeErr(w, fmt.Errorf("%w: device %q has no console %q", target.ErrUnknown, t.Name, n))
+			return
+		}
+	}
+	t.Release(actor(r), consoles)
+	writeJSON(w, http.StatusOK, t.ControlFor(actor(r)))
 }
 
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {

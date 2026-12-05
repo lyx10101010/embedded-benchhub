@@ -237,7 +237,7 @@ func (c *cli) run(cmd string, args []string) int {
 		if cmd == "release" {
 			op = cl.Release
 		}
-		ctl, err := op(ctx, rest[0])
+		ctl, err := op(ctx, rest[0], rest[1:]...)
 		if err != nil {
 			return c.fail(err)
 		}
@@ -449,7 +449,7 @@ func (c *cli) attach(ctx context.Context, cl *client.Client, device, console str
 	notice := func(format string, args ...any) {
 		fmt.Fprintf(c.stderr, nl+"[benchhub] "+format+nl, args...)
 	}
-	notice("%s/%s: Ctrl+] then q quits, t takes control, r releases it, b sends a break", device, console)
+	notice("%s/%s: Ctrl+] then q quits, t takes this console, w the whole board, r releases, b sends a break", device, console)
 
 	keys := make(chan error, 1)
 	go func() { keys <- c.sendKeys(ctx, s) }()
@@ -516,9 +516,11 @@ func (c *cli) sendKeys(ctx context.Context, s *client.Session) error {
 				case 'q', 'Q':
 					return flush()
 				case 't', 'T':
-					opErr = s.Take(ctx)
+					opErr = s.Take(ctx, false)
+				case 'w', 'W':
+					opErr = s.Take(ctx, true)
 				case 'r', 'R':
-					opErr = s.Release(ctx)
+					opErr = s.Release(ctx, true)
 				case 'b', 'B':
 					opErr = s.Break(ctx)
 				case escapeKey:
@@ -558,11 +560,30 @@ func yesNo(b bool) string {
 	return "no"
 }
 
+// controlText says who controls a board: "free", the holder of the whole
+// board as "<kind> <name>", or else each held console as
+// "console=<kind> <name>" in board order. A holder the server hides shows
+// as "console=<kind>".
 func controlText(c client.Control) string {
-	if c.Holder == nil {
+	if c.Holder != nil {
+		return c.Holder.Kind + " " + c.Holder.Name
+	}
+	var held []string
+	for _, cc := range c.Consoles {
+		switch {
+		case cc.Holder != nil:
+			held = append(held, cc.Name+"="+cc.Holder.Kind+" "+cc.Holder.Name)
+		case cc.State != "" && cc.State != "free":
+			held = append(held, cc.Name+"="+cc.State)
+		}
+	}
+	switch {
+	case len(held) > 0:
+		return strings.Join(held, ", ")
+	case c.State == "" || c.State == "free":
 		return "free"
 	}
-	return c.Holder.Kind + " " + c.Holder.Name
+	return c.State
 }
 
 func connectionText(c client.Console) string {

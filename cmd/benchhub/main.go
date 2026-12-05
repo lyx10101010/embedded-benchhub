@@ -59,7 +59,8 @@ bench machine no token is needed.
   benchhub exec DEVICE COMMAND...    run a command and print its output
   benchhub connect | disconnect DEVICE
                                      open or close the device's ports
-  benchhub take | release DEVICE     take control, or give it back
+  benchhub take | release DEVICE [CONSOLE...]
+                                     take control of consoles (default: the whole board), or give it back
   benchhub send DEVICE FILE          send a file to a bootloader over the
                                      console (-protocol kermit|ymodem,
                                      -command "loadb")

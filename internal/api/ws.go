@@ -39,6 +39,9 @@ type wsMessage struct {
 	// Client to server.
 	Data string `json:"data,omitempty"`
 	MS   int    `json:"ms,omitempty"`
+	// Scope is what "take" and "release" act on: "console" (the default)
+	// is this stream's console, "board" is the whole board.
+	Scope string `json:"scope,omitempty"`
 }
 
 // websocket streams one console to a browser and accepts its keystrokes.
@@ -47,7 +50,9 @@ type wsMessage struct {
 // The server sends a "hello" message, then binary frames with console output
 // and JSON messages of type "control", "status", "event" and "error". The
 // client sends {"type":"input","data":...}, {"type":"take"},
-// {"type":"release"} and {"type":"break","ms":...}.
+// {"type":"release"} and {"type":"break","ms":...}. "take" and "release"
+// take an optional "scope": "console" (the default) or "board". Every
+// "control" is the whole board's, as the user may see it.
 func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	// Taken before the user is looked up, so no change after the lookup
 	// goes unnoticed. The loop below takes the next one as soon as this
@@ -97,7 +102,7 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 		return conn.Write(wctx, websocket.MessageText, b)
 	}
 
-	ctl := t.Control()
+	ctl := t.ControlFor(actor)
 	st := console.Status()
 	if send(wsMessage{Type: "hello", You: &actor, Admin: p.Admin, Control: &ctl, Status: &st}) != nil {
 		return
@@ -136,7 +141,7 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 			}
 			msg := wsMessage{Type: "event", Event: &e}
 			if e.Kind == "control" {
-				c := t.Control()
+				c := t.ControlFor(viewer)
 				msg.Control = &c
 			}
 			if send(msg) != nil {
@@ -253,9 +258,9 @@ func (s *Server) wsReader(ctx context.Context, cancel context.CancelFunc, conn *
 			}
 			opErr = t.Write(ctx, actor, console, []byte(m.Data), target.WriteOptions{AutoAcquire: true, Quiet: true})
 		case "take":
-			_, opErr = t.Acquire(actor, nil)
+			_, opErr = t.Acquire(actor, scopeConsoles(m.Scope, console))
 		case "release":
-			t.Release(actor, nil)
+			t.Release(actor, scopeConsoles(m.Scope, console))
 		case "break":
 			opErr = t.Break(ctx, actor, console, time.Duration(m.MS)*time.Millisecond)
 		case "ping":
@@ -264,7 +269,7 @@ func (s *Server) wsReader(ctx context.Context, cancel context.CancelFunc, conn *
 			_, body := Classify(opErr)
 			msg := wsMessage{Type: "error", Error: body.Error, Code: body.Code}
 			if body.Holder != nil {
-				c := t.Control()
+				c := t.ControlFor(actor)
 				msg.Control = &c
 			}
 			if send(msg) != nil {
@@ -272,6 +277,16 @@ func (s *Server) wsReader(ctx context.Context, cancel context.CancelFunc, conn *
 			}
 		}
 	}
+}
+
+// scopeConsoles is the consoles a "take" or "release" with scope acts on
+// from the stream of console: that console, unless the scope is "board",
+// which is every resource (nil).
+func scopeConsoles(scope, console string) []string {
+	if scope == "board" {
+		return nil
+	}
+	return []string{console}
 }
 
 // terminalReport matches replies a terminal emulator sends on its own:
