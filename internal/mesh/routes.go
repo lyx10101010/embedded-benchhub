@@ -135,7 +135,26 @@ type table struct {
 	// gen counts the changes of what announce returns, so that a writer
 	// with nothing new to send does not build the announcement.
 	gen uint64
+
+	// dirMu guards seen and verified, which learn uses before it takes
+	// mu: checking a signature takes long enough that lookup, which
+	// every forwarded request needs, must not wait for it. mu may be held
+	// when dirMu is taken, never the other way round.
+	dirMu sync.Mutex
+	// seen is, by hub ID, the newest directory of that hub whose
+	// signature held since this hub started: a directory the same as it
+	// is not checked again, and an older one, or another one of the same
+	// version, is dropped, whichever neighbour sends it. Only the
+	// directory's fields and Hub and ID are set.
+	seen map[string]Route
+	// verified counts the signatures checked, for tests.
+	verified int
 }
+
+// maxSeen is how many hub IDs seen keeps before it forgets those no
+// route leads to any more. It is above what every link's routes can
+// name together, so a hub that is reached is never forgotten.
+const maxSeen = 2 * config.MaxLinks * MaxRoutes
 
 // originData is what this hub says about itself.
 type originData struct {
@@ -151,7 +170,7 @@ type originData struct {
 // newTable returns an empty table for the hub self with ID selfID.
 func newTable(self, selfID string) *table {
 	// gen starts above 0, which a writer that sent nothing yet asks for.
-	return &table{self: self, selfID: selfID, rib: map[string]map[ribKey]Route{}, gen: 1}
+	return &table{self: self, selfID: selfID, rib: map[string]map[ribKey]Route{}, gen: 1, seen: map[string]Route{}}
 }
 
 // setOrigin sets what this hub announces about itself.
@@ -163,15 +182,26 @@ func (t *table) setOrigin(groups []string, version string, epoch int64) {
 }
 
 // setDirectory signs with key, and sets as what this hub announces about
-// itself, its directory: users, renames and version, with this hub's name
-// and ID. It reports whether that changed.
-func (t *table) setDirectory(key ed25519.PrivateKey, version int64, users []User, renames []config.UserRename) bool {
+// itself, its directory: users, renames and version, which were read for
+// the hub name, with this hub's name and ID. It reports whether that
+// changed. A directory read for another name than this hub's now is not
+// signed, nor one that differs from the last one signed without a larger
+// version: one version of a hub's directory has one content, which is
+// what lets other hubs tell a replay from a change.
+func (t *table) setDirectory(key ed25519.PrivateKey, name string, version int64, users []User, renames []config.UserRename) bool {
 	users, renames = cleanUsers(users), config.CleanRenames(renames)
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if name != t.self {
+		return false
+	}
 	d := t.origin.dir
-	if d.Sig != "" && d.Hub == t.self && d.ID == t.selfID && d.DirVersion == version &&
-		slices.Equal(d.Users, users) && slices.Equal(d.Renames, renames) {
+	same := d.Sig != "" && d.Hub == t.self && d.ID == t.selfID && slices.Equal(d.Users, users) && slices.Equal(d.Renames, renames)
+	if same && d.DirVersion == version {
+		return false
+	}
+	if d.Sig != "" && d.ID == t.selfID && version <= d.DirVersion && !(same && version == d.DirVersion) {
+		// Read before the save that made it; the next poll has the newer one.
 		return false
 	}
 	r := Route{Hub: t.self, ID: t.selfID, Users: users, Renames: renames, DirVersion: version}
@@ -238,17 +268,29 @@ func copyRoute(r Route) Route {
 // learn takes the routes neighbour from sent. With full the routes are
 // everything it has, and replace what it sent before; without, they are
 // added to it. It returns how many routes it dropped as invalid, looping
-// or over the limit of MaxRoutes per neighbour.
+// or over the limit of MaxRoutes per neighbour. The directories are
+// checked before the table is locked.
 func (t *table) learn(from string, routes []Route, full bool) (dropped int) {
+	checked := make([]Route, len(routes))
+	for i, r := range routes {
+		r = copyRoute(r)
+		if i < MaxRoutes {
+			t.checkDirectory(&r)
+		} else {
+			// More than a neighbour may have: not worth checking.
+			stripDirectory(&r)
+		}
+		checked[i] = r
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	prev := t.rib[from]
-	cur := prev
+	defer t.pruneSeen()
+	cur := t.rib[from]
 	if full || cur == nil {
 		cur = map[ribKey]Route{}
 	}
 	t.gen++
-	for _, r := range routes {
+	for _, r := range checked {
 		if !t.acceptable(from, r) {
 			dropped++
 			continue
@@ -258,8 +300,6 @@ func (t *table) learn(from string, routes []Route, full bool) (dropped int) {
 			dropped++
 			continue
 		}
-		r = copyRoute(r)
-		checkDirectory(&r, prev[k])
 		cur[k] = r
 	}
 	if len(cur) == 0 {
@@ -544,9 +584,16 @@ func (t *table) newestDirectories() map[string]Route {
 		r    Route
 	}
 	best := map[string]cand{}
+	t.dirMu.Lock()
+	defer t.dirMu.Unlock()
 	for from, routes := range t.rib {
 		for _, r := range routes {
 			if r.Sig == "" {
+				continue
+			}
+			if s, ok := t.seen[r.ID]; ok && r.DirVersion < s.DirVersion {
+				// A newer one was seen since, maybe from a neighbour
+				// that is gone: an older one is not taken back.
 				continue
 			}
 			c, ok := best[r.ID]

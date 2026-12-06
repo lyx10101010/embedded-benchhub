@@ -55,10 +55,10 @@ func TestDirectoryTravelsWithTheRoute(t *testing.T) {
 	ts, keys := keyedTables("a", "b", "c")
 	users := []User{{"zed", "agent"}, {"ada", "human"}}
 	renames := []config.UserRename{{Seq: 1, From: "bob", To: "ada"}}
-	if !ts["c"].setDirectory(keys["c"], 7, users, renames) {
+	if !ts["c"].setDirectory(keys["c"], "c", 7, users, renames) {
 		t.Fatal("the first directory is no change")
 	}
-	if ts["c"].setDirectory(keys["c"], 7, users, renames) {
+	if ts["c"].setDirectory(keys["c"], "c", 7, users, renames) {
 		t.Fatal("the same directory is a change")
 	}
 	converge(t, adjacency(pair("a", "b"), pair("b", "c")), ts)
@@ -83,9 +83,74 @@ func TestDirectoryTravelsWithTheRoute(t *testing.T) {
 	if r := ts["c"].announce("b")[0]; r.Sig != "" {
 		t.Fatal("a directory signed for c was announced for c2")
 	}
-	ts["c"].setDirectory(keys["c"], 8, users, renames)
+	// Read for the old name, or for the new one with the version signed
+	// for the old: not signed.
+	if ts["c"].setDirectory(keys["c"], "c", 8, users, renames) || ts["c"].setDirectory(keys["c"], "c2", 7, users, renames) {
+		t.Fatal("signed a directory read for the old name, or under the old version")
+	}
+	if r := ts["c"].announce("b")[0]; r.Sig != "" {
+		t.Fatalf("c2 announces %+v", r)
+	}
+	ts["c"].setDirectory(keys["c"], "c2", 8, users, renames)
 	if r := ts["c"].announce("b")[0]; r.Hub != "c2" || r.DirVersion != 8 || !verifyDirectory(r) {
 		t.Fatalf("c2 announces %+v", r)
+	}
+	// Nor is another content signed under a version signed already.
+	if ts["c"].setDirectory(keys["c"], "c2", 8, nil, renames) || ts["c"].setDirectory(keys["c"], "c2", 6, users, renames) {
+		t.Fatal("signed another directory under version 8, or an older version")
+	}
+}
+
+func TestOlderOrSameVersionDirectoryDropped(t *testing.T) {
+	kc, _ := testKey(3)
+	v20 := signedRoute(kc, "c", 20, []User{{"carol", "human"}}, nil, "b", "c")
+	v10 := signedRoute(kc, "d", 10, []User{{"carol", "human"}}, nil, "b", "d")
+	other20 := signedRoute(kc, "c", 20, []User{{"mallory", "human"}}, nil, "b", "c")
+	tb := newTable("a", id(1))
+	tb.learn("b", []Route{v20}, true)
+	// b, a's only path to c, sends an older directory of c instead, or
+	// another one of the same version: a keeps neither.
+	for _, r := range []Route{v10, other20} {
+		tb.learn("b", []Route{r}, true)
+		if d := tb.directory(); len(d) != 0 {
+			t.Fatalf("v%d %s: listed %+v", r.DirVersion, r.Hub, d)
+		}
+		if _, _, err := tb.lookup(r.Hub); err != nil {
+			t.Fatalf("the route went: %v", err)
+		}
+	}
+	// Nor after b withdrew c and came back.
+	tb.learn("b", nil, true)
+	tb.learn("e", []Route{signedRoute(kc, "d", 10, []User{{"carol", "human"}}, nil, "e", "d")}, true)
+	if d := tb.directory(); len(d) != 0 {
+		t.Fatalf("listed %+v", d)
+	}
+	// The newest again is listed.
+	tb.learn("b", []Route{v20}, true)
+	if d, ok := dirOf(tb, "c"); !ok || d.r.DirVersion != 20 {
+		t.Fatalf("%v %+v", ok, d)
+	}
+}
+
+func TestDirectoryCheckedOnce(t *testing.T) {
+	kc, _ := testKey(3)
+	kd, _ := testKey(4)
+	c := signedRoute(kc, "c", 5, []User{{"carol", "human"}}, nil, "b", "c")
+	d := signedRoute(kd, "d", 5, nil, nil, "b", "x", "d")
+	tb := newTable("a", id(1))
+	for range 5 {
+		tb.learn("b", []Route{c, d}, true)
+		tb.learn("x", []Route{signedRoute(kc, "c", 5, []User{{"carol", "human"}}, nil, "x", "c")}, true)
+	}
+	if tb.verified != 2 {
+		t.Fatalf("%d signatures checked for 2 directories", tb.verified)
+	}
+	// A bad signature under the version seen is dropped unchecked.
+	bad := c
+	bad.Users = []User{{"mallory", "human"}}
+	tb.learn("b", []Route{bad}, true)
+	if dd, ok := dirOf(tb, "c"); tb.verified != 2 || !ok || dd.r.Users[0].Name != "carol" {
+		t.Fatalf("%d %v %+v", tb.verified, ok, dd)
 	}
 }
 
@@ -209,7 +274,7 @@ func TestOwnUsersCappedByName(t *testing.T) {
 	for i := range MaxUsers + 10 {
 		many = append(many, User{Name: fmt.Sprintf("u%03d", MaxUsers+10-i), Kind: "human"})
 	}
-	ts["a"].setDirectory(keys["a"], 1, many, nil)
+	ts["a"].setDirectory(keys["a"], "a", 1, many, nil)
 	us := ts["a"].announce("b")[0].Users
 	if len(us) != MaxUsers || us[0].Name != "u001" || us[len(us)-1].Name != fmt.Sprintf("u%03d", MaxUsers) {
 		t.Fatalf("%d users from %s to %s", len(us), us[0].Name, us[len(us)-1].Name)
@@ -223,7 +288,7 @@ func TestDirectoriesFitInAnAnnouncement(t *testing.T) {
 	}
 	ka, ida := testKey(1)
 	tb := newTable("a", ida)
-	tb.setDirectory(ka, 1, big, nil)
+	tb.setDirectory(ka, "a", 1, big, nil)
 	var rs []Route
 	for i := range 30 {
 		hops := []string{"b"}
@@ -304,7 +369,7 @@ func TestAnnounceSinceSkipsAnUnchangedTable(t *testing.T) {
 		t.Fatal("an unchanged table announced again")
 	}
 	for _, change := range []func(){
-		func() { tb.setDirectory(keys["a"], 2, []User{{"ada", "human"}}, nil) },
+		func() { tb.setDirectory(keys["a"], "a", 2, []User{{"ada", "human"}}, nil) },
 		func() { tb.learn("b", []Route{route("b", id(2), "b")}, true) },
 		func() { tb.withdraw("b", []string{"b"}) },
 		func() { tb.setOrigin([]string{"serial"}, "v1", 1) },
@@ -316,7 +381,7 @@ func TestAnnounceSinceSkipsAnUnchangedTable(t *testing.T) {
 		}
 	}
 	// The same directory again is no change.
-	tb.setDirectory(keys["a"], 2, []User{{"ada", "human"}}, nil)
+	tb.setDirectory(keys["a"], "a", 2, []User{{"ada", "human"}}, nil)
 	if _, _, ok := tb.announceSince("b", gen); ok {
 		t.Fatal("the same directory announced again")
 	}

@@ -74,26 +74,75 @@ func verifyDirectory(r Route) bool {
 }
 
 // checkDirectory keeps the directory of a route a neighbour sent only
-// when its origin signed it, and it is valid and within the limits: a
-// hub moves grants on it, and passes it on unchanged. Otherwise the route
-// is kept without it, so the hub stays reachable. prev is the route of
-// the same hub the neighbour sent before; when its directory is the same
-// it was checked then.
-func checkDirectory(r *Route, prev Route) {
-	switch {
-	case r.Sig == "" && r.Key == "":
+// when its origin signed it, and it is valid and within the limits, and
+// it is not older than the newest directory of that hub seen since this
+// hub started, nor another one of the same version: a hub moves grants
+// on it, and passes it on unchanged. Otherwise the route is kept without
+// it, so the hub stays reachable. A directory the same as the newest seen
+// is not checked again. t.mu is not held: checking takes a while.
+func (t *table) checkDirectory(r *Route) {
+	if r.Sig == "" && r.Key == "" {
 		// An older hub, or one whose directory did not fit: nothing
 		// proves what it says.
 		stripDirectory(r)
-	case prev.Sig != "" && sameDirectory(*r, prev):
-		r.dirSize = prev.dirSize
-	case r.DirVersion < 0 || !verifyDirectory(*r):
+		return
+	}
+	t.dirMu.Lock()
+	s, ok := t.seen[r.ID]
+	t.dirMu.Unlock()
+	switch {
+	case ok && sameDirectory(*r, s):
+		r.dirSize = s.dirSize
+		return
+	case ok && r.DirVersion <= s.DirVersion:
+		// An older directory sent again, or another one under a version
+		// the hub signed already: not its word now.
 		stripDirectory(r)
-	case !slices.Equal(cleanUsers(r.Users), r.Users) || !slices.Equal(config.CleanRenames(r.Renames), r.Renames):
-		// Signed, but not as this version would have made it.
+		return
+	case r.DirVersion < 0 || !slices.Equal(cleanUsers(r.Users), r.Users) || !slices.Equal(config.CleanRenames(r.Renames), r.Renames):
+		// Not as this version would have made it.
 		stripDirectory(r)
-	default:
-		r.dirSize = directorySize(*r)
+		return
+	}
+	valid := verifyDirectory(*r)
+	t.dirMu.Lock()
+	defer t.dirMu.Unlock()
+	t.verified++
+	if !valid {
+		stripDirectory(r)
+		return
+	}
+	r.dirSize = directorySize(*r)
+	if s, ok := t.seen[r.ID]; ok && r.DirVersion <= s.DirVersion {
+		// Another neighbour's was checked meanwhile.
+		if !sameDirectory(*r, s) {
+			stripDirectory(r)
+		}
+		return
+	}
+	d := Route{Hub: r.Hub, ID: r.ID}
+	setDirectoryOf(&d, *r)
+	t.seen[r.ID] = d
+}
+
+// pruneSeen forgets, once seen holds more than maxSeen hubs, those no
+// route leads to. t.mu is held.
+func (t *table) pruneSeen() {
+	t.dirMu.Lock()
+	defer t.dirMu.Unlock()
+	if len(t.seen) <= maxSeen {
+		return
+	}
+	routed := map[string]bool{}
+	for _, routes := range t.rib {
+		for k := range routes {
+			routed[k.id] = true
+		}
+	}
+	for id := range t.seen {
+		if !routed[id] {
+			delete(t.seen, id)
+		}
 	}
 }
 

@@ -480,13 +480,15 @@ func (n *Node) pollGroups(force bool) {
 	if n.opts.Directory != nil {
 		d := n.opts.Directory()
 		n.mu.Lock()
-		key, self := n.key, n.self.Name
+		key := n.key
 		n.mu.Unlock()
 		// The writers see the table changed, so a change goes out with
-		// the next batch. A directory read for another name waits for
-		// the next poll.
-		if key != nil && d.Name == self {
-			n.table.setDirectory(key, d.Version, d.Users, d.Renames)
+		// the next batch. A directory read for another name than the
+		// table's now waits for the next poll: setDirectory compares
+		// them under the table's lock, so a rename in between cannot
+		// sign the old version for the new name.
+		if key != nil {
+			n.table.setDirectory(key, d.Name, d.Version, d.Users, d.Renames)
 		}
 	}
 }
