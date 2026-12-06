@@ -386,7 +386,7 @@ const I18N = {"zh-CN": {
   "Flash": "烧录",
   "Create the first administrator": "创建第一个管理员",
   "Setup code": "设置码",
-  "The setup code was printed by benchhub when it started, and is in setup-code.txt next to its config.": "设置码由 benchhub 在启动时打印，也保存在其配置文件旁的 setup-code.txt 中。",
+  "The setup code was printed by benchhub when it started, and is in setup-code.txt next to its config. On Windows, Show setup code in the tray menu opens the page with it filled in.": "设置码由 benchhub 在启动时打印，也保存在其配置文件旁的 setup-code.txt 中。在 Windows 上，托盘菜单里的 Show setup code 会打开已填好设置码的页面。",
   "Repeat password": "再次输入密码",
   "Create administrator": "创建管理员",
   "Sign in to this bench": "登录这个工作台",

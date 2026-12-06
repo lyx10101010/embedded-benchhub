@@ -649,6 +649,11 @@
     // Esc must not hide a transfer that keeps running.
     if (state.sendAbort) e.preventDefault();
   });
+  for (const id of ["login", "setup"]) {
+    // Esc would leave an empty page with no way back but a reload: the
+    // page has nothing to show before someone signs in.
+    $(id).addEventListener("cancel", (e) => e.preventDefault());
+  }
   $("f-login").onchange = () => {
     // Ticking the box fills in what most Linux boards print.
     if ($("f-login").checked && !$("f-luserprompt").value && !$("f-lpwprompt").value && !$("f-lwake").value) {
@@ -5623,8 +5628,8 @@
       } catch (_) {}
     }
     if (res.status === 401 && state.you && path !== "/api/v1/login" && path !== "/api/v1/setup") {
-      // The session ended: signed out elsewhere, the user was removed, or
-      // benchhub restarted (sessions live in memory). Loading the page
+      // The session ended: signed out elsewhere, the user was removed or
+      // lost the password, or the session expired. Loading the page
       // again finds the stored session refused and asks to sign in (or to
       // set up, if the bench has no administrator any more). An
       // editor with unsaved changes is not lost that way: the sign-in

@@ -1845,3 +1845,15 @@ func TestLanguageSwitch(t *testing.T) {
 		t.Error("translatePage is called from more places than applyLanguage")
 	}
 }
+
+// TestEscapeKeepsTheSignInDialogs checks that Escape cannot close the
+// sign-in or setup dialog into an empty page.
+func TestEscapeKeepsTheSignInDialogs(t *testing.T) {
+	data, err := files.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`for \(const id of \["login", "setup"\]\) \{[^}]*\$\(id\)\.addEventListener\("cancel", \(e\) => e\.preventDefault\(\)\)`).MatchString(string(data)) {
+		t.Error("Escape can close the sign-in or setup dialog")
+	}
+}
