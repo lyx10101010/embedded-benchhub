@@ -73,9 +73,11 @@ How to work:
 9. Call release_control when you are done.
 
 Access: you are an agent of this hub, or of a hub this one shares boards
-with, and the bench's owner decides per board what you may do. list_targets shows only the boards you may see, with
-"your_level" on each: view (read only), operate (acquire control and
-write) or manage. A board you may not see is reported as not found. The
+with, and the bench's owner decides per board what you may do.
+list_targets shows only the boards you may see, with "your_level" on
+each: view (read only) or operate (acquire control and write). An agent
+never takes control from someone else. A board you may not see is
+reported as not found. The
 code "forbidden" means your access does not allow what you tried, for
 example writing to a board you may only view. Do not retry and do not
 look for another way around it: tell the human and ask the board's

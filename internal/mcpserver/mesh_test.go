@@ -634,6 +634,10 @@ func TestInstructionsMentionMesh(t *testing.T) {
 	if without := instructions(Options{Registry: target.NewRegistry()}); strings.Contains(without, want) {
 		t.Fatalf("without a mesh: %s", without)
 	}
+	// Agents view or operate; nothing offers them manage.
+	if strings.Contains(with, "manage") {
+		t.Fatalf("the instructions offer agents manage: %s", with)
+	}
 }
 
 // An owner may answer as a stream of server-sent events; the reply is the
