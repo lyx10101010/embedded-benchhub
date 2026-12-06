@@ -255,6 +255,36 @@ func TestUserRmRemovesTheUserAndTheirGrants(t *testing.T) {
 	refused(t, path, "", "unknown user", "rm", "claude", "-config", path)
 }
 
+func TestUserRenameMovesGrantsAndKeepsSecrets(t *testing.T) {
+	path := userConfig(t, "")
+	before, _ := load(t, path).User("claude")
+	code, out, errOut := user("", "rename", "claude", "codex", "-config", path)
+	if code != exitOK || !strings.Contains(out, "claude renamed to codex") || !strings.Contains(errOut, "Other hubs") {
+		t.Fatalf("exit %d: %q %q", code, out, errOut)
+	}
+	if strings.Contains(out+errOut, "bh_") {
+		t.Fatalf("rename printed a token: %q %q", out, errOut)
+	}
+	cfg := load(t, path)
+	if _, ok := cfg.User("claude"); ok {
+		t.Fatal("claude is still a user")
+	}
+	if u, ok := cfg.User("codex"); !ok || u.Token != before.Token || u.Kind != config.KindAgent {
+		t.Fatalf("codex: %+v %v", u, ok)
+	}
+	if g := cfg.GrantsOf("codex"); len(g) != 1 || g[0].Target != "board-01" || g[0].Level != "operate" {
+		t.Fatalf("codex's grants: %+v", g)
+	}
+	// Flags before the names work too.
+	if code, _, errOut := user("", "rename", "-config", path, "codex", "claude"); code != exitOK {
+		t.Fatalf("flags first: exit %d: %s", code, errOut)
+	}
+	refused(t, path, "", "unknown user", "rename", "nobody", "somebody", "-config", path)
+	refused(t, path, "", "taken", "rename", "claude", "root", "-config", path)
+	refused(t, path, "", "reserved", "rename", "claude", "local", "-config", path)
+	refused(t, path, "", "user name", "rename", "claude", "Bad Name", "-config", path)
+}
+
 func TestUserListShowsNoTokens(t *testing.T) {
 	path := userConfig(t, "")
 	code, out, errOut := user("", "list", "-config", path)
@@ -302,6 +332,9 @@ func TestUserUsage(t *testing.T) {
 		{"token", "-config", path},
 		{"rm", "-config", path},
 		{"rm", "a", "b", "-config", path},
+		{"rename", "-config", path},
+		{"rename", "claude", "-config", path},
+		{"rename", "claude", "codex", "extra", "-config", path},
 		{"list", "extra", "-config", path},
 		{"add", "x", "-nope", "-config", path},
 	} {
@@ -337,6 +370,7 @@ func TestUserRefusesWhileTheServerRuns(t *testing.T) {
 	refused(t, path, goodPass+"\n", msg, "passwd", "root", "-config", path)
 	refused(t, path, "", msg, "token", "root", "-config", path)
 	refused(t, path, "", msg, "rm", "claude", "-config", path)
+	refused(t, path, "", msg, "rename", "claude", "codex", "-config", path)
 	// Reading is safe.
 	if code, out, errOut := user("", "list", "-config", path); code != exitOK || !strings.Contains(out, "root") {
 		t.Fatalf("list while running: exit %d, %q, %q", code, out, errOut)

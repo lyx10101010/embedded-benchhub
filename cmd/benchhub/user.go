@@ -26,6 +26,7 @@ const userUsage = `usage:
   benchhub user list
   benchhub user passwd NAME
   benchhub user token NAME
+  benchhub user rename NAME NEW-NAME
   benchhub user rm NAME
 Every command takes -config FILE.
 `
@@ -58,6 +59,8 @@ func runUser(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return u.passwd(args[1:])
 	case "token":
 		return u.token(args[1:])
+	case "rename":
+		return u.rename(args[1:])
 	case "rm":
 		return u.rm(args[1:])
 	case "help", "-h", "--help":
@@ -84,30 +87,40 @@ func (u *userCmd) fail(err error) int {
 	return exitError
 }
 
-// parse reads the flags of one subcommand. The user's name comes first in
-// the usage lines, but is accepted after the flags too. wantName says
-// whether the command takes one. ok is false when the command is not to
-// run, with code the exit code to return.
-func (u *userCmd) parse(fs *flag.FlagSet, args []string, wantName bool) (name string, code int, ok bool) {
+// parse reads the flags of one subcommand that takes want user names.
+// The names come first in the usage lines, but are accepted after the
+// flags too. ok is false when the command is not to run, with code the
+// exit code to return.
+func (u *userCmd) parse(fs *flag.FlagSet, args []string, want int) (names []string, code int, ok bool) {
 	fs.SetOutput(u.stderr)
-	if wantName && len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		name, args = args[0], args[1:]
+	for len(names) < want && len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		names, args = append(names, args[0]), args[1:]
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			return "", exitOK, false
+			return nil, exitOK, false
 		}
-		return "", exitUsage, false
+		return nil, exitUsage, false
 	}
 	rest := fs.Args()
-	if wantName && name == "" && len(rest) > 0 {
-		name, rest = rest[0], rest[1:]
+	for len(names) < want && len(rest) > 0 {
+		names, rest = append(names, rest[0]), rest[1:]
 	}
-	if len(rest) > 0 || (wantName && name == "") {
-		fmt.Fprintf(u.stderr, "benchhub: user %s takes %s\n\n%s", fs.Name(), map[bool]string{true: "one user name", false: "no arguments"}[wantName], userUsage)
-		return "", exitUsage, false
+	if len(rest) > 0 || len(names) < want {
+		takes := [...]string{"no arguments", "one user name", "two user names"}[want]
+		fmt.Fprintf(u.stderr, "benchhub: user %s takes %s\n\n%s", fs.Name(), takes, userUsage)
+		return nil, exitUsage, false
 	}
-	return name, exitOK, true
+	return names, exitOK, true
+}
+
+// parseName is parse for a subcommand that takes one user name.
+func (u *userCmd) parseName(fs *flag.FlagSet, args []string) (name string, code int, ok bool) {
+	names, code, ok := u.parse(fs, args, 1)
+	if !ok {
+		return "", code, false
+	}
+	return names[0], code, true
 }
 
 // open loads the configuration for a command that changes it, and refuses
@@ -145,7 +158,7 @@ func (u *userCmd) add(args []string) int {
 	admin := fs.Bool("admin", false, "may change devices, users and settings (people only)")
 	ble := fs.Bool("ble", false, "may use the bench's Bluetooth adapter")
 	noPassword := fs.Bool("no-password", false, "give a person no password: only the token signs in")
-	name, code, ok := u.parse(fs, args, true)
+	name, code, ok := u.parseName(fs, args)
 	if !ok {
 		return code
 	}
@@ -189,7 +202,7 @@ func (u *userCmd) add(args []string) int {
 func (u *userCmd) list(args []string) int {
 	fs := flag.NewFlagSet("list", flag.ContinueOnError)
 	path := fs.String("config", defaultConfigPath(), "configuration file")
-	if _, code, ok := u.parse(fs, args, false); !ok {
+	if _, code, ok := u.parse(fs, args, 0); !ok {
 		return code
 	}
 	// Listing changes nothing, so it works while benchhub runs.
@@ -220,7 +233,7 @@ func existing(cfg *config.Config, name string) (*config.User, error) {
 func (u *userCmd) passwd(args []string) int {
 	fs := flag.NewFlagSet("passwd", flag.ContinueOnError)
 	path := fs.String("config", defaultConfigPath(), "configuration file")
-	name, code, ok := u.parse(fs, args, true)
+	name, code, ok := u.parseName(fs, args)
 	if !ok {
 		return code
 	}
@@ -250,7 +263,7 @@ func (u *userCmd) passwd(args []string) int {
 func (u *userCmd) token(args []string) int {
 	fs := flag.NewFlagSet("token", flag.ContinueOnError)
 	path := fs.String("config", defaultConfigPath(), "configuration file")
-	name, code, ok := u.parse(fs, args, true)
+	name, code, ok := u.parseName(fs, args)
 	if !ok {
 		return code
 	}
@@ -273,7 +286,7 @@ func (u *userCmd) token(args []string) int {
 func (u *userCmd) rm(args []string) int {
 	fs := flag.NewFlagSet("rm", flag.ContinueOnError)
 	path := fs.String("config", defaultConfigPath(), "configuration file")
-	name, code, ok := u.parse(fs, args, true)
+	name, code, ok := u.parseName(fs, args)
 	if !ok {
 		return code
 	}
@@ -292,6 +305,37 @@ func (u *userCmd) rm(args []string) int {
 		return u.fail(err)
 	}
 	fmt.Fprintf(u.stdout, "user %s removed\n", name)
+	return exitOK
+}
+
+// rename renames a user. The user's grants follow; token, password and
+// SSH keys stay. Unlike a rename in Settings, the user's browser sessions
+// end: benchhub is stopped, and at its next start drops the saved sessions
+// of names that are no longer users.
+func (u *userCmd) rename(args []string) int {
+	fs := flag.NewFlagSet("rename", flag.ContinueOnError)
+	path := fs.String("config", defaultConfigPath(), "configuration file")
+	names, code, ok := u.parse(fs, args, 2)
+	if !ok {
+		return code
+	}
+	cfg, err := u.open(*path, false)
+	if err != nil {
+		return u.fail(err)
+	}
+	usr, err := existing(cfg, names[0])
+	if err != nil {
+		return u.fail(err)
+	}
+	from, to := usr.Name, strings.TrimSpace(names[1])
+	if err := cfg.RenameUser(from, to); err != nil {
+		return u.fail(err)
+	}
+	if err := u.save(cfg); err != nil {
+		return u.fail(err)
+	}
+	fmt.Fprintf(u.stdout, "user %s renamed to %s\n", from, to)
+	fmt.Fprintln(u.stderr, "Agents keep their token; the user signs in again in the browser. Other hubs whose links list this user by name must be updated there.")
 	return exitOK
 }
 
