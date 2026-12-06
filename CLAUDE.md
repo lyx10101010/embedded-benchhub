@@ -23,6 +23,7 @@ Guidance for AI coding agents (and humans) working in this repository.
   - Other types may reference an issue when there is one.
 - Commit under your own name and email. An agent committing for someone uses that person's identity from the repository's git config (`git config user.name`, `git config user.email`): check that it is set before committing, and never commit as a bot or a made-up identity.
 - Agents do not push, tag, or add or change remotes unless the person they work for explicitly asks. A pushed `vX.Y.Z` tag publishes a release (see `docs/releasing.md`).
+- `main` has a linear history: no merge commits. Rebase a branch onto `main`, then merge it with `git merge --ff-only`. Never `git merge --no-ff`, and never a merge that creates a merge commit.
 
 ## Code style
 
