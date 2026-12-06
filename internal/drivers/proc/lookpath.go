@@ -13,15 +13,19 @@ import (
 var savedPath = systemPath
 
 // LookPath finds a program like exec.LookPath. When the program is not on
-// benchhub's own PATH, the saved PATH is searched too, so a tool installed
-// while benchhub runs is found without restarting it.
+// benchhub's own PATH, the absolute folders of the saved PATH are searched
+// too, so a tool installed while benchhub runs is found without
+// restarting it.
 func LookPath(name string) (string, error) {
 	p, err := exec.LookPath(name)
 	if err == nil || strings.ContainsAny(name, `/\`) {
 		return p, err
 	}
 	for _, dir := range savedPath() {
-		if dir == "" {
+		// As exec.LookPath does: a relative folder would find a tool in
+		// benchhub's working directory, and one with % left is a
+		// variable that did not expand.
+		if !filepath.IsAbs(dir) || strings.Contains(dir, "%") {
 			continue
 		}
 		if q, err2 := exec.LookPath(filepath.Join(dir, name)); err2 == nil {
