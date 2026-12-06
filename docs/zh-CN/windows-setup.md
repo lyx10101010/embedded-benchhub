@@ -20,13 +20,13 @@ make windows        # → dist/benchhub-windows-amd64.exe
 
 双击 `benchhub.exe`。浏览器会打开 `http://localhost:7300/`，benchhub 在通知区域放一个图标（看不到的话点时钟旁边的 `^`）。单击图标可以再次打开网页，右键是菜单。托盘菜单只有英文：
 
-- **Show setup code** 只在还没有人能以管理员身份登录时出现，比如第一次启动。它打开网页，并把一次性设置码填好。设置码也在 `benchhub.exe` 旁边的 `setup-code.txt` 里（`logs\benchhub.log` 只写这个文件名）。每次启动都会换一个新的设置码，管理员建好后这个文件会被删除。
+- **Show setup code** 只在主人还没有密码时出现，比如第一次启动。它打开网页，并把一次性设置码填好。设置码也在 `benchhub.exe` 旁边的 `setup-code.txt` 里（`logs\benchhub.log` 只写这个文件名）。每次启动都会换一个新的设置码，密码设好后这个文件会被删除。
 - **Open log file** 打开 `logs\benchhub.log`，benchhub 的消息都写在这里。图标出现后，黑色的控制台窗口会自己关掉，免得被人误关。
 - **Quit benchhub** 关闭所有端口并退出程序。正在进行的串口烧录也会被停掉，芯片可能只写了一半。
 
 从命令提示符启动时，benchhub 不会动那个窗口。加 `-no-tray` 启动则不放图标，保留控制台窗口。
 
-网页会请你创建第一个管理员。设置码已经填在表单里（它放在网址 `#` 后面，不会发到任何服务器），你只要起一个名字、设一个密码。之后每个页面都要输入用户名和密码，在这台电脑上和在别的电脑上一样。网页登录从最后一次使用起保持 7 天，重启后也有效。要在这台电脑上用命令行，先用 `benchhub login` 登录一次。
+网页会请你作为这个 hub 的主人设一个密码。设置码已经填在表单里（它放在网址 `#` 后面，不会发到任何服务器），你只要把密码输两遍。之后每个页面都要输入密码，在这台电脑上和在别的电脑上一样。网页登录从最后一次使用起保持 7 天，重启后也有效。要在这台电脑上用命令行，先用 `benchhub login` 登录一次。
 
 第一次运行时，Windows Defender 防火墙会问 benchhub 能否在网络上通信。勾选**专用网络**，其它机器上的 agent 才连得进来。这一项同时放行网页和 MCP 用的 7300 端口、打开 SSH 后用的 7322 端口，以及 benchhub 用来发现网络里其它 hub 的 UDP 7300 端口（见 [mesh.md 的“组网始终开启与局域网发现”](mesh.md#组网始终开启与局域网发现)）。不要把这些端口转发到公网。
 
@@ -42,7 +42,7 @@ benchhub 不会自己打开端口，重启后也不会：每个设备启动时�
 - 适配器有 USB 序列号时，**按 USB 序列号查找这个适配器**（Find this adapter by its USB serial number）会被勾上。FTDI 的适配器有序列号；CH340 没有；很多 CP2102 都报 `0001`。勾上后 benchhub 每次连接都按序列号找适配器，COM 号变了设备照样能用。两个端口序列号相同时，以 COM 号为准。
 - **自动登录**（Automatic login）在串口控制台标签页的底部，用于每次重启后都要在串口上登录的板子。展开它，勾选**在这个控制台上自动登录**（Log in on this console automatically），填写控制台显示什么、要输入什么：默认是 `login: $` → `root`，`Password: $` → 密码（只按回车就能登录的，勾选**没有密码：只按回车**）。板子先打印“Please press Enter to activate this console”的，把这句话填进最后一栏。benchhub 一看到这些文字就输入对应的回答，所以 agent 重启板子后能自己回到 shell。它只回应设备连接期间出现的提示：连接时板子已经停在登录提示上，就手动按一次回车。一分钟内登录失败三次后它会停下，并在活动面板里说明。
 - 数据位、校验位、停止位和回车键发送的内容在控制台标签页的右侧一栏。
-- 每个设备在 **设备**（Devices）下都有自己的页面（终端上方的铅笔图标也能打开），有五个标签页：**常规**（General，名称和描述）、**控制台**（Consoles）、**调试探针**（Debug probe）、**电源**（Power）和**权限**（Access）。每个标签页底部都有 **保存** 和 **删除**（Delete）。以后要修改或删除设备，也在这里。
+- 每个设备在 **设备**（Devices）下都有自己的页面（终端上方的铅笔图标也能打开），有五个标签页：**常规**（General，名称和描述）、**控制台**（Consoles）、**调试探针**（Debug probe）、**电源**（Power）和**共享**（Sharing）。每个标签页底部都有 **保存** 和 **删除**（Delete）。以后要修改或删除设备，也在这里。
 - **控制台**：一个设备可以有多个控制台，每个一个标签页。**+ SSH** 在串口控制台旁边加一个走网络的 shell，**+ 串口**（+ Serial）再加一个串口。第一个控制台（标着 `1`）是 agent 不指定时默认用的，**设为第一个控制台**（Make it the first console）可以改。终端上方每个控制台一个标签，也可以选一种布局，最多并排看四个控制台。每个窗格有自己的控制台选择框，按键发往你点过的那个窗格，控制权按控制台分别持有。控制台可以改名，历史记录和保存的密码跟着它走。
 - 如果一块板子有两个设备（比如 `router-uart` 和 `router-ssh`），把它们合成一个：在 **设备** 下打开串口那个设备的页面，进 **控制台**，点 **+ SSH**，填上另一个设备的地址、用户和密码，保存，再删掉另一个设备。
 - SSH 控制台需要板子的地址、用户，以及密码或工作台电脑上的私钥文件。板子不要密码就能登录的，两项都留空，benchhub 会请你确认。第一次连接时会保存板子的主机密钥。板子重装后，打开设备的 **控制台** 标签页，点密钥旁边的 **忘记**（Forget）。
@@ -70,16 +70,17 @@ ST-Link、CMSIS-DAP 探针或 ESP32 内置的 JTAG，装好 OpenOCD，在设备�
 
 ### 低功耗蓝牙
 
-电脑自带的蓝牙适配器可以代替你平时用来检查设备的手机。在 Windows 里打开蓝牙，再打开 **蓝牙**（Bluetooth）标签页就能扫描和连接。要让 agent 也能用，在 **设置 → AI 工具**（Settings → AI tools）里勾选**低功耗蓝牙**（Bluetooth LE），之后 agent 能连到范围内的任何设备。其他用户和每个 agent 还需要在 **用户**（Users）下各自的页面里勾选**可以使用这个工作台的蓝牙适配器**（May use this bench's Bluetooth adapter）。不用装任何东西，设备也不会在 Windows 里配对。见 [ble.md](ble.md)。
+电脑自带的蓝牙适配器可以代替你平时用来检查设备的手机。在 Windows 里打开蓝牙，再打开 **蓝牙**（Bluetooth）标签页就能扫描和连接。要让 agent 也能用，在 **设置 → AI 工具**（Settings → AI tools）里勾选**低功耗蓝牙**（Bluetooth LE），之后 agent 能连到范围内的任何设备。不用装任何东西，设备也不会在 Windows 里配对。见 [ble.md](ble.md)。
 
 ## 4. 接入 AI agent 和同事
 
-打开 **连接**（Connect）标签页。
+**连接**（Connect）标签页上有 MCP 地址和一个 **添加或管理 AI 代理**（Add or manage agents）按钮，点它会打开 **设置 → AI 工具**（Settings → AI tools）。
 
-- 在这里选一个 agent，或者新建一个，并勾选它可以操作的板子。复制 `claude mcp add …` 命令，到运行 Claude Code 的电脑上执行；其它 MCP 客户端可以用 JSON 片段。每个 agent 都是一个用户，有自己的令牌，所以两个 agent 共用一个工作台也不会被认成同一个。
-- 给同事在 **用户** 标签页里加一个用户：名字、密码，以及在 **板子**（Boards）下他在每个设备上能做什么（`view` 只看，`operate` 可以敲键）。他打开 **连接** 标签页上显示的地址登录即可。
-- 某个用户的令牌泄露了，在 **用户** 下这个用户的页面里，或者在 **连接** 标签页上，点 **新令牌**（New token）换一个。旧令牌立刻失效。
-- 习惯用 PuTTY 或 `ssh` 的人：SSH 默认关闭，要先在 **设置 → 网络**（Settings → Network）里勾选**允许大家从自己的终端（SSH、PuTTY）登录控制台**。之后他们用 **你自己的终端 (SSH)**（Your own terminal (SSH)）下面给出的命令，比如 `ssh -p 7322 alice+router-01@192.168.1.20`，用自己的密码或个人令牌登录。要改用密钥登录，把他们的公钥（`id_ed25519.pub` 的内容）粘贴到 **用户** 下他们页面里的 **SSH 公钥（可选）**（SSH public keys (optional)）。<kbd>Ctrl</kbd>+<kbd>]</kbd> 打开菜单：`t` 接管这个控制台，`w` 接管整块板子，`r` 全部释放，`b` 发送 break，`c` 连接，`d` 断开，`q` 退出。关掉 SSH 会结束所有打开的 SSH 会话。
+- 在 **新 AI 代理**（New agent）里填一个名字，点 **添加 AI 代理**（Add agent）。页面会显示这个 agent 的令牌，只显示这一次，同时给出要在运行 Claude Code 的电脑上执行的 `claude mcp add …` 命令，以及给其它 MCP 客户端用的 JSON 片段。每个 agent 有自己的令牌，所以两个 agent 共用一个工作台也不会被认成同一个。
+- 设备 **共享**（Sharing）标签页上的 **本 hub 的 AI 代理可以**（This hub's AI agents may）决定 agent 在这台设备上能做什么：没改过就是 `operate`，改成 `view` 就只能看。
+- 某个 agent 的令牌泄露了，点它旁边的 **新令牌**（New token）。旧令牌立刻失效，用它打开的连接也都断开。
+- 同事不登录你的 hub。他在自己的电脑上跑 benchhub，在 **设置 → 组网**（Settings → Mesh）里和你的 hub 连起来；然后你在设备的 **共享** 标签页上给他的 hub 一个级别。见 [mesh.md](mesh.md)。
+- 习惯用 PuTTY 或 `ssh`：SSH 默认关闭，要先在 **设置 → 网络**（Settings → Network）里勾选**允许大家从自己的终端（SSH、PuTTY）登录控制台**。之后用 **连接** 标签页上 **你自己的终端 (SSH)**（Your own terminal (SSH)）下面给出的命令，比如 `ssh -p 7322 router-01@192.168.1.20`，用你的密码或令牌登录；agent 用它的令牌登录。要改用密钥登录，把你的公钥（`id_ed25519.pub` 的内容）粘贴到 **设置 → 账户**（Settings → Account）里的 **SSH 公钥**（SSH public keys）。<kbd>Ctrl</kbd>+<kbd>]</kbd> 打开菜单：`t` 接管这个控制台，`w` 接管整块板子，`r` 全部释放，`b` 发送 break，`c` 连接，`d` 断开，`q` 退出。关掉 SSH 会结束所有打开的 SSH 会话。
 
 **设置 → AI 工具** 决定给 agent 提供哪几组工具。每个工具都占 agent 的上下文，用不到的就取消勾选；没有设备用到的硬件（调试探针、电源继电器）对应的工具本来就不会提供。两组烧录工具（通过调试探针烧录、通过串口烧录）和低功耗蓝牙默认不勾选，要让 agent 用时再勾上。已经连着的 agent 重新连接后才看到变化。
 
@@ -101,7 +102,7 @@ ST-Link、CMSIS-DAP 探针或 ESP32 内置的 JTAG，装好 OpenOCD，在设备�
 
 ## 更新
 
-以管理员身份点页面右上角你的名字（**已登录：…**，Signed in as …），会打开 **设置 → 关于与更新**（Settings → About & updates）；点 **检查更新**（Check for updates），再点 **更新到 …**（Update to …）。benchhub 从 GitHub 下载新版本，校验后替换 `benchhub.exe`（旧的保留为 `benchhub.exe.old`，直到下次启动），然后不带控制台窗口重新启动，还是同一个托盘图标。原来连着的设备会重新连接，网页会重新加载。有板子正在通过串口烧录时，更新会被拒绝，等烧录完成再装。
+以主人身份点页面右上角你的名字（**已登录：…**，Signed in as …），会打开 **设置 → 关于与更新**（Settings → About & updates）；点 **检查更新**（Check for updates），再点 **更新到 …**（Update to …）。benchhub 从 GitHub 下载新版本，校验后替换 `benchhub.exe`（旧的保留为 `benchhub.exe.old`，直到下次启动），然后不带控制台窗口重新启动，还是同一个托盘图标。原来连着的设备会重新连接，网页会重新加载。有板子正在通过串口烧录时，更新会被拒绝，等烧录完成再装。
 
 下载来自 github.com，所以在代理后面的工作台电脑需要给 benchhub 设置 `HTTPS_PROXY`。要手动更新，从托盘图标退出 benchhub，把新的包解压覆盖旧文件，再启动。
 
@@ -125,7 +126,7 @@ benchhub 启动时会在浏览器里打开网页，除非之前的标签页还�
 | 活动面板显示“automatic login stopped” | 板子一直在要求登录：设备设置里的用户名或密码不对，或者提示文字匹配到了别的内容。改好后保存，会重新尝试登录。 |
 | 按 Esc 后按键到不了板子（比如退不出 vi），并出现“按键没有发送到终端”的提示 | 带 Vim 风格快捷键的浏览器扩展（Vimium、Vimium C、Surfingkeys 等）截走了 Esc，把焦点移出了终端。在扩展里排除 benchhub 的地址，或者用页头的 **按键 → Esc**（Keys → Esc）。 |
 | <kbd>Ctrl</kbd>+<kbd>W</kbd> 关掉了浏览器标签页，而不是在 shell 里删一个词 | 浏览器保留这个快捷键，不会交给网页。在终端里按 <kbd>Ctrl</kbd>+<kbd>Backspace</kbd>，或者用 **按键 → Ctrl-W**，两者都发送 Ctrl-W。在终端里按住 <kbd>Ctrl</kbd> 打字时，浏览器关标签页前会先问一下。 |
-| agent 连不上 | 检查：防火墙提示是否对 agent 所在的网络放行了；**连接** 标签页上的地址从 agent 的机器能不能访问；agent 用的是不是它的用户当前的令牌；这个用户能不能看到这块板子（看不到的板子会报告为不存在）。 |
+| agent 连不上 | 检查：防火墙提示是否对 agent 所在的网络放行了；**连接** 标签页上的地址从 agent 的机器能不能访问；agent 用的是不是它当前的令牌；它能不能看到这块板子：设备的 **共享** 标签页给本 hub 的 agent 设成 `none` 时，这块板子会报告为不存在。 |
 | benchhub 自己停了（图标没了） | 打开 `benchhub.yaml` 旁边的 `logs\benchhub.log`。最后几行会写原因：`stopping reason=…`（Ctrl+C、窗口被关、Windows 注销）、`benchhub stopped error=…`，或者崩溃时的堆栈（窗口里看不到）。提交 bug 时请附上这个文件。 |
 | `cannot listen on 0.0.0.0:7300` | benchhub 已经在运行，或者别的程序占了 7300 端口。用 `-listen 0.0.0.0:7400` 启动，再到 **设置 → 网络** 里把端口设成它，以后就一直用这个。 |
 | **设置** 或 **连接** 显示“SSH 服务器未运行：无法在 … 上监听”（The SSH server is not running: cannot listen on …） | 别的程序占了那个端口。在 **设置 → 网络** 里换一个 SSH 端口。SSH 服务器没运行时，标签页上有一个红点。 |

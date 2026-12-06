@@ -81,7 +81,7 @@ benchhub flash -erase-all esp-board          # 只擦除
 
 ## agent
 
-只有在 **设置 → AI 工具**（Settings → AI tools）里勾选 **通过串口烧录（esptool）**（Flash over the serial port (esptool)）后，agent 才能拿到 `serial_flash` 工具。和通过调试探针烧录一样，它默认关闭，要工作台所有者打开；关着的时候，REST API 也会拒绝 agent 的令牌（`tool_off`）。
+只有在 **设置 → AI 工具**（Settings → AI tools）里勾选 **通过串口烧录（esptool）**（Flash over the serial port (esptool)）后，agent 才能拿到 `serial_flash` 工具。和通过调试探针烧录一样，它默认关闭，要工作台主人打开；关着的时候，REST API 也会拒绝 agent 的令牌（`tool_off`）。
 
 烧录需要整块板（它还会复位芯片），所以调用 `acquire_control` 时不带 `consoles`。只要有别人持有任何一个控制台，就会被拒绝。一次典型的过程：
 

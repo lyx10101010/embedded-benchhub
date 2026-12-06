@@ -39,22 +39,22 @@ It lists what advertises nearby, strongest first. `-name TEXT` and `-service UUI
 
 An agent with Bluetooth can reach every device in range, not only your boards: phones, watches and door locks too. So the Bluetooth tools stay off for agents until you tick **Bluetooth LE: scan and connect to any nearby device, read, write, notifications** under **Settings → AI tools**. While it is off, agents are not offered the `ble_` tools, and agent tokens get `403 tool_off` from the REST API.
 
-People are not affected by that setting. They use Bluetooth from the web page when their user has the Bluetooth permission.
+The owner is not affected by that setting, and always uses Bluetooth from the web page.
 
 ## Who may use it
 
-The adapter belongs to the PC, not to a board, so access levels on boards do not apply. Each user has a Bluetooth permission instead: tick **May use this bench's Bluetooth adapter** on the **Users** tab, or create the user with `benchhub user add NAME -ble`. It is off by default, and administrators always have it. Without it every Bluetooth call fails with `forbidden`, whether it comes from the web page, REST, MCP or the command line. An agent needs both: the permission on its user, and the AI tools setting above.
+The adapter belongs to the PC, not to a board, so the levels on a device's **Sharing** tab do not apply. The owner of this hub may always use it, and this hub's own agents may when the AI tools setting above is on.
 
-Bluetooth is not shared over a mesh. A user who arrives from another hub never has the Bluetooth permission here; the permission is a right on the hub that gave it.
+Bluetooth is not shared over a mesh. Whoever comes from another hub, its owner or its agents, gets `forbidden` ("the Bluetooth adapter of this hub is for its own owner and agents only") from every Bluetooth call, whether it comes from the web page, REST, MCP or the command line. They use the adapter of their own hub.
 
 The instructions benchhub gives agents tell them to connect only to the devices you asked them to test.
 
 ## The Bluetooth page
 
-The **Bluetooth** tab is shown when benchhub can use Bluetooth on this system and your user has the permission. Users without it do not get the tab.
+The **Bluetooth** tab is shown when benchhub can use Bluetooth on this system.
 
 - **Nearby**: **Scan** listens for five seconds. You can filter by name, and **Connect** opens a connection of your own.
-- **Connections** lists what is open, who opened each connection, how long ago, and how long since its owner last used it. **Details** shows the device's services, a **Read** button for each readable characteristic, and its recent notifications. **Disconnect** ends a connection, an agent's too.
+- **Connections** lists what is open, who opened each connection, how long ago, and how long since that one last used it. **Details** shows the device's services, a **Read** button for each readable characteristic, and its recent notifications. **Disconnect** ends a connection, an agent's too.
 - **Activity** lists every scan, connection, write and subscription, and how each connection ended. The same entries go to the session logs, under `logs/_bluetooth/`.
 
 ## Using it from an agent
@@ -77,10 +77,10 @@ ble_disconnect(address: …)
 
 How connections behave:
 
-- **A connection belongs to whoever opened it.** Only its owner writes, subscribes and disconnects. Others may read characteristics and notifications, as anyone may read a console. A person may disconnect any connection, as people can take back control of a console.
+- **A connection belongs to whoever opened it.** Only the one who opened it writes, subscribes and disconnects. Others may read characteristics and notifications, as anyone may read a console. A person may disconnect any connection, as people can take back control of a console.
 - **No bench device has to be connected.** Bluetooth does not use a device's ports.
 - **Four connections at most.** A fifth gets `ble_too_many`.
-- **Unused connections are closed.** When the owner makes no Bluetooth call for 10 minutes, benchhub closes the connection and notes it in the activity. The owner's next call says why the connection is gone. Removing or renaming a user also closes that user's connections.
+- **Unused connections are closed.** When the one who opened it makes no Bluetooth call for 10 minutes, benchhub closes the connection and notes it in the activity. Their next call says why the connection is gone. Removing an agent also closes its connections.
 - **The server keeps the notifications.** It keeps the last 1000 for each device, each with a sequence number, and they stay readable after the connection ends. `idle_ms` collects a burst: after the first notification, the call keeps collecting until the device has been quiet that long.
 - **A device that resets drops the connection.** The call under way, or the next one, fails with `ble_not_connected` ("the device ended the connection"), and the activity has an entry. `ble_connect` opens a new connection; subscriptions have to be turned on again.
 - **A device that stops answering** (halted under a debugger, hung firmware) fails a read, write or subscription after 10 seconds with `ble_failed` ("gave no answer"). A device that reset may also go silent until Windows notices the link is gone; benchhub waits a moment longer for that and then reports `ble_not_connected`. Other failures from the device or the adapter, such as a characteristic that needs pairing, are `ble_failed` too.

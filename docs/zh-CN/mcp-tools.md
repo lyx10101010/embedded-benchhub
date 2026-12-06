@@ -2,20 +2,20 @@
 
 [English](../mcp-tools.md)
 
-benchhub 在 `/mcp` 上以 streamable HTTP 提供 MCP。agent 用 `Authorization: Bearer <token>` 登录，令牌是一个 `agent` 类型用户的个人令牌。可以在 **连接**（Connect）页创建这样的用户，页面同时给出要粘贴的命令；也可以在 **用户**（Users）页创建。每个 agent 用一个自己的用户，这样工作台、时间线和会话日志才分得清是哪个 agent。
+benchhub 在 `/mcp` 上以 streamable HTTP 提供 MCP。agent 用 `Authorization: Bearer <token>` 登录，令牌是这个 hub 上某个 agent 的令牌。在 **设置 → AI 工具**（Settings → AI tools）里添加 agent，页面会显示它的令牌和要粘贴的命令，只显示这一次；也可以停掉 benchhub 后用 `benchhub agent add 名字` 添加。每个 agent 单独添加一项，这样工作台、时间线和会话日志才分得清是哪个 agent。
 
 ```sh
 claude mcp add --transport http benchhub http://<bench-pc>:7300/mcp \
   --header "Authorization: Bearer <agent token>"
 ```
 
-在 **连接** 页点 **新令牌**（New token）会换掉令牌，旧令牌立即失效。
+在 **设置 → AI 工具** 里点这个 agent 旁边的 **新令牌**（New token）（或者用 `benchhub agent token 名字`）会换掉令牌：旧令牌立即失效，用它打开的连接也都断开。**移除**（Remove）也一样，并且删掉这个 agent。
 
 服务端在请求之间不保留会话。它支持 MCP `2026-07-28`，这个版本的客户端不握手（先 `server/discover`，再发 `tools/list` 和 `tools/call`，每个请求自带版本号）；也支持更早的各个版本，最早到 `2024-11-05`，这些版本的客户端先发 `initialize`。
 
-板子的所有者决定 agent 在这块板上能做什么，权限分 `none`、`view`、`operate`、`manage` 四级，agent 最多只能到 `operate`。`list_targets` 和 `status` 只列出 agent 能看到的板子，每块带 `your_level`。agent 看不到的板子一律报“找不到”，就像它不存在一样。
+hub 的主人在每块板子的 **共享**（Sharing）标签页上决定本 hub 的 agent 在这块板上能做什么：`none`、`view` 或 `operate`（没设时是 `operate`）。agent 最多只能到 `operate`。`list_targets` 和 `status` 只列出 agent 能看到的板子，每块带 `your_level`。agent 看不到的板子一律报“找不到”，就像它不存在一样。
 
-接管控制和写入需要 `operate`。只授权了部分控制台的话，agent 只能接管和写这些控制台，不算拥有整块板，所以不能 `connect`、操作电源、烧录或复位。读取需要对所读内容有 `view`：`console_read` 和 `console_expect` 看那个控制台；`get_log` 只显示 agent 能查看的控制台，板子自己的事件要对整块板有 `view` 才显示；调试探针的读操作（`probe_status`、`probe_read_memory`、`probe_registers`、`probe_log`）和 `power_status` 需要对整块板有 `view`。权限不够的调用以 `[forbidden]` 失败。
+接管控制和写入需要 `operate`；读取（`console_read`、`console_expect`、`get_log`、调试探针的读操作和 `power_status`）需要 `view`。同一块板子的每个控制台级别都一样。权限不够的调用以 `[forbidden]` 失败。
 
 每个工具都接受 `target` 和 `console`。这个 hub 只有一块板时两者都可以省略，`console` 默认取板子的第一个控制台。`target` 是板子名，或者是 `hub/board`，表示另一个已连接 hub 上的板子（见 [其他 hub 的板子](#其他-hub-的板子)）。不带 hub 的名字总是指这个 hub 的板子；判断能否省略 `target` 时，也只算这个 hub 的板子。错误信息以方括号里的固定代码开头，例如 `[held]`。
 
@@ -28,16 +28,16 @@ agent 拿到的每个工具都占它的上下文，用不用都一样。41 个�
 | 基础 | `list_targets`、`status`、`acquire_control`、`release_control`、`connect`、`disconnect`、`console_read`、`console_write`、`console_expect`、`console_expect_send`、`console_exec` | 总是 |
 | 串口线路 | `console_break`、`console_set_lines`、`console_config` | 有设备带串口控制台 |
 | 文件传输 | `console_send_file` | 有设备带串口控制台 |
-| 串口烧录 | `serial_flash` | 有串口控制台配置了烧录工具，并且所有者打开了这一组 |
+| 串口烧录 | `serial_flash` | 有串口控制台配置了烧录工具，并且主人打开了这一组 |
 | 调试探针 | 不改写 flash 的 10 个 `probe_*` 工具 | 有设备带调试探针 |
-| 烧录 | `probe_flash`、`probe_erase` | 有设备带调试探针，并且所有者打开了这一组 |
+| 烧录 | `probe_flash`、`probe_erase` | 有设备带调试探针，并且主人打开了这一组 |
 | 电源 | 4 个 `power_*` 工具 | 有设备带电源开关 |
-| 低功耗蓝牙 | 8 个 `ble_*` 工具 | benchhub 在这个系统上支持蓝牙（Windows、Linux），并且所有者打开了这一组 |
+| 低功耗蓝牙 | 8 个 `ble_*` 工具 | benchhub 在这个系统上支持蓝牙（Windows、Linux），并且主人打开了这一组 |
 | 日志 | `get_log` | 总是 |
 
-除了基础组，工作台所有者可以在 **设置 → AI 工具**（Settings → AI tools）里关掉任何一组，用来给 agent 省上下文，或者不让 agent 碰电源开关之类的东西。关掉的组既不会列出，也调用不了，说明文字里也不再提。一个只有串口控制台的工作台，关掉串口线路和日志两组后，只剩 12 个工具，大约 3500 个 token。改动在 agent 下次列工具时生效，大多数客户端在连接时列一次。
+除了基础组，工作台的主人可以在 **设置 → AI 工具**（Settings → AI tools）里关掉任何一组，用来给 agent 省上下文，或者不让 agent 碰电源开关之类的东西。关掉的组既不会列出，也调用不了，说明文字里也不再提。一个只有串口控制台的工作台，关掉串口线路和日志两组后，只剩 12 个工具，大约 3500 个 token。改动在 agent 下次列工具时生效，大多数客户端在连接时列一次。
 
-烧录、串口烧录和低功耗蓝牙三组默认关闭，要所有者手动打开：烧录工具写进芯片的东西复位也撤销不了，蓝牙能碰到范围内的所有设备，不只是工作台上的板子。这几组关着的时候，REST API 也会拒绝 agent 令牌的相应请求，返回 `tool_off`，否则只藏起工具还留着一条绕过去的路。除此之外，这些开关不影响 REST API 和网页；人随时可以在网页上或用自己的令牌烧录。
+烧录、串口烧录和低功耗蓝牙三组默认关闭，要主人手动打开：烧录工具写进芯片的东西复位也撤销不了，蓝牙能碰到范围内的所有设备，不只是工作台上的板子。这几组关着的时候，REST API 也会拒绝 agent 令牌的相应请求，返回 `tool_off`，否则只藏起工具还留着一条绕过去的路。除此之外，这些开关不影响 REST API 和网页；人随时可以在网页上或用自己的令牌烧录。
 
 在 `benchhub.yaml` 里，这两个设置是分组名的列表，例如 `mcp_tools_off: [probe, log]` 和 `mcp_tools_on: [flash, serial_flash]`。分组名有 `line`、`transfer`、`serial_flash`、`probe`、`flash`、`power`、`ble` 和 `log`。
 
@@ -121,22 +121,22 @@ curl -H "Authorization: Bearer <agent token>" --data-binary @build/zephyr/zephyr
 
 ### 低功耗蓝牙工具
 
-工作台电脑的蓝牙适配器可以像手机一样连接范围内的任何设备，见 [ble.md](ble.md)。适配器属于电脑而不属于某块板，所以每个蓝牙工具都要求 agent 的用户有蓝牙权限（**用户** 页上的 **可以使用这个工作台的蓝牙适配器**（May use this bench's Bluetooth adapter），默认关闭）。没有权限的调用以 `[forbidden]` 失败。这些工具不接受 `target`，而是接受扫描得到的设备 `address`（`C0:11:22:33:44:55`，小写和 `-` 也可以）。特征值用 `characteristic` 指定，即它的 UUID（标准特征值可以用 `2a19` 这样的短 UUID，其他的写完整 UUID）；两个服务有同一个特征值时，再加上 `service`。
+工作台电脑的蓝牙适配器可以像手机一样连接范围内的任何设备，见 [ble.md](ble.md)。适配器属于电脑而不属于某块板，所以板子的级别在这里不起作用：这一组打开后（见上文），本 hub 的 agent 可以用所有蓝牙工具。这些工具不接受 `target`，而是接受扫描得到的设备 `address`（`C0:11:22:33:44:55`，小写和 `-` 也可以）。特征值用 `characteristic` 指定，即它的 UUID（标准特征值可以用 `2a19` 这样的短 UUID，其他的写完整 UUID）；两个服务有同一个特征值时，再加上 `service`。
 
-连接属于打开它的人。下表中“仅所有者”表示别的 agent 调用会得到 `ble_in_use`，但人仍然可以断开它。
+连接属于打开它的人。下表中“仅打开者”表示别的 agent 调用会得到 `ble_in_use`，但人仍然可以断开它。
 
 | 工具 | 谁能用 | 作用 |
 |---|---|---|
 | `ble_scan` | 任何人 | 监听 `seconds` 秒（默认 5，最多 30），列出附近正在广播的设备，信号最强的在前：地址、名字、RSSI、服务 UUID、厂商数据和服务数据。`name`（名字的一部分）和 `service`（广播的服务 UUID）用来缩小范围。 |
 | `ble_connect` | 任何人 | 连接 `address`，返回这个连接，包括设备的服务和特征值，以及每个特征值支持什么（`read`、`write`、`write_without_response`、`notify`、`indicate`）。已经连上时再返回一次同样的内容。 |
-| `ble_disconnect` | 仅所有者 | 关闭连接。 |
-| `ble_connections` | 任何人 | 当前打开的连接：地址、名字、所有者、连接时间、最近使用时间、已订阅的特征值，以及 `next`。 |
+| `ble_disconnect` | 仅打开者 | 关闭连接。 |
+| `ble_connections` | 任何人 | 当前打开的连接：地址、名字、打开者、连接时间、最近使用时间、已订阅的特征值，以及 `next`。 |
 | `ble_read` | 任何人 | 读一个特征值：`{"length", "hex", "text"}`，值可打印时才有 `text`。 |
-| `ble_write` | 仅所有者 | 写入 `hex`（例如 `01ff`）或 `text`（可以用 C 转义）；`no_response` 表示无响应写入。会告诉你之后的通知从哪里开始（`since=N`）。 |
-| `ble_subscribe` | 仅所有者 | 打开某个特征值的通知（或指示），带 `off` 时关闭。 |
+| `ble_write` | 仅打开者 | 写入 `hex`（例如 `01ff`）或 `text`（可以用 C 转义）；`no_response` 表示无响应写入。会告诉你之后的通知从哪里开始（`since=N`）。 |
+| `ble_subscribe` | 仅打开者 | 打开某个特征值的通知（或指示），带 `off` 时关闭。 |
 | `ble_notifications` | 任何人 | 返回从序号 `since` 开始收到的通知：`{"items": [{"seq", "time", "characteristic", "hex", "text"}], "next", "lost"}`。带 `timeout_ms` 时，如果还没收到任何通知，就等第一条；带 `idle_ms` 时，之后继续收集，直到设备安静了这么久（最多两分钟）。服务端每个设备保留最近 1000 条；`lost` 是请求了但已经丢掉的旧通知数。 |
 
-最多同时连接四个设备。连接的所有者 10 分钟没有任何蓝牙调用，连接就会关闭。设备复位会断开连接：对它的下一次调用会说明这一点，用 `ble_connect` 重新连接即可。订阅不会保留。
+最多同时连接四个设备。连接的打开者 10 分钟没有任何蓝牙调用，连接就会关闭。设备复位会断开连接：对它的下一次调用会说明这一点，用 `ble_connect` 重新连接即可。订阅不会保留。
 
 ## 其他 hub 的板子
 
@@ -144,9 +144,9 @@ curl -H "Authorization: Bearer <agent token>" --data-binary @build/zephyr/zephyr
 
 - `list_targets` 先列出这个 hub 的板子，再列出每个可达 hub 上 agent 能看到的板子，名字是 `hub/board`，每块带 `hub` 和 `path`（请求经过的 hub，最后一个是板子所在的 hub）。某个 hub 没有及时应答，或者两个 hub 用了同一个名字时，文本最后会有一行，例如 `unreachable hubs: lab-d (no_answer)`。
 - 名字照 `list_targets` 显示的原样用，例如 `target: "lab-b/imx"`。接受 `target` 的工具会被转交给板子所在的 hub，回复按那个 hub 给出的原样返回：它的文字、它的 `[code]` 错误、它的部分输出。回复里的名字带着 hub，所以从回复里复制的名字仍然指向同一块板。
-- 由那个 hub 决定 agent 能做什么，规则相同。在那里 agent 的身份是 `name@hub`，例如 `claude@lab-a`。先看给 `claude@lab-a` 的授权，再看给 `claude@*`（任意相邻 hub 上的这个名字）的授权；都没有时，用这块板对其他 hub 用户的权限，所有者没有开放的话就是 `none`（找不到）。agent 在任何地方都最多只有 `operate`。
+- 由那个 hub 决定 agent 能做什么。它按 agent 所在 hub 的 ID 认人：用它的主人在这块板的 **共享** 标签页上给那个 hub 设的级别，没有的话用 **其他所有 hub**（All other hubs）的级别，主人没改过就是 `none`（找不到）。agent 在任何地方都最多只有 `operate`。在那里 agent 显示为 `name@hub`，例如 `claude@lab-a`。
 - 等待、`console_expect_send` 以及带 `expect` 的 `power_cycle` 都在板子所在的 hub 上执行，所以隔着两跳也能抓住很短的自动启动窗口。调用等待期间，进度通知照常发送。
-- 两个 hub 的开关都有效。agent 所在 hub 关掉的组，或者板子所在 hub 不对 agent 提供的组，以 `[tool_off]` 失败，并说明是哪个 hub（`the flash tools are turned off for agents on this hub`、`lab-b does not offer the flash tools to agents`）。agent 所在的 hub 提供本机硬件对应的组，再加上可达 hub 提供的组，前提是它自己的所有者没有关掉：一个没有探针的工作台，只要相邻 hub 有探针，也会提供探针工具。
+- 两个 hub 的开关都有效。agent 所在 hub 关掉的组，或者板子所在 hub 不对 agent 提供的组，以 `[tool_off]` 失败，并说明是哪个 hub（`the flash tools are turned off for agents on this hub`、`lab-b does not offer the flash tools to agents`）。agent 所在的 hub 提供本机硬件对应的组，再加上可达 hub 提供的组，前提是它自己的主人没有关掉：一个没有探针的工作台，只要相邻 hub 有探针，也会提供探针工具。
 - 蓝牙总是 agent 所连 hub 的适配器：对另一个 hub 的板子调用 `ble_*` 工具，以 `[bad_request]` 失败。GDB 和管理 API 也不会转交。
 - 连接断了，调用以 `[mesh_unreachable]` 失败。等一会儿再试，不要去别处找这块板。板子所在的 hub 失去连接后，agent 在那里持有的控制权还会保留一段时间（默认 2 分钟），连接恢复后可以接着干。
 
@@ -157,7 +157,7 @@ curl -H "Authorization: Bearer <agent token>" --data-binary @build/zephyr/zephyr
 | `not_holder` | 你没有持有这次调用需要的东西。消息会说明需要什么：控制台工具是 `call acquire_control with consoles ["shell"] (or for the whole board)`，`connect`、`disconnect`、电源、探针和 `serial_flash` 是 `this needs the whole board: call acquire_control without consoles`。 | 先接管，再重试。 |
 | `held` | 别人持有你需要的控制台或板子的一部分。消息里写明是哪个控制台、谁持有。 | 不要抢，去问人。别的控制台可能还空着。 |
 | `revoked` | 你的调用在等待时，人接管了这个控制台（或整块板）。没被接管的控制台你仍然持有。烧录或擦除不会因此中止：它会跑完并返回结果，串口烧录结束后芯片会复位。 | 停下，读控制台，再次接管前先问人。 |
-| `forbidden` | 你的权限不允许这个操作：例如你只能查看这块板，你的授权只覆盖部分控制台，或者你的用户没有蓝牙权限。HTTP 403。 | 不要重试。找板子的所有者要权限。 |
+| `forbidden` | 你的权限不允许这个操作：例如你只能查看这块板。HTTP 403。 | 不要重试。找板子所在 hub 的主人要权限。 |
 | `timeout` | 模式或提示符没有按时出现。消息里带着目前看到的输出。 | 读一下，调整模式或超时。`exec` 超时后命令可能还在运行：发 `\x03`，再从 `console_write` 返回的偏移开始等提示符。 |
 | `disconnected` | 板子已断开，端口是关着的。 | 先 `acquire_control`，再 `connect`。 |
 | `in_use` | 另一块已连接的板子在用同一个串口或探针。消息里有它的名字。 | 问人；`connect` 带 `take_over` 可以切换过来。 |
@@ -170,7 +170,7 @@ curl -H "Authorization: Bearer <agent token>" --data-binary @build/zephyr/zephyr
 | `removed` | 调用进行期间，设备被删除或重新配置了。 | 查看 `list_targets`，重新开始。 |
 | `bad_request` | 调用本身有误：缺少参数或参数格式不对，或者对另一个 hub 的板子调用了蓝牙工具。 | 改正调用。 |
 | `no_probe` | 板子没有调试探针。 | — |
-| `tool_off` | REST：所有者没有对 agent 打开烧录或低功耗蓝牙（通过 MCP 时这些工具根本不会提供）。对另一个 hub 的板子，MCP 也会返回这个代码：这个组在本 hub 上关着，或者板子所在的 hub 不对 agent 提供它；消息里写明是哪个 hub。 | 请那个 hub 的所有者在 **设置 → AI 工具** 里打开。 |
+| `tool_off` | REST：主人没有对 agent 打开烧录或低功耗蓝牙（通过 MCP 时这些工具根本不会提供）。对另一个 hub 的板子，MCP 也会返回这个代码：这个组在本 hub 上关着，或者板子所在的 hub 不对 agent 提供它；消息里写明是哪个 hub。 | 请那个 hub 的主人在 **设置 → AI 工具** 里打开。 |
 | `no_flasher` | `serial_flash`：这个控制台没有配置烧录工具。 | 用 `list_targets` 里带 `flasher` 的控制台，或者请人配置一个。 |
 | `flash_running` | 芯片正在烧录。另一次烧录进行时调用 `serial_flash`、`probe_flash`、`probe_erase`，esptool 占着芯片时调用其他探针工具，或者 esptool 占着端口时 `disconnect`，或对共用该端口的设备 `connect` 并带 `take_over`，都会返回它。一块芯片同一时刻只能有一次烧录，不管经过哪个端口或探针。 | 等另一次烧录结束。 |
 | `updating` | benchhub 正在安装更新，马上要重启，所以 `serial_flash`、`probe_flash` 或 `probe_erase` 被拒绝。HTTP 409。 | 等重启之后再烧录。 |
@@ -193,7 +193,7 @@ curl -H "Authorization: Bearer <agent token>" --data-binary @build/zephyr/zephyr
 
 ## 需要登录的控制台
 
-有的板子每次重启后都在串口控制台上要用户名和密码。工作台所有者给这个控制台设置了自动登录时，`list_targets` 里它会显示 `"auto_login": true`，benchhub 会在登录提示一出现时自己作答。不要自己输入登录信息，等 shell 提示符就行：
+有的板子每次重启后都在串口控制台上要用户名和密码。工作台的主人给这个控制台设置了自动登录时，`list_targets` 里它会显示 `"auto_login": true`，benchhub 会在登录提示一出现时自己作答。不要自己输入登录信息，等 shell 提示符就行：
 
 ```text
 console_write   data: "reboot\r"                     → 记下 "since"

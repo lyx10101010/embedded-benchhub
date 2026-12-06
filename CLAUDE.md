@@ -48,7 +48,7 @@ make package    # release archives for Windows and Linux, as the release workflo
 
 - End-to-end tests (`internal/app`) drive a simulated board on a pseudo terminal, so they run on Linux and macOS only.
 - New behaviour needs a test. Bugs get a failing test first.
-- For manual runs, start `go run ./cmd/fakedev`, then `go run ./cmd/benchhub -config /tmp/bh/benchhub.yaml -no-browser`. Open http://localhost:7300/ and create the first administrator with the setup code that benchhub prints (`-no-browser` leaves it out of the address; it is also in `setup-code.txt` next to the config), then add a device with the printed pseudo-terminal path as its port and click **Connect** (devices start disconnected). The first start creates the config.
+- For manual runs, start `go run ./cmd/fakedev`, then `go run ./cmd/benchhub -config /tmp/bh/benchhub.yaml -no-browser`. Open http://localhost:7300/ and set the owner's password with the setup code that benchhub prints (`-no-browser` leaves it out of the address; it is also in `setup-code.txt` next to the config), then add a device with the printed pseudo-terminal path as its port and click **Connect** (devices start disconnected). The first start creates the config.
 
 ## Safety
 

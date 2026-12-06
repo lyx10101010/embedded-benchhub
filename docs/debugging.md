@@ -20,19 +20,19 @@ Use the GDB for your chip: `arm-none-eabi-gdb` for Cortex-M, or `gdb-multiarch`.
 
 The port is chosen when the device connects, the first free one from 3331 up. To fix it, set **GDB port for people** under **Advanced** in the device's **Debug probe** tab; `-1` turns it off. It listens on the bench PC only (`127.0.0.1`).
 
-This port needs no sign-in, unlike everything else in benchhub. GDB cannot sign in, so benchhub cannot tell who connects. When a person of this hub holds the whole board (for example after **Take the whole board** in the page), the debugger attaches as that person. Otherwise it attaches as `local`, an administrator that stands for whoever sits at the bench PC, and the control rules below apply: the attach is refused while anyone holds any part of the board, be it an agent, a user of another hub, or a person who holds only a console. Any account on the bench PC can attach to the probe this way, so on a shared machine set the port to `-1`. The timeline records it as "attached a debugger on this machine's GDB port". Other computers cannot reach the port; they come through SSH, which does sign in.
+This port needs no sign-in, unlike everything else in benchhub. GDB cannot sign in, so benchhub cannot tell who connects. When the owner holds the whole board (for example after **Take the whole board** in the page), the debugger attaches as the owner. Otherwise it attaches as `local`, which stands for whoever sits at the bench PC and has the owner's rights on the board, and the control rules below apply: the attach is refused while anyone holds any part of the board, be it an agent, someone of another hub, or the owner holding only a console. Any account on the bench PC can attach to the probe this way, so on a shared machine set the port to `-1`. The timeline records it as "attached a debugger on this machine's GDB port". Other computers cannot reach the port; they come through SSH, which does sign in.
 
 ## From another computer
 
 The GDB protocol has no login and the port controls the chip, so benchhub does not open it to the network. Come through benchhub's SSH server instead, which signs you in and knows who you are. Turn SSH on under **Settings → Network** first, then run on your computer:
 
 ```sh
-ssh -p 7322 -N -L 3331:gdb:1 <user>+<device>@<bench-pc>
+ssh -p 7322 -N -L 3331:gdb:1 <device>@<bench-pc>
 ```
 
-Log in with your user's password or personal token, or with a public key listed under your user on the **Users** tab. Leave the command running and attach as on the bench PC: `target remote localhost:3331`.
+Log in with the owner's password or token, or with a public key added under **Settings → Account**. Leave the command running and attach as on the bench PC: `target remote localhost:3331`.
 
-`<user>+<device>` is your user name and the device's name, as in the SSH command for consoles. A bare `<device>` works when the password is a personal token. `gdb:1` is fixed: the SSH server forwards to a device's debugger and to nothing else, so the tunnel is no way into the bench's network. Only people may attach a debugger, and they need `operate` on the whole board. A user who may only view, an agent, or a user whose grant covers only some consoles is refused.
+`<device>` is the device's name, as in the SSH command for consoles. `gdb:1` is fixed: the SSH server forwards to a device's debugger and to nothing else, so the tunnel is no way into the bench's network. Only the owner may attach a debugger this way; an agent that logs in with its token is refused.
 
 ## VS Code (Cortex-Debug)
 
@@ -63,9 +63,9 @@ The timeline records who attached and detached, and every refused attach with th
 
 | Symptom | Cause |
 |---|---|
-| No **GDB** button | The device has no debug probe, is disconnected, or its GDB port is set to `-1`. The button is also hidden for a board of another hub and for users who may only view the board. |
+| No **GDB** button | The device has no debug probe, is disconnected, or its GDB port is set to `-1`. The button is also hidden for a board of another hub and for anyone who may only view the board. |
 | `Connection refused` on the bench PC | The device is disconnected, or another program took the port; the timeline then says "no GDB port for people". |
 | GDB connects and is closed at once | Another debugger is attached, the device was disconnected a moment ago, or someone else holds a console or the probe. The **Activity** panel shows "debugger refused" with the reason and who holds what. Take the whole board first, or wait until it is released. |
-| `ssh: … administratively prohibited` | The forward is not to `gdb:1`, your user may not operate the whole board (or is an agent), or your user was removed or the token you logged in with was replaced. |
+| `ssh: … administratively prohibited` | The forward is not to `gdb:1`, you logged in with an agent's token, the agent was removed, or the token you logged in with was replaced. |
 | `ssh: … connect failed` | The device name is unknown, the device has no probe, or it is disconnected. |
 | "Remote 'g' packet reply is too long", or wrong registers | The GDB is for another architecture. Use `arm-none-eabi-gdb` or `gdb-multiarch`, and load the firmware's ELF file first. |

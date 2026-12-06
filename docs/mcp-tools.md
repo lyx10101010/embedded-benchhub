@@ -2,20 +2,20 @@
 
 [简体中文](zh-CN/mcp-tools.md)
 
-benchhub serves MCP over streamable HTTP at `/mcp`. An agent signs in with `Authorization: Bearer <token>`, the personal token of a user of kind `agent`. Create one on the **Connect** tab, which also shows the command to paste, or on the **Users** tab. Give each agent its own user, so the bench, the timeline and the session log can tell agents apart.
+benchhub serves MCP over streamable HTTP at `/mcp`. An agent signs in with `Authorization: Bearer <token>`, the token of one of the hub's agents. Add an agent under **Settings → AI tools**, which shows its token and the command to paste once, or with `benchhub agent add NAME` while benchhub is stopped. Give each agent its own entry, so the bench, the timeline and the session log can tell agents apart.
 
 ```sh
 claude mcp add --transport http benchhub http://<bench-pc>:7300/mcp \
   --header "Authorization: Bearer <agent token>"
 ```
 
-**New token** on the **Connect** tab replaces the token, and the old one stops working at once.
+**New token** next to the agent under **Settings → AI tools** (or `benchhub agent token NAME`) replaces the token: the old one stops working at once, and so does every connection opened with it. **Remove** does the same and deletes the agent.
 
 The server keeps no session between requests. It speaks MCP `2026-07-28`, where a client sends no handshake (`server/discover`, then `tools/list` and `tools/call`, each carrying the version), and every older version back to `2024-11-05`, where a client starts with `initialize`.
 
-The owner of a board decides what an agent may do on it, with the levels `none`, `view`, `operate` and `manage`; an agent never gets more than `operate`. `list_targets` and `status` show only the boards the agent may see, each with `your_level`. A board the agent may not see is reported as not found, as if it did not exist.
+The owner of the hub decides on each board's **Sharing** tab what the hub's agents may do there: `none`, `view` or `operate` (`operate` when nothing is set). An agent never gets more than `operate`. `list_targets` and `status` show only the boards the agent may see, each with `your_level`. A board the agent may not see is reported as not found, as if it did not exist.
 
-Acquiring control and writing need `operate`. A grant limited to some consoles lets the agent acquire and write those consoles only. It does not cover the whole board, so it does not allow `connect`, power, flashing or reset. Reading needs `view` on what is read: `console_read` and `console_expect` on that console; `get_log` shows only the consoles the agent may view, and the board's own events only with `view` on the whole board; the probe's reads (`probe_status`, `probe_read_memory`, `probe_registers`, `probe_log`) and `power_status` need `view` on the whole board. A call the level does not allow fails with `[forbidden]`.
+Acquiring control and writing need `operate`; reading (`console_read`, `console_expect`, `get_log`, the probe's reads and `power_status`) needs `view`. The level is the same for every console of a board. A call the level does not allow fails with `[forbidden]`.
 
 Every tool takes `target` and `console`. Both can be left out when this hub has only one board, and `console` defaults to the board's first console. `target` is a board name, or `hub/board` for a board of a linked hub (see [Boards of other hubs](#boards-of-other-hubs)). A bare name always means a board of this hub, and only this hub's boards count when deciding whether `target` may be left out. Errors start with a stable code in brackets, such as `[held]`.
 
@@ -121,22 +121,22 @@ For boards whose supply runs through a USB relay (`list_targets` shows `power`);
 
 ### Bluetooth LE tools
 
-The bench PC's Bluetooth adapter connects to any device in range, as a phone would; see [ble.md](ble.md). The adapter belongs to the PC, not to a board, so every Bluetooth tool needs the agent's user to have the Bluetooth permission (**May use this bench's Bluetooth adapter** on the **Users** tab, off by default). Without it a call fails with `[forbidden]`. These tools take no `target`; they take the device's `address` from a scan (`C0:11:22:33:44:55`; lower case and `-` are accepted). A characteristic is named by `characteristic`, its UUID (short, like `2a19`, for the standard ones, in full otherwise), and also by `service` when two services have it.
+The bench PC's Bluetooth adapter connects to any device in range, as a phone would; see [ble.md](ble.md). The adapter belongs to the PC, not to a board, so the levels of boards do not apply: an agent of this hub may use every Bluetooth tool once the group is on (see above). These tools take no `target`; they take the device's `address` from a scan (`C0:11:22:33:44:55`; lower case and `-` are accepted). A characteristic is named by `characteristic`, its UUID (short, like `2a19`, for the standard ones, in full otherwise), and also by `service` when two services have it.
 
-A connection belongs to whoever opened it. "Owner only" below means another agent gets `ble_in_use`; a person may still disconnect it.
+A connection belongs to whoever opened it. "Opener only" below means another agent gets `ble_in_use`; a person may still disconnect it.
 
 | Tool | Who | What it does |
 |---|---|---|
 | `ble_scan` | anyone | Listens for `seconds` (default 5, at most 30) and lists what advertises nearby, strongest first: address, name, RSSI, service UUIDs, manufacturer and service data. `name` (part of the name) and `service` (an advertised service UUID) narrow the list. |
 | `ble_connect` | anyone | Connects to `address` and returns the connection with the device's services and characteristics, and what each allows (`read`, `write`, `write_without_response`, `notify`, `indicate`). When you are connected already it returns the same again. |
-| `ble_disconnect` | owner only | Closes the connection. |
-| `ble_connections` | anyone | The open connections: address, name, owner, since when, last use, subscribed characteristics, and `next`. |
+| `ble_disconnect` | opener only | Closes the connection. |
+| `ble_connections` | anyone | The open connections: address, name, who opened it, since when, last use, subscribed characteristics, and `next`. |
 | `ble_read` | anyone | Reads a characteristic: `{"length", "hex", "text"}`, with `text` only when the value is printable. |
-| `ble_write` | owner only | Writes `hex` (for example `01ff`) or `text` (C escapes allowed); `no_response` writes without response. Says where the notifications after it start (`since=N`). |
-| `ble_subscribe` | owner only | Turns a characteristic's notifications (or indications) on, or off with `off`. |
+| `ble_write` | opener only | Writes `hex` (for example `01ff`) or `text` (C escapes allowed); `no_response` writes without response. Says where the notifications after it start (`since=N`). |
+| `ble_subscribe` | opener only | Turns a characteristic's notifications (or indications) on, or off with `off`. |
 | `ble_notifications` | anyone | The notifications received from sequence number `since` on: `{"items": [{"seq", "time", "characteristic", "hex", "text"}], "next", "lost"}`. With `timeout_ms` it waits for the first one when none has arrived yet; with `idle_ms` it then collects more until the device has been quiet that long (two minutes at most). The server keeps the last 1000 per device; `lost` counts older ones that were asked for. |
 
-At most four devices are connected at once. A connection whose owner makes no Bluetooth call for 10 minutes is closed. A device that resets drops the connection: the next call on it says so, and `ble_connect` opens a new one. Subscriptions do not survive that.
+At most four devices are connected at once. A connection whose opener makes no Bluetooth call for 10 minutes is closed. A device that resets drops the connection: the next call on it says so, and `ble_connect` opens a new one. Subscriptions do not survive that.
 
 ## Boards of other hubs
 
@@ -144,7 +144,7 @@ When the bench's hub is linked to other hubs ([mesh.md](mesh.md)), the agent use
 
 - `list_targets` lists this hub's boards, then the boards of every reachable hub that the agent may see there, named `hub/board`, each with `hub` and `path` (the hubs a request passes through, ending with the board's hub). When a hub did not answer in time, or two hubs claim its name, the text ends with a line such as `unreachable hubs: lab-d (no_answer)`.
 - Use the name exactly as `list_targets` shows it, for example `target: "lab-b/imx"`. A tool that takes a board's `target` is passed on to the hub that owns the board, and the answer comes back as that hub gave it: its text, its `[code]` errors, its partial output. Names in the answer carry the hub, so a name copied from it reaches the same board again.
-- That hub decides what the agent may do, by the same rules. There the agent is `name@hub`, for example `claude@lab-a`. A grant to `claude@lab-a` applies first, then a grant to `claude@*` (that name on any linked hub); without either, the board's level for users of other hubs applies, which is `none` (not found) unless the owner opened the board. Agents never get more than `operate` anywhere.
+- That hub decides what the agent may do. It knows the agent by the ID of the agent's hub, and gives it the level its owner set for that hub on the board's **Sharing** tab, or else the level for **All other hubs**, which is `none` (not found) unless the owner changed it. Agents never get more than `operate` anywhere. There the agent shows as `name@hub`, for example `claude@lab-a`.
 - Waits, `console_expect_send` and `power_cycle` with `expect` run on the owning hub, so a short autoboot window is still caught two hops away. Progress notifications keep coming while the call waits.
 - The switches of both hubs apply. A group that is off on the agent's hub, or that the owning hub does not offer to agents, fails with `[tool_off]` naming the hub (`the flash tools are turned off for agents on this hub`, `lab-b does not offer the flash tools to agents`). The agent's hub offers the groups of its own hardware and those the reachable hubs offer, as far as its own owner leaves them on: a bench without a probe offers the probe tools when a linked hub has one.
 - Bluetooth is always the adapter of the hub the agent is connected to: a `ble_*` tool with another hub's board fails with `[bad_request]`. GDB and the admin API are not passed on either.
@@ -157,7 +157,7 @@ When the bench's hub is linked to other hubs ([mesh.md](mesh.md)), the agent use
 | `not_holder` | You do not hold what the call needs. The message says what: `call acquire_control with consoles ["shell"] (or for the whole board)` for a console tool, `this needs the whole board: call acquire_control without consoles` for `connect`, `disconnect`, power, probe and `serial_flash`. | Acquire that, then retry. |
 | `held` | Someone else holds a console, or a part of the board, that you need. The message names the console and the holder. | Do not take it; ask the human. Another console may still be free. |
 | `revoked` | A human took the console (or the whole board) while your call was waiting. You keep the consoles that were not taken. A flash or erase is not stopped this way: it runs to completion and returns its result, and after a serial flash the chip is reset. | Stop, read the console, and ask before acquiring again. |
-| `forbidden` | Your access does not allow the operation: for example you may only view the board, your grant covers only some consoles, or your user has no Bluetooth permission. HTTP 403. | Do not retry. Ask the board's owner for access. |
+| `forbidden` | Your access does not allow the operation: for example you may only view the board. HTTP 403. | Do not retry. Ask the owner of the board's hub for access. |
 | `timeout` | The pattern or prompt did not appear in time. The message includes the output seen so far. | Read it, then adjust the pattern or the timeout. After an `exec` timeout the command may still be running: send `\x03` and expect the prompt from the offset `console_write` returned. |
 | `disconnected` | The board is disconnected: its ports are closed. | `acquire_control`, then `connect`. |
 | `in_use` | Another connected board uses the same serial port or probe. The message names it. | Ask the human; `connect` with `take_over` switches. |

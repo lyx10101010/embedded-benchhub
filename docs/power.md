@@ -111,7 +111,7 @@ Switching needs the whole board: every console and the board's own operations. A
 
 Nobody may switch while someone else holds any console, so an agent working in the shell cannot have the power cut under it. The browser's power buttons are then disabled, with a tooltip that says who holds which console. Someone who manages the board also gets **Take the whole board…**, which asks before it takes control from the others.
 
-Switching needs `operate` on the whole board. A user who may only view, or whose grant covers only some consoles, can never switch; everyone who can see the board can see the state. The device must be connected. Every switch goes into the timeline and the session log, with who did it.
+Switching needs `operate` on the whole board. Someone who may only view the board can never switch, but can see the state. The device must be connected. Every switch goes into the timeline and the session log, with who did it.
 
 In the browser, **Off…** and **Power cycle…** ask before they act.
 

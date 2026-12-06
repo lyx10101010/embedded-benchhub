@@ -12,8 +12,8 @@
 | [esp32.md](esp32.md) | 用 esptool 通过串口烧录 ESP32 板子，手动或由 agent 完成 |
 | [openocd.md](openocd.md) | 通过 OpenOCD 使用其它调试探针：ST-Link、CMSIS-DAP、ESP32；要装什么、怎么设置 |
 | [debugging.md](debugging.md) | 把你自己的 GDB 或 VS Code 接到板子的调试探针上，也可以从另一台电脑接 |
-| [mesh.md](mesh.md) | 把多个 hub 连起来，以 `hub/board` 使用其它 hub 的板子：设置、其它 hub 用户的权限、信任模型、哪些不转发、出错时怎么办 |
+| [mesh.md](mesh.md) | 把多个 hub 连起来，以 `hub/board` 使用其它 hub 的板子：设置、把板子共享给其他 hub、信任模型、哪些不转发、出错时怎么办 |
 | [windows-setup.md](windows-setup.md) | 在 Windows 工作台电脑上运行 benchhub：端口、防火墙、接入 agent |
-| [linux-service.md](linux-service.md) | 在 Linux 服务器上把 benchhub 作为 systemd 服务运行，配置用户并从另一台电脑登录 |
+| [linux-service.md](linux-service.md) | 在 Linux 服务器上把 benchhub 作为 systemd 服务运行，设置主人的密码并从另一台电脑登录 |
 | [releasing.md](releasing.md) | 用版本标签发布：工作流编译什么、用 git-cliff 生成发布说明 |
 | [../../examples/targets/](../../examples/targets/) | 板子配置示例 |
