@@ -326,6 +326,77 @@
     return out;
   }
 
+  // tServer translates msg, an error the server wrote in English, into the
+  // page's language. The server's messages are Go format strings, which
+  // I18N_SERVER (server-i18n.js) keys; an error wrapped in another is
+  // "outer: inner", and each part is translated. What no template covers
+  // stays English, after a line in the page's language on what code, the
+  // error's kind, means.
+  function tServer(msg, code) {
+    const table = I18N_SERVER[lang];
+    if (!table || !msg) return msg;
+    const out = translateServer(msg, table, 0);
+    if (out !== msg) return out;
+    const lead = code && table.codes[code];
+    return lead ? `${lead}（${msg}）` : msg;
+  }
+
+  // translateServer is tServer without the fallback; depth bounds the
+  // recursion into wrapped errors.
+  function translateServer(msg, table, depth) {
+    if (depth > 6) return msg;
+    if (Object.hasOwn(table.messages, msg)) return table.messages[msg];
+    for (const p of serverPatterns(table)) {
+      const m = p.re.exec(msg);
+      if (!m) continue;
+      return p.zh.replace(/\{(\d+)\}/g, (all, i) => {
+        const v = m[Number(i)];
+        if (v === undefined) return all;
+        return p.wrapped[Number(i) - 1] ? translateServer(v, table, depth + 1) : v;
+      });
+    }
+    const i = msg.indexOf(": ");
+    if (i > 0) {
+      const head = msg.slice(0, i), tail = msg.slice(i + 2);
+      const th = translateServer(head, table, depth + 1), tt = translateServer(tail, table, depth + 1);
+      if (th !== head || tt !== tail) return th + "：" + tt;
+    }
+    return msg;
+  }
+
+  // serverPatterns turns the templates of table that hold format verbs
+  // into regular expressions, the longest first so the most specific wins.
+  // %w and %v are errors as often as not, and are translated in turn.
+  const serverPatternCache = new Map();
+  function serverPatterns(table) {
+    let list = serverPatternCache.get(table);
+    if (list) return list;
+    list = [];
+    for (const [en, zh] of Object.entries(table.messages)) {
+      if (!/%[-+# 0-9.]*[sqdvwxt]/.test(en)) continue;
+      const wrapped = [];
+      let literal = 0;
+      const src = en.split(/(%[-+# 0-9.]*[sqdvwxt]|%%)/).map((part, k) => {
+        if (k % 2 === 0) {
+          literal += part.length;
+          return part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        }
+        if (part === "%%") return "%";
+        const verb = part[part.length - 1];
+        wrapped.push(verb === "w" || verb === "v");
+        if (verb === "q") return '(".*?")';
+        if (verb === "d") return "(-?\\d+)";
+        return "(.+?)";
+      }).join("");
+      // A template that is all verbs would match anything.
+      if (literal < 3) continue;
+      list.push({ re: new RegExp("^" + src + "$", "s"), zh, wrapped, literal });
+    }
+    list.sort((a, b) => b.literal - a.literal);
+    serverPatternCache.set(table, list);
+    return list;
+  }
+
   // tKey marks s as English text that t() translates where it is shown:
   // for tables and constants that are made once, while the language may
   // change later. The Go tests read its literals as keys.
@@ -4223,7 +4294,7 @@
     // A zero time is "not yet".
     if (l.since && !l.since.startsWith("0001-")) st.append(el("small", "", " " + t("since {time}", { time: new Date(l.since).toLocaleString() })));
     // Only a refusal or a failure is red; waiting is no failure.
-    if (l.error) st.append(el("small", l.state === "refused" || l.state === "unreachable" ? "link-error" : "", l.error));
+    if (l.error) st.append(el("small", l.state === "refused" || l.state === "unreachable" ? "link-error" : "", tServer(l.error)));
     tr.append(st);
     const users = l.users || [];
     tr.append(el("td", users.length ? "" : "no", users.length ? users.join(", ") : t("everyone")));
@@ -4570,7 +4641,7 @@
     if (u.installing) {
       msg.append(t("Installing {version}. benchhub restarts in a moment.", { version: u.latest }));
     } else if (u.error) {
-      msg.append(t("Could not reach GitHub: {error}", { error: u.error }));
+      msg.append(t("Could not reach GitHub: {error}", { error: tServer(u.error) }));
     } else if (u.newer && u.can_install) {
       msg.append(t("benchhub {version} is available.", { version: u.latest }) + " ", link(t("What's new")));
     } else if (u.newer || u.why_not) {
@@ -5034,10 +5105,10 @@
           if (m.control) setControl(m.control);
           // Keys refused because someone holds this console: a manager
           // keeps the Take control button.
-          if (p === focusedPane()) showBanner(m.error, m.code === "held" && managesConsole(p.console));
+          if (p === focusedPane()) showBanner(tServer(m.error, m.code), m.code === "held" && managesConsole(p.console));
           // When the stream closes right after it, onclose says why in the
           // terminal.
-          p.lastError = m.code === "forbidden" ? m.error : "";
+          p.lastError = m.code === "forbidden" ? tServer(m.error, m.code) : "";
           break;
         case "lost": {
           const where = state.panes.length > 1 ? `${p.console}: ` : "";
@@ -5792,7 +5863,7 @@
       throw err;
     }
     if (!res.ok) {
-      const err = new Error((data && data.error) || res.statusText);
+      const err = new Error(tServer((data && data.error) || res.statusText, data && data.code));
       err.status = res.status;
       err.code = data && data.code;
       err.device = data && data.device;

@@ -278,12 +278,13 @@ Other measures:
 
 ## Languages of the web UI
 
-The page is in English or Chinese: the globe menu in the top bar (Auto follows the browser), and the sign-in and setup dialogs have the same choice. The browser keeps it in `localStorage`. Only the page's own words change; device and user names, paths, console output, log entries and messages from the server stay as they are.
+The page is in English or Chinese: the globe menu in the top bar (Auto follows the browser), and the sign-in and setup dialogs have the same choice. The browser keeps it in `localStorage`. The page's own words change, and so do the server's error messages, which the page translates where it shows them (`tServer` in `app.js`): the server keeps writing English, so agents, logs and the API stay in one language. Device and user names, paths, console output and log entries stay as they are.
 
 Adding a language:
 
 - `internal/webui/static/i18n.js` holds one table per language, keyed by the exact English text, with `{name}` placeholders kept as they are.
 - `app.js` wraps every word it shows in `t("…")`, with values as `t("… {name} …", { name })`; English kept in tables is marked with `tKey("…")`. `registerPage` and `translatePage` are only for the static text of `index.html`.
+- `internal/webui/static/server-i18n.js` translates the server's errors: `messages` is keyed by the exact Go format string of an error (`errors.New`, `fmt.Errorf`), its `%s`, `%q`, `%d`, `%v`, `%w` becoming `{1}`, `{2}`, … in order; `%w` and `%v` are translated in turn, and an error wrapped as `outer: inner` is translated part by part. A message no template covers stays English after a line saying what its `code` means (`codes`). A test fails when a key is no longer in the server's code, so a changed message is translated again.
 - The Go tests in `internal/webui` read both files: every text `app.js` shows goes through `t`, and every key has a translation. Add a table and add the language to the menus in `index.html`.
 
 ## Packages
