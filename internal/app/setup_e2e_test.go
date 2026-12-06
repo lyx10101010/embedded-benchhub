@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -499,5 +500,48 @@ func TestCorruptSessionsFileIsNotFatal(t *testing.T) {
 	d := startSetupBench(t, b.path, &syncBuffer{})
 	if status, _, _ := d.send("GET", "/api/v1/whoami", body["token"].(string), nil); status != http.StatusOK {
 		t.Fatalf("the sessions file was not written again: %d", status)
+	}
+}
+
+// Removing a user through the admin API drops their sessions from
+// sessions.json at once, not only from memory, so a crash or a stop
+// before the next save cannot bring them back.
+func TestSessionsFileDropsARemovedUser(t *testing.T) {
+	b := newSetupBench(t, nil)
+	_, body, _ := b.setup(b.app.SetupCode(), "boss", "boss-password")
+	boss, _ := body["token"].(string)
+	if status, _, raw := b.send("POST", "/api/v1/admin/users", boss, map[string]any{"name": "eve", "kind": "human", "password": "eve-password"}); status != http.StatusCreated {
+		t.Fatalf("add eve: %d %s", status, raw)
+	}
+	if status, _, raw := b.send("POST", "/api/v1/login", "", map[string]any{"name": "eve", "password": "eve-password"}); status != http.StatusOK {
+		t.Fatalf("eve signs in: %d %s", status, raw)
+	}
+	saved := func() []string {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(filepath.Dir(b.path), "sessions.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var f struct {
+			Sessions []struct{ User string } `json:"sessions"`
+		}
+		if err := json.Unmarshal(raw, &f); err != nil {
+			t.Fatal(err)
+		}
+		var users []string
+		for _, s := range f.Sessions {
+			users = append(users, s.User)
+		}
+		slices.Sort(users)
+		return users
+	}
+	if got := saved(); !slices.Equal(got, []string{"boss", "eve"}) {
+		t.Fatalf("sessions.json before: %v", got)
+	}
+	if status, _, raw := b.send("DELETE", "/api/v1/admin/users/eve", boss, nil); status != http.StatusNoContent {
+		t.Fatalf("remove eve: %d %s", status, raw)
+	}
+	if got := saved(); !slices.Equal(got, []string{"boss"}) {
+		t.Fatalf("sessions.json after removing eve: %v", got)
 	}
 }
