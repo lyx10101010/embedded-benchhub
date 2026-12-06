@@ -53,12 +53,15 @@ type User struct {
 	Admin, BLE   bool
 	PasswordHash string
 	Token        string
+	// epoch is how often the name was removed or renamed away before
+	// this user got it (Auth.epochs); its principals carry it.
+	epoch uint64
 }
 
 // Principal is who the user is once authenticated. Administrators may
 // always use Bluetooth.
 func (u User) Principal() Principal {
-	return Principal{Actor: target.Actor{Kind: u.Kind, Name: u.Name, Admin: u.Admin}, BLE: u.BLE || u.Admin}
+	return Principal{Actor: target.Actor{Kind: u.Kind, Name: u.Name, Admin: u.Admin}, BLE: u.BLE || u.Admin, epoch: u.epoch}
 }
 
 // Principal is an authenticated caller. Its actor's Admin flag marks an
@@ -67,6 +70,10 @@ type Principal struct {
 	target.Actor
 	// BLE says the caller may use the bench's Bluetooth adapter.
 	BLE bool `json:"ble,omitempty"`
+	// epoch tells this user from a later user of the same name: renames
+	// make swapping names routine, and a ticket or stream of the old
+	// user must not become the new one's (Auth.Current).
+	epoch uint64
 }
 
 // Auth checks credentials.
@@ -83,6 +90,9 @@ type Auth struct {
 	sessionsSaved  time.Time
 	sessionsFailed bool
 	tickets        map[string]ticket
+	// epochs counts, per name, how often a user of that name was removed
+	// or renamed away.
+	epochs map[string]uint64
 	// changed is closed, and replaced, when the users change.
 	changed chan struct{}
 	// throttle slows down password logins (throttle.go).
@@ -113,7 +123,7 @@ const TicketTTL = 30 * time.Second
 // New creates an authenticator for the given users. It keeps a copy, so
 // later changes to the slice need SetUsers.
 func New(users []User) *Auth {
-	return &Auth{users: slices.Clone(users), sessions: make(map[string]session), tickets: make(map[string]ticket), changed: make(chan struct{}), throttle: newThrottle()}
+	return &Auth{users: slices.Clone(users), sessions: make(map[string]session), tickets: make(map[string]ticket), epochs: make(map[string]uint64), changed: make(chan struct{}), throttle: newThrottle()}
 }
 
 // Changed returns a channel that is closed the next time the users
@@ -150,7 +160,7 @@ func (a *Auth) Current(p Principal) (Principal, bool) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	u, ok := a.userLocked(p.Name)
-	if !ok {
+	if !ok || u.epoch != p.epoch {
 		return Principal{}, false
 	}
 	return u.Principal(), true
@@ -179,6 +189,21 @@ func (a *Auth) setUsers(users []User, from, to string) {
 	defer a.mu.Unlock()
 	before := a.users
 	a.users = slices.Clone(users)
+	// A name that is gone, removed or renamed away, starts a new epoch: a
+	// later user of that name is someone else to tickets and streams.
+	for _, u := range before {
+		if !slices.ContainsFunc(a.users, func(n User) bool { return n.Name == u.Name }) {
+			a.epochs[u.Name]++
+			for id, t := range a.tickets {
+				if t.p.Origin == "" && t.p.Name == u.Name {
+					delete(a.tickets, id)
+				}
+			}
+		}
+	}
+	for i := range a.users {
+		a.users[i].epoch = a.epochs[a.users[i].Name]
+	}
 	close(a.changed)
 	a.changed = make(chan struct{})
 	passwordOf := func(list []User, name string) (string, bool) {

@@ -512,3 +512,47 @@ func TestCurrentFollowsUserChanges(t *testing.T) {
 		t.Fatalf("benchhub itself = %+v %v", now, ok)
 	}
 }
+
+// Swapping two names by renames (alice→tmp, bob→alice, tmp→bob) must not
+// make the old alice's ticket or stream principal the new alice: the
+// name went away in between, so it is someone else now.
+func TestSwappedNamesAreOtherUsers(t *testing.T) {
+	alice := User{Name: "alice", Kind: target.KindHuman, Token: "alice-token-0123456789"}
+	bob := User{Name: "bob", Kind: target.KindHuman, Admin: true, Token: "bob-token-0123456789"}
+	a := New([]User{alice, bob})
+	old, ok := a.Lookup(alice.Token)
+	if !ok {
+		t.Fatal("alice's token")
+	}
+	ticket := a.IssueTicket(old)
+	early := a.IssueTicket(old)
+
+	tmp := alice
+	tmp.Name = "tmp"
+	a.SetUsersRenaming([]User{tmp, bob}, "alice", "tmp")
+	newAlice := bob
+	newAlice.Name = "alice"
+	a.SetUsersRenaming([]User{tmp, newAlice}, "bob", "alice")
+	newBob := alice
+	newBob.Name = "bob"
+	a.SetUsersRenaming([]User{newBob, newAlice}, "tmp", "bob")
+
+	if _, ok := a.RedeemTicket(ticket); ok {
+		t.Fatal("a ticket of the old alice was redeemed after the swap")
+	}
+	if _, ok := a.RedeemTicket(early); ok {
+		t.Fatal("a second ticket of the old alice was redeemed after the swap")
+	}
+	if p, ok := a.Current(old); ok {
+		t.Fatalf("the old alice's principal is now %+v", p)
+	}
+	// Who signs in now is who the name belongs to now.
+	if p, ok := a.Lookup(bob.Token); !ok || p.Name != "alice" || !p.Admin {
+		t.Fatalf("bob's token after the swap: %+v %v", p, ok)
+	}
+	if p, ok := a.Lookup(alice.Token); !ok {
+		t.Fatal("alice's token after the swap")
+	} else if now, ok := a.Current(p); !ok || now.Name != "bob" || now.Admin {
+		t.Fatalf("the new bob: %+v %v", now, ok)
+	}
+}
