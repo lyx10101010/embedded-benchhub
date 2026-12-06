@@ -359,3 +359,35 @@ func TestPasswordComparisonsAreBounded(t *testing.T) {
 		t.Fatalf("%d comparisons ran at once, want %d", most, maxComparing)
 	}
 }
+
+// An IPv6 host has a whole /64 to send from: its addresses are counted
+// as one, so it cannot skip the per-address backoff by changing its
+// address. An IPv4 address counts as itself however it is written.
+func TestThrottleCountsIPv6By64(t *testing.T) {
+	a := testAuth(t)
+	_, attempt := fakeClock(a)
+	for i := range 3 {
+		attempt(fmt.Sprintf("2001:db8:1:2::%x", i+1), "", "wrong-password", false)
+	}
+	if d, _ := attempt("2001:db8:1:2:ffff::1", "", "wrong-password", false); d == 0 {
+		t.Fatal("a new address in the same /64 did not wait")
+	}
+	if d, _ := attempt("2001:db8:1:3::1", "", "wrong-password", false); d != 0 {
+		t.Fatalf("another /64 waited %v", d)
+	}
+	attempt("192.0.2.20", "", "wrong-password", false)
+	if d, _ := attempt("::ffff:192.0.2.20", "", "wrong-password", false); d == 0 {
+		t.Fatal("an IPv4-mapped address counted apart from its IPv4 form")
+	}
+	for from, want := range map[string]string{
+		"2001:db8:1:2:3:4:5:6":  "2001:db8:1:2::/64",
+		"[2001:db8::1%eth0]:22": "2001:db8::/64",
+		"::ffff:192.0.2.1":      "192.0.2.1",
+		"192.0.2.1:7300":        "192.0.2.1",
+		"pipe":                  "pipe",
+	} {
+		if got := addrKey(from); got != want {
+			t.Errorf("addrKey(%q) = %q, want %q", from, got, want)
+		}
+	}
+}

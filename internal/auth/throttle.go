@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"net/netip"
 	"sync"
 	"time"
 )
@@ -22,16 +23,18 @@ const (
 	// together, drain at one per hubEvery, and up to hubBurst of them may
 	// be outstanding before an attempt from anywhere waits for its turn.
 	//
-	// One address alone never reaches it, so a guesser cannot slow the
-	// owner's sign-in from another address: its own backoff (above) lets
+	// An address is an IPv4 address or an IPv6 /64 (addrKey). One
+	// address alone never reaches the limit: its own backoff (above) lets
 	// it fail at most 7 times in its first 13 s (at 0, 0.25, 0.75, 1.75,
 	// 3.75, 7.75 and 12.75 s) and then once per 5 s, less than half the
 	// drain of one per 2 s. Attempts it sends together take its turns one
 	// after another and are refused past maxWait, so at most 10 of its
-	// attempts are ever outstanding, a third of the 30. Reaching the
-	// limit takes more than 2 addresses at full speed for long, or a
-	// burst from about 5 fresh ones; from then on the hub as a whole
-	// gets one guess per 2 s.
+	// attempts are ever outstanding, a third of the 30. Three addresses
+	// at full speed (0.6 attempts a second) outrun the drain, and a burst
+	// from 5 fresh ones fills it. While it is reached, the hub as a whole
+	// gets one guess per 2 s, and that includes the owner: an owner's
+	// attempt from any address waits for its turn too, up to maxWait,
+	// and is refused when it is further away.
 	hubEvery = 2 * time.Second
 	hubBurst = 30
 	// maxTracked bounds the addresses remembered, so a flood from many
@@ -175,8 +178,30 @@ func (th *throttle) waitAddr(from string) (retry time.Duration, ok bool) {
 	return th.turn(from, false)
 }
 
+// addrKey is what failures are counted by for the address from: an IPv4
+// address, also one written as IPv4-mapped IPv6, as itself; an IPv6
+// address by its /64, the block one host or one LAN usually has, so
+// that a host cannot count as countless addresses. Anything else, such
+// as a port of a pipe, is taken as it is.
+func addrKey(from string) string {
+	a, err := netip.ParseAddr(from)
+	if err != nil {
+		ap, err2 := netip.ParseAddrPort(from)
+		if err2 != nil {
+			return from
+		}
+		a = ap.Addr()
+	}
+	a = a.Unmap().WithZone("")
+	if a.Is4() {
+		return a.String()
+	}
+	return netip.PrefixFrom(a, 64).Masked().String()
+}
+
 // turn is wait, by the address and, with hub, against the hub-wide limit.
 func (th *throttle) turn(from string, hub bool) (retry time.Duration, ok bool) {
+	from = addrKey(from)
 	th.mu.Lock()
 	if th.first <= 0 {
 		th.mu.Unlock()
@@ -242,6 +267,7 @@ func (th *throttle) record(from string, ok bool) {
 // counting it: its address's failures stay as they were, and the next
 // turn is no further away than they make it.
 func (th *throttle) skipAddr(from string) {
+	from = addrKey(from)
 	th.mu.Lock()
 	defer th.mu.Unlock()
 	now := th.now()
@@ -258,6 +284,7 @@ func (th *throttle) skipAddr(from string) {
 // recordAddr notes the outcome of an attempt from the address from, which
 // took its turn with waitAddr: a success forgets that address's failures.
 func (th *throttle) recordAddr(from string, ok bool) {
+	from = addrKey(from)
 	th.mu.Lock()
 	defer th.mu.Unlock()
 	now := th.now()
