@@ -88,6 +88,14 @@ func TestLinkCommands(t *testing.T) {
 	if code, out, errOut := link("", "add", key, "-config", path); code != exitError || strings.Contains(out+errOut, key) {
 		t.Fatalf("a key for an ID: exit %d, %q, %q", code, out, errOut)
 	}
+	// Keys are base64url, so one in 64 starts with "-": it is still the
+	// argument, refused and not printed, before or after the flags.
+	dashKey := "-7e8MaVFWT-JdwG57rIHaR3LdWDGBJDEIJQCGIVHNnY"
+	for _, args := range [][]string{{"add", dashKey, "-config", path}, {"add", "-config", path, dashKey}} {
+		if code, out, errOut := link("", args...); code != exitError || strings.Contains(out+errOut, dashKey) {
+			t.Fatalf("a key starting with -: %v: exit %d, %q, %q", args[1:], code, out, errOut)
+		}
+	}
 
 	if code, out, errOut := link("", "rm", idB, "-config", path); code != exitOK || out != "link to hub "+grouped+" removed\n" {
 		t.Fatalf("rm: exit %d, %q, %q", code, out, errOut)

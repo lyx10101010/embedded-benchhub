@@ -86,8 +86,23 @@ type linkCmd struct {
 // name or a hub ID), before or after the flags; wantArg false takes none.
 func (c *linkCmd) parse(fs *flag.FlagSet, args []string, wantArg bool) (arg string, code int, ok bool) {
 	fs.SetOutput(c.stderr)
-	if wantArg && len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		arg, args = args[0], args[1:]
+	if wantArg {
+		// A hub ID, name or a key pasted by mistake may start with "-"
+		// (keys are base64url). Anything that is not one of this
+		// command's flags is the argument, so flag never echoes it.
+		var flags []string
+		for i := 0; i < len(args); i++ {
+			if arg == "" && !isFlagOf(fs, args[i]) {
+				arg = args[i]
+				continue
+			}
+			flags = append(flags, args[i])
+			if takesValue(fs, args[i]) && i+1 < len(args) {
+				i++
+				flags = append(flags, args[i])
+			}
+		}
+		args = flags
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -104,6 +119,38 @@ func (c *linkCmd) parse(fs *flag.FlagSet, args []string, wantArg bool) (arg stri
 		return "", exitUsage, false
 	}
 	return strings.TrimSpace(arg), exitOK, true
+}
+
+// flagName returns the flag s names ("-x", "--x" or "-x=v"), or "" when
+// s is not written as a flag.
+func flagName(s string) string {
+	if !strings.HasPrefix(s, "-") || s == "-" || s == "--" {
+		return ""
+	}
+	name := strings.TrimPrefix(strings.TrimPrefix(s, "-"), "-")
+	name, _, _ = strings.Cut(name, "=")
+	return name
+}
+
+// isFlagOf reports whether s is one of fs's flags or a request for help.
+func isFlagOf(fs *flag.FlagSet, s string) bool {
+	name := flagName(s)
+	if name == "h" || name == "help" {
+		return true
+	}
+	return name != "" && fs.Lookup(name) != nil
+}
+
+// takesValue reports whether s is a flag of fs whose value is the next
+// argument: not a boolean flag, and not written as -x=v.
+func takesValue(fs *flag.FlagSet, s string) bool {
+	name := flagName(s)
+	f := fs.Lookup(name)
+	if f == nil || strings.Contains(s, "=") {
+		return false
+	}
+	b, ok := f.Value.(interface{ IsBoolFlag() bool })
+	return !ok || !b.IsBoolFlag()
 }
 
 // saveMesh gives this hub a key if it has none, checks the mesh, and
