@@ -783,8 +783,8 @@ func TestUnsavedWorkOutlivesASignOut(t *testing.T) {
 	for _, want := range []string{
 		`if (res.status === 401 && state.you && path !== "/api/v1/login" && path !== "/api/v1/setup") {`,
 		"if (!state.dirty) {\n        location.reload();",
-		`if (!$("login").open) askLogin(SIGNED_OUT);`,
-		"const err = new Error(SIGNED_OUT);",
+		`if (!$("login").open) askLogin(() => t(SIGNED_OUT));`,
+		"const err = new Error(t(SIGNED_OUT));",
 	} {
 		if !strings.Contains(api, want) {
 			t.Errorf("api() lacks %q", want)
@@ -1538,6 +1538,9 @@ var tVariables = map[string]bool{
 	"TOOL_GROUPS[g.name]": true,
 	"DEFAULT_OFF_WHY[g.name] || DEFAULT_OFF_WHY.flash": true,
 	"flash.dataset.title":                              true, // as b.dataset.title
+	"state.probeBusy":                                  true, // tKey literals
+	"state.connBusy":                                   true, // tKey literals
+	"state.powerBusy":                                  true, // tKey literals
 	"one":                                              true, // consoleError: tKey literals
 	"several":                                          true, // consoleError: tKey literals
 }
@@ -1573,6 +1576,42 @@ var i18nShown = map[string]bool{
 // has no words in its own text. So `x.textContent = "Some English"` fails.
 // It also checks that nothing in app.js shadows t, which would turn a t()
 // call into a call of something else.
+// TestKeyConstantsAreShownTranslated checks that a constant holding a
+// tKey() text is only ever read as t(CONST): tKey leaves the text English,
+// so a constant shown any other way would show English in every language.
+func TestKeyConstantsAreShownTranslated(t *testing.T) {
+	data, err := files.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(data)
+	toks := jsTokens(t, js)
+	consts := map[string]int{}
+	for i := 0; i+3 < len(toks); i++ {
+		if toks[i].kind == 'a' && toks[i].text == "const" && toks[i+1].kind == 'a' && toks[i+2].text == "=" && toks[i+3].text == "tKey" {
+			consts[toks[i+1].text] = i + 1
+		}
+	}
+	if len(consts) == 0 {
+		t.Fatal("app.js has no tKey constants; is the test still reading it right?")
+	}
+	for name, decl := range consts {
+		uses := 0
+		for i := 2; i+1 < len(toks); i++ {
+			if i == decl || toks[i].kind != 'a' || toks[i].text != name || toks[i-1].kind == '.' {
+				continue
+			}
+			uses++
+			if toks[i-2].text != "t" || toks[i-1].kind != '(' || toks[i+1].kind != ')' || toks[i-3].kind == '.' {
+				t.Errorf("app.js line %d reads %s without t(): show it as t(%s)", strings.Count(js[:toks[i].start], "\n")+1, name, name)
+			}
+		}
+		if uses == 0 {
+			t.Errorf("app.js never shows %s", name)
+		}
+	}
+}
+
 func TestPageTextIsTranslated(t *testing.T) {
 	data, err := files.ReadFile("static/app.js")
 	if err != nil {

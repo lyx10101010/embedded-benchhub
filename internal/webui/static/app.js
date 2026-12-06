@@ -57,6 +57,8 @@
     powerBusy: "",
     sendAbort: null,
     connBusy: "",
+    // banner is what the banner above the consoles shows: see showBanner.
+    banner: "",
     inflight: 0, // requests other than GET still running
     version: "", // the version this page was loaded from
     newVersion: "", // set when benchhub answers as another version
@@ -271,12 +273,14 @@
     }
   }
 
-  // switchLanguage applies a new choice and draws again, from what the page
-  // already has and without asking the server, everything app.js wrote
-  // that is shown: the dialogs, the top bar, the device list and header,
-  // and the open page. Forms keep what was typed, and the console panes
-  // and their terminals stay as they are. Toasts already shown, and log
-  // lines, keep their language.
+  // switchLanguage applies a new choice and draws again everything app.js
+  // wrote that is shown: the dialogs, the top bar, the device list, the
+  // header with its busy states and banner, and the open page. It draws
+  // from what the page already has; only Settings asks the server again,
+  // for the mesh's activity. Forms keep what was typed, and the console
+  // panes and their terminals stay as they are. Toasts already shown, log
+  // lines and messages from the server keep their language, and so do a
+  // form's error line until the form is checked again.
   function switchLanguage() {
     applyLanguage();
     renderDialogMessages();
@@ -285,6 +289,7 @@
     renderTabs();
     renderDeviceList();
     renderHeader();
+    if (!$("banner").hidden && typeof state.banner === "function") $("banner-text").textContent = state.banner();
     if (!$("no-devices").hidden) renderNoDevices();
     if ($("send-dialog").open) {
       setSending(!!state.sendAbort);
@@ -619,7 +624,7 @@
   $("probe-erase").onclick = () => {
     const tg = currentTarget();
     if (tg && confirm(t("Erase the whole chip of {name}? The firmware will be gone until you flash it again.", { name: tg.name }))) {
-      probeAction("erase", undefined, t("Chip erased"), t("Erasing…"));
+      probeAction("erase", undefined, t("Chip erased"), tKey("Erasing…"));
     }
   };
   $("send-file").onclick = () => openSend();
@@ -660,16 +665,16 @@
   $("power-cycle").onclick = () => {
     const tg = currentTarget();
     if (tg && confirm(t("Turn {name} off and on again? Whatever runs on it stops at once, like pulling the plug.", { name: tg.name }))) {
-      powerAction("cycle", t("Power cycled"), t("Cycling…"));
+      powerAction("cycle", t("Power cycled"), tKey("Cycling…"));
     }
   };
   $("power-off").onclick = () => {
     const tg = currentTarget();
     if (tg && confirm(t("Turn {name} off? It stays off until someone turns it on again.", { name: tg.name }))) {
-      powerAction("off", t("Power off"), t("Turning off…"));
+      powerAction("off", t("Power off"), tKey("Turning off…"));
     }
   };
-  $("power-on").onclick = () => powerAction("on", t("Power on"), t("Turning on…"));
+  $("power-on").onclick = () => powerAction("on", t("Power on"), tKey("Turning on…"));
   $("f-hostkey-forget").onclick = () => {
     markDirty();
     state.hostKey = "";
@@ -1473,7 +1478,7 @@
     const pill = $("power-state");
     let text, cls, title = "";
     if (state.powerBusy) {
-      text = state.powerBusy;
+      text = t(state.powerBusy);
       cls = "busy";
     } else if (p.state === "on") {
       text = t("On");
@@ -1540,7 +1545,7 @@
     const pill = $("probe-state");
     let text, cls, title = "";
     if (state.probeBusy || p.busy) {
-      text = state.probeBusy || (PROBE_BUSY[p.busy] ? t(PROBE_BUSY[p.busy]) : p.busy.charAt(0).toUpperCase() + p.busy.slice(1) + "…");
+      text = state.probeBusy ? t(state.probeBusy) : (PROBE_BUSY[p.busy] ? t(PROBE_BUSY[p.busy]) : p.busy.charAt(0).toUpperCase() + p.busy.slice(1) + "…");
       cls = "busy";
     } else if (p.debugger) {
       text = t("Debugging");
@@ -1606,7 +1611,7 @@
   async function probeAction(op, body, done, busy) {
     const tg = currentTarget();
     if (!tg || !tg.probe) return;
-    state.probeBusy = busy || t("Working…");
+    state.probeBusy = busy || tKey("Working…");
     renderProbe(tg, tg.probe);
     try {
       await api("POST", `${probePath(tg)}/${op}`, body);
@@ -1837,11 +1842,11 @@
       if (address === null) return;
       address = address.trim();
     }
-    state.probeBusy = t("Uploading…");
+    state.probeBusy = tKey("Uploading…");
     renderProbe(tg, tg.probe);
     try {
       const up = await api("POST", `${probePath(tg)}/files?name=${encodeURIComponent(file.name)}`, file);
-      state.probeBusy = t("Flashing…");
+      state.probeBusy = tKey("Flashing…");
       renderProbe(tg, tg.probe);
       await api("POST", `${probePath(tg)}/flash`, { file_id: up.id, address });
       toast(t("Flashed {file}", { file: file.name }));
@@ -1860,7 +1865,7 @@
     const btn = $("conn");
     btn.hidden = viewer;
     btn.disabled = !!state.connBusy;
-    btn.textContent = state.connBusy || (tg.connected ? t("Disconnect") : t("Connect"));
+    btn.textContent = state.connBusy ? t(state.connBusy) : (tg.connected ? t("Disconnect") : t("Connect"));
     btn.className = "btn" + (tg.connected ? "" : " primary");
     btn.title = tg.connected
       ? t("Close this device's ports so another device profile or program can use them")
@@ -1875,7 +1880,7 @@
   async function connectDevice(takeOver) {
     const tg = currentTarget();
     if (!tg) return;
-    state.connBusy = t("Connecting…");
+    state.connBusy = tKey("Connecting…");
     renderConnection(tg);
     let retry = false;
     try {
@@ -1902,7 +1907,7 @@
   async function disconnectDevice() {
     const tg = currentTarget();
     if (!tg) return;
-    state.connBusy = t("Disconnecting…");
+    state.connBusy = tKey("Disconnecting…");
     renderConnection(tg);
     try {
       await api("POST", `/api/v1/targets/${encodeURIComponent(tg.name)}/disconnect`);
@@ -3807,7 +3812,7 @@
     listening: () => [t("Waiting to be dialed"), "wait"],
     unreachable: () => [t("Unreachable"), "bad"],
     refused: () => [t("Refused"), "bad"],
-    off: () => [t("Off"), ""],
+    off: () => [t("Link off"), ""],
   };
 
   // MESH_SLOW_POLL is how often the mesh is asked for while the Settings
@@ -4696,7 +4701,7 @@
         return;
       }
       if (readOnly(currentTarget())) {
-        showBanner(t("You may only watch this device."));
+        showBanner(() => t("You may only watch this device."));
         return;
       }
       // Typing takes this pane's console when it is free (the server does
@@ -5122,7 +5127,7 @@
   function refusedKeys(name) {
     const h = name ? consoleHolder(name) : othersHolding()[0]?.holder;
     if (!h || isMe(h)) return false;
-    showBanner(t("{who} has control of {name}. Your keys are not sent.", { who: who(h), name: name || t("the board") }), managesConsole(name));
+    showBanner(() => t("{who} has control of {name}. Your keys are not sent.", { who: who(h), name: name || t("the board") }), managesConsole(name));
     return true;
   }
 
@@ -5265,9 +5270,12 @@
   }
 
   // showBanner shows text above the consoles; take offers to take the
-  // focused pane's console.
+  // focused pane's console. Text the page words itself comes as a function
+  // that gives it in the current language, so that a switch can draw it
+  // again; a server's message comes as a string.
   function showBanner(text, take) {
-    $("banner-text").textContent = text;
+    state.banner = text;
+    $("banner-text").textContent = typeof text === "function" ? text() : text;
     $("banner-take").hidden = !take;
     if ($("banner").hidden) {
       $("banner").hidden = false;
@@ -5627,8 +5635,8 @@
         location.reload();
         return new Promise(() => {});
       }
-      if (!$("login").open) askLogin(SIGNED_OUT);
-      const err = new Error(SIGNED_OUT);
+      if (!$("login").open) askLogin(() => t(SIGNED_OUT));
+      const err = new Error(t(SIGNED_OUT));
       err.status = res.status;
       throw err;
     }

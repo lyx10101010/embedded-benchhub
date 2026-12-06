@@ -356,7 +356,7 @@ const I18N = {"zh-CN": {
   "Save": "保存",
   "The bench PC's adapter, for any device in range.": "工作台电脑的适配器，可连接范围内的任何设备。",
   "Agents can't use Bluetooth LE.": "AI 代理不能使用低功耗蓝牙。",
-  "Turn it on in Settings → AI tools": "在“设置 → AI 工具”中开启",
+  "Turn it on in Settings → AI tools": "在“设置 → AI 工具”中开启。",
   "People can still use it here.": "人仍可以在这里使用。",
   "Nearby": "附近",
   "Filter by name": "按名称筛选",
@@ -802,5 +802,6 @@ const I18N = {"zh-CN": {
   "Select and copy": "请选中后复制",
   "serial": "串口",
   "system": "系统",
-  "{first} {second}": "{first}{second}"
+  "{first} {second}": "{first}{second}",
+  "Link off": "已关闭"
 }};
