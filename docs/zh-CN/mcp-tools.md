@@ -104,7 +104,7 @@ curl -H "Authorization: Bearer <agent token>" --data-binary @build/zephyr/zephyr
 # → {"id": "3f2a…", "name": "zephyr.hex", "size": …, "sha256": …}
 ```
 
-然后用这个 `file_id` 调用 `probe_flash`。
+然后用这个 `file_id` 调用 `probe_flash`。`serial_flash` 和 `console_send_file` 用的文件要上传到 `…/targets/<target>/files`。其他 hub 的板子在路径里是一整段，斜杠要转义：`/api/v1/targets/lab-b%2Fesp32-box/files?name=app.bin`。文件上传到 agent 所连的 hub，由它转给板子所在的 hub。
 
 ### 电源工具
 
@@ -172,6 +172,7 @@ curl -H "Authorization: Bearer <agent token>" --data-binary @build/zephyr/zephyr
 | `no_probe` | 板子没有调试探针。 | — |
 | `tool_off` | REST：主人没有对 agent 打开烧录或低功耗蓝牙（通过 MCP 时这些工具根本不会提供）。对另一个 hub 的板子，MCP 也会返回这个代码：这个组在本 hub 上关着，或者板子所在的 hub 不对 agent 提供它；消息里写明是哪个 hub。 | 请那个 hub 的主人在 **设置 → AI 工具** 里打开。 |
 | `no_flasher` | `serial_flash`：这个控制台没有配置烧录工具。 | 用 `list_targets` 里带 `flasher` 的控制台，或者请人配置一个。 |
+| `tool_missing` | `serial_flash`：板子所在的 hub 上运行不了烧录工具（esptool），比如没有安装。串口和芯片都没有动。HTTP 503。 | 请人在那个 hub 上安装它，或在设备设置里填它的路径，然后再调用。 |
 | `flash_running` | 芯片正在烧录。另一次烧录进行时调用 `serial_flash`、`probe_flash`、`probe_erase`，esptool 占着芯片时调用其他探针工具，或者 esptool 占着端口时 `disconnect`，或对共用该端口的设备 `connect` 并带 `take_over`，都会返回它。一块芯片同一时刻只能有一次烧录，不管经过哪个端口或探针。 | 等另一次烧录结束。 |
 | `updating` | benchhub 正在安装更新，马上要重启，所以 `serial_flash`、`probe_flash` 或 `probe_erase` 被拒绝。HTTP 409。 | 等重启之后再烧录。 |
 | `transfer_running` | 这个控制台正在传文件，传完之前不能输入别的。 | 等它结束。 |

@@ -104,7 +104,7 @@ curl -H "Authorization: Bearer <agent token>" --data-binary @build/zephyr/zephyr
 # → {"id": "3f2a…", "name": "zephyr.hex", "size": …, "sha256": …}
 ```
 
-Then call `probe_flash` with that `file_id`.
+Then call `probe_flash` with that `file_id`. For `serial_flash` and `console_send_file` the upload goes to `…/targets/<target>/files` instead. A board of another hub is one path segment, with the slash escaped: `/api/v1/targets/lab-b%2Fesp32-box/files?name=app.bin`. Upload to the hub the agent is connected to; it passes the file on.
 
 ### Power tools
 
@@ -172,6 +172,7 @@ When the bench's hub is linked to other hubs ([mesh.md](mesh.md)), the agent use
 | `no_probe` | The board has no debug probe. | — |
 | `tool_off` | Over REST: the owner has not turned on flashing or Bluetooth LE for agents (over MCP such tools are not offered at all). For a board of another hub, over MCP too: the group is off on this hub, or the board's hub does not offer it to agents; the message names the hub. | Ask that hub's owner to turn it on under **Settings → AI tools**. |
 | `no_flasher` | `serial_flash`: the console has no flashing tool. | Use a console that `list_targets` shows with `flasher`, or ask the human to set one up. |
+| `tool_missing` | `serial_flash`: the flashing tool (esptool) cannot run on the board's hub, for example because it is not installed. The port and the chip were left alone. HTTP 503. | Ask the human to install it on that hub or set its path in the device's settings, then call again. |
 | `flash_running` | The chip is being flashed already. Returned by `serial_flash`, `probe_flash` and `probe_erase` during another flash, by the other probe tools while esptool has the chip, and by `disconnect`, or `connect` with `take_over` on a device that shares the port, while esptool has the port. One chip takes one flash at a time, whichever port or probe it comes through. | Wait for the other flash to end. |
 | `updating` | `serial_flash`, `probe_flash` or `probe_erase` was refused because benchhub is installing an update and restarts soon. HTTP 409. | Flash after the restart. |
 | `transfer_running` | A file is being sent on this console; nothing else can be typed until it ends. | Wait for it. |
