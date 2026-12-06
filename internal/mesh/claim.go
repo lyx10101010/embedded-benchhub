@@ -38,25 +38,41 @@ const maxUserText = 64
 // and that the request is for someone its path can vouch for. Only the
 // link's live session sends anything: one whose link is gone or off, or
 // one that lost to a duplicate or was detached and is still closing,
-// sends nothing. A request that comes straight from its edge (its Via
-// names one hub) must be for that hub's own owner or agents: origin is
-// then the neighbour's ID, which its handshake proved. A request that
-// passed other hubs is for whom the neighbour, which forwards it, says.
-// Nothing ever arrives here for this hub itself. When refused, refusal
-// is the text for the caller and the activity log.
+// sends nothing. Via must end with the neighbour, which every hop adds
+// itself to. A request that comes straight from its edge (its Via names
+// one hub) must be for that hub's own owner or agents: origin is then the
+// neighbour's ID, which its handshake proved. A request that passed other
+// hubs is taken only for a hub the neighbour routes for: one this hub has
+// no live link with, whose shortest routes here include the neighbour's.
+// That is all a hop can check; the neighbour is trusted to say who it
+// forwards for. Nothing ever arrives here for this hub itself. When
+// refused, refusal is the text for the caller and the activity log.
 func (n *Node) checkClaim(s *session, origin string, via []string) (refusal string, ok bool) {
 	n.mu.Lock()
 	self, selfID := n.self.Name, n.self.ID
 	ls := n.links[s.id]
 	live := ls != nil && ls.sess == s && !ls.cfg.Off
+	direct := false
+	if o := n.links[origin]; o != nil && o.sess != nil && !o.cfg.Off {
+		direct = true
+	}
 	n.mu.Unlock()
+	shown := printable(origin, maxUserText)
 	switch {
 	case !live:
 		return fmt.Sprintf("%s does not take requests from %s now", self, s.hub), false
 	case origin == selfID:
 		return fmt.Sprintf("%s does not take requests for its own owner or agents from another hub", self), false
+	case len(via) == 0 || via[len(via)-1] != s.hub:
+		return fmt.Sprintf("%s sent a request that does not name it as the last hub it passed", s.hub), false
 	case len(via) == 1 && origin != s.id:
-		return fmt.Sprintf("%s sent a request for hub %s as its own", s.hub, printable(origin, maxUserText)), false
+		return fmt.Sprintf("%s sent a request for hub %s as its own", s.hub, shown), false
+	case len(via) == 1:
+		return "", true
+	case direct:
+		return fmt.Sprintf("%s sent a request for hub %s, which links here directly", s.hub, shown), false
+	case !n.table.routesFor(s.hub, origin):
+		return fmt.Sprintf("%s sent a request for hub %s, which this hub does not reach through it", s.hub, shown), false
 	}
 	return "", true
 }

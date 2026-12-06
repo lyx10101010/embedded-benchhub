@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -369,11 +370,13 @@ func TestViaLoop(t *testing.T) {
 	if _, code := decodeErr(t, b); resp.StatusCode != http.StatusLoopDetected || code != "mesh_loop" {
 		t.Fatalf("Via with lab-c: %d %s", resp.StatusCode, b)
 	}
+	// Via ends with the neighbour, lab-b, which every hop checks.
 	var hubs []string
-	for i := range 16 {
+	for i := range 15 {
 		hubs = append(hubs, fmt.Sprintf("hub-%d", i))
 	}
-	resp, b = rawRequest(t, l.bn, "lab-c", claimHeaders("human", "", "alice", l.a.id, "lab-a", strings.Join(hubs, ",")))
+	via := func(n int) string { return strings.Join(append(slices.Clone(hubs[:n-1]), "lab-b"), ",") }
+	resp, b = rawRequest(t, l.bn, "lab-c", claimHeaders("human", "", "alice", l.a.id, "lab-a", via(16)))
 	if _, code := decodeErr(t, b); resp.StatusCode != http.StatusLoopDetected || code != "mesh_loop" {
 		t.Fatalf("Via of 16: %d %s", resp.StatusCode, b)
 	}
@@ -381,7 +384,7 @@ func TestViaLoop(t *testing.T) {
 		t.Fatalf("lab-c's handler ran %d times for loops", n)
 	}
 	// Fifteen is fine.
-	resp, b = rawRequest(t, l.bn, "lab-c", claimHeaders("human", "", "alice", l.a.id, "lab-a", strings.Join(hubs[:15], ",")))
+	resp, b = rawRequest(t, l.bn, "lab-c", claimHeaders("human", "", "alice", l.a.id, "lab-a", via(15)))
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("Via of 15: %d %s", resp.StatusCode, b)
 	}
@@ -540,5 +543,46 @@ func TestClaimNeedsTheLinksSession(t *testing.T) {
 	other := &session{n: bn, id: a.id, hub: "lab-a", gen: s.gen}
 	if why, ok := bn.checkClaim(other, a.id, []string{"lab-a"}); ok || why == "" {
 		t.Fatalf("a session that is not the link's served a claim (%q)", why)
+	}
+}
+
+// A neighbour vouches only for itself and for hubs it routes for: a
+// request without Via, one whose Via does not end with the neighbour, one
+// for a hub that links here directly, and one for a hub reached through
+// another neighbour are all refused.
+func TestClaimNeedsARouteThroughTheNeighbour(t *testing.T) {
+	a, b, c := newHub(t, "lab-a", 1), newHub(t, "lab-b", 2), newHub(t, "lab-c", 3)
+	d, e := newHub(t, "lab-d", 4), newHub(t, "lab-e", 5)
+	c.start(t, c.to(b, false))
+	e.start(t, e.to(d, false))
+	b.start(t, b.to(a, false), b.to(c, true))
+	d.start(t, d.to(a, false), d.to(e, true))
+	an := a.start(t, a.to(b, true), a.to(d, true))
+	eventually(t, "lab-a reaches lab-c and lab-e", func() bool { return an.Reachable("lab-c") && an.Reachable("lab-e") })
+	s := an.current("lab-b")
+	if s == nil {
+		t.Fatal("a has no session with lab-b")
+	}
+	for _, tc := range []struct {
+		what   string
+		origin string
+		via    []string
+		ok     bool
+	}{
+		{"its own request", b.id, []string{"lab-b"}, true},
+		{"a hub it routes for", c.id, []string{"lab-c", "lab-b"}, true},
+		{"no Via, its own ID", b.id, nil, false},
+		{"no Via, another hub", c.id, nil, false},
+		{"Via not ending with it", c.id, []string{"lab-c", "lab-x"}, false},
+		{"another hub as its own", c.id, []string{"lab-c"}, false},
+		{"a hub linked here directly", d.id, []string{"lab-d", "lab-b"}, false},
+		{"itself, forwarded", b.id, []string{"lab-x", "lab-b"}, false},
+		{"a hub reached through lab-d", e.id, []string{"lab-e", "lab-b"}, false},
+		{"an unknown hub", id(77), []string{"lab-z", "lab-b"}, false},
+	} {
+		why, ok := an.checkClaim(s, tc.origin, tc.via)
+		if ok != tc.ok || (!ok && why == "") {
+			t.Errorf("%s: ok %v (%q), want %v", tc.what, ok, why, tc.ok)
+		}
 	}
 }

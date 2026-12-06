@@ -272,6 +272,30 @@ func (t *table) originRoute() Route {
 	return r
 }
 
+// routesFor reports whether neighbour from has a route to the hub with
+// ID id that is as short as any route to it here. A request from that hub
+// takes a shortest path, so it may come from any neighbour on one; it
+// cannot come from a neighbour whose route is longer, or that has none.
+func (t *table) routesFor(from, id string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	mine, shortest := 0, 0
+	for nb, routes := range t.rib {
+		for k, r := range routes {
+			if k.id != id {
+				continue
+			}
+			if shortest == 0 || len(r.Path) < shortest {
+				shortest = len(r.Path)
+			}
+			if nb == from && (mine == 0 || len(r.Path) < mine) {
+				mine = len(r.Path)
+			}
+		}
+	}
+	return mine != 0 && mine == shortest
+}
+
 // lookup finds the neighbour a request for hub goes to, and the route it
 // follows (its Path starts with that neighbour). It fails with an *Error:
 // mesh_conflict when more than one ID claims the name, mesh_unreachable
