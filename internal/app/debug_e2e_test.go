@@ -178,7 +178,7 @@ func TestPersonAttachesTheirOwnGDB(t *testing.T) {
 	// Refusals are in the timeline too: GDB only sees the connection
 	// closed, so the page's Activity says why.
 	if len(seen) != 4 || !strings.HasPrefix(seen[0], "debugger refused: rtt is controlled by agent:claude since ") ||
-		seen[1] != "attached a debugger" || seen[2] != "debugger refused: "+target.ErrDebugger.Error() || seen[3] != "detached the debugger" {
+		seen[1] != "attached a debugger on this machine's GDB port" || seen[2] != "debugger refused: "+target.ErrDebugger.Error() || seen[3] != "detached the debugger on this machine's GDB port" {
 		t.Fatalf("timeline: %q", seen)
 	}
 	if code, body := b.call("GET", "/api/v1/targets/nrf-01/events", "", nil); code != 200 || !strings.Contains(string(body), "debugger refused: rtt is controlled by agent:claude") {
@@ -277,5 +277,99 @@ func TestGDBPortStillLocal(t *testing.T) {
 	// The page shows who that is, and nobody can sign in as them.
 	if code, body := b.call("POST", "/api/v1/login", "", map[string]any{"name": auth.LocalName, "password": adminPassword}); code != http.StatusUnauthorized {
 		t.Fatalf("signing in as %q: %d %s", auth.LocalName, code, body)
+	}
+}
+
+// dialGDB attaches a debugger on the loopback GDB port and reads a word,
+// returning the read's error: a refused debugger sees its connection
+// closed.
+func dialGDB(t *testing.T, port int) (*gdb, error) {
+	t.Helper()
+	conn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	g := newGDB(t, conn)
+	if _, err := g.ask("m20000000,4"); err != nil {
+		return nil, err
+	}
+	return g, nil
+}
+
+// lastDebuggerEvent is the latest probe event about a debugger.
+func lastDebuggerEvent(t *testing.T, tg *target.Target) target.Event {
+	t.Helper()
+	evs, _ := tg.Events().Since(0)
+	for i := len(evs) - 1; i >= 0; i-- {
+		if evs[i].Kind == "probe" && strings.Contains(evs[i].Detail, "debugger") {
+			return evs[i]
+		}
+	}
+	t.Fatal("no debugger event")
+	return target.Event{}
+}
+
+// A person of this hub who takes the whole board in the page, then starts
+// GDB on the bench PC, debugs as themselves: the loopback port attaches
+// as the board's holder, and the timeline says where it came from.
+func TestGDBPortAttachesAsThePersonHoldingTheBoard(t *testing.T) {
+	b, tg, _ := probeBench(t)
+	port := gdbPort(t, tg)
+	alice := target.Actor{Kind: target.KindHuman, Name: "alice"}
+	b.json("POST", "/api/v1/targets/nrf-01/control/acquire", humanSecret, nil, 200)
+	if _, err := dialGDB(t, port); err != nil {
+		t.Fatalf("alice's debugger was refused: %v", err)
+	}
+	if p := tg.Status().Probe; p.Debugger != alice.String() {
+		t.Fatalf("the debugger is %q, want %q", p.Debugger, alice.String())
+	}
+	if !tg.Holds(alice, "") {
+		t.Fatalf("alice lost the board: %+v", tg.Control())
+	}
+	e := lastDebuggerEvent(t, tg)
+	if e.Actor == nil || !e.Actor.Same(alice) || e.Detail != "attached a debugger on this machine's GDB port" {
+		t.Fatalf("event %+v", e)
+	}
+}
+
+// In every other case the loopback port is local, which never takes
+// anything from anyone: an agent's board is not used in its name. The
+// target package's tests cover a person holding one console and a user
+// of another hub.
+func TestGDBPortIsLocalUnlessAPersonHoldsTheWholeBoard(t *testing.T) {
+	b, tg, agent := probeBench(t)
+	port := gdbPort(t, tg)
+	local := auth.LocalAdmin().Actor
+	claude := target.Actor{Kind: target.KindAgent, Name: "claude"}
+	for _, c := range []struct {
+		name   string
+		secret string
+		body   any
+		holder target.Actor
+	}{
+		{"an agent holding the whole board", agent, nil, claude},
+	} {
+		b.json("POST", "/api/v1/targets/nrf-01/control/acquire", c.secret, c.body, 200)
+		if g, err := dialGDB(t, port); err == nil {
+			_ = g.conn.Close()
+			t.Fatalf("%s: a debugger attached", c.name)
+		}
+		e := lastDebuggerEvent(t, tg)
+		if e.Actor == nil || !e.Actor.Same(local) || !strings.HasPrefix(e.Detail, "debugger refused: rtt is controlled by "+c.holder.String()) {
+			t.Fatalf("%s: event %+v", c.name, e)
+		}
+		if !tg.Holds(c.holder, "") || tg.Status().Probe.Debugger != "" {
+			t.Fatalf("%s: control changed: %+v", c.name, tg.Control())
+		}
+		b.json("POST", "/api/v1/targets/nrf-01/control/release", c.secret, nil, 200)
+	}
+	// Nobody holds the board: local takes it on the fly, as before.
+	if _, err := dialGDB(t, port); err != nil {
+		t.Fatalf("a debugger on a free board: %v", err)
+	}
+	if h := tg.Status().Control.Holder; h == nil || !h.Same(local) {
+		t.Fatalf("control while attached: %+v", tg.Control())
 	}
 }

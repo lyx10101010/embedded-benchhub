@@ -34,8 +34,9 @@ func listenGDB(want int) (net.Listener, error) {
 	return nil, err
 }
 
-// serveGDB hands every connection on ln to the device's probe as the
-// debugger of the person at this machine, until ctx ends.
+// serveGDB hands every connection on ln to the device's probe until ctx
+// ends: as the board's holder when a person of this hub holds the whole
+// board, otherwise as local (target.ServeLocalDebugger).
 func (a *App) serveGDB(ctx context.Context, t *target.Target, ln net.Listener) {
 	t.SetDebugPort(ln.Addr().(*net.TCPAddr).Port)
 	stop := context.AfterFunc(ctx, func() { _ = ln.Close() })
@@ -48,7 +49,7 @@ func (a *App) serveGDB(ctx context.Context, t *target.Target, ln net.Listener) {
 			return
 		}
 		go func() {
-			if err := t.ServeDebugger(ctx, local, conn); err != nil {
+			if err := t.ServeLocalDebugger(ctx, local, conn); err != nil {
 				a.logger.Info("a debugger was turned away", "device", t.Name, "reason", err)
 			}
 		}()

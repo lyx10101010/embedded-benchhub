@@ -351,6 +351,13 @@ func (t *Target) SetDebugPort(port int) {
 // The returned context ends when the person loses control; the caller
 // must then close the connection. release gives the probe back.
 func (t *Target) AttachDebugger(ctx context.Context, a Actor) (conn io.ReadWriteCloser, sctx context.Context, release func(), err error) {
+	return t.attachDebugger(ctx, a, false, "")
+}
+
+// attachDebugger is AttachDebugger. With mustHold, a must hold the whole
+// board already instead of taking it on the fly. where, when set, says in
+// the timeline where the debugger came from.
+func (t *Target) attachDebugger(ctx context.Context, a Actor, mustHold bool, where string) (conn io.ReadWriteCloser, sctx context.Context, release func(), err error) {
 	if a.Kind != KindHuman {
 		// Only people debug: an agent has the probe tools.
 		return nil, nil, nil, fmt.Errorf("%w: only people attach a debugger; agents use the probe tools", ErrForbidden)
@@ -371,8 +378,12 @@ func (t *Target) AttachDebugger(ctx context.Context, a Actor) (conn io.ReadWrite
 	if busy {
 		return nil, nil, nil, ErrDebugger
 	}
-	// On the fly: the whole board, only when nobody else holds any of it.
-	if _, err := t.acquire(a, nil, false); err != nil {
+	if mustHold {
+		if !t.Holds(a, "") {
+			return nil, nil, nil, fmt.Errorf("%w of the whole board any more", ErrNotHolder)
+		}
+	} else if _, err := t.acquire(a, nil, false); err != nil {
+		// On the fly: the whole board, only when nobody else holds any of it.
 		return nil, nil, nil, err
 	}
 	sctx, done, err := t.Session(ctx, a, "", false)
@@ -387,7 +398,7 @@ func (t *Target) AttachDebugger(ctx context.Context, a Actor) (conn io.ReadWrite
 	t.mu.Lock()
 	t.debugger = a.String()
 	t.mu.Unlock()
-	t.probeEvent(a, "attached a debugger")
+	t.probeEvent(a, "attached a debugger%s", where)
 	// A debug session is not an idle person.
 	stop := make(chan struct{})
 	go func() {
@@ -411,7 +422,7 @@ func (t *Target) AttachDebugger(ctx context.Context, a Actor) (conn io.ReadWrite
 			t.mu.Lock()
 			t.debugger = ""
 			t.mu.Unlock()
-			t.probeEvent(a, "detached the debugger")
+			t.probeEvent(a, "detached the debugger%s", where)
 		})
 	}, nil
 }
@@ -423,8 +434,38 @@ func (t *Target) AttachDebugger(ctx context.Context, a Actor) (conn io.ReadWrite
 // timeline, where the page's Activity shows it; when it names who holds
 // a console, only those who may watch that console see it.
 func (t *Target) ServeDebugger(ctx context.Context, a Actor, client io.ReadWriteCloser) error {
+	return t.serveDebugger(ctx, a, false, "", client)
+}
+
+// ServeLocalDebugger is ServeDebugger for the GDB port on this machine,
+// which cannot tell who connects. The debugger attaches as the board's
+// holder only when that is a person of this hub who holds the whole
+// board, so that taking the board in the page and then starting GDB
+// works. In every other case it attaches as local, which takes the board
+// on the fly and so is refused while anyone else holds any of it: a
+// program on this machine must not act in the name of an agent, of a
+// user of another hub, or of someone who holds only a console.
+func (t *Target) ServeLocalDebugger(ctx context.Context, local Actor, client io.ReadWriteCloser) error {
+	const where = " on this machine's GDB port"
+	if h, ok := t.localDebugHolder(); ok {
+		return t.serveDebugger(ctx, h, true, where, client)
+	}
+	return t.serveDebugger(ctx, local, false, where, client)
+}
+
+// localDebugHolder returns the holder of the whole board when it is a
+// person of this hub.
+func (t *Target) localDebugHolder() (Actor, bool) {
+	c := t.Control()
+	if c.Holder == nil || c.Holder.Kind != KindHuman || c.Holder.Origin != "" {
+		return Actor{}, false
+	}
+	return *c.Holder, true
+}
+
+func (t *Target) serveDebugger(ctx context.Context, a Actor, mustHold bool, where string, client io.ReadWriteCloser) error {
 	defer client.Close()
-	server, sctx, release, err := t.AttachDebugger(ctx, a)
+	server, sctx, release, err := t.attachDebugger(ctx, a, mustHold, where)
 	if err != nil {
 		e := Event{Kind: "probe", Actor: &a, Detail: "debugger refused: " + err.Error()}
 		var held *HeldError

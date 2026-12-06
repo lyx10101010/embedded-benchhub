@@ -678,3 +678,97 @@ func TestRefusedDebuggerIsInTheTimeline(t *testing.T) {
 		t.Errorf("agent's refusal %+v", e)
 	}
 }
+
+// pipeProbe is a probe whose GDB server is the far end of a pipe.
+type pipeProbe struct{ *slowProbe }
+
+func (p pipeProbe) Attach(context.Context) (io.ReadWriteCloser, func(), error) {
+	server, far := net.Pipe()
+	go func() { _, _ = io.Copy(io.Discard, far) }()
+	return server, func() { _ = far.Close() }, nil
+}
+
+// The GDB port on the bench PC cannot tell who connects. It attaches as
+// the board's holder only for a person of this hub who holds the whole
+// board; otherwise as local, which is refused while anyone holds any of
+// the board. Nobody's hold grows and nobody is named for the debugger.
+func TestLocalDebuggerAttachesAsHolderOnlyForAWholeBoardPerson(t *testing.T) {
+	local := Actor{Kind: KindHuman, Name: "local", Admin: true}
+	remote := Actor{Kind: KindHuman, Name: "alice", Origin: "lab-a"}
+	serve := func(tg *Target) (chan error, net.Conn) {
+		client, other := net.Pipe()
+		done := make(chan error, 1)
+		go func() { done <- tg.ServeLocalDebugger(context.Background(), local, client) }()
+		return done, other
+	}
+	for _, c := range []struct {
+		name     string
+		holder   Actor
+		consoles []string
+	}{
+		{"a person holding one console", alice, []string{"shell"}},
+		{"an agent holding the whole board", ctlX, nil},
+		{"a user of another hub holding the whole board", remote, nil},
+	} {
+		tg := uartShell(t)
+		tg.SetProbe(pipeProbe{newSlowProbe()})
+		mustAcquire(t, tg, c.holder, c.consoles...)
+		before := tg.Control()
+		done, other := serve(tg)
+		// Closing the client ends an attached debugger at once, with no
+		// error, so a debugger let in fails the test instead of hanging it.
+		_ = other.Close()
+		var held *HeldError
+		if err := <-done; !errors.As(err, &held) {
+			t.Fatalf("%s: %v, want refused as held", c.name, err)
+		}
+		evs, _ := tg.Events().Since(0)
+		e := evs[len(evs)-1]
+		if e.Actor == nil || !e.Actor.Same(local) || !strings.HasPrefix(e.Detail, "debugger refused: ") {
+			t.Fatalf("%s: event %+v", c.name, e)
+		}
+		whole := c.consoles == nil
+		if got := tg.Control(); got.State != before.State || tg.Holds(local, "uart") || tg.Holds(c.holder, "") != whole || !tg.Holds(c.holder, "shell") {
+			t.Fatalf("%s: control changed: %+v", c.name, got)
+		}
+	}
+
+	// A person of this hub with the whole board debugs as themselves.
+	tg := uartShell(t)
+	tg.SetProbe(pipeProbe{newSlowProbe()})
+	mustAcquire(t, tg, alice)
+	done, other := serve(tg)
+	deadline := time.Now().Add(2 * time.Second)
+	for tg.Status().Probe == nil || tg.Status().Probe.Debugger != alice.String() {
+		if time.Now().After(deadline) {
+			t.Fatalf("the debugger is not alice's: %+v", tg.Status().Probe)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	_ = other.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	evs, _ := tg.Events().Since(0)
+	var seen []string
+	for _, e := range evs {
+		if e.Kind == "probe" && e.Actor != nil && e.Actor.Same(alice) {
+			seen = append(seen, e.Detail)
+		}
+	}
+	if !slices.Equal(seen, []string{"attached a debugger on this machine's GDB port", "detached the debugger on this machine's GDB port"}) {
+		t.Fatalf("timeline: %q", seen)
+	}
+	// No holder at all: local takes the free board on the fly.
+	tg.Release(alice, nil)
+	done, other = serve(tg)
+	deadline = time.Now().Add(2 * time.Second)
+	for !tg.Holds(local, "") {
+		if time.Now().After(deadline) {
+			t.Fatalf("local did not take the free board: %+v", tg.Control())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	_ = other.Close()
+	<-done
+}

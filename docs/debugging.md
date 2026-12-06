@@ -18,7 +18,7 @@ Use the GDB for your chip: `arm-none-eabi-gdb` for Cortex-M, or `gdb-multiarch`.
 
 The port is chosen when the device connects: the first free one from 3331 up. To fix it, set **GDB port for people** under **Advanced** in the device's Debug probe tab; `-1` turns it off. It listens on the bench PC only (`127.0.0.1`).
 
-This port needs no sign-in, unlike everything else in benchhub: GDB cannot sign in, so benchhub takes every connection to it as the person at the bench, an administrator named `local`, whoever started the program. Any account on the bench PC can attach to the probe this way, so on a shared machine set the port to `-1`. The control rules below still apply: the attach is refused while anyone else holds a console or the probe. Other computers cannot reach the port; they use SSH, which does sign in.
+This port needs no sign-in, unlike everything else in benchhub: GDB cannot sign in, so benchhub cannot tell who connects. When a person of this hub holds the whole board (for example after **Take the whole board** in the page), the debugger attaches as that person. Otherwise it attaches as the person at the bench, an administrator named `local`, whoever started the program, and the control rules below apply: the attach is refused while anyone holds any part of the board, also an agent, a user of another hub, or a person who holds only a console. Any account on the bench PC can attach to the probe this way, so on a shared machine set the port to `-1`. The timeline says "attached a debugger on this machine's GDB port". Other computers cannot reach the port; they use SSH, which does sign in.
 
 ## From another computer
 
