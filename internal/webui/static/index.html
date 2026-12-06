@@ -599,6 +599,7 @@
         <header class="editor-head">
           <h1 id="user-page-title">New user</h1>
           <span id="user-page-kind" class="chip"></span>
+          <button id="user-rename" type="button" class="btn small" title="Give this user another name" hidden>Rename</button>
         </header>
 
         <h2 class="section-label">Profile</h2>
@@ -1036,6 +1037,22 @@
         <button id="login-mode" type="button" class="link-btn">Use a token instead</button>
       </div>
       <footer><div class="spacer"></div><button type="submit" class="btn primary">Sign in</button></footer>
+    </form>
+  </dialog>
+
+  <!-- A user's new name -->
+  <dialog id="user-rename-dialog" class="dialog">
+    <form id="user-rename-form" method="dialog" novalidate>
+      <header><h2>Rename user</h2></header>
+      <div class="dialog-body">
+        <label class="field"><span>New name</span>
+          <input id="ur-name" type="text" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false">
+          <small>Lower-case letters, digits, '.', '_' or '-'.</small></label>
+        <p class="hint">Grants and browser sessions move to the new name; control the user holds is released.</p>
+        <p class="notice">Agents keep their token. Other hubs whose links list this user by name must be updated there.</p>
+        <p id="ur-error" class="form-error" hidden></p>
+      </div>
+      <footer><div class="spacer"></div><button type="button" class="btn" data-close>Cancel</button><button id="ur-go" type="submit" class="btn primary">Rename</button></footer>
     </form>
   </dialog>
 

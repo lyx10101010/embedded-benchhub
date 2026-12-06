@@ -431,7 +431,7 @@ func TestUsersAndGrants(t *testing.T) {
 			t.Errorf("app.js lacks %q: a token shown would stay in the page", want)
 		}
 	}
-	for _, id := range []string{"users-rows", "user-form", "user-page-title", "users-token-value", "user-token-new", "user-boards", "user-delete", "user-delete-error"} {
+	for _, id := range []string{"users-rows", "user-form", "user-page-title", "user-rename", "users-token-value", "user-token-new", "user-boards", "user-delete", "user-delete-error"} {
 		if !strings.Contains(users, `id="`+id+`"`) {
 			t.Errorf("the Users page lacks #%s", id)
 		}
@@ -449,6 +449,17 @@ func TestUsersAndGrants(t *testing.T) {
 		if !strings.Contains(foot, `id="`+id+`"`) {
 			t.Errorf("#%s is not in the user page's footer", id)
 		}
+	}
+	// A user is renamed in a small dialog that warns what does not follow
+	// the name, and shows its errors in itself.
+	rename := regexp.MustCompile(`(?s)<dialog id="user-rename-dialog".*?</dialog>`).FindString(page)
+	for _, want := range []string{`id="ur-name"`, `id="ur-error"`, `id="ur-go"`, "Agents keep their token. Other hubs whose links list this user by name must be updated there."} {
+		if !strings.Contains(rename, want) {
+			t.Errorf("the rename dialog lacks %q", want)
+		}
+	}
+	if body := funcBody(t, js, "onRenameUser"); !strings.Contains(body, "/rename`, { name })") || !strings.Contains(body, `formError("ur-error", err.message)`) || !strings.Contains(body, "state.you = me.actor;") {
+		t.Error("onRenameUser does not call the rename route, show its error in the dialog, or follow a rename of oneself")
 	}
 	device := pageSection(t, page, "devices")
 	if !strings.Contains(device, `data-tab="access"`) || !strings.Contains(device, `id="d-access"`) {
@@ -650,7 +661,7 @@ func TestDialogsBecamePages(t *testing.T) {
 	for _, m := range regexp.MustCompile(`<dialog id="([a-z-]+)"`).FindAllStringSubmatch(page, -1) {
 		dialogs = append(dialogs, m[1])
 	}
-	if got, want := strings.Join(dialogs, " "), "memory-dialog send-dialog flash-dialog setup login mesh-add-dialog mesh-accept-dialog"; got != want {
+	if got, want := strings.Join(dialogs, " "), "memory-dialog send-dialog flash-dialog setup login user-rename-dialog mesh-add-dialog mesh-accept-dialog"; got != want {
 		t.Errorf("dialogs are %q, want %q", got, want)
 	}
 	connect := pageSection(t, page, "connect")

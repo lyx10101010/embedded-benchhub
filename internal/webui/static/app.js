@@ -547,6 +547,8 @@
   }
   $("user-token-new").onclick = () => newToken(state.editingUser);
   $("user-delete").onclick = () => deleteUser(state.editingUser);
+  $("user-rename").onclick = () => openRename(state.editingUser);
+  $("user-rename-form").addEventListener("submit", onRenameUser);
   $("u-kind").onchange = syncUserKind;
   $("u-password-clear").onchange = () => ($("u-password").disabled = $("u-password-clear").checked);
   $("settings-form").addEventListener("submit", onSaveSettings);
@@ -3152,6 +3154,7 @@
     $("user-page-title").textContent = u ? u.name : t("New user");
     if (u && isYou(u)) $("user-page-title").appendChild(el("span", "you", " " + t("(you)")));
     $("user-page-kind").hidden = !u;
+    $("user-rename").hidden = !u;
     if (u) {
       $("user-page-kind").textContent = kindWord(u.kind);
       $("user-page-kind").className = "chip " + (u.kind === "agent" ? "agent" : "human");
@@ -3323,6 +3326,56 @@
     state.dirty = false;
     state.editor = null;
     go("/users", true);
+  }
+
+  // openRename opens the dialog that gives user name another name. Unsaved
+  // changes on the user's page would be lost, so it asks first.
+  function openRename(name) {
+    if (!name) return;
+    if (state.dirty && !confirm(t("Your unsaved changes to {name} are lost when you rename them. Rename anyway?", { name }))) return;
+    $("ur-name").value = name;
+    $("ur-error").hidden = true;
+    $("ur-go").disabled = false;
+    $("user-rename-dialog").showModal();
+    $("ur-name").select();
+  }
+
+  // onRenameUser renames the user whose page is open and opens the page
+  // under the new name. Renaming oneself changes who the top bar names.
+  async function onRenameUser(e) {
+    e.preventDefault();
+    const old = state.editingUser;
+    const name = $("ur-name").value.trim();
+    if (!old) return;
+    if (!name) return formError("ur-error", t("Enter a name."));
+    if (name === old) return $("user-rename-dialog").close();
+    $("ur-go").disabled = true;
+    $("ur-error").hidden = true;
+    let saved;
+    try {
+      saved = await api("POST", `/api/v1/admin/users/${encodeURIComponent(old)}/rename`, { name });
+    } catch (err) {
+      return formError("ur-error", err.message);
+    } finally {
+      $("ur-go").disabled = false;
+    }
+    $("user-rename-dialog").close();
+    if (state.you && state.you.name === old) {
+      try {
+        const me = await api("GET", "/api/v1/whoami");
+        state.you = me.actor;
+        state.self = me.actor;
+        renderWhoami();
+      } catch (_) {
+        // The session follows the rename; should it not, a reload signs in.
+        state.dirty = false;
+        return location.reload();
+      }
+    }
+    toast(t("Renamed {old} to {name}", { old, name: saved.name }));
+    state.dirty = false;
+    state.editor = null;
+    go(`/users/${encodeURIComponent(saved.name)}`, true);
   }
 
   // syncUserKind leaves out what agents cannot have: administration and
