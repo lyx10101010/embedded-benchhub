@@ -75,10 +75,29 @@ func TestOwnerName(t *testing.T) {
 	if c.OwnerName() != "Ada Lovelace" || c.CheckPeople() != nil {
 		t.Fatalf("owner name %q, %v", c.OwnerName(), c.CheckPeople())
 	}
-	for _, bad := range []string{"local", "benchhub", " ada", "a\x00b", strings.Repeat("a", 65)} {
+	// '@' and '/' would make the owner look like an agent of another hub
+	// in timelines, or like a board.
+	for _, bad := range []string{"local", "benchhub", " ada", "a\x00b", strings.Repeat("a", 65), "claude@lab-a", "lab-a/imx"} {
 		if CheckOwnerName(bad) == nil {
 			t.Errorf("owner name %q accepted", bad)
 		}
+	}
+	for _, bad := range []string{"claude@lab-a", "a/b"} {
+		if CheckAgentName(bad) == nil {
+			t.Errorf("agent name %q accepted", bad)
+		}
+	}
+}
+
+// Names of a file from before the owner lose their '@' and '/' to '-',
+// and the notes say so.
+func TestLegacyNamesLoseAtAndSlash(t *testing.T) {
+	c, err := load(t, "users:\n  - {name: al@home, kind: human, admin: true, password_hash: $2a$10$abcdefghijklmnopqrstuv, token: alice-token-0123456789}\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Owner.Name != "al-home" || !strings.Contains(strings.Join(c.Notes, "\n"), `owner "al@home" is now called "al-home"`) {
+		t.Fatalf("owner %q, notes %q", c.Owner.Name, c.Notes)
 	}
 }
 

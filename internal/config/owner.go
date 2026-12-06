@@ -135,10 +135,16 @@ func NewAgentID() string {
 }
 
 // CheckOwnerName checks the owner's display name: printable, at most 64
-// characters, and not one of the reserved names.
+// characters, without '@' or '/', and not one of the reserved names.
+// Timelines write a caller of another hub as name@hub, and boards of
+// another hub as hub/board: a name holding either could pass for someone
+// else.
 func CheckOwnerName(name string) error {
 	if name != strings.TrimSpace(name) || len([]rune(name)) > maxOwnerName {
 		return fmt.Errorf("owner name %q: use at most %d characters, without spaces at the ends", clip(name), maxOwnerName)
+	}
+	if strings.ContainsAny(name, "@/") {
+		return fmt.Errorf("owner name %q: '@' and '/' are not allowed", clip(name))
 	}
 	for _, r := range name {
 		if !unicode.IsPrint(r) {

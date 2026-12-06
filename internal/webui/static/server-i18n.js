@@ -484,6 +484,7 @@ const I18N_SERVER = {"zh-CN": {
     "%w: unknown agent %q": "{1}：没有 AI 代理 {2}",
     "owner name %q: use at most %d characters, without spaces at the ends": "主人名字 {1}：最多 {2} 个字符，首尾不能有空格",
     "owner name %q: use printable characters": "主人名字 {1}：请使用可打印字符",
+    "owner name %q: '@' and '/' are not allowed": "主人名字 {1}：不能包含“@”和“/”",
     "the owner name %q is reserved": "主人名字 {1} 是保留名称",
     "owner: %w": "主人：{1}",
     "owner: ssh_keys: key %d is listed twice": "主人：SSH 公钥第 {1} 个重复了",
