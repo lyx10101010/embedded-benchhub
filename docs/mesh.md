@@ -166,7 +166,7 @@ In the page this is **Users of other hubs** on the device's **Access** tab. A gr
 
 On a user's page (the **Users** tab) the table of boards lists this hub's boards only, with a note under it: "Boards of other hubs are granted on those hubs: lab-b, lab-c." Each owner grants access to their own boards.
 
-User names are meant to be unique across the team. A grant to `bob` is a grant to whoever a linked hub says is `bob`, which is why each link has a list of the users it may speak for (below).
+User names are meant to be unique across the team. A grant to `bob` is a grant to whoever a linked hub says is `bob`, which is why each link has a list of the users it may speak for (below). A link's `users`, and grants to users of other hubs, hold the names of the other hub's users: when a user is renamed on their own hub, change the name in the links and grants of every hub that lists them too.
 
 ### Who a user of another hub is
 

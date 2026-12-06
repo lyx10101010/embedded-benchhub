@@ -39,7 +39,7 @@ benchhub user add alice -admin -config ~/.config/benchhub/benchhub.yaml
 
 It asks for a password twice (or reads one line from standard input when it is not a terminal) and prints the user's personal token once. The file is created if it is missing, and no setup code is needed afterwards. Other users, and AI agents, can be added later in the browser on the **Users** tab.
 
-`benchhub user add|list|passwd|token|rm` edit the file, so they refuse to run while benchhub is serving that configuration: stop the service first, or use the **Users** tab in the browser. `benchhub user list` works at any time.
+`benchhub user add|list|passwd|token|rename|rm` edit the file, so they refuse to run while benchhub is serving that configuration: stop the service first, or use the **Users** tab in the browser. `benchhub user list` works at any time.
 
 ## 4. The unit
 

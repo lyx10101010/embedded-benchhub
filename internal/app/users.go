@@ -70,8 +70,9 @@ func (a *App) AddUser(u api.UserUpdate) (api.UserInfo, error) {
 	return userInfo(saved), nil
 }
 
-// UpdateUser changes a user. Name and kind stay: they are part of who the
-// user is in logs and grants. An administrator may not drop their own
+// UpdateUser changes a user. Name and kind stay: the kind is part of who
+// the user is in logs and grants, and the name changes only with
+// RenameUser, which moves what refers to it. An administrator may not drop their own
 // admin flag, so nobody locks the last administrator out by accident.
 func (a *App) UpdateUser(by auth.Principal, name string, u api.UserUpdate) (api.UserInfo, error) {
 	if isSelf(by, name) && u.Admin != nil && !*u.Admin {
