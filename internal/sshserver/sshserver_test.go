@@ -99,6 +99,8 @@ type bench struct {
 	duo  *target.Target
 	port *shellPort
 	auth *auth.Auth
+	// owner is the owner auth was made with, its password hash included.
+	owner auth.Owner
 }
 
 // hashed hashes pw at bcrypt's lowest cost, which keeps the tests fast.
@@ -132,7 +134,9 @@ func newBench(t *testing.T) *bench {
 		{Console: stream.NewConsole(stream.ConsoleOptions{Name: "uart", Open: func() (stream.Port, error) { return newShellPort(), nil }})},
 	}, nil)
 	duo.SetAccess(target.Access{Agents: target.LevelView})
-	a := auth.New(benchOwner(t), benchAgents())
+	owner := benchOwner(t)
+	owner.Keys = []string{ssh.FingerprintSHA256(personKey.PublicKey())}
+	a := auth.New(owner, benchAgents())
 	// The tests fail many logins on purpose; the delay after failures is
 	// auth's to test.
 	a.SetLoginBackoff(time.Millisecond, 2*time.Millisecond)
@@ -146,7 +150,7 @@ func newBench(t *testing.T) *bench {
 	}
 	srv := &Server{Registry: target.NewRegistry(tg, vault, duo), Auth: a, HostKey: key, PublicKey: func(k ssh.PublicKey) (auth.Principal, bool) {
 		if bytes.Equal(k.Marshal(), personKey.PublicKey().Marshal()) {
-			return auth.Principal{Actor: target.Actor{Kind: target.KindHuman, Name: "alice"}}, true
+			return owner.KeyPrincipal(ssh.FingerprintSHA256(k)), true
 		}
 		return auth.Principal{}, false
 	}}
@@ -154,7 +158,7 @@ func newBench(t *testing.T) *bench {
 	for !con.Status().Connected {
 		time.Sleep(5 * time.Millisecond)
 	}
-	return &bench{t: t, addr: ln.Addr().String(), tg: tg, duo: duo, port: port, auth: a}
+	return &bench{t: t, addr: ln.Addr().String(), tg: tg, duo: duo, port: port, auth: a, owner: owner}
 }
 
 // benchOwner is the owner of the bench, alice.
@@ -578,7 +582,7 @@ func TestSSHSessionFollowsChanges(t *testing.T) {
 		t.Fatalf("an agent that may only watch took control: %+v", c)
 	}
 
-	b.auth.SetPeople(benchOwner(t), benchAgents()[1:])
+	b.auth.SetPeople(b.owner, benchAgents()[1:])
 	r.waitFor("this agent was removed from the hub")
 	select {
 	case <-r.done:
@@ -622,11 +626,11 @@ func (b *bench) flood(d time.Duration) {
 // not be lost while the session is sending.
 func TestBusySSHSessionFollowsChanges(t *testing.T) {
 	for name, change := range map[string]func(b *bench){
-		"removed": func(b *bench) { b.auth.SetPeople(benchOwner(t), benchAgents()[:1]) },
+		"removed": func(b *bench) { b.auth.SetPeople(b.owner, benchAgents()[:1]) },
 		"loses view": func(b *bench) {
 			b.tg.SetAccess(target.Access{Agents: target.LevelNone})
 			// What wakes the session up is a change of the people.
-			b.auth.SetPeople(benchOwner(t), benchAgents())
+			b.auth.SetPeople(b.owner, benchAgents())
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -688,7 +692,7 @@ func TestSSHSessionEndsWhenItsTokenIsReplaced(t *testing.T) {
 	byToken.waitFor("ready")
 	byPassword.waitFor("ready")
 
-	replaced := benchOwner(t)
+	replaced := b.owner
 	replaced.Token = "alice-token-replaced-0123"
 	b.auth.SetPeople(replaced, benchAgents())
 	byToken.waitFor("the token you logged in with was replaced")
@@ -707,5 +711,52 @@ func TestSSHSessionEndsWhenItsTokenIsReplaced(t *testing.T) {
 	}
 	if _, err := b.login("board", aliceTok); err == nil {
 		t.Fatal("the old token still logs in")
+	}
+}
+
+// The owner's SSH session ends when what it logged in with stops being
+// the owner's: the password changes, or the key is removed. A change of
+// anything else leaves it open.
+func TestSSHSessionEndsWithItsLogin(t *testing.T) {
+	b := newBench(t)
+	byPassword, err := b.login("board", alicePW)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byKey, err := b.loginWith("board", ssh.PublicKeys(personKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	byPassword.waitFor("ready")
+	byKey.waitFor("ready")
+
+	// A new password ends the password's session, not the key's.
+	newPW := b.owner
+	newPW.PasswordHash = hashed(t, "alice-new-password")
+	b.auth.SetPeople(newPW, benchAgents())
+	byPassword.waitFor("no longer the owner's")
+	select {
+	case <-byPassword.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the session of the old password did not end")
+	}
+	byKey.send("ls\r")
+	deadline := time.Now().Add(3 * time.Second)
+	for !strings.Contains(b.port.Written(), "ls") {
+		if time.Now().After(deadline) {
+			t.Fatalf("the key's session stopped working: %q", byKey.text())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Removing the key ends its session.
+	noKey := newPW
+	noKey.Keys = nil
+	b.auth.SetPeople(noKey, benchAgents())
+	byKey.waitFor("no longer the owner's")
+	select {
+	case <-byKey.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the session of the removed key did not end")
 	}
 }

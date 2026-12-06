@@ -191,10 +191,17 @@ var errUserGone = errors.New("this agent was removed from the hub")
 // errTokenReplaced ends a session opened with a token that was replaced.
 var errTokenReplaced = errors.New("the token you logged in with was replaced; log in again")
 
+// errLoginGone ends the owner's session opened with a password that was
+// changed since, or with an SSH key that was removed.
+var errLoginGone = errors.New("the password or SSH key you logged in with is no longer the owner's; log in again")
+
 // whyGone says why the session of p, whom Current no longer knows, ends.
 func (s *Server) whyGone(p auth.Principal) error {
-	if s.Auth.TokenReplaced(p) {
+	switch {
+	case s.Auth.TokenReplaced(p):
 		return errTokenReplaced
+	case p.Kind == target.KindHuman:
+		return errLoginGone
 	}
 	return errUserGone
 }

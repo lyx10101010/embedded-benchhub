@@ -476,7 +476,7 @@ const I18N_SERVER = {"zh-CN": {
     "share_revision is required with share or agents: send back the share_revision that GET returned": "提交共享或 AI 代理权限时必须带上 share_revision：请把 GET 返回的 share_revision 原样发回",
     "the owner's password cannot be removed: without it nobody can sign in to the page": "不能删除主人的密码：没有密码就没人能登录网页",
     "the Bluetooth adapter of this hub is for its own owner and agents only": "这个 hub 的蓝牙适配器只供它自己的主人和 AI 代理使用",
-    "you are signed out of this hub: the agent was removed or the password changed; sign in again": "你已从这个 hub 退出：AI 代理已被删除或密码已更改；请重新登录",
+    "you are signed out of this hub: the agent was removed, or the session ended or the password changed; sign in again": "你已从这个 hub 退出：AI 代理已被删除，或者会话已结束、密码已更改；请重新登录",
     "agent name %q: use 1-32 lower-case letters, digits, '.', '_' or '-', starting with a letter or digit": "AI 代理名称 {1}：请用 1 到 32 个小写字母、数字、'.'、'_' 或 '-'，并以字母或数字开头",
     "the agent name %q is reserved": "AI 代理名称 {1} 是保留名称",
     "an agent is already called %q; choose another name": "已经有 AI 代理叫 {1}；请换一个名字",

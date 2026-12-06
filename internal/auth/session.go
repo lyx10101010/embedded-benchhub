@@ -104,7 +104,8 @@ func (a *Auth) Login(from, password string) (string, Principal, error) {
 		return "", Principal{}, ErrBadLogin
 	}
 	ok = true
-	return a.startSessionLocked(o), ownerPrincipal(o), nil
+	id := a.startSessionLocked(o)
+	return id, a.sessionPrincipalLocked(id), nil
 }
 
 // StartSession starts a browser session for the owner without a password,
@@ -117,7 +118,17 @@ func (a *Auth) StartSession() (string, Principal, error) {
 	if a.owner.PasswordHash == "" {
 		return "", Principal{}, ErrBadLogin
 	}
-	return a.startSessionLocked(a.owner), ownerPrincipal(a.owner), nil
+	id := a.startSessionLocked(a.owner)
+	return id, a.sessionPrincipalLocked(id), nil
+}
+
+// sessionPrincipalLocked is the owner as a caller who signed in with the
+// session id: tickets and streams it opens end with the session. a.mu
+// must be held.
+func (a *Auth) sessionPrincipalLocked(id string) Principal {
+	p := ownerPrincipal(a.owner)
+	p.session = sessionKey(id)
+	return p
 }
 
 // startSessionLocked starts a session for o, drops expired ones and saves
@@ -139,7 +150,7 @@ func (a *Auth) startSessionLocked(o Owner) string {
 	return id
 }
 
-// Logout ends a session.
+// Logout ends a session, and the streams and tickets it opened.
 func (a *Auth) Logout(id string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -147,6 +158,9 @@ func (a *Auth) Logout(id string) {
 	if _, ok := a.sessions[k]; ok {
 		delete(a.sessions, k)
 		a.saveSessionsLocked()
+		// Open streams look again at once (Changed).
+		close(a.changed)
+		a.changed = make(chan struct{})
 	}
 }
 
@@ -169,7 +183,9 @@ func (a *Auth) Password(from, password string) (Principal, error) {
 		return Principal{}, ErrBadLogin
 	}
 	ok = true
-	return ownerPrincipal(o), nil
+	p := ownerPrincipal(o)
+	p.stamp = passwordStamp(o.PasswordHash)
+	return p, nil
 }
 
 // ErrBadLogin refuses a password login.
@@ -247,5 +263,5 @@ func (a *Auth) sessionLocked(id string) (Principal, bool) {
 	if now.Sub(a.sessionsSaved) >= sessionSaveEvery {
 		a.saveSessionsLocked()
 	}
-	return ownerPrincipal(a.owner), true
+	return a.sessionPrincipalLocked(id), true
 }

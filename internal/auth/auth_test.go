@@ -3,6 +3,7 @@ package auth
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -353,7 +354,9 @@ func TestCurrentEndsRemovedAgentsAndReplacedTokens(t *testing.T) {
 	// A rename changes the name, nothing else.
 	agents := testAgents()
 	agents[0].Name = "robot"
-	a.SetPeople(testOwner(t), agents)
+	same := testOwner(t)
+	same.PasswordHash = a.owner.PasswordHash
+	a.SetPeople(same, agents)
 	if now, ok := a.Current(bot); !ok || now.Name != "robot" || !now.Same(bot.Actor) {
 		t.Fatalf("after renaming: %+v %v", now, ok)
 	}
@@ -481,5 +484,73 @@ func TestTouchWakesWatchersAndChangesNobody(t *testing.T) {
 	}
 	if _, ok := a.Lookup("nobody-token-0123456789"); ok {
 		t.Fatal("an unknown token works")
+	}
+}
+
+// A connection the owner opened without a token ends with its login: a
+// session's at logout and with a new password, a ticket of that session
+// with it, an SSH password login's with a new password, and an SSH key
+// login's when the key is removed. Other changes leave them.
+func TestCurrentEndsWithTheLogin(t *testing.T) {
+	a := testAuth(t)
+	o := a.owner
+	o.Keys = []string{"SHA256:laptop", "SHA256:desk"}
+	a.SetPeople(o, testAgents())
+	session, _, _ := login(a, "", "", "alice-password")
+	other, _, _ := login(a, "", "", "alice-password")
+	viaSession, _ := a.Lookup(session)
+	viaOther, _ := a.Lookup(other)
+	ticketed, ok := a.RedeemTicket(a.IssueTicket(viaSession))
+	if !ok {
+		t.Fatal("the session's ticket")
+	}
+	byPassword, ok := password(a, "", "", "alice-password")
+	if !ok {
+		t.Fatal("SSH password login")
+	}
+	byKey := Owner{Name: "alice"}.KeyPrincipal("SHA256:laptop")
+	all := map[string]Principal{"session": viaSession, "other session": viaOther, "ticket": ticketed, "password": byPassword, "key": byKey}
+	live := func(want ...string) {
+		t.Helper()
+		for name, p := range all {
+			_, ok := a.Current(p)
+			if ok != slices.Contains(want, name) {
+				t.Errorf("%s: Current ok %v, want %v", name, ok, !ok)
+			}
+		}
+	}
+	live("session", "other session", "ticket", "password", "key")
+
+	// A new name or token changes none of them.
+	o.Name, o.Token = "al", "alice-token-new-0123456789"
+	a.SetPeople(o, testAgents())
+	live("session", "other session", "ticket", "password", "key")
+
+	// Logout ends that session and its ticket, and wakes the streams.
+	changed := a.Changed()
+	a.Logout(session)
+	select {
+	case <-changed:
+	default:
+		t.Error("logout did not wake the streams")
+	}
+	live("other session", "password", "key")
+
+	// Removing another key leaves this one; removing it ends its login.
+	o.Keys = []string{"SHA256:laptop"}
+	a.SetPeople(o, testAgents())
+	live("other session", "password", "key")
+	o.Keys = nil
+	a.SetPeople(o, testAgents())
+	live("other session", "password")
+
+	// A new password ends every session and the password's login.
+	o.PasswordHash = hashOf(t, "alice-new-password")
+	a.SetPeople(o, testAgents())
+	live()
+
+	// The owner as a control holder knows no login, and stays the owner.
+	if now, ok := a.Current(Principal{Actor: target.Actor{Kind: target.KindHuman, Name: "alice"}}); !ok || !now.IsOwner() {
+		t.Fatalf("the owner as a holder: %+v %v", now, ok)
 	}
 }

@@ -249,8 +249,8 @@ func latestEvent(t *target.Target) (target.Event, int64) {
 }
 
 // errUserGone ends the stream of an agent that was removed, or of a
-// browser session that ended, for example with a new password.
-var errUserGone = errors.New("you are signed out of this hub: the agent was removed or the password changed; sign in again")
+// browser session that ended: signed out, or a new password.
+var errUserGone = errors.New("you are signed out of this hub: the agent was removed, or the session ended or the password changed; sign in again")
 
 // errTokenReplaced ends a stream opened with a token that was replaced.
 var errTokenReplaced = errors.New("the token this connection signed in with was replaced; sign in with the new one")

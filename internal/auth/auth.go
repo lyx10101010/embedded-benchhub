@@ -65,6 +65,10 @@ type Owner struct {
 	Name         string
 	PasswordHash string
 	Token        string
+	// Keys are the fingerprints of the owner's SSH keys
+	// (ssh.FingerprintSHA256): an SSH session opened with a key ends
+	// when the key is removed (Auth.Current).
+	Keys []string
 }
 
 // Agent is one of the hub's agents, as far as authentication needs it.
@@ -87,6 +91,12 @@ type Principal struct {
 	// for any other login. A connection opened with a token ends when the
 	// token is replaced (Auth.Current); the token itself is not kept.
 	token [sha256.Size]byte
+	// How the owner signed in without a token, so that a connection ends
+	// with the login (Auth.Current); none of them is a secret. session is
+	// the sessionKey of a browser session, which ends at logout and with
+	// a new password; stamp is the passwordStamp of the password an SSH
+	// login gave; key is the fingerprint of the SSH key it used.
+	session, stamp, key string
 }
 
 // MayUseBLE reports whether p may use the bench's Bluetooth adapter: the
@@ -99,9 +109,14 @@ func ownerPrincipal(o Owner) Principal {
 	return Principal{Actor: target.Actor{Kind: target.KindHuman, Name: o.Name}}
 }
 
-// Principal is the owner as a caller who signed in without a token, for
-// example with one of the owner's SSH keys.
-func (o Owner) Principal() Principal { return ownerPrincipal(o) }
+// KeyPrincipal is the owner as a caller who signed in with the SSH key
+// of this fingerprint (ssh.FingerprintSHA256). It stays the owner while
+// the key is one of Owner.Keys.
+func (o Owner) KeyPrincipal(fingerprint string) Principal {
+	p := ownerPrincipal(o)
+	p.key = fingerprint
+	return p
+}
 
 // principal is the agent as a caller.
 func (ag Agent) principal() Principal {
@@ -180,11 +195,15 @@ func (a *Auth) Touch() {
 }
 
 // Current returns p as it is configured now: a connection that
-// authenticated a while ago must not outlive its agent. ok is false when
-// p was an agent that was removed, or when p signed in with a token that
-// was replaced since. The owner and agents of other hubs are as their
-// hub says (the mesh decides whether they may still arrive), and so are
-// the person on the loopback GDB port and benchhub itself.
+// authenticated a while ago must not outlive its agent or its login. ok
+// is false when p was an agent that was removed, or when p signed in
+// with a token that was replaced since, with a browser session that
+// ended (logout, a new password, expiry), with a password that changed
+// since, or with an SSH key that was removed. The owner and agents of
+// other hubs are as their hub says (the mesh decides whether they may
+// still arrive), and so are the person on the loopback GDB port and
+// benchhub itself. An owner without any of these, as a control holder
+// is asked about, is the owner.
 func (a *Auth) Current(p Principal) (Principal, bool) {
 	if p.OriginID != "" {
 		return p, true
@@ -197,7 +216,12 @@ func (a *Auth) Current(p Principal) (Principal, bool) {
 			if p.ID == LocalID || p.ID == SystemID {
 				return p, true
 			}
-			return ownerPrincipal(a.owner), true
+			if !a.loginLiveLocked(p) {
+				return Principal{}, false
+			}
+			now := ownerPrincipal(a.owner)
+			now.session, now.stamp, now.key = p.session, p.stamp, p.key
+			return now, true
 		}
 		if a.owner.Token == "" || sha256.Sum256([]byte(a.owner.Token)) != p.token {
 			return Principal{}, false
@@ -218,6 +242,26 @@ func (a *Auth) Current(p Principal) (Principal, bool) {
 		return now, true
 	}
 	return Principal{}, false
+}
+
+// loginLiveLocked reports whether the login p, the owner without a token,
+// still holds: its session is there, unexpired and of the current
+// password; the password it gave is the current one; its key is still
+// the owner's. a.mu must be held.
+func (a *Auth) loginLiveLocked(p Principal) bool {
+	if p.session != "" {
+		s, ok := a.sessions[p.session]
+		if !ok || time.Now().After(s.expires) || a.owner.PasswordHash == "" || s.stamp != passwordStamp(a.owner.PasswordHash) {
+			return false
+		}
+	}
+	if p.stamp != "" && (a.owner.PasswordHash == "" || p.stamp != passwordStamp(a.owner.PasswordHash)) {
+		return false
+	}
+	if p.key != "" && !slices.Contains(a.owner.Keys, p.key) {
+		return false
+	}
+	return true
 }
 
 // TokenReplaced reports whether p signed in with a token that the owner,
@@ -264,6 +308,7 @@ func (a *Auth) SetPeople(owner Owner, agents []Agent) {
 		a.agents[i].epoch = a.epochs[a.agents[i].ID]
 	}
 	passwordChanged := owner.PasswordHash != a.owner.PasswordHash
+	owner.Keys = slices.Clone(owner.Keys)
 	a.owner = owner
 	close(a.changed)
 	a.changed = make(chan struct{})

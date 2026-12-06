@@ -208,6 +208,12 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 // peopleOf returns the configured owner and agents for authentication.
 func peopleOf(cfg *config.Config) (auth.Owner, []auth.Agent) {
 	owner := auth.Owner{Name: cfg.OwnerName(), PasswordHash: cfg.Owner.PasswordHash, Token: cfg.Owner.Token}
+	// Keys that do not parse are refused when the file loads or the key
+	// is added; here they would only match no login.
+	keys, _ := cfg.OwnerKeys()
+	for _, k := range keys {
+		owner.Keys = append(owner.Keys, ssh.FingerprintSHA256(k.Key))
+	}
 	agents := make([]auth.Agent, 0, len(cfg.Agents))
 	for _, ag := range cfg.Agents {
 		agents = append(agents, auth.Agent{ID: ag.ID, Name: ag.Name, Token: ag.Token})
@@ -1250,7 +1256,7 @@ func (a *App) setSSHKeys(cfg *config.Config) error {
 	owner, _ := peopleOf(cfg)
 	m := map[string]auth.Principal{}
 	for _, k := range keys {
-		m[string(k.Key.Marshal())] = owner.Principal()
+		m[string(k.Key.Marshal())] = owner.KeyPrincipal(ssh.FingerprintSHA256(k.Key))
 	}
 	a.sshKeys.Store(&m)
 	return nil
