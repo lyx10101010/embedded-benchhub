@@ -21,6 +21,7 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/api"
 	"github.com/lyx10101010/embedded-benchhub/internal/auth"
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
+	"github.com/lyx10101010/embedded-benchhub/internal/fakedev"
 	"github.com/lyx10101010/embedded-benchhub/internal/mesh"
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
@@ -808,5 +809,41 @@ func TestAcceptDialsBackOnServedPorts(t *testing.T) {
 	})
 	if took := time.Since(r.Last); took > 3500*time.Millisecond {
 		t.Fatalf("connected %v after lab-a's last request: not the dial back", took)
+	}
+}
+
+// An owner without a name of their own is called after the hub: after a
+// rename, the open session, the token and new logins carry the new name,
+// and the session stays.
+func TestOwnerNamedAfterTheHubFollowsARename(t *testing.T) {
+	b := newBench(t, func(c *config.Config, _ *fakedev.Device) {
+		c.Owner.Name = ""
+		c.EnsureMeshIdentity()
+		c.Mesh.Name = "lab-a"
+	})
+	code, got := b.rest("POST", "/api/v1/login", "", map[string]any{"password": adminPassword})
+	session, _ := got["token"].(string)
+	if code != http.StatusOK || session == "" {
+		t.Fatalf("login: %d %v", code, got)
+	}
+	name := func(secret string) any {
+		t.Helper()
+		code, me := b.rest("GET", "/api/v1/whoami", secret, nil)
+		if code != http.StatusOK {
+			t.Fatalf("whoami: %d %v", code, me)
+		}
+		actor, _ := me["actor"].(map[string]any)
+		return actor["name"]
+	}
+	if n := name(session); n != "lab-a" {
+		t.Fatalf("before the rename the owner is %v", n)
+	}
+	if code, got := b.admin("PUT", "/api/v1/admin/mesh", map[string]any{"name": "lab-z"}); code != http.StatusOK {
+		t.Fatalf("rename: %d %v", code, got)
+	}
+	for what, secret := range map[string]string{"session": session, "token": humanSecret} {
+		if n := name(secret); n != "lab-z" {
+			t.Errorf("after the rename, by %s, the owner is %v", what, n)
+		}
 	}
 }

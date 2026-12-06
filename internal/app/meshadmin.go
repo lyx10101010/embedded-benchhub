@@ -365,7 +365,17 @@ func (a *App) changeMesh(change func(*config.Config) error) (*config.Mesh, error
 	if err := next.Save(); err != nil {
 		return nil, fmt.Errorf("saving configuration: %w", err)
 	}
+	before := a.cfg.OwnerName()
 	a.cfg = next
+	if next.OwnerName() != before {
+		// The owner without a name of their own is called after the hub:
+		// new logins, open connections and forwarded requests take the
+		// new name. Sessions stay, since the password did not change.
+		a.Auth.SetPeople(peopleOf(next))
+		if err := a.setSSHKeys(next); err != nil {
+			a.logger.Warn("could not install the SSH keys", "error", err)
+		}
+	}
 	// Applied under a.mu, so that two changes reach the node in the
 	// order they were saved. That holds only because SetConfig never
 	// waits while holding the node's lock and does not call OnLinkName,

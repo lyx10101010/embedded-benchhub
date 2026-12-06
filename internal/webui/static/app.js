@@ -3225,7 +3225,7 @@
   }
 
   // refreshWhoami asks again who this page is signed in as, after the
-  // owner's name changed.
+  // owner's name, or the hub's name it may follow, changed.
   async function refreshWhoami() {
     try {
       const me = await api("GET", "/api/v1/whoami");
@@ -3556,6 +3556,8 @@
         state.hub = m.name;
         fillMesh(m);
         if (m.notice) toast(m.notice);
+        // An owner without a name of their own is called after the hub.
+        if (meshChange.name !== undefined) await refreshWhoami();
       } catch (err) {
         state.dirty = true;
         return settingsError("mesh", err.message);
