@@ -4410,6 +4410,7 @@
         return row;
       }));
     }
+    renderKnownHubs(m);
     const other = hubs.filter((h) => h.version && h.version !== state.version);
     $("mesh-version-note").hidden = !other.length;
     const vars = { hubs: other.map((h) => h.name).join(", "), version: state.version };
@@ -4417,6 +4418,34 @@
       : other.length === 1
         ? t("{hubs} runs another version of benchhub than this hub ({version}). They work together, but what one of them lacks is refused; update them to one release.", vars)
         : t("{hubs} run another version of benchhub than this hub ({version}). They work together, but what one of them lacks is refused; update them to one release.", vars);
+  }
+
+  // renderKnownHubs lists the hubs this hub follows that it does not
+  // reach now, each with a button that forgets it.
+  function renderKnownHubs(m) {
+    const known = m.known || [];
+    $("mesh-known-box").hidden = !known.length;
+    showNodes($("mesh-known"), known.map((h) => {
+      const row = el("div", "mesh-hub");
+      const b = el("button", "btn small", t("Forget"));
+      b.type = "button";
+      b.onclick = () => forgetHub(h);
+      row.append(el("span", "mono hub", h.name), el("span", "mono path", "ID " + groupedID(h.id)), b);
+      return row;
+    }));
+  }
+
+  // forgetHub forgets the known hub h, after asking.
+  async function forgetHub(h) {
+    const hub = hubLabel(h.name, h.id);
+    if (!confirm(t("Forget {hub}? Grants to its users stay; another hub of that name is then followed.", { hub }))) return;
+    try {
+      await api("DELETE", `/api/v1/admin/mesh/known/${encodeURIComponent(h.id)}`);
+    } catch (err) {
+      return toast(err.message, "error");
+    }
+    toast(t("Forgot {hub}", { hub }));
+    loadMesh();
   }
 
   // loadMeshActivity shows the mesh activity log, newest first.

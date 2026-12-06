@@ -16,8 +16,10 @@ import (
 const meshUsage = `usage:
   benchhub mesh
   benchhub mesh name NAME
-mesh prints this hub's name and ID, which other hubs link to. Every
-command takes -config FILE.
+  benchhub mesh forget NAME|HUB-ID
+mesh prints this hub's name and ID, which other hubs link to. forget
+forgets a hub whose renames this hub follows, so that a hub set up again
+under its name is followed instead. Every command takes -config FILE.
 `
 
 const linkUsage = `usage:
@@ -41,6 +43,8 @@ func runMesh(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	switch sub := args[0]; sub {
 	case "name":
 		return c.name(args[1:])
+	case "forget":
+		return c.forget(args[1:])
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, meshUsage)
 		return exitOK
@@ -248,6 +252,32 @@ func (c *linkCmd) name(args []string) int {
 	fmt.Fprintf(c.stdout, "this hub is now called %s\n", name)
 	if from != "" && from != name && len(cfg.Mesh.Links) > 0 {
 		fmt.Fprintln(c.stderr, "The other hubs knew this one as "+from+"; they learn the new name when its links come back.")
+	}
+	return exitOK
+}
+
+// forget forgets a known hub, named by its name or ID: grants to its
+// users stay, and the next hub reached under its name is followed.
+func (c *linkCmd) forget(args []string) int {
+	fs := flag.NewFlagSet("forget", flag.ContinueOnError)
+	path := fs.String("config", defaultConfigPath(), "configuration file")
+	arg, code, ok := c.parse(fs, args, true)
+	if !ok {
+		return code
+	}
+	cfg, err := c.named(*path)
+	if err != nil {
+		return c.fail(err)
+	}
+	ids, err := cfg.ForgetHub(arg)
+	if err != nil {
+		return c.fail(err)
+	}
+	if err := c.saveMesh(cfg); err != nil {
+		return c.fail(err)
+	}
+	for _, id := range ids {
+		fmt.Fprintf(c.stdout, "hub %s forgotten\n", config.FormatHubID(id))
 	}
 	return exitOK
 }

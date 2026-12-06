@@ -46,6 +46,19 @@ type MeshManager interface {
 	// those of every hub it reaches, as far as the link each is reached
 	// through may speak for them.
 	MeshUsers() []MeshUser
+	// ForgetHub forgets a hub this one follows the renames of, named by
+	// its ID or name, so that another hub may be taken on under its
+	// name. A hub that is not known is target.ErrUnknown.
+	ForgetHub(hub string) error
+}
+
+// KnownHub is a hub whose renames this hub follows, because grants name
+// its users, and that it does not reach now.
+type KnownHub struct {
+	// ID is the hub's ID.
+	ID string `json:"id"`
+	// Name is the name it had when this hub last reached it.
+	Name string `json:"name"`
 }
 
 // MeshUser is a user a grant may name.
@@ -82,6 +95,10 @@ type MeshInfo struct {
 	// Hubs are the hubs this one reaches, and names in conflict, with
 	// the competing claims.
 	Hubs []Hub `json:"hubs"`
+	// Known are the hubs this hub follows that it does not reach now. A
+	// hub set up again under the same name is not followed until the
+	// old one is forgotten.
+	Known []KnownHub `json:"known"`
 	// Notice says what a change did besides what was asked, such as
 	// closing every link on a rename.
 	Notice string `json:"notice,omitempty"`
@@ -252,6 +269,13 @@ func (s *Server) meshAdminRoutes(admin func(string, http.HandlerFunc)) {
 		}
 		out, err := m.AcceptRequest(r.PathValue("id"), a.Users)
 		reply(w, http.StatusOK, out, err)
+	})
+	admin("DELETE /api/v1/admin/mesh/known/{hub}", func(w http.ResponseWriter, r *http.Request) {
+		if err := m.ForgetHub(r.PathValue("hub")); err != nil {
+			writeErr(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	})
 	admin("POST /api/v1/admin/mesh/pending/{id}/ignore", func(w http.ResponseWriter, r *http.Request) {
 		if err := m.IgnoreRequest(r.PathValue("id")); err != nil {

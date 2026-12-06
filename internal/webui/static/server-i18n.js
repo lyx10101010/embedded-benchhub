@@ -227,6 +227,7 @@ const I18N_SERVER = {"zh-CN": {
     "mesh: this hub has no key yet": "mesh：本 hub 还没有密钥",
     "more than one link is named %q; use the hub ID": "有多个连接名为 {1}，请使用 hub ID",
     "no such link": "没有这个连接",
+    "no hub of that name or ID is known": "不认识这个名称或 ID 的 hub",
     "%s: an agent cannot be an administrator": "{1}：智能体不能是管理员",
     "%s: an agent has no password; it uses its token": "{1}：智能体没有密码，它使用令牌",
     "%s: kind must be human or agent": "{1}：kind 必须是 human 或 agent",

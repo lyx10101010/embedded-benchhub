@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -169,6 +170,9 @@ func TestLinkRefusesWhileTheServerRuns(t *testing.T) {
 	}
 	if code, _, errOut := meshCmd("", "name", "lab-z", "-config", path); code != exitError || !strings.Contains(errOut, wantRunning) {
 		t.Errorf("mesh name while running: exit %d, %q", code, errOut)
+	}
+	if code, _, errOut := meshCmd("", "forget", "lab-b", "-config", path); code != exitError || !strings.Contains(errOut, wantRunning) {
+		t.Errorf("mesh forget while running: exit %d, %q", code, errOut)
 	}
 	if m := load(t, path).Mesh; m.Name != "lab-a" || len(m.Links) != 1 {
 		t.Fatalf("changed while running: %+v", m)
@@ -390,4 +394,57 @@ func TestMeshNameRefusesANameAGrantNames(t *testing.T) {
 	if _, err := config.Load(path); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestMeshForget(t *testing.T) {
+	path := userConfig(t, "")
+	if code, _, errOut := meshCmd("", "forget", "lab-b", "-config", path); code != exitError || !strings.Contains(errOut, "set this hub's name first") {
+		t.Fatalf("forget before a name: exit %d, %q", code, errOut)
+	}
+	if code, _, errOut := meshCmd("", "name", "lab-a", "-config", path); code != exitOK {
+		t.Fatalf("mesh name: %q", errOut)
+	}
+	cfg := load(t, path)
+	cfg.Targets[0].Access.Grants = append(cfg.Targets[0].Access.Grants,
+		config.Grant{User: "carol@lab-b", Level: "view"}, config.Grant{User: "dan@lab-c", Level: "view"})
+	cfg.Mesh.KnownHubs = map[string]string{idB: "lab-b", idC: "lab-c"}
+	cfg.Mesh.Applied = map[string]int64{idB: 4, idC: 1}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"forget"}, {"forget", "lab-x"}, {"forget", "lab-b", "lab-c"}} {
+		if code, out, _ := meshCmd("", append(args, "-config", path)...); code == exitOK || out != "" {
+			t.Errorf("mesh %v: exit %d, %q", args, code, out)
+		}
+	}
+	if m := load(t, path).Mesh; len(m.KnownHubs) != 2 {
+		t.Fatalf("a refused forget changed the file: %+v", m)
+	}
+	code, out, errOut := meshCmd("", "forget", "lab-b", "-config", path)
+	if code != exitOK || out != "hub "+config.FormatHubID(idB)+" forgotten\n" {
+		t.Fatalf("forget lab-b: exit %d, %q, %q", code, out, errOut)
+	}
+	if code, _, errOut := meshCmd("", "forget", config.FormatHubID(idC), "-config", path); code != exitOK {
+		t.Fatalf("forget by ID: exit %d, %q", code, errOut)
+	}
+	m := load(t, path).Mesh
+	if len(m.KnownHubs) != 0 || len(m.Applied) != 0 {
+		t.Fatalf("not forgotten: %+v", m)
+	}
+	if !slices.Contains(grantUsersOf(load(t, path)), "carol@lab-b") {
+		t.Fatal("a grant went with the hub")
+	}
+}
+
+// grantUsersOf lists the users of every grant in c.
+func grantUsersOf(c *config.Config) []string {
+	var out []string
+	for _, tg := range c.Targets {
+		if tg.Access != nil {
+			for _, g := range tg.Access.Grants {
+				out = append(out, g.User)
+			}
+		}
+	}
+	return out
 }

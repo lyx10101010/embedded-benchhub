@@ -48,6 +48,7 @@ func (a *App) meshInfo(m *config.Mesh) api.MeshInfo {
 		Hubs:    meshRemote{a.node}.Hubs(),
 		Pending: pendingInfo(a.node.Pending()),
 		Nearby:  nearbyInfo(a.node.Nearby(), m),
+		Known:   knownInfo(m, a.node.Routed()),
 	}
 	status := map[string]mesh.LinkStatus{}
 	for _, s := range a.node.Links() {
@@ -58,6 +59,48 @@ func (a *App) meshInfo(m *config.Mesh) api.MeshInfo {
 	}
 	return info
 }
+
+// knownInfo is the hubs m follows that are not among routed, the hubs
+// reached now, sorted by name.
+func knownInfo(m *config.Mesh, routed []config.RoutedName) []api.KnownHub {
+	out := []api.KnownHub{}
+	for id, name := range m.KnownHubs {
+		if !slices.ContainsFunc(routed, func(r config.RoutedName) bool { return r.ID == id }) {
+			out = append(out, api.KnownHub{ID: id, Name: name})
+		}
+	}
+	slices.SortFunc(out, func(a, b api.KnownHub) int { return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID)) })
+	return out
+}
+
+// ForgetHub forgets the hub that hub names, an ID or a name, as
+// config.ForgetHub does, and saves that. Another hub may then be taken on
+// under that name; until then its grants follow no hub of the name.
+func (a *App) ForgetHub(hub string) error {
+	var ids []string
+	_, err := a.changeUsers(func(c *config.Config) error {
+		var err error
+		ids, err = c.ForgetHub(hub)
+		if errors.Is(err, config.ErrHubNotKnown) {
+			return notKnown{err}
+		}
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		a.logger.Info("mesh: known hub forgotten", "id", id, "name", hub)
+		a.meshEvents.Add(target.Event{Kind: "mesh", Detail: fmt.Sprintf("hub %s forgotten: another hub may now be followed under its name", config.ShortHubID(id))})
+	}
+	a.wakeFollow()
+	return nil
+}
+
+// notKnown is config.ErrHubNotKnown, which the API reports as not found.
+type notKnown struct{ error }
+
+func (e notKnown) Unwrap() []error { return []error{e.error, target.ErrUnknown} }
 
 // pendingInfo is the link requests as administrators see them, oldest
 // first.

@@ -94,6 +94,7 @@ var meshAdminRoutes = []struct {
 	{"DELETE", "/api/v1/admin/mesh/links/lab-b", nil},
 	{"POST", "/api/v1/admin/mesh/pending/" + idB + "/accept", map[string]any{"users": []string{"alice"}}},
 	{"POST", "/api/v1/admin/mesh/pending/" + idB + "/ignore", nil},
+	{"DELETE", "/api/v1/admin/mesh/known/lab-b", nil},
 }
 
 func TestMeshAdminRequiresAdmin(t *testing.T) {
@@ -816,5 +817,44 @@ func TestAcceptDialsBackOnServedPorts(t *testing.T) {
 	})
 	if took := time.Since(r.Last); took > 3500*time.Millisecond {
 		t.Fatalf("connected %v after lab-a's last request: not the dial back", took)
+	}
+}
+
+// An administrator forgets a known hub that is not reached, by name or
+// ID; one that is not known is not found, and users cannot.
+func TestForgetKnownHub(t *testing.T) {
+	b := newDisconnectedBench(t)
+	meshJSON(t, b, "PUT", "/api/v1/admin/mesh", map[string]any{"name": "lab-a"}, http.StatusOK)
+	idC := "0000000000000000000000000000000c"
+	if _, err := b.app.changeUsers(func(c *config.Config) error {
+		c.Targets[0].Access = &config.Access{Grants: []config.Grant{{User: "alice@lab-b", Level: "view"}, {User: "carol@lab-c", Level: "view"}}}
+		c.Mesh.KnownHubs = map[string]string{idB: "lab-b", idC: "lab-c"}
+		c.Mesh.Applied = map[string]int64{idB: 3}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := meshJSON(t, b, "GET", "/api/v1/admin/mesh", nil, http.StatusOK)
+	known, _ := out["known"].([]any)
+	if len(known) != 2 || known[0].(map[string]any)["name"] != "lab-b" || known[0].(map[string]any)["id"] != idB {
+		t.Fatalf("known: %v", out["known"])
+	}
+	for _, secret := range []string{humanSecret, agentSecret} {
+		if code, _ := b.do("DELETE", "/api/v1/admin/mesh/known/lab-b", secret, nil); code != http.StatusForbidden {
+			t.Fatalf("a user forgot a hub: %d", code)
+		}
+	}
+	for _, hub := range []string{"lab-x", "0000000000000000000000000000000d", "A_B"} {
+		if code, raw := b.do("DELETE", "/api/v1/admin/mesh/known/"+hub, "", nil); code != http.StatusNotFound || !strings.Contains(raw, "no hub of that name or ID is known") {
+			t.Fatalf("forget %s: %d %s", hub, code, raw)
+		}
+	}
+	if m := savedMesh(t, b); len(m.KnownHubs) != 2 || m.Applied[idB] != 3 {
+		t.Fatalf("a refused request changed the file: %+v", m)
+	}
+	meshJSON(t, b, "DELETE", "/api/v1/admin/mesh/known/lab-b", nil, http.StatusNoContent)
+	meshJSON(t, b, "DELETE", "/api/v1/admin/mesh/known/"+config.FormatHubID(idC), nil, http.StatusNoContent)
+	if m := savedMesh(t, b); len(m.KnownHubs) != 0 || len(m.Applied) != 0 {
+		t.Fatalf("not forgotten: %+v", m)
 	}
 }

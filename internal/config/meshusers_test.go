@@ -330,12 +330,11 @@ func TestFollowIgnoresAnOlderDirectory(t *testing.T) {
 func reinstallCfg(t *testing.T) *Config {
 	c := followCfg(t)
 	c.Targets[0].Access.Grants = []Grant{{User: "carol@hub-b", Level: "manage"}}
-	c.Mesh.KnownHubs = map[string]string{idB: "hub-b"}
-	c.Mesh.Applied = map[string]int64{idB: 0}
-	c.FollowHubs([]ReachedHub{{ID: idC, Name: "hub-b"}}, []RoutedName{{idC, "hub-b"}})
-	if c.Mesh.KnownHubs[idC] != "hub-b" {
-		t.Fatalf("%+v", c.Mesh.KnownHubs)
-	}
+	// Both are known by hub-b, as a file of an earlier version may say;
+	// this version takes on no new ID under a name another one is known
+	// by.
+	c.Mesh.KnownHubs = map[string]string{idB: "hub-b", idC: "hub-b"}
+	c.Mesh.Applied = map[string]int64{idB: 0, idC: 0}
 	return c
 }
 
@@ -363,8 +362,12 @@ func TestFollowSkipsAReinstalledHub(t *testing.T) {
 	c.FollowHubs([]ReachedHub{{ID: idB, Name: "hub-b"}}, []RoutedName{{idB, "hub-b"}})
 	idD := "dddddddddddddddddddddddddddddddd"
 	_, skipped, _ := c.FollowHubs([]ReachedHub{{ID: idB, Name: "hub-old"}}, []RoutedName{{idB, "hub-old"}, {idD, "hub-b"}})
-	if len(skipped) != 1 || grantUsers(c, "b1")[0] != "alice@hub-b" {
+	if len(skipped) != 2 || !strings.Contains(skipped[0], "not moved") || grantUsers(c, "b1")[0] != "alice@hub-b" {
 		t.Fatalf("%v %v", skipped, grantUsers(c, "b1"))
+	}
+	// And it is not taken on under the name idB is still known by.
+	if _, ok := c.Mesh.KnownHubs[idD]; ok || !strings.Contains(skipped[1], "calls itself hub-b") {
+		t.Fatalf("%v %+v", skipped, c.Mesh.KnownHubs)
 	}
 }
 
@@ -422,5 +425,133 @@ func TestFollowChainedHubRenames(t *testing.T) {
 	_, skipped, _ = c.FollowHubs([]ReachedHub{{ID: idB, Name: "hub-c"}}, []RoutedName{{idB, "hub-c"}})
 	if got := levels(c); len(skipped) != 1 || got["x@hub-b"] != "view" {
 		t.Fatalf("into an away hub's name: %v %v", got, skipped)
+	}
+}
+
+func TestFollowRefusesANewIDUnderAKnownName(t *testing.T) {
+	c := followCfg(t)
+	c.FollowHubs([]ReachedHub{{ID: idB, Name: "hub-b", Version: 1}}, []RoutedName{{idB, "hub-b"}})
+	if c.Mesh.KnownHubs[idB] != "hub-b" {
+		t.Fatalf("%+v", c.Mesh.KnownHubs)
+	}
+	// hub-b is away; a neighbour signs a directory for a key of its own
+	// under hub-b, then renames alice to mallory there.
+	idF := "ffffffffffffffffffffffffffffffff"
+	_, skipped, _ := c.FollowHubs([]ReachedHub{{ID: idF, Name: "hub-b", Version: 1}}, []RoutedName{{idF, "hub-b"}})
+	if _, ok := c.Mesh.KnownHubs[idF]; ok || len(skipped) != 1 || !strings.Contains(skipped[0], "hub-b") {
+		t.Fatalf("the new ID was taken on: %+v %v", c.Mesh.KnownHubs, skipped)
+	}
+	f := ReachedHub{ID: idF, Name: "hub-b", Version: 2, Renames: []UserRename{{Seq: 1, From: "alice", To: "mallory"}}}
+	notes, skipped, _ := c.FollowHubs([]ReachedHub{f}, []RoutedName{{idF, "hub-b"}})
+	if notes != nil || len(skipped) != 1 || grantUsers(c, "b1")[0] != "alice@hub-b" {
+		t.Fatalf("the impostor renamed a user: %v %v %v", notes, skipped, grantUsers(c, "b1"))
+	}
+	// Nor can it move the grants away.
+	f.Name, f.Version = "hub-evil", 3
+	if notes, _, _ := c.FollowHubs([]ReachedHub{f}, []RoutedName{{idF, "hub-evil"}}); notes != nil || grantUsers(c, "b1")[0] != "alice@hub-b" {
+		t.Fatalf("the impostor moved the grants: %v %v", notes, grantUsers(c, "b1"))
+	}
+}
+
+func TestFollowRefusesANewIDUnderAnOlderHubsName(t *testing.T) {
+	c := followCfg(t)
+	// hub-b is of an older version: reached, but it signs nothing.
+	if _, _, changed := c.FollowHubs(nil, []RoutedName{{idB, "hub-b"}}); !changed || c.Mesh.KnownHubs[idB] != "hub-b" {
+		t.Fatalf("the older hub was not remembered: %+v", c.Mesh.KnownHubs)
+	}
+	if _, ok := c.Mesh.Applied[idB]; ok {
+		t.Fatalf("the older hub follows something: %+v", c.Mesh)
+	}
+	idF := "ffffffffffffffffffffffffffffffff"
+	f := ReachedHub{ID: idF, Name: "hub-b", Version: 1}
+	c.FollowHubs([]ReachedHub{f}, []RoutedName{{idF, "hub-b"}})
+	f.Version, f.Renames = 2, []UserRename{{Seq: 1, From: "alice", To: "mallory"}}
+	notes, skipped, _ := c.FollowHubs([]ReachedHub{f}, []RoutedName{{idF, "hub-b"}})
+	if notes != nil || len(skipped) != 1 || grantUsers(c, "b1")[0] != "alice@hub-b" {
+		t.Fatalf("%v %v %v", notes, skipped, grantUsers(c, "b1"))
+	}
+	// The older hub coming back under another name moves nothing.
+	if notes, _, _ := c.FollowHubs(nil, []RoutedName{{idB, "hub-z"}}); notes != nil || c.Mesh.KnownHubs[idB] != "hub-b" {
+		t.Fatalf("an unsigned name moved grants: %v %+v", notes, c.Mesh.KnownHubs)
+	}
+}
+
+func TestForgetHubLetsANewIDTakeTheName(t *testing.T) {
+	c := followCfg(t)
+	c.FollowHubs([]ReachedHub{{ID: idB, Name: "hub-b", Version: 1}}, nil)
+	idF := "ffffffffffffffffffffffffffffffff"
+	f := ReachedHub{ID: idF, Name: "hub-b", Version: 1}
+	if _, skipped, _ := c.FollowHubs([]ReachedHub{f}, nil); len(skipped) != 1 {
+		t.Fatalf("%v", skipped)
+	}
+	for _, bad := range []string{"", "hub-x", "Hub_B"} {
+		if _, err := c.ForgetHub(bad); err == nil {
+			t.Fatalf("forgot %q", bad)
+		}
+	}
+	ids, err := c.ForgetHub("hub-b")
+	if err != nil || !slices.Equal(ids, []string{idB}) || len(c.Mesh.KnownHubs) != 0 || len(c.Mesh.Applied) != 0 || len(c.Mesh.SeenVersions) != 0 {
+		t.Fatalf("%v %v %+v", ids, err, c.Mesh)
+	}
+	if _, skipped, _ := c.FollowHubs([]ReachedHub{f}, nil); len(skipped) != 0 || c.Mesh.KnownHubs[idF] != "hub-b" {
+		t.Fatalf("%v %+v", skipped, c.Mesh.KnownHubs)
+	}
+	// By ID, in any spelling a person writes.
+	if _, err := c.ForgetHub(FormatHubID(idF)); err != nil || len(c.Mesh.KnownHubs) != 0 {
+		t.Fatalf("%v %+v", err, c.Mesh.KnownHubs)
+	}
+}
+
+func TestFollowHandMovedGrantsClearTheSkip(t *testing.T) {
+	c := reinstallCfg(t) // known {idB: hub-b, idC: hub-b}, grant carol@hub-b
+	if _, skipped, _ := c.FollowHubs([]ReachedHub{{ID: idC, Name: "hub-x", Version: 5}}, []RoutedName{{idC, "hub-x"}}); len(skipped) != 1 {
+		t.Fatalf("%v", skipped)
+	}
+	// The admin moves the grant by hand, as the log advises.
+	c.Targets[0].Access.Grants = []Grant{{User: "carol@hub-x", Level: "manage"}}
+	c2 := ReachedHub{ID: idC, Name: "hub-x", Version: 6, Renames: []UserRename{{Seq: 1, From: "carol", To: "caroline"}}}
+	notes, skipped, _ := c.FollowHubs([]ReachedHub{c2}, []RoutedName{{idC, "hub-x"}})
+	if len(skipped) != 0 || !maps.Equal(c.Mesh.KnownHubs, map[string]string{idC: "hub-x"}) {
+		t.Fatalf("still skipped: %v %+v", skipped, c.Mesh.KnownHubs)
+	}
+	if len(notes) != 1 || !slices.Equal(grantUsers(c, "b1"), []string{"caroline@hub-x"}) {
+		t.Fatalf("the rename was not followed: %v %v", notes, grantUsers(c, "b1"))
+	}
+}
+
+func TestFollowPrunesNamesNoGrantUses(t *testing.T) {
+	c := followCfg(t)
+	c.Mesh.KnownHubs = map[string]string{idB: "hub-b", idC: "hub-gone"}
+	c.Mesh.Applied = map[string]int64{idB: 1, idC: 2}
+	c.Mesh.SeenVersions = map[string]int64{idC: 3}
+	// Neither hub is reached.
+	if _, _, changed := c.FollowHubs(nil, nil); !changed {
+		t.Fatal("nothing pruned")
+	}
+	if !maps.Equal(c.Mesh.KnownHubs, map[string]string{idB: "hub-b"}) || !maps.Equal(c.Mesh.Applied, map[string]int64{idB: 1}) || c.Mesh.SeenVersions != nil {
+		t.Fatalf("%+v", c.Mesh)
+	}
+}
+
+func TestFollowNoMoveIntoANameGrantsUse(t *testing.T) {
+	c := followCfg(t)
+	c.Targets[0].Access.Grants = []Grant{{User: "x@hub-b", Level: "view"}, {User: "x@hub-d", Level: "manage"}, {User: "y@hub-d", Level: "manage"}}
+	c.FollowHubs([]ReachedHub{{ID: idB, Name: "hub-b", Version: 1}}, []RoutedName{{idB, "hub-b"}})
+	notes, skipped, _ := c.FollowHubs([]ReachedHub{{ID: idB, Name: "hub-d", Version: 2}}, []RoutedName{{idB, "hub-d"}})
+	want := []string{"x@hub-b", "x@hub-d", "y@hub-d"}
+	if notes != nil || len(skipped) != 1 || !strings.Contains(skipped[0], "grants name hub-d") || !slices.Equal(grantUsers(c, "b1"), want) {
+		t.Fatalf("%v %v %v", notes, skipped, grantUsers(c, "b1"))
+	}
+	if c.Mesh.KnownHubs[idB] != "hub-b" {
+		t.Fatalf("%+v", c.Mesh.KnownHubs)
+	}
+}
+
+func TestFollowNoRenamesForANameTwoIDsAreKnownBy(t *testing.T) {
+	c := reinstallCfg(t) // known {idB: hub-b, idC: hub-b}, grant carol@hub-b
+	hubC := ReachedHub{ID: idC, Name: "hub-b", Version: 2, Renames: []UserRename{{Seq: 1, From: "carol", To: "mallory"}}}
+	notes, skipped, _ := c.FollowHubs([]ReachedHub{hubC}, []RoutedName{{idC, "hub-b"}})
+	if notes != nil || len(skipped) != 1 || !slices.Equal(grantUsers(c, "b1"), []string{"carol@hub-b"}) {
+		t.Fatalf("%v %v %v", notes, skipped, grantUsers(c, "b1"))
 	}
 }

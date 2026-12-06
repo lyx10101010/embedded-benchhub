@@ -63,9 +63,8 @@ func (a *App) followHubs() {
 			hubs = append(hubs, config.ReachedHub{ID: h.ID, Name: h.Name, Version: h.Version, Renames: h.Renames})
 		}
 	}
-	if len(hubs) == 0 {
-		return
-	}
+	// Even with no hub reached: names no grant uses any more are
+	// forgotten, and hubs that sign nothing are remembered.
 	routed := a.node.Routed()
 	var notes, skipped []string
 	_, err := a.changeUsers(func(c *config.Config) error {
@@ -88,6 +87,14 @@ func (a *App) followHubs() {
 	for _, n := range notes {
 		a.logger.Info("mesh: " + n)
 		a.meshEvents.Add(target.Event{Kind: "mesh", Detail: n})
+	}
+}
+
+// wakeFollow makes followLoop look now.
+func (a *App) wakeFollow() {
+	select {
+	case a.meshUsersChanged <- struct{}{}:
+	default:
 	}
 }
 
