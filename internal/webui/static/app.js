@@ -1678,7 +1678,7 @@
     const gdb = $("probe-gdb");
     // GDB attaches on the probe's own PC: the port of another hub's board
     // is a port there, and here it may be one of this hub's boards.
-    gdb.hidden = !p.gdb_port || viewer || !!tg.hub;
+    gdb.hidden = !p.gdb_port || viewer || !!tg.hub || !state.owner;
     if (p.gdb_port) {
       gdb.textContent = p.debugger ? t("Debugger attached") : "GDB :" + p.gdb_port;
       gdb.title = p.debugger

@@ -971,8 +971,10 @@ func TestRemoteBoardsLeaveNothingLocal(t *testing.T) {
 		t.Fatal(err)
 	}
 	js := string(data)
-	if !strings.Contains(funcBody(t, js, "renderProbe"), `gdb.hidden = !p.gdb_port || viewer || !!tg.hub;`) {
-		t.Error("a board of another hub offers a GDB command for a port on this machine")
+	// Only the owner attaches a debugger; an agent with operate sees no
+	// GDB button either.
+	if !strings.Contains(funcBody(t, js, "renderProbe"), `gdb.hidden = !p.gdb_port || viewer || !!tg.hub || !state.owner;`) {
+		t.Error("a board of another hub, or an agent, is offered a GDB command for a port on this machine")
 	}
 	if !strings.Contains(funcBody(t, js, "renderHeader"), `$("edit-device").hidden = !state.owner || !!tg.hub;`) {
 		t.Error("a board of another hub offers its settings button")
