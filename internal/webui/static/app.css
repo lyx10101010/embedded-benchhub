@@ -802,6 +802,7 @@ body:has(.page:not([hidden]) > form:not([hidden]) > .page-foot:not([hidden])) .t
 .con-checks .none { color: var(--muted); font-size: var(--fs-sm); }
 .grant-who { min-width: 150px; }
 .grant-note { display: block; margin-top: 2px; color: var(--muted); font-size: var(--fs-xs); }
+.grant-note.warn { color: var(--danger); }
 #f-grants-table { margin-top: 4px; }
 #d-access .row { margin-top: 8px; }
 

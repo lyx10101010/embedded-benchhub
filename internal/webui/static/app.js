@@ -1970,17 +1970,29 @@
   // disconnected device, a notice over the terminal.
   function renderConnection(tg) {
     const viewer = readOnly(tg);
+    const refused = connectRefusal(tg);
     const btn = $("conn");
     btn.hidden = viewer;
-    btn.disabled = !!state.connBusy;
+    btn.disabled = !!state.connBusy || !!refused;
     btn.textContent = state.connBusy ? t(state.connBusy) : (tg.connected ? t("Disconnect") : t("Connect"));
     btn.className = "btn" + (tg.connected ? "" : " primary");
-    btn.title = tg.connected
+    btn.title = refused || (tg.connected
       ? t("Close this device's ports so another device profile or program can use them")
-      : t("Open this device's ports: {ports}", { ports: [...tg.consoles.filter((c) => c.driver !== "rtt").map((c) => connectionText(c, false)), tg.probe && probeName(tg.probe)].filter(Boolean).join(", ") });
+      : t("Open this device's ports: {ports}", { ports: [...tg.consoles.filter((c) => c.driver !== "rtt").map((c) => connectionText(c, false)), tg.probe && probeName(tg.probe)].filter(Boolean).join(", ") }));
     $("offline-hint").hidden = tg.connected || !tg.consoles.length;
     $("offline-connect").hidden = viewer;
-    $("offline-connect").disabled = !!state.connBusy;
+    $("offline-connect").disabled = !!state.connBusy || !!refused;
+    $("offline-connect").title = refused;
+  }
+
+  // connectRefusal says why the user may not connect or disconnect board
+  // tg, which needs operate on the whole board, or is "" when they may. A
+  // hub from before operate_board leaves it to the server.
+  function connectRefusal(tg) {
+    if (tg.operate_board !== false) return "";
+    const mine = tg.consoles.filter((c) => c.your_level === "operate" || c.your_level === "manage").map((c) => c.name);
+    if (mine.length) return t("Your grant covers only the consoles {consoles}; connecting, power and flashing need the whole board.", { consoles: mine.join(", ") });
+    return t("You may only view this device; connecting needs operate on the whole board.");
   }
 
   // connectDevice opens the current device's ports. When another device
@@ -2988,10 +3000,35 @@
       level: g.level,
       consoles: (g.consoles || []).map((n) => SAVED + n),
     }));
-    const list = $("f-users");
-    list.replaceChildren(...state.users.map((u) => new Option(kindWord(u.kind), u.name)));
+    fillGrantUsers();
     $("f-grants").replaceChildren();
     renderAccess(false);
+  }
+
+  // fillGrantUsers offers the users a grant may name: this hub's users by
+  // name. A user of another hub is typed as name@hub, or name@* for that
+  // name on any linked hub.
+  function fillGrantUsers() {
+    $("f-users").replaceChildren(...state.users.map((u) => new Option(t("{kind}, this hub", { kind: kindWord(u.kind) }), u.name)));
+  }
+
+  // grantUserNote says who a grant's user is: this hub's user, a user of
+  // another hub, or a name that matches nobody. warn marks the last.
+  function grantUserNote(user) {
+    if (!user) return { text: "" };
+    const at = user.indexOf("@");
+    if (at < 0) {
+      const u = state.users.find((x) => x.name === user);
+      return u
+        ? { text: t("this hub's user") }
+        : { text: t("not a user of this hub: this grant matches nobody until one is added"), warn: true };
+    }
+    const name = user.slice(0, at);
+    const hub = user.slice(at + 1);
+    if (!name || !hub) return { text: t("write name, name@hub or name@*"), warn: true };
+    if (hub === "*") return { text: t("{name} of any linked hub", { name }) };
+    if (state.hub && hub === state.hub) return { text: t("this hub's user: write {name} alone", { name }), warn: true };
+    return { text: t("a user of {hub}", { hub }) };
   }
 
   // renderAccess draws the grants. With keep, it first reads back the rows
@@ -3008,7 +3045,8 @@
   }
 
   // accessRow is a grant row whose first cell picks the user: one of this
-  // bench's users, or any name, for a user of another bench.
+  // hub's users by name, or a user of another hub as name@hub (name@* for
+  // any linked hub). A note under it says which.
   function accessRow(g, cons) {
     const who = el("div");
     const input = document.createElement("input");
@@ -3017,9 +3055,9 @@
     input.setAttribute("aria-label", t("User"));
     input.autocomplete = "off";
     input.spellcheck = false;
-    input.placeholder = t("user name");
+    input.placeholder = t("name or name@hub");
     input.value = g.user;
-    const note = el("small", "grant-note", t("not a user on this bench"));
+    const note = el("small", "grant-note");
     who.append(input, note);
     const row = grantRow({ first: who, level: g.level, consoles: cons, picked: g.consoles, prefix: SAVED, remove: () => {
       markDirty();
@@ -3028,7 +3066,10 @@
     const sync = () => {
       const name = input.value.trim();
       const u = state.users.find((x) => x.name === name);
-      note.hidden = !name || !!u;
+      const n = grantUserNote(name);
+      note.textContent = n.text;
+      note.hidden = !n.text;
+      note.classList.toggle("warn", !!n.warn);
       row.setAgent(!!u && u.kind === "agent");
     };
     input.addEventListener("input", sync);

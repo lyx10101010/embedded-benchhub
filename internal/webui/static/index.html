@@ -536,16 +536,17 @@
                 <option value="operate">operate: take free control and type</option>
                 <option value="manage">manage: also take control from others</option>
               </select>
-              <small>People and agents who sign in on a linked hub and have no grant here.</small></label>
+              <small>Users of linked hubs without a grant.</small></label>
           </div>
           <h3>Grants</h3>
+          <p class="hint">A grant is for one user: this hub's, or another linked hub's. The same name on two hubs is two users.</p>
           <table id="f-grants-table" class="grid-table">
             <thead><tr><th>User</th><th>Level</th><th>Consoles</th><th></th></tr></thead>
             <tbody id="f-grants"></tbody>
           </table>
           <p id="f-grants-none" class="hint">No grants: every user has the level above.</p>
           <div class="row"><button id="f-grant-add" type="button" class="btn small">Add a grant</button></div>
-          <p class="hint">A grant limited to some consoles leaves the rest of the device at the level above. A name that is not a user on this bench is kept, for a user of another bench.</p>
+          <p class="hint">A grant limited to some consoles leaves the rest of the device at the level above. Write a user of another hub as name@hub, or name@* for that name on any linked hub.</p>
           <datalist id="f-users"></datalist>
         </section>
         </div>
