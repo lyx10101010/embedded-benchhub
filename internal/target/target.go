@@ -3,6 +3,7 @@
 package target
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"regexp"
@@ -132,6 +133,9 @@ type Target struct {
 	// closing keeps new flashes off a target that is about to be
 	// reconfigured or removed (BeginClose).
 	closing bool
+	// lifetime ends when benchhub stops; it stops a serial flash's tool,
+	// which nothing else does (SetLifetime).
+	lifetime context.Context
 	// powerCycle is the off time of a power cycle.
 	powerCycle time.Duration
 

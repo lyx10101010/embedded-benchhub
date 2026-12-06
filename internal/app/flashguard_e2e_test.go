@@ -3,6 +3,7 @@
 package app
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -89,5 +90,99 @@ func TestNothingTakesThePortDuringASerialFlash(t *testing.T) {
 	}
 	if tg.Connected() {
 		t.Fatal("board-01 kept the port after the take_over")
+	}
+}
+
+// Stopping benchhub stops esptool rather than leaving it writing the chip
+// with nobody to watch it, and the flash's caller and the timeline hear
+// that the chip may be half-written.
+func TestStoppingBenchhubStopsASerialFlash(t *testing.T) {
+	setup, _ := withEsptool(t)
+	t.Setenv(fakedev.EnvEsptoolWait, "1m")
+	b := newBench(t, setup)
+	board := "/api/v1/targets/board-01"
+	if code, got := b.rest("POST", board+"/control/acquire", humanSecret, nil); code != http.StatusOK {
+		t.Fatalf("control: %d %v", code, got)
+	}
+	type result struct {
+		code int
+		got  map[string]any
+	}
+	done := make(chan result, 1)
+	go func() {
+		code, got := b.rest("POST", board+"/consoles/uart0/flash", humanSecret, map[string]any{"erase_all": true})
+		done <- result{code, got}
+	}()
+	tg, _ := b.app.Registry.Get("board-01")
+	deadline := time.Now().Add(3 * time.Second)
+	for what, _ := tg.Flashing(); what == ""; what, _ = tg.Flashing() {
+		if time.Now().After(deadline) {
+			t.Fatal("the flash did not start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(300 * time.Millisecond) // esptool has the port
+	b.stop()
+	select {
+	case r := <-done:
+		if r.code == http.StatusOK || !strings.Contains(fmt.Sprint(r.got["error"]), "half-written") {
+			t.Fatalf("the flash at shutdown: %d %v", r.code, r.got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("esptool was not stopped")
+	}
+	evs, _ := tg.Events().Since(0)
+	if e := evs[len(evs)-1]; e.Kind != "flash" || !strings.Contains(e.Detail, "half-written") {
+		t.Fatalf("timeline: %+v", e)
+	}
+}
+
+// Installing an update restarts benchhub, which would stop a serial flash
+// halfway: it is refused until the flash is done.
+func TestUpdateWaitsForAFlash(t *testing.T) {
+	b := newUpdateBench(t, "v0.1.0")
+	prog, _ := fakeEsptool(t)
+	t.Setenv(fakedev.EnvEsptoolWait, "1500ms")
+	dev, err := fakedev.New(0)
+	if err != nil {
+		t.Skipf("no pty: %v", err)
+	}
+	defer dev.Close()
+	b.json("POST", "/api/v1/admin/targets", "", map[string]any{"name": "esp-01", "consoles": []map[string]any{{
+		"name": "uart0", "port": dev.Path, "baud": 115200,
+		"flash": map[string]any{"tool": "esptool", "chip": "esp32c3", "program": prog},
+	}}}, 201)
+	b.json("POST", "/api/v1/targets/esp-01/connect", "", nil, 200)
+	tg, _ := b.app.Registry.Get("esp-01")
+	waitConnected(t, tg.Status)
+	b.json("POST", "/api/v1/targets/esp-01/control/acquire", "", nil, 200)
+	b.json("POST", "/api/v1/admin/update/check", "", nil, 200)
+	done := make(chan int, 1)
+	go func() {
+		status, _ := b.call("POST", "/api/v1/targets/esp-01/consoles/uart0/flash", "", map[string]any{"erase_all": true})
+		done <- status
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	for what, _ := tg.Flashing(); what == ""; what, _ = tg.Flashing() {
+		if time.Now().After(deadline) {
+			t.Fatal("the flash did not start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	status, body := b.call("POST", "/api/v1/admin/update/install", "", nil)
+	if status != http.StatusConflict || !strings.Contains(string(body), "cannot_update") || !strings.Contains(string(body), "being flashed") {
+		t.Fatalf("install during a flash: %d %s", status, body)
+	}
+	if got := b.program(); got != "benchhub v0.1.0" {
+		t.Fatalf("the program is %q after a refused update", got)
+	}
+	if status := <-done; status != http.StatusOK {
+		t.Fatalf("the flash: %d", status)
+	}
+	b.json("POST", "/api/v1/admin/update/install", "", nil, 200)
+	select {
+	case <-b.restarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("benchhub did not restart after the flash")
 	}
 }

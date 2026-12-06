@@ -143,6 +143,11 @@ func (a *App) InstallUpdate(ctx context.Context) (api.UpdateStatus, error) {
 		s.mu.Unlock()
 		return api.UpdateStatus{}, fmt.Errorf("%w: %s", api.ErrCannotUpdate, why)
 	}
+	// The restart would stop the flash and leave the chip half-written.
+	if dev, what := a.flashing(); dev != "" {
+		s.mu.Unlock()
+		return api.UpdateStatus{}, fmt.Errorf("%w: device %s is being flashed (%s); install the update when it is done", api.ErrCannotUpdate, dev, what)
+	}
 	s.installing = true
 	rel, exe, restart, client := s.latest, s.exe, s.restart, s.client
 	s.mu.Unlock()
@@ -165,6 +170,16 @@ func (a *App) InstallUpdate(ctx context.Context) (api.UpdateStatus, error) {
 	a.logger.Info("updated; restarting", "from", a.version, "to", rel.Version, "reconnect", reconnect)
 	time.AfterFunc(restartDelay, func() { restart(reconnect) })
 	return a.UpdateStatus(), nil
+}
+
+// flashing names a device whose chip is being flashed, and the flash.
+func (a *App) flashing() (device, what string) {
+	for _, t := range a.Registry.All() {
+		if what, _ := t.Flashing(); what != "" {
+			return t.Name, what
+		}
+	}
+	return "", ""
 }
 
 // connectedNames lists the devices whose ports are open.

@@ -52,7 +52,7 @@ func (t *Target) Flashing() (what string, serial bool) {
 }
 
 // serialFlashing fails with ErrFlashing while a serial flash runs. Nothing
-// stops that flash's tool but its end, so its port must not
+// stops that flash's tool but its end or benchhub's, so its port must not
 // be closed, reopened or handed to another device meanwhile: a console
 // reading the port would take the chip's replies away from the tool.
 func (t *Target) serialFlashing() error {
@@ -80,6 +80,25 @@ func (t *Target) BeginClose() (undo func(), err error) {
 		t.closing = false
 		t.mu.Unlock()
 	}, nil
+}
+
+// SetLifetime gives the target a context that ends when benchhub stops.
+// A serial flash runs on when its caller goes away or loses control, but
+// not past benchhub's end: its tool is stopped then, rather than left
+// writing the chip with no benchhub to watch it.
+func (t *Target) SetLifetime(ctx context.Context) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.lifetime = ctx
+}
+
+func (t *Target) lifetimeCtx() context.Context {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.lifetime == nil {
+		return context.Background()
+	}
+	return t.lifetime
 }
 
 // SerialFlashLimit bounds a serial flash, which nobody stops otherwise:
@@ -135,7 +154,8 @@ var reopenWait = 10 * time.Second
 // output is read from the console like any other. Like a flash through
 // the probe, the tool runs to completion when control is taken back or
 // the caller goes away (a dropped request or mesh link): stopping it
-// halfway would leave the chip half-written. SerialFlashLimit bounds it.
+// halfway would leave the chip half-written. SerialFlashLimit bounds it,
+// and benchhub stopping (SetLifetime) ends it.
 func (t *Target) SerialFlash(ctx context.Context, a Actor, console string, parts []FlashPart, eraseAll bool) (SerialFlashResult, error) {
 	spec, err := t.liveSpec(console)
 	if err != nil {
@@ -198,12 +218,21 @@ func (t *Target) SerialFlash(ctx context.Context, a Actor, console string, parts
 		}
 	}()
 	start := time.Now()
+	life := t.lifetimeCtx()
 	fctx, stopTool := context.WithTimeout(context.WithoutCancel(sctx), SerialFlashLimit)
+	unhook := context.AfterFunc(life, stopTool)
 	log, ferr := spec.Flasher.Flash(fctx, parts, eraseAll)
+	unhook()
 	stopTool()
 	close(stop)
 	resume()
 	res := SerialFlashResult{Log: log}
+	if ferr != nil && life.Err() != nil {
+		// Nobody is left to reopen the port or reset the chip.
+		ferr = fmt.Errorf("%s was stopped because benchhub is stopping: the chip may be half-written; flash it again", tool)
+		t.events.Add(Event{Kind: "flash", Console: name, Actor: &a, Detail: ferr.Error()})
+		return res, ferr
+	}
 
 	// The port comes back whether the tool worked or not, also when the
 	// caller is gone: nothing may be left half done.

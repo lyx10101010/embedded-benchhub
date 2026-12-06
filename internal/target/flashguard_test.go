@@ -3,6 +3,7 @@ package target
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -93,5 +94,31 @@ func TestBeginCloseKeepsNewFlashesOff(t *testing.T) {
 	undo()
 	if _, err := tg.SerialFlash(context.Background(), claude, "uart0", app, false); err != nil {
 		t.Fatalf("flash after undo: %v", err)
+	}
+}
+
+// When benchhub stops, the tool of a serial flash is stopped with it, and
+// the timeline says the chip may be half-written.
+func TestSerialFlashStopsWithBenchhub(t *testing.T) {
+	tg, f, _ := flashTarget(t, false)
+	life, stop := context.WithCancel(context.Background())
+	defer stop()
+	tg.SetLifetime(life)
+	done := startSlowFlash(t, tg, f, time.Minute)
+	stop()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "half-written") {
+			t.Fatalf("flash at shutdown: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the tool was not stopped")
+	}
+	evs, _ := tg.Events().Since(0)
+	if len(evs) == 0 || !strings.Contains(evs[len(evs)-1].Detail, "half-written") {
+		t.Fatalf("timeline: %+v", evs)
+	}
+	if what, _ := tg.Flashing(); what != "" {
+		t.Fatalf("still flashing: %s", what)
 	}
 }

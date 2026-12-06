@@ -471,6 +471,9 @@ func (a *App) startTargetLocked(name string) {
 		}(c)
 	}
 	if t, err := a.Registry.Get(name); err == nil {
+		// A serial flash runs on without its caller, but not past
+		// benchhub's end.
+		t.SetLifetime(a.ctx)
 		r.wg.Add(1)
 		go func() {
 			defer r.wg.Done()

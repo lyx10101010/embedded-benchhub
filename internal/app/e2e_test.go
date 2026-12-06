@@ -34,6 +34,8 @@ type bench struct {
 	app *App
 	// log is what the app logged.
 	log *syncBuffer
+	// stop cancels the app's context, as stopping benchhub does.
+	stop context.CancelFunc
 }
 
 // syncBuffer is a buffer that the app's goroutines may log to at once.
@@ -104,7 +106,7 @@ func newDisconnectedBench(t *testing.T, setup ...func(*config.Config, *fakedev.D
 	a.Start(ctx)
 	srv := httptest.NewServer(a.Handler())
 	t.Cleanup(srv.Close)
-	return &bench{t: t, dev: dev, srv: srv, app: a, log: logs}
+	return &bench{t: t, dev: dev, srv: srv, app: a, log: logs, stop: cancel}
 }
 
 func (b *bench) waitConnected() {

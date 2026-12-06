@@ -123,6 +123,11 @@ func (a *App) Serve(ctx context.Context) error {
 	case <-ctx.Done():
 	}
 	a.logger.Info("shutting down")
+	for _, t := range a.Registry.All() {
+		if what, serial := t.Flashing(); serial {
+			a.logger.Warn("stopping a serial flash; the chip may be half-written", "device", t.Name, "flash", what)
+		}
+	}
 	a.mu.Lock()
 	a.stopSSHLocked()
 	a.mu.Unlock()
