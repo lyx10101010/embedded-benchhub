@@ -378,6 +378,54 @@ func (c *Config) RemoveUser(name string) error {
 	return nil
 }
 
+// RenameUser renames the user called from to to, and moves the user's
+// grants on every board to the new name. Token, password and SSH keys
+// stay. to is trimmed and must follow the rule for names, must not be
+// reserved and must not be another user's. It must not hold grants
+// either: those are for a user of another hub of that name, and the
+// renamed user would get them. Renaming a user to the name they have
+// changes nothing. Nothing changes when the rename is refused.
+func (c *Config) RenameUser(from, to string) error {
+	i := slices.IndexFunc(c.Users, func(u User) bool { return u.Name == from })
+	if i < 0 {
+		return fmt.Errorf("unknown user %q", from)
+	}
+	to = strings.TrimSpace(to)
+	if to == from {
+		return nil
+	}
+	if err := CheckUserName(to); err != nil {
+		return err
+	}
+	if _, taken := c.User(to); taken {
+		return fmt.Errorf("the user name %q is taken; choose another", to)
+	}
+	for _, t := range c.Targets {
+		if t.Access == nil {
+			continue
+		}
+		if slices.ContainsFunc(t.Access.Grants, func(g Grant) bool { return g.User == to }) {
+			return fmt.Errorf("device %q has a grant for %q, a user of another hub; remove it or choose another name", t.Name, to)
+		}
+	}
+	c.Users = slices.Clone(c.Users)
+	c.Users[i].Name = to
+	for j := range c.Targets {
+		t := &c.Targets[j]
+		if t.Access == nil || !slices.ContainsFunc(t.Access.Grants, func(g Grant) bool { return g.User == from }) {
+			continue
+		}
+		a := t.Access.Clone()
+		for k := range a.Grants {
+			if a.Grants[k].User == from {
+				a.Grants[k].User = to
+			}
+		}
+		t.Access = a
+	}
+	return nil
+}
+
 // Revision is a short fingerprint of a, nil included. An editor sends
 // back the revision of the access it loaded, so a save does not undo a
 // change someone else made meanwhile.

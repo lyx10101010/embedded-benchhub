@@ -327,3 +327,74 @@ func TestReservedNames(t *testing.T) {
 		t.Errorf("a name that only starts with local: %v", err)
 	}
 }
+
+func TestRenameUserMovesGrants(t *testing.T) {
+	c, err := load(t, twoBoards)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := c.Clone()
+	if err := c.RenameUser("agent-x", " agent-y "); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.User("agent-x"); ok {
+		t.Fatal("the old name is still a user")
+	}
+	u, ok := c.User("agent-y")
+	if !ok || u.Token != "agent-x-token-0123456789" || u.Kind != KindAgent {
+		t.Fatalf("renamed user: %+v", u)
+	}
+	if g := c.GrantsOf("agent-y"); len(g) != 1 || g[0].Target != "b2" || g[0].Level != "view" {
+		t.Fatalf("grants of the new name: %+v", g)
+	}
+	if g := c.GrantsOf("agent-x"); len(g) != 0 {
+		t.Fatalf("grants left under the old name: %+v", g)
+	}
+	if g := c.GrantsOf("alice"); len(g) != 1 || g[0].Level != "manage" {
+		t.Fatalf("alice's grants: %+v", g)
+	}
+	// The configuration it was cloned from is untouched.
+	if _, ok := before.User("agent-x"); !ok || len(before.GrantsOf("agent-x")) != 1 {
+		t.Fatal("the rename changed the clone's source")
+	}
+	if err := c.CheckUsers(); err != nil {
+		t.Fatal(err)
+	}
+	// The same name changes nothing.
+	if err := c.RenameUser("alice", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.User("alice"); !ok {
+		t.Fatal("alice is gone")
+	}
+}
+
+func TestRenameUserRefused(t *testing.T) {
+	for name, c := range map[string]struct{ from, to, want string }{
+		"unknown user":         {"nobody", "somebody", "unknown user"},
+		"bad name":             {"agent-x", "Agent X", "user name"},
+		"empty name":           {"agent-x", " ", "user name"},
+		"name with a slash":    {"agent-x", "a/b", "user name"},
+		"reserved local":       {"agent-x", "local", "reserved"},
+		"reserved benchhub":    {"agent-x", "benchhub", "reserved"},
+		"taken":                {"agent-x", "alice", "taken"},
+		"grant of another hub": {"agent-x", "remote-bob", "another hub"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := load(t, twoBoards)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.Targets[0].Access = &Access{Grants: []Grant{{User: "remote-bob", Level: "view"}}}
+			before := cfg.Clone()
+			err = cfg.RenameUser(c.from, c.to)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("rename %q to %q: %v", c.from, c.to, err)
+			}
+			if !slices.EqualFunc(cfg.Users, before.Users, func(a, b User) bool { return a.Name == b.Name }) ||
+				len(cfg.GrantsOf("agent-x")) != 1 || len(cfg.GrantsOf("remote-bob")) != 1 {
+				t.Fatalf("a refused rename changed the configuration: %+v", cfg.Users)
+			}
+		})
+	}
+}
