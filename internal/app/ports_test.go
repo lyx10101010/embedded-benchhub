@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -36,6 +38,17 @@ type servedBench struct {
 
 func newServedBench(t *testing.T, listen, override string, setup ...func(*config.Config)) *servedBench {
 	t.Helper()
+	b, err := tryServedBench(t, listen, override, setup...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// tryServedBench is newServedBench, returning the error of opening the
+// ports instead of failing the test.
+func tryServedBench(t *testing.T, listen, override string, setup ...func(*config.Config)) (*servedBench, error) {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "benchhub.yaml")
 	cfg, _, err := config.LoadOrCreate(path)
 	if err != nil {
@@ -55,7 +68,7 @@ func newServedBench(t *testing.T, listen, override string, setup ...func(*config
 	}
 	t.Cleanup(a.Close)
 	if err := a.Listen(override); err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a.Start(ctx)
@@ -69,7 +82,7 @@ func newServedBench(t *testing.T, listen, override string, setup ...func(*config
 			t.Error("Serve did not return")
 		}
 	})
-	return b
+	return b, nil
 }
 
 // admin calls the admin API on port as the administrator ada, on a new
@@ -502,6 +515,32 @@ func TestListenAddressChangesInSettings(t *testing.T) {
 	}
 }
 
+// A port benchhub has just closed is tried again for a while when the
+// kernel still calls it in use, and only then: other errors, and a port
+// that stays taken, fail.
+func TestRetryInUse(t *testing.T) {
+	inUse := fmt.Errorf("listen: %w", syscall.EADDRINUSE)
+	calls := 0
+	got, err := retryInUse(time.Second, func() (int, error) {
+		if calls++; calls < 3 {
+			return 0, inUse
+		}
+		return 7, nil
+	})
+	if got != 7 || err != nil || calls != 3 {
+		t.Fatalf("in use twice: %d, %v after %d calls", got, err, calls)
+	}
+	calls = 0
+	other := errors.New("permission denied")
+	if _, err := retryInUse(time.Second, func() (int, error) { calls++; return 0, other }); err != other || calls != 1 {
+		t.Fatalf("another error: %v after %d calls", err, calls)
+	}
+	start := time.Now()
+	if _, err := retryInUse(20*time.Millisecond, func() (int, error) { return 0, inUse }); !errors.Is(err, syscall.EADDRINUSE) || time.Since(start) > time.Second {
+		t.Fatalf("a port that stays taken: %v after %v", err, time.Since(start))
+	}
+}
+
 // lanIP returns one of this machine's LAN addresses, or skips the test.
 func lanIP(t *testing.T) string {
 	t.Helper()
@@ -546,8 +585,18 @@ func TestALANAddressKeepsThisMachinesBrowser(t *testing.T) {
 		t.Fatal("the LAN address still accepts connections")
 	}
 
-	// The same holds when benchhub starts with a LAN address.
-	b2 := newServedBench(t, net.JoinHostPort(ip, "0"), "")
+	// The same holds when benchhub starts with a LAN address. Port 0 picks
+	// a port that is free on the LAN address, and another program may
+	// hold the same port on 127.0.0.1: then benchhub rightly refuses, and
+	// the test tries another port.
+	var b2 *servedBench
+	for try := 0; b2 == nil; try++ {
+		var err error
+		b2, err = tryServedBench(t, net.JoinHostPort(ip, "0"), "")
+		if err != nil && (try == 4 || !errors.Is(err, syscall.EADDRINUSE)) {
+			t.Fatal(err)
+		}
+	}
 	if code, _, body := b2.admin(b2.app.Settings().Port, "GET", "/api/v1/admin/settings", nil); code != 200 {
 		t.Fatalf("started on a LAN address, this machine's browser: %d %s", code, body)
 	}

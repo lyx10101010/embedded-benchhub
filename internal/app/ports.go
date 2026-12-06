@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -180,6 +181,38 @@ func openWeb(addr string) (*trackedListener, error) {
 		return nil, fmt.Errorf("this machine's browser needs the same port on 127.0.0.1: %w", err)
 	}
 	return track(joinListeners(ln, lo)), nil
+}
+
+// inUseRetry is how long benchhub tries again to open an address whose
+// listener it has just closed itself, while the kernel still says the
+// address is in use.
+const inUseRetry = time.Second
+
+// openWebAgain is openWeb on an address whose listener benchhub has just
+// closed, as a move to the same port on another address does. Right after
+// that close, binding the address can fail with EADDRINUSE for a moment
+// although nothing listens on it any more: only connections the closed
+// listener accepted (one of them the request making the move) and their
+// TIME_WAIT sockets remain. Seen on Linux 6.5 under load, with no other
+// process holding the socket; a try 0.1 ms later works. Without the
+// retry, moving the web page from a LAN address back to 127.0.0.1 failed
+// now and then, and so could reopening the old port, which stops
+// benchhub.
+func openWebAgain(addr string) (*trackedListener, error) {
+	return retryInUse(inUseRetry, func() (*trackedListener, error) { return openWeb(addr) })
+}
+
+// retryInUse calls open until it does not fail with EADDRINUSE, for at
+// most wait. Any other error is returned at once.
+func retryInUse[L any](wait time.Duration, open func() (L, error)) (L, error) {
+	deadline := time.Now().Add(wait)
+	for {
+		l, err := open()
+		if err == nil || !errors.Is(err, syscall.EADDRINUSE) || time.Now().After(deadline) {
+			return l, err
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 // needsLoopback tells whether a web port on host leaves out 127.0.0.1.
@@ -356,7 +389,7 @@ func (a *App) planPortsLocked(next *config.Config, u api.SettingsUpdate) (*portM
 			// this machine's browser already. Close the old port first;
 			// its connections, such as this request's, stay open.
 			_ = a.net.web.Listener.Close()
-			if ln, err = openWeb(to); err != nil {
+			if ln, err = openWebAgain(to); err != nil {
 				a.reopenWebLocked(from)
 			} else {
 				m.undo = append(m.undo, func() { a.reopenWebLocked(from) })
@@ -382,7 +415,7 @@ func (a *App) planPortsLocked(next *config.Config, u api.SettingsUpdate) (*portM
 				// Its sessions end with the move anyway.
 				old := a.cfg.SSHAddress()
 				a.stopSSHLocked()
-				if ln, err = a.listenSSHLocked(addr); err != nil {
+				if ln, err = retryInUse(inUseRetry, func() (net.Listener, error) { return a.listenSSHLocked(addr) }); err != nil {
 					a.reopenSSHLocked(old)
 				} else {
 					m.undo = append(m.undo, func() { a.reopenSSHLocked(old) })
@@ -401,7 +434,7 @@ func (a *App) planPortsLocked(next *config.Config, u api.SettingsUpdate) (*portM
 // reopenWebLocked opens the web port at addr again after a move that
 // closed it failed. Without it benchhub cannot be reached, so Serve ends.
 func (a *App) reopenWebLocked(addr string) {
-	ln, err := openWeb(addr)
+	ln, err := openWebAgain(addr)
 	if err != nil {
 		a.logger.Error("cannot open the web port again", "listen", addr, "error", err)
 		if a.net.fatal != nil {
