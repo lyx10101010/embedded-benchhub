@@ -5,8 +5,8 @@
 #   benchhub-VERSION-windows-ARCH.zip      benchhub.exe, LICENSE, notices, READMEs
 #   benchhub-VERSION-OS-ARCH.tar.gz        benchhub, LICENSE, notices, READMEs
 #
-# THIRD-PARTY-NOTICES.md carries the licenses of code compiled into the
-# program that is not MIT (hashicorp/yamux, MPL-2.0), so it goes in every
+# THIRD-PARTY-NOTICES.md carries the licenses of the third-party code
+# compiled into the program (written by make notices), so it goes in every
 # archive next to LICENSE.
 #
 # The files sit at the top of the archive, so unpacking into a folder puts

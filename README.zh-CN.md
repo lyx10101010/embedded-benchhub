@@ -233,4 +233,4 @@ benchhub 可以跑在没有屏幕的 Linux 机器上，随开机启动，再从�
 
 ## 许可证
 
-[MIT](LICENSE)。网页里打包了 [xterm.js](https://github.com/xtermjs/xterm.js)（MIT），它的许可证在 `internal/webui/static/vendor/`。程序里编译进了 [yamux](https://github.com/hashicorp/yamux)（MPL-2.0，未作修改），见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+[MIT](LICENSE)。网页里打包了 [xterm.js](https://github.com/xtermjs/xterm.js)（MIT），它的许可证在 `internal/webui/static/vendor/`。程序里编译进了一些第三方 Go 模块，许可证有 MIT、BSD、ISC、Apache-2.0 和 MPL-2.0（[yamux](https://github.com/hashicorp/yamux)，未作修改）；[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) 列出了每一个及其许可证全文。

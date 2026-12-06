@@ -4,7 +4,7 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 DIST    := dist
 
-.PHONY: all build windows linux package test vet fmt check clean web-vendor
+.PHONY: all build windows linux package test vet fmt check clean web-vendor notices
 
 all: check build
 
@@ -39,11 +39,17 @@ vet:
 fmt:
 	gofmt -w .
 
-## check: formatting, vet and tests
+## check: formatting, vet, tests and the third-party notices
 check:
 	@test -z "$$(gofmt -l .)" || (echo "gofmt needed:"; gofmt -l .; exit 1)
 	go vet ./...
 	go test -race ./...
+	go run ./scripts/notices -check
+
+## notices: rewrite THIRD-PARTY-NOTICES.md from the modules a release
+## compiles in (after adding or updating a dependency)
+notices:
+	go run ./scripts/notices
 
 ## web-vendor: refresh the vendored xterm.js files (needs npm)
 web-vendor:

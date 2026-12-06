@@ -233,4 +233,4 @@ benchhub can run on a Linux machine without a screen, start with it, and be admi
 
 ## License
 
-[MIT](LICENSE). The web UI bundles [xterm.js](https://github.com/xtermjs/xterm.js) (MIT); its license is in `internal/webui/static/vendor/`. The program includes [yamux](https://github.com/hashicorp/yamux) (MPL-2.0, unmodified); see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+[MIT](LICENSE). The web UI bundles [xterm.js](https://github.com/xtermjs/xterm.js) (MIT); its license is in `internal/webui/static/vendor/`. The program includes third-party Go modules under MIT, BSD, ISC, Apache-2.0 and MPL-2.0 ([yamux](https://github.com/hashicorp/yamux), unmodified) licenses; [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) lists each with its license text.
