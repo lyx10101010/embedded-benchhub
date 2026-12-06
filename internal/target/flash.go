@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/stream"
 )
 
 // ErrNoFlasher means the console has no flashing tool configured.
@@ -16,6 +19,10 @@ var ErrNoFlasher = errors.New("this console has no flashing tool: set one in the
 // through the probe and the other way round, and a board's serial ports
 // may all lead to the same chip.
 var ErrFlashing = errors.New("the chip is being flashed")
+
+// ErrUpdating means benchhub is installing an update: it restarts soon,
+// which would stop a flash halfway.
+var ErrUpdating = errors.New("benchhub is installing an update and restarts soon; flash after the restart")
 
 // flashRun is a flash in progress: what it writes, and whether it is a
 // serial flash, during which the probe keeps off the chip as well.
@@ -32,8 +39,16 @@ func (t *Target) beginFlash(what string, serial bool) (end func(), err error) {
 	if t.flash.what != "" {
 		return nil, fmt.Errorf("%w (%s); wait until it is done", ErrFlashing, t.flash.what)
 	}
-	if t.closing || t.closed {
+	if t.closing > 0 || t.closed {
 		return nil, ErrRemoved
+	}
+	if t.disconnecting > 0 {
+		return nil, fmt.Errorf("%w: the device is being disconnected", stream.ErrNotConnected)
+	}
+	if t.flashGate != nil {
+		if err := t.flashGate(); err != nil {
+			return nil, err
+		}
 	}
 	t.flash = flashRun{what: what, serial: serial}
 	return func() {
@@ -51,34 +66,54 @@ func (t *Target) Flashing() (what string, serial bool) {
 	return t.flash.what, t.flash.serial
 }
 
-// serialFlashing fails with ErrFlashing while a serial flash runs. Nothing
-// stops that flash's tool but its end or benchhub's, so its port must not
-// be closed, reopened or handed to another device meanwhile: a console
-// reading the port would take the chip's replies away from the tool.
-func (t *Target) serialFlashing() error {
+// beginDisconnect fails with ErrFlashing while a serial flash runs.
+// Nothing stops that flash's tool but its end or benchhub's, so its port
+// must not be closed, reopened or handed to another device meanwhile: a
+// console reading the port would take the chip's replies away from the
+// tool. Otherwise it keeps new flashes off until end is called, so none
+// starts between this check and the disconnect.
+func (t *Target) beginDisconnect() (end func(), err error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.flash.serial {
-		return fmt.Errorf("%w (%s); wait until it is done", ErrFlashing, t.flash.what)
+		return nil, fmt.Errorf("%w (%s); wait until it is done", ErrFlashing, t.flash.what)
 	}
-	return nil
+	t.disconnecting++
+	return func() {
+		t.mu.Lock()
+		t.disconnecting--
+		t.mu.Unlock()
+	}, nil
+}
+
+// SetFlashGate makes every new flash ask gate first, under the target's
+// lock: a non-nil error refuses the flash. gate must not block or call the
+// target. benchhub uses it to keep flashes off while an update installs.
+func (t *Target) SetFlashGate(gate func() error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.flashGate = gate
 }
 
 // BeginClose prepares the target to be reconfigured or removed. It fails
-// with ErrFlashing while a serial flash runs (see serialFlashing) and
+// with ErrFlashing while a serial flash runs (see beginDisconnect) and
 // otherwise keeps new flashes from starting; undo lets them start again
-// when the change does not go ahead.
+// when the change does not go ahead. Overlapping changes each keep them
+// off until their own undo, or for good once the target closes.
 func (t *Target) BeginClose() (undo func(), err error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.flash.serial {
 		return nil, fmt.Errorf("%w (%s); wait until it is done", ErrFlashing, t.flash.what)
 	}
-	t.closing = true
+	t.closing++
+	var once sync.Once
 	return func() {
-		t.mu.Lock()
-		t.closing = false
-		t.mu.Unlock()
+		once.Do(func() {
+			t.mu.Lock()
+			t.closing--
+			t.mu.Unlock()
+		})
 	}, nil
 }
 

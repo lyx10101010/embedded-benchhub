@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/api"
@@ -34,6 +35,11 @@ type selfUpdate struct {
 	checked    time.Time
 	err        string
 	installing bool
+	// holdFlashes keeps new flashes off from just before the check that
+	// none runs until the install fails or benchhub restarts: the
+	// restart would stop a flash halfway. The targets read it under
+	// their own locks (flashGate), so it is not under mu.
+	holdFlashes atomic.Bool
 }
 
 func newSelfUpdate(version string) *selfUpdate {
@@ -144,7 +150,10 @@ func (a *App) InstallUpdate(ctx context.Context) (api.UpdateStatus, error) {
 		return api.UpdateStatus{}, fmt.Errorf("%w: %s", api.ErrCannotUpdate, why)
 	}
 	// The restart would stop the flash and leave the chip half-written.
+	// New flashes are held off first, so none starts after the check.
+	s.holdFlashes.Store(true)
 	if dev, what := a.flashing(); dev != "" {
+		s.holdFlashes.Store(false)
 		s.mu.Unlock()
 		return api.UpdateStatus{}, fmt.Errorf("%w: device %s is being flashed (%s); install the update when it is done", api.ErrCannotUpdate, dev, what)
 	}
@@ -155,6 +164,7 @@ func (a *App) InstallUpdate(ctx context.Context) (api.UpdateStatus, error) {
 	fail := func(err error) (api.UpdateStatus, error) {
 		s.mu.Lock()
 		s.installing = false
+		s.holdFlashes.Store(false)
 		s.mu.Unlock()
 		a.logger.Warn("update failed", "version", rel.Version, "error", err)
 		return api.UpdateStatus{}, fmt.Errorf("%w: %v", api.ErrUpdateFailed, err)
@@ -170,6 +180,14 @@ func (a *App) InstallUpdate(ctx context.Context) (api.UpdateStatus, error) {
 	a.logger.Info("updated; restarting", "from", a.version, "to", rel.Version, "reconnect", reconnect)
 	time.AfterFunc(restartDelay, func() { restart(reconnect) })
 	return a.UpdateStatus(), nil
+}
+
+// flashGate refuses a new flash while an update installs.
+func (a *App) flashGate() error {
+	if a.upd.holdFlashes.Load() {
+		return target.ErrUpdating
+	}
+	return nil
 }
 
 // flashing names a device whose chip is being flashed, and the flash.

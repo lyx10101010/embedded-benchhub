@@ -298,6 +298,9 @@ func Classify(err error) (int, ErrorBody) {
 	case errors.Is(err, ErrToolOff):
 		body.Code = "tool_off"
 		return http.StatusForbidden, body
+	case errors.Is(err, target.ErrUpdating):
+		body.Code = "updating"
+		return http.StatusConflict, body
 	case errors.Is(err, target.ErrFlashing):
 		body.Code = "flash_running"
 		return http.StatusConflict, body

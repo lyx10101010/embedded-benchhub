@@ -185,4 +185,10 @@ func TestUpdateWaitsForAFlash(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("benchhub did not restart after the flash")
 	}
+	// From the install on, until benchhub restarts, no flash starts: the
+	// restart would stop it halfway.
+	status, body = b.call("POST", "/api/v1/targets/esp-01/consoles/uart0/flash", "", map[string]any{"erase_all": true})
+	if status != http.StatusConflict || !strings.Contains(string(body), `"updating"`) {
+		t.Fatalf("flash after the install: %d %s", status, body)
+	}
 }

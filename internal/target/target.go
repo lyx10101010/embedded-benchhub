@@ -130,9 +130,12 @@ type Target struct {
 	power     Power
 	// flash is the flash running on the chip, if any (flash.go).
 	flash flashRun
-	// closing keeps new flashes off a target that is about to be
-	// reconfigured or removed (BeginClose).
-	closing bool
+	// closing counts the changes about to reconfigure or remove the
+	// target (BeginClose), and disconnecting the disconnects and yields
+	// under way: either keeps new flashes off (beginFlash).
+	closing, disconnecting int
+	// flashGate, when set, may refuse a new flash (SetFlashGate).
+	flashGate func() error
 	// lifetime ends when benchhub stops; it stops a serial flash's tool,
 	// which nothing else does (SetLifetime).
 	lifetime context.Context

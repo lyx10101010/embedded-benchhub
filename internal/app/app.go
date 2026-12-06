@@ -477,6 +477,7 @@ func (a *App) startTargetLocked(name string) {
 		// A serial flash runs on without its caller, but not past
 		// benchhub's end.
 		t.SetLifetime(a.ctx)
+		t.SetFlashGate(a.flashGate)
 		r.wg.Add(1)
 		go func() {
 			defer r.wg.Done()

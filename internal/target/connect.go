@@ -116,9 +116,11 @@ func (t *Target) Disconnect(ctx context.Context, a Actor) error {
 	if err := t.mayConnect(a); err != nil {
 		return err
 	}
-	if err := t.serialFlashing(); err != nil {
+	end, err := t.beginDisconnect()
+	if err != nil {
 		return err
 	}
+	defer end()
 	c := t.connectorOf()
 	if c == nil || !c.Connected() {
 		return nil
@@ -140,9 +142,11 @@ func (t *Target) Yield(a Actor, resource string) error {
 	if err := t.heldByOther(a); err != nil {
 		return err
 	}
-	if err := t.serialFlashing(); err != nil {
+	end, err := t.beginDisconnect()
+	if err != nil {
 		return err
 	}
+	defer end()
 	c := t.connectorOf()
 	if c == nil || !c.Connected() {
 		return nil
