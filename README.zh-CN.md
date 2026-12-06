@@ -52,7 +52,7 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
    benchhub 不会自己打开任何端口：设备默认是断开的，点 **Connect** / **Disconnect** 打开或关闭这个设备的全部端口（串口或 SSH 控制台、J-Link）。所以你可以给共用同一个 COM 口或 J-Link 的不同板子各建一个设备配置，用哪个连哪个；端口被占用时 benchhub 会问你要不要切换过去。
 4. 打开 **Connect** 标签页，选一个 agent（或新建一个，并勾选它可以操作的板子），复制 `claude mcp add …` 命令，到 agent 所在的机器上运行。同事则在 **Users** 标签页里给他添加一个用户：他打开 `http://<工作台电脑>:7300/`，用用户名和密码登录。
 
-benchhub 里的一切都要先登录，工作台电脑上的网页也不例外：不用改 YAML，也不用粘贴令牌，但要登录。只要还没有能登录网页的管理员，benchhub 每次启动都会生成一个设置码：打印在终端和 `logs/benchhub.log` 里（“Setup: open … and enter the setup code ABCD-EFGH-JKMN …”），写在 `benchhub.yaml` 旁边的 `setup-code.txt` 里（只有你自己能读，设置完成后删除），放在启动器打开的网址的 `#` 后面（`#` 后面的部分不会发到服务器，也不会进日志），在 Windows 上还可以在托盘菜单的 **Show setup code** 里找到。想在另一台电脑上创建管理员，就在那台电脑上打开 `http://<工作台电脑>:7300/`，把设置码输进去。要在没有浏览器的 Linux 机器上运行 benchhub，见[在 Linux 上作为服务运行](#在-linux-上作为服务运行)。
+benchhub 里的一切都要先登录，工作台电脑上的网页也不例外：不用改 YAML，也不用粘贴令牌，但要登录。只要还没有能登录网页的管理员，benchhub 每次启动都会生成一个设置码：打印在终端里（“Setup: open … and enter the setup code ABCD-EFGH-JKMN …”；`logs/benchhub.log` 里只指向那个文件），写在 `benchhub.yaml` 旁边的 `setup-code.txt` 里（只有你自己能读，设置完成后删除），放在启动器打开的网址的 `#` 后面（`#` 后面的部分不会发到服务器，也不会进日志），在 Windows 上还可以在托盘菜单的 **Show setup code** 里找到。想在另一台电脑上创建管理员，就在那台电脑上打开 `http://<工作台电脑>:7300/`，把设置码输进去。要在没有浏览器的 Linux 机器上运行 benchhub，见[在 Linux 上作为服务运行](#在-linux-上作为服务运行)。
 
 手边没有硬件？在 Linux 或 macOS 上运行 `go run ./cmd/fakedev`。它会在伪终端上模拟一块板子：先是 bootloader 倒计时，然后进 shell，并打印出伪终端的路径。添加设备时把这个路径填作串口，再点连接即可。
 

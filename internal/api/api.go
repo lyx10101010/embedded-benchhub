@@ -508,7 +508,7 @@ var (
 	ErrSetupDone = errors.New("benchhub already has an administrator; sign in instead")
 	// ErrBadSetupCode refuses a setup with the wrong setup code. It
 	// never says what the code is.
-	ErrBadSetupCode = errors.New("wrong setup code; it is in the window or log benchhub started in, and in setup-code.txt next to its configuration")
+	ErrBadSetupCode = errors.New("wrong setup code; it is in the window benchhub started in, in setup-code.txt next to its configuration and, on Windows, behind Show setup code in the tray menu")
 )
 
 // setupNeeded tells the page whether to offer setup. It never shows the

@@ -18,7 +18,7 @@ Close any terminal program (PuTTY, SecureCRT, MobaXterm) that has the board's CO
 
 Double-click `benchhub.exe`. The browser opens `http://localhost:7300/`, and benchhub puts an icon in the notification area (click the `^` next to the clock if it is not shown). Click the icon to open the web page again. Right-click it for the menu:
 
-- **Show setup code** appears only while nobody can sign in to the page as an administrator, as on the first start. It opens the page with the one-time setup code already filled in. The code is also in `setup-code.txt` next to `benchhub.exe` and in `logs\benchhub.log`; it is new at every start and the file is deleted once the administrator exists.
+- **Show setup code** appears only while nobody can sign in to the page as an administrator, as on the first start. It opens the page with the one-time setup code already filled in. The code is also in `setup-code.txt` next to `benchhub.exe` (`logs\benchhub.log` only points to that file); it is new at every start and the file is deleted once the administrator exists.
 
 - **Open log file** opens `logs\benchhub.log` with benchhub's messages. The black console window closes by itself once the icon is there, so nothing is left to close by accident.
 - **Quit benchhub** closes every port and stops the program.

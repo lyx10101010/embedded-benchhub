@@ -106,10 +106,13 @@ func (a *App) SetupNeeded() bool {
 	return setupNeededIn(a.cfg)
 }
 
-// AnnounceSetup prints the setup line to w and the log while setup is
+// AnnounceSetup prints the setup line with the code to w while setup is
 // needed, once benchhub listens. A code made later, when setup is needed
-// again, is printed to w and logged too. These, and setup-code.txt, are
-// the only places the code appears.
+// again, is printed to w too. The run log gets the line without the code:
+// the log file may be readable by other accounts, and the logger copies
+// to the console, which shows the code once already. w, setup-code.txt,
+// the launcher's address fragment and the tray are the only places the
+// code appears.
 func (a *App) AnnounceSetup(w io.Writer) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -119,18 +122,18 @@ func (a *App) AnnounceSetup(w io.Writer) {
 	}
 }
 
-// announceSetupLocked prints and logs the setup line. a.mu must be held.
+// announceSetupLocked prints the setup line and logs it without the
+// code. a.mu must be held.
 func (a *App) announceSetupLocked() {
 	st := a.settingsLocked()
 	url := fmt.Sprintf("http://localhost:%d/", st.Port)
 	if len(st.Addresses) > 0 {
 		url = st.Addresses[0].Base + "/"
 	}
-	line := fmt.Sprintf("Setup: open %s and enter the setup code %s to create the first administrator", url, a.setupCode)
 	if a.announce != nil {
-		_, _ = fmt.Fprintln(a.announce, line)
+		_, _ = fmt.Fprintf(a.announce, "Setup: open %s and enter the setup code %s to create the first administrator\n", url, a.setupCode)
 	}
-	a.logger.Info(line)
+	a.logger.Info(fmt.Sprintf("Setup: open %s and enter the setup code from %s next to the configuration to create the first administrator", url, setupCodeFile))
 }
 
 // CompleteSetup creates the first administrator with the setup code.

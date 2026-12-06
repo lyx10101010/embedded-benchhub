@@ -331,8 +331,9 @@ func TestSetupConcurrentOneWins(t *testing.T) {
 	}
 }
 
-// The setup code is printed once at start and to the run log, and nowhere
-// else: no answer, no error and no other log line holds it.
+// The setup code is printed once at start, and nowhere else: the run log
+// names the file instead (it may be readable by other accounts, and it is
+// copied to the console), and no answer or error holds it.
 func TestSetupCodeNotInResponsesOrLogs(t *testing.T) {
 	b := newSetupBench(t, harnessUsers())
 	code := b.app.SetupCode()
@@ -343,7 +344,7 @@ func TestSetupCodeNotInResponsesOrLogs(t *testing.T) {
 	if !strings.HasPrefix(out.String(), line) || !strings.Contains(out.String(), " and enter the setup code "+code+" to create the first administrator\n") || strings.Count(out.String(), "\n") != 1 {
 		t.Fatalf("printed: %q", out.String())
 	}
-	if strings.Count(b.log.String(), code) != 1 || !strings.Contains(b.log.String(), "Setup: open http://") {
+	if strings.Count(b.log.String(), "Setup: open http://") != 1 || !strings.Contains(b.log.String(), "enter the setup code from setup-code.txt next to the configuration") {
 		t.Fatalf("the run log does not have the setup line once:\n%s", b.log.String())
 	}
 
@@ -368,7 +369,7 @@ func TestSetupCodeNotInResponsesOrLogs(t *testing.T) {
 			t.Fatalf("an answer holds the setup code: %s", a)
 		}
 	}
-	if n := strings.Count(b.log.String(), code) + strings.Count(b.log.String(), plain); n != 1 {
+	if n := strings.Count(b.log.String(), code) + strings.Count(b.log.String(), plain); n != 0 {
 		t.Fatalf("the log holds the setup code %d times:\n%s", n, b.log.String())
 	}
 	_ = filepath.WalkDir(filepath.Dir(b.path), func(p string, d fs.DirEntry, err error) error {
@@ -384,9 +385,11 @@ func TestSetupCodeNotInResponsesOrLogs(t *testing.T) {
 }
 
 // setup-code.txt goes when setup is done. When no administrator can sign
-// in again, there is a new code, in a new file and a new log line.
+// in again, there is a new code, in a new file and a new printed line.
 func TestSetupCodeFileRemovedAfterSetup(t *testing.T) {
 	b := newSetupBench(t, nil)
+	var out bytes.Buffer
+	b.app.AnnounceSetup(&out)
 	code := b.app.SetupCode()
 	if b.fileCode() != code {
 		t.Fatalf("setup-code.txt holds %q, want the code", b.fileCode())
@@ -408,8 +411,11 @@ func TestSetupCodeFileRemovedAfterSetup(t *testing.T) {
 	if !b.needed() || again == "" || again == code || b.fileCode() != again {
 		t.Fatalf("setup again: needed %v, new code %v, file %v", b.needed(), again != "" && again != code, b.fileCode() == again)
 	}
-	if !strings.Contains(b.log.String(), "enter the setup code "+again+" to create the first administrator") {
-		t.Fatalf("the new code is not in the run log:\n%s", b.log.String())
+	if !strings.Contains(out.String(), "enter the setup code "+again+" to create the first administrator") {
+		t.Fatalf("the new code is not printed:\n%s", out.String())
+	}
+	if strings.Count(b.log.String(), "Setup: open http://") != 2 || strings.Contains(b.log.String(), again) {
+		t.Fatalf("the run log should name the file for the new code, not hold it:\n%s", b.log.String())
 	}
 	if status, _, raw := b.setup(code, "boss", "boss-password"); status != http.StatusUnauthorized {
 		t.Fatalf("the old code: %d %s", status, raw)
