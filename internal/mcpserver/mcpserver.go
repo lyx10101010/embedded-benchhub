@@ -349,7 +349,7 @@ func toolErr(err error, partial string) error {
 	_, body := api.Classify(err)
 	msg := fmt.Sprintf("[%s] %s", body.Code, body.Error)
 	if partial != "" {
-		msg += "\n--- output seen so far ---\n" + partial
+		msg += "\n--- output seen so far ---\n" + lastLines(partial)
 	}
 	return errors.New(msg)
 }
@@ -651,6 +651,27 @@ func (t *tools) expectArgs(a target.Actor, in expectIn) (*target.Target, *regexp
 	return tg, re, since, nil
 }
 
+// shownLines is how many lines of output a reply shows before a match or
+// a failure. Waiting from an early offset can pass a whole boot log; the
+// lines just before are what explain the result, and console_read shows
+// the rest.
+const shownLines = 40
+
+// lastLines keeps the last shownLines lines of s and says how many it
+// left out.
+func lastLines(s string) string {
+	body := strings.TrimSuffix(s, "\n")
+	lines := strings.Split(body, "\n")
+	if len(lines) <= shownLines {
+		return s
+	}
+	kept := strings.Join(lines[len(lines)-shownLines:], "\n")
+	if strings.HasSuffix(s, "\n") {
+		kept += "\n"
+	}
+	return fmt.Sprintf("(%d earlier lines omitted; console_read shows them)\n%s", len(lines)-shownLines, kept)
+}
+
 func matchText(m stream.Match) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "matched %q at offset %d; continue from next=%d\n", m.Text, m.Start, m.End)
@@ -658,7 +679,7 @@ func matchText(m stream.Match) string {
 		b.WriteString("(output before the match was truncated)\n")
 	}
 	b.WriteString("--- output before the match ---\n")
-	b.WriteString(m.Before)
+	b.WriteString(lastLines(m.Before))
 	return b.String()
 }
 
