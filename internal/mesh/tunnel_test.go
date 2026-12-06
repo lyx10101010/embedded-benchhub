@@ -9,10 +9,12 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/hashicorp/yamux"
 )
 
 // chain is hubs in a line, each linked to the one before it and the one
@@ -345,7 +347,7 @@ func TestTunnelStreamsBounded(t *testing.T) {
 	}
 	defer st.Close()
 	st.SetDeadline(time.Now().Add(5 * time.Second))
-	io.WriteString(st, "GET / HTTP/1.1\r\nHost: lab-c.mesh\r\n"+meshHeadersFrom(l.a.id)+"\r\n")
+	io.WriteString(st, "GET / HTTP/1.1\r\nHost: lab-c.mesh\r\n"+ownerHeaders()+"\r\n")
 	if _, err := http.ReadResponse(bufio.NewReader(st), nil); err == nil {
 		t.Fatal("a stream past lab-c's limit got an answer")
 	}
@@ -401,4 +403,260 @@ func TestProtoThreeRefused(t *testing.T) {
 		l := an.Links()[0]
 		return l.State == "refused" && l.Error == fmt.Sprintf("lab-b refused the link: another mesh protocol (%d)", Proto)
 	})
+}
+
+// fakeTunnel has lab-b of l announce a made-up hub called name, with the
+// key of seed, to lab-c, and open a tunnel to lab-c as that hub. It
+// returns the session of the tunnel, or the error of the handshake.
+func fakeTunnel(t *testing.T, l *meshLine, seed byte, name string) (*yamux.Session, error) {
+	t.Helper()
+	key := meshKey(seed)
+	l.cn.table.learn("lab-b", []Route{route(name, idOf(key), "lab-b", name)}, false)
+	resp, b, conn, br := connect(t, l.bn, "lab-c", l.c.id, 1)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT for lab-c: %d %s", resp.StatusCode, b)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	tc, _, err := dialHandshake(ctx, &bufConn{Conn: conn, r: br}, key, l.c.id, helloAs(name))
+	if err != nil {
+		return nil, err
+	}
+	ys, err := yamux.Client(tc, yamuxConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ys.Close() })
+	return ys, nil
+}
+
+// tunnelsIn is the number of tunnels in at n.
+func tunnelsIn(n *Node) int {
+	n.tmu.Lock()
+	defer n.tmu.Unlock()
+	return len(n.tunnelsIn)
+}
+
+// A neighbour that announces made-up hubs and opens a tunnel as each of
+// them cannot take the tunnel places of a hub: past its share, a new
+// tunnel replaces the one idle longest, so a real hub behind it still
+// gets in. Only when every tunnel carries a stream is a new one refused.
+func TestTunnelPlacesCannotBeExhausted(t *testing.T) {
+	oldIn, oldLink := maxTunnelsIn, maxTunnelsPerLink
+	maxTunnelsIn, maxTunnelsPerLink = 4, 2
+	t.Cleanup(func() { maxTunnelsIn, maxTunnelsPerLink = oldIn, oldLink })
+	l := newLine(t, lineOpts{})
+
+	var fakes []*yamux.Session
+	for i := range 3 {
+		ys, err := fakeTunnel(t, l, byte(40+i), fmt.Sprintf("fake-%d", i))
+		if err != nil {
+			t.Fatalf("fake tunnel %d: %v", i, err)
+		}
+		fakes = append(fakes, ys)
+		time.Sleep(10 * time.Millisecond) // their idle times differ
+	}
+	eventually(t, "the first fake tunnel makes room", func() bool { return fakes[0].IsClosed() })
+	if n := tunnelsIn(l.cn); n != maxTunnelsPerLink {
+		t.Fatalf("lab-c keeps %d tunnels from lab-b", n)
+	}
+
+	// lab-a, behind the same neighbour, still gets in.
+	rt, err := l.an.Transport(principalOf("human", "alice"), "lab-c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, b := get(t, rt, "/real", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("lab-a past the fake tunnels: %d %s", resp.StatusCode, b)
+	}
+	eventually(t, "the second fake tunnel makes room", func() bool { return fakes[1].IsClosed() })
+
+	// With a stream open on each tunnel kept, a new one is refused.
+	l.an.tmu.Lock()
+	out := l.an.tunnelsOut[l.c.id]
+	l.an.tmu.Unlock()
+	held, err := out.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	st, err := fakes[2].OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	st.Write([]byte("G"))
+	eventually(t, "lab-c sees both streams", func() bool {
+		l.cn.tmu.Lock()
+		defer l.cn.tmu.Unlock()
+		for _, tn := range l.cn.tunnelsIn {
+			if tn.idle() {
+				return false
+			}
+		}
+		return true
+	})
+	_, err = fakeTunnel(t, l, 50, "fake-busy")
+	var re *refusedError
+	if !errors.As(err, &re) || !strings.Contains(re.msg, "too many tunnels") {
+		t.Fatalf("a tunnel past busy ones: %v", err)
+	}
+}
+
+// The limit of all tunnels is kept also when tunnels come from several
+// neighbours, and is checked again as a tunnel is kept.
+func TestTunnelLimitCheckedOnInsert(t *testing.T) {
+	oldIn, oldLink := maxTunnelsIn, maxTunnelsPerLink
+	maxTunnelsIn, maxTunnelsPerLink = 2, 2
+	t.Cleanup(func() { maxTunnelsIn, maxTunnelsPerLink = oldIn, oldLink })
+	l := newLine(t, lineOpts{})
+	var wg sync.WaitGroup
+	for i := range 6 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			fakeTunnel(t, l, byte(60+i), fmt.Sprintf("race-%d", i))
+		}()
+	}
+	wg.Wait()
+	if n := tunnelsIn(l.cn); n > maxTunnelsIn {
+		t.Fatalf("lab-c keeps %d tunnels in, past %d", n, maxTunnelsIn)
+	}
+}
+
+// A tunnel in that carries no stream is closed after a while, so a hub
+// that opens tunnels only to hold them keeps none.
+func TestIdleTunnelInCloses(t *testing.T) {
+	old := tunnelIdle
+	tunnelIdle = 100 * time.Millisecond
+	t.Cleanup(func() { tunnelIdle = old })
+	l := newLine(t, lineOpts{})
+	ys, err := fakeTunnel(t, l, 40, "fake-idle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "lab-c closes the idle tunnel", func() bool { return ys.IsClosed() && tunnelsIn(l.cn) == 0 })
+}
+
+// One neighbour may have a relay pass on at most half the streams of the
+// link to the next hop as tunnels, so the link stays usable for others.
+func TestRelayBoundsTunnelsPerNeighbour(t *testing.T) {
+	old := maxStreams
+	maxStreams = 4 // before any node starts
+	t.Cleanup(func() { maxStreams = old })
+	c := newChain(t, "lab-a", "lab-b", "lab-c", "lab-d")
+	b, d := c.nodes[1], c.hubs[3]
+	for i := range maxRelayed() {
+		if resp, body, _, _ := connect(t, b, "lab-c", d.id, 1); resp.StatusCode != http.StatusOK {
+			t.Fatalf("tunnel %d through lab-c: %d %s", i, resp.StatusCode, body)
+		}
+	}
+	resp, body, _, _ := connect(t, b, "lab-c", d.id, 1)
+	if _, code := decodeErr(t, body); resp.StatusCode != http.StatusServiceUnavailable || code != "mesh_busy" {
+		t.Fatalf("a tunnel past lab-b's share: %d %s", resp.StatusCode, body)
+	}
+	// lab-c's own requests to lab-d still have streams.
+	conn, err := c.nodes[2].openStream(context.Background(), "lab-d")
+	if err != nil {
+		t.Fatalf("lab-c to lab-d: %v", err)
+	}
+	conn.Close()
+}
+
+// The hub at the end of a tunnel cannot open streams back to the hub
+// that opened it: they are reset, and they do not keep the tunnel open.
+func TestTunnelOutRefusesStreamsFromTheEnd(t *testing.T) {
+	old := tunnelIdle
+	tunnelIdle = 200 * time.Millisecond
+	t.Cleanup(func() { tunnelIdle = old })
+	l := newLine(t, lineOpts{})
+	tn, err := l.an.tunnelTo(context.Background(), l.c.id, "lab-c", "lab-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var in *tunnel
+	eventually(t, "lab-c has the tunnel", func() bool {
+		l.cn.tmu.Lock()
+		defer l.cn.tmu.Unlock()
+		in = l.cn.tunnelsIn[l.a.id]
+		return in != nil
+	})
+	st, err := in.ys.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	st.SetDeadline(time.Now().Add(5 * time.Second))
+	io.WriteString(st, "GET / HTTP/1.1\r\nHost: lab-a.mesh\r\n\r\n")
+	if _, err := st.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("a stream lab-c opened in the tunnel: %v", err)
+	}
+	eventually(t, "the tunnel still idles out", func() bool { return tn.ys.IsClosed() })
+}
+
+// A tunnel is taken out of its map only when idle, and then before it
+// closes, so a request never gets a tunnel that idled out.
+func TestIdleTunnelForgottenBeforeClose(t *testing.T) {
+	l := newLine(t, lineOpts{})
+	tn, err := l.an.tunnelTo(context.Background(), l.c.id, "lab-c", "lab-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := tn.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tn.forgetIfIdle() {
+		t.Fatal("a tunnel with a stream open was forgotten")
+	}
+	s.Close()
+	if !tn.forgetIfIdle() {
+		t.Fatal("an idle tunnel was kept")
+	}
+	l.an.tmu.Lock()
+	kept := l.an.tunnelsOut[l.c.id]
+	l.an.tmu.Unlock()
+	if kept != nil {
+		t.Fatal("the idle tunnel is still handed out")
+	}
+	if got, err := l.an.tunnelTo(context.Background(), l.c.id, "lab-c", "lab-b"); err != nil || got == tn {
+		t.Fatalf("after the idle tunnel was forgotten: %v, same %v", err, got == tn)
+	}
+}
+
+// A tunnel's hub is shown by the name its routes give it, not by the
+// name it presents in the tunnel's handshake.
+func TestTunnelNameFromRoutes(t *testing.T) {
+	l := newLine(t, lineOpts{})
+	resp, b, conn, br := connect(t, l.bn, "lab-c", l.c.id, 1)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT: %d %s", resp.StatusCode, b)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	// lab-a's key, presenting the name of another hub.
+	tc, _, err := dialHandshake(ctx, &bufConn{Conn: conn, r: br}, l.a.key, l.c.id, helloAs("lab-z"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ys, err := yamux.Client(tc, yamuxConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ys.Close()
+	st, err := ys.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	st.SetDeadline(time.Now().Add(5 * time.Second))
+	io.WriteString(st, "GET /who HTTP/1.1\r\nHost: lab-c.mesh\r\n"+ownerHeaders()+"\r\n")
+	r, err := http.ReadResponse(bufio.NewReader(st), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(r.Body)
+	if p := decodeRecorded(t, body).Principal; p == nil || p.Origin != "lab-a" || p.OriginID != l.a.id {
+		t.Fatalf("principal at lab-c: %+v", p)
+	}
 }

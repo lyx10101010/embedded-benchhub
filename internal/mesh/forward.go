@@ -148,11 +148,18 @@ func (n *Node) dialHub(ctx context.Context, _, addr string) (net.Conn, error) {
 		// The neighbour itself: its link's key is the hub's.
 		return n.openStream(ctx, next)
 	}
-	t, err := n.tunnelTo(ctx, r.ID, r.Hub, next)
-	if err != nil {
-		return nil, err
+	// A tunnel that closed as it was handed out (its idle end, or the
+	// other end) is opened again, once.
+	for try := 0; ; try++ {
+		t, err := n.tunnelTo(ctx, r.ID, r.Hub, next)
+		if err != nil {
+			return nil, err
+		}
+		conn, err := t.open()
+		if err == nil || try > 0 || !t.ys.IsClosed() {
+			return conn, err
+		}
 	}
-	return t.open()
 }
 
 // hopTransport carries the requests of this hub's owner or one of its

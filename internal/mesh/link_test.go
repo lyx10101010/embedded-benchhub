@@ -608,11 +608,11 @@ func TestFullTableResent(t *testing.T) {
 	}
 }
 
-// meshHeadersFrom are the header lines of a request from the owner of
-// lab-a, whose ID is id, for lab-b, as lab-a sends it.
-func meshHeadersFrom(id string) string {
-	return "Benchhub-Mesh-To: lab-b\r\nBenchhub-Mesh-Name: alice\r\nBenchhub-Mesh-Kind: human\r\n" +
-		"Benchhub-Mesh-Origin: " + id + "\r\nBenchhub-Mesh-Origin-Name: lab-a\r\nBenchhub-Mesh-Via: lab-a\r\n"
+// ownerHeaders are the header lines of a request for the owner, alice,
+// of the hub it comes from, as that hub sends it: which hub that is, the
+// link or the tunnel says.
+func ownerHeaders() string {
+	return "Benchhub-Mesh-Name: alice\r\nBenchhub-Mesh-Kind: human\r\n"
 }
 
 // upLinks connects a to b, a dialing, and waits for both sides.
@@ -673,7 +673,7 @@ func TestStreamBackpressure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.WriteString(conn, "GET /flood HTTP/1.1\r\nHost: lab-b.mesh\r\n"+meshHeadersFrom(an.ID())+"\r\n"); err != nil {
+	if _, err := io.WriteString(conn, "GET /flood HTTP/1.1\r\nHost: lab-b.mesh\r\n"+ownerHeaders()+"\r\n"); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(500 * time.Millisecond)
@@ -744,7 +744,7 @@ func TestAcceptedStreamsPastTheLimitAreClosed(t *testing.T) {
 		<-release
 	}))
 	get := func(c io.ReadWriter) error {
-		if _, err := io.WriteString(c, "GET / HTTP/1.1\r\nHost: lab-b.mesh\r\n"+meshHeadersFrom(an.ID())+"\r\n"); err != nil {
+		if _, err := io.WriteString(c, "GET / HTTP/1.1\r\nHost: lab-b.mesh\r\n"+ownerHeaders()+"\r\n"); err != nil {
 			return err
 		}
 		_, err := http.ReadResponse(bufio.NewReader(c), nil)

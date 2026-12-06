@@ -455,6 +455,9 @@ type streamListener struct {
 	count *atomic.Int64
 	// local and remote name this hub and the hub at the other end.
 	local, remote string
+	// used, when set, gets the time in Unix nanoseconds whenever a
+	// stream is accepted or closed: how long a tunnel was idle.
+	used *atomic.Int64
 }
 
 // Accept returns the next stream the other end opened.
@@ -471,12 +474,20 @@ func (l streamListener) Accept() (net.Conn, error) {
 			st.Close()
 			continue
 		}
-		count := l.count
+		count, used := l.count, l.used
+		if used != nil {
+			used.Store(time.Now().UnixNano())
+		}
 		return &streamConn{
-			Stream:  st,
-			local:   Addr{Hub: l.local},
-			remote:  Addr{Hub: l.remote},
-			release: func() { count.Add(-1) },
+			Stream: st,
+			local:  Addr{Hub: l.local},
+			remote: Addr{Hub: l.remote},
+			release: func() {
+				count.Add(-1)
+				if used != nil {
+					used.Store(time.Now().UnixNano())
+				}
+			},
 		}, nil
 	}
 }

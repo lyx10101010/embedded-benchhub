@@ -151,12 +151,14 @@ type Node struct {
 
 	// tmu guards the tunnels: those this hub opened, by the ID of the
 	// hub they go to; those other hubs opened to this one, by the ID of
-	// that hub; and the tunnels being opened, closed when done. tclosed
-	// is set when the node closes.
+	// that hub; and the tunnels being opened, closed when done. relayed
+	// counts the tunnels this hub passes on, by the neighbour that asked
+	// and the one they go on to. tclosed is set when the node closes.
 	tmu           sync.Mutex
 	tunnelsOut    map[string]*tunnel
 	tunnelsIn     map[string]*tunnel
 	tunnelDialing map[string]chan struct{}
+	relayed       map[relayKey]int
 	tclosed       bool
 
 	// goneMu guards gone, the agents of this hub other hubs are told are
@@ -226,6 +228,7 @@ func New(cfg config.Mesh, opts Options) (*Node, error) {
 		tunnelsOut:    map[string]*tunnel{},
 		tunnelsIn:     map[string]*tunnel{},
 		tunnelDialing: map[string]chan struct{}{},
+		relayed:       map[relayKey]int{},
 		goneNow:       make(chan struct{}, 1),
 
 		announceNow: make(chan struct{}, 1),

@@ -44,8 +44,24 @@ const (
 var tunnelIdle = time.Minute
 
 // maxTunnelsIn is the most tunnels other hubs may have open to this one
-// at once. Each hub has one at most: a new one replaces its older one.
-var maxTunnelsIn = 256
+// at once, and maxTunnelsPerLink the most of them one neighbour may have
+// brought, so that a neighbour announcing made-up hubs takes a share
+// only. Each hub has one at most: a new one replaces its older one. When
+// a limit is reached, a new tunnel takes the place of the one that has
+// been without a stream longest (admitLocked). Tests lower them.
+var (
+	maxTunnelsIn      = 256
+	maxTunnelsPerLink = 64
+)
+
+// relayKey is a neighbour that asked this hub for tunnels, and the
+// neighbour they go on to.
+type relayKey struct{ from, to string }
+
+// maxRelayed is the most tunnels one neighbour may have this hub pass on
+// to one other neighbour at once: half the streams of a link, so one
+// neighbour cannot make the link to the next hop busy for every other.
+func maxRelayed() int { return max(1, maxStreams/2) }
 
 // tunnel is one end of a tunnel: to a hub this hub opened it to (out), or
 // from a hub that opened it to this one.
@@ -61,8 +77,16 @@ type tunnel struct {
 	// streams counts the streams open on it: those this hub opened on a
 	// tunnel out, those the other hub opened on a tunnel in.
 	streams atomic.Int64
-	srv     *http.Server // a tunnel in only
+	// A tunnel in only: the server of its streams; via, the ID of the
+	// neighbour that brought it; used, when a stream was last opened or
+	// closed on it, in Unix nanoseconds.
+	srv  *http.Server
+	via  string
+	used atomic.Int64
 }
+
+// idle reports whether no stream is open on t.
+func (t *tunnel) idle() bool { return t.streams.Load() == 0 && t.ys.NumStreams() == 0 }
 
 type tunnelKey struct{}
 
@@ -152,7 +176,7 @@ func (n *Node) tunnelTo(ctx context.Context, id, hub, next string) (*tunnel, err
 			}
 			return nil, err
 		}
-		if !n.spawn(t.watch) {
+		if !n.spawn(t.watch) || !n.spawn(t.acceptNone) {
 			t.ys.Close()
 			return nil, unreachable(hub)
 		}
@@ -244,12 +268,18 @@ func askTunnel(ctx context.Context, conn net.Conn, id, hub string) (*bufio.Reade
 }
 
 // watch follows a tunnel until it closes, and forgets it then. A tunnel
-// out with no stream open for tunnelIdle is closed.
+// out with no stream of this hub open for tunnelIdle is closed; a tunnel
+// in with no stream open for twice that, so that the hub that opened it
+// normally closes it first, and a hub that opens tunnels only to hold
+// them keeps none.
 func (t *tunnel) watch() {
 	n := t.n
 	tick := time.NewTicker(tunnelIdle / 2)
 	defer tick.Stop()
-	idle := 0
+	idle, after := 0, 4
+	if t.out {
+		after = 2
+	}
 	for {
 		select {
 		case <-t.ys.CloseChan():
@@ -266,18 +296,93 @@ func (t *tunnel) watch() {
 			}
 			return
 		case <-tick.C:
+			// On a tunnel out, only this hub's own streams count: the
+			// other end cannot keep it open (acceptNone).
+			busy := t.streams.Load() > 0
 			if !t.out {
-				continue
+				busy = !t.idle()
 			}
-			if t.ys.NumStreams() > 0 {
+			if busy {
 				idle = 0
 				continue
 			}
-			if idle++; idle >= 2 {
+			if idle++; idle >= after && t.forgetIfIdle() {
 				t.ys.Close()
 			}
 		}
 	}
+}
+
+// forgetIfIdle takes t out of its map when no stream of this hub is open
+// on it, so that a request looking for a tunnel now opens a new one
+// rather than get t as it closes, and reports whether it did. A request
+// that got t just before opens its stream on a closed tunnel, and
+// dialHub tries once more.
+func (t *tunnel) forgetIfIdle() bool {
+	n := t.n
+	n.tmu.Lock()
+	defer n.tmu.Unlock()
+	if t.out && t.streams.Load() > 0 || !t.out && !t.idle() {
+		return false
+	}
+	m := n.tunnelsIn
+	if t.out {
+		m = n.tunnelsOut
+	}
+	if m[t.id] == t {
+		delete(m, t.id)
+	}
+	return true
+}
+
+// acceptNone resets every stream the hub at the other end of a tunnel
+// out opens: a tunnel carries the requests of the hub that opened it
+// only, and the other end must not hold memory here, nor keep the tunnel
+// open, with streams nobody reads.
+func (t *tunnel) acceptNone() {
+	for {
+		st, err := t.ys.AcceptStream()
+		if err != nil {
+			return
+		}
+		st.Close()
+	}
+}
+
+// admitLocked decides whether a tunnel in from the hub with ID id,
+// brought by the neighbour with ID via, may be kept. Its own older tunnel
+// counts for nothing, as the new one replaces it. Past maxTunnelsPerLink
+// tunnels brought by via, the one of them without a stream for longest
+// is to be closed for it; past maxTunnelsIn tunnels, the one of all. It
+// returns that tunnel, and false when none is without a stream. n.tmu is
+// held.
+func (n *Node) admitLocked(id, via string) (evict *tunnel, ok bool) {
+	old := n.tunnelsIn[id]
+	total, fromVia := 0, 0
+	for _, t := range n.tunnelsIn {
+		if t == old {
+			continue
+		}
+		total++
+		if t.via == via {
+			fromVia++
+		}
+	}
+	var match func(t *tunnel) bool
+	switch {
+	case fromVia >= maxTunnelsPerLink:
+		match = func(t *tunnel) bool { return t != old && t.via == via }
+	case total >= maxTunnelsIn:
+		match = func(t *tunnel) bool { return t != old }
+	default:
+		return nil, true
+	}
+	for _, t := range n.tunnelsIn {
+		if match(t) && t.idle() && (evict == nil || t.used.Load() < evict.used.Load()) {
+			evict = t
+		}
+	}
+	return evict, evict != nil
 }
 
 // liveTunnel reports whether t is the tunnel in from its hub now.
@@ -295,7 +400,8 @@ func (n *Node) liveTunnel(t *tunnel) bool {
 // what goes through is between them. It refuses a malformed request, a
 // tunnel that has passed MaxPath hubs with the next one, one for a hub it
 // has no route to, and one whose next hop is the neighbour it came from;
-// a link with maxStreams open is busy.
+// a link with maxStreams open is busy, and so is one that carries
+// maxRelayed tunnels of that neighbour already.
 func (n *Node) relay(w http.ResponseWriter, r *http.Request, s *session) {
 	id, hops, ok := parseConnect(r)
 	if !ok {
@@ -321,6 +427,22 @@ func (n *Node) relay(w http.ResponseWriter, r *http.Request, s *session) {
 		n.refuseTunnel(w, s, id, &Error{Code: "mesh_loop", Hub: shown, Msg: fmt.Sprintf("%s reaches hub %s through %s, which asked for the tunnel", self.Name, shown, s.hub)})
 		return
 	}
+	k := relayKey{from: s.id, to: next}
+	n.tmu.Lock()
+	if n.relayed[k] >= maxRelayed() {
+		n.tmu.Unlock()
+		n.refuseTunnel(w, s, id, &Error{Code: "mesh_busy", Hub: shown, Msg: fmt.Sprintf("%s passes on as many tunnels of %s to %s as it may", self.Name, s.hub, next)})
+		return
+	}
+	n.relayed[k]++
+	n.tmu.Unlock()
+	defer func() {
+		n.tmu.Lock()
+		if n.relayed[k]--; n.relayed[k] <= 0 {
+			delete(n.relayed, k)
+		}
+		n.tmu.Unlock()
+	}()
 	conn, err := n.openStream(r.Context(), next)
 	if err != nil {
 		writeMeshErr(w, next, err)
@@ -390,8 +512,12 @@ func pipe(a, b net.Conn) {
 // hub at the other end is taken when it is not this hub, nor the
 // neighbour itself (which has its link), nor ignored here; when its name
 // is valid and not this hub's, it speaks this protocol, and this hub
-// has a route to its ID. Each hub has at most one tunnel here, and a new
-// one replaces the older; past maxTunnelsIn hubs, new ones are refused.
+// has a route to its ID. It is shown by the name of that route, not the
+// one it presented. Each hub has at most one tunnel here, and a new one
+// replaces the older; past the limits, a new one takes the place of the
+// one idle longest, and is refused when every one carries streams
+// (admitLocked). On a race the limits are checked again as the tunnel
+// is kept.
 func (n *Node) serveTunnel(w http.ResponseWriter, r *http.Request, s *session, hops int) {
 	if hops+1 > MaxPath {
 		n.refuseTunnel(w, s, "", &Error{Code: "mesh_loop", Msg: fmt.Sprintf("a tunnel passed more than %d hubs", MaxPath)})
@@ -415,6 +541,7 @@ func (n *Node) serveTunnel(w http.ResponseWriter, r *http.Request, s *session, h
 	n.mu.Unlock()
 	proto := int(n.protoVersion.Load())
 	hello := helloLine{Name: self.Name, Proto: proto, Version: n.opts.Version}
+	var routeName string
 	decide := func(p peer) decision {
 		refused := func(why string) decision { return decision{resultRefused, why} }
 		switch {
@@ -430,12 +557,18 @@ func (n *Node) serveTunnel(w http.ResponseWriter, r *http.Request, s *session, h
 			return refused(fmt.Sprintf("another mesh protocol (%d)", p.Proto))
 		case ignored[p.ID]:
 			return refused("this hub does not accept links from it")
-		case !n.table.hasID(p.ID):
+		}
+		_, r, err := n.table.lookupID(p.ID)
+		if err != nil {
 			return refused("this hub has no route to it")
 		}
+		if r.Hub == self.Name {
+			return refused("its routes give it this hub's name")
+		}
+		routeName = r.Hub
 		n.tmu.Lock()
 		defer n.tmu.Unlock()
-		if n.tunnelsIn[p.ID] == nil && len(n.tunnelsIn) >= maxTunnelsIn {
+		if _, ok := n.admitLocked(p.ID, s.id); !ok {
 			return refused("too many tunnels")
 		}
 		return decision{Result: resultAccepted}
@@ -460,7 +593,10 @@ func (n *Node) serveTunnel(w http.ResponseWriter, r *http.Request, s *session, h
 		tc.Close()
 		return
 	}
-	t := &tunnel{n: n, id: p.ID, hub: p.Name, self: self.Name, ys: ys}
+	// The name the routes give the hub, which its own routes said; the
+	// one it presented is only its word.
+	t := &tunnel{n: n, id: p.ID, hub: routeName, self: self.Name, ys: ys, via: s.id}
+	t.used.Store(time.Now().UnixNano())
 	t.srv = &http.Server{
 		Handler: n.inboundHandler(),
 		ConnContext: func(ctx context.Context, _ net.Conn) context.Context {
@@ -477,13 +613,28 @@ func (n *Node) serveTunnel(w http.ResponseWriter, r *http.Request, s *session, h
 		ys.Close()
 		return
 	}
+	evict, ok := n.admitLocked(p.ID, s.id)
+	if !ok {
+		n.tmu.Unlock()
+		ys.Close()
+		n.noteTunnelRefused(s.hub, p.ID, linkLabel(routeName, p.ID)+": too many tunnels")
+		return
+	}
+	if evict != nil {
+		delete(n.tunnelsIn, evict.id)
+	}
 	old := n.tunnelsIn[p.ID]
 	n.tunnelsIn[p.ID] = t
 	n.tmu.Unlock()
-	if old != nil {
-		old.ys.Close()
+	for _, c := range []*tunnel{old, evict} {
+		if c != nil {
+			c.ys.Close()
+		}
 	}
-	listener := streamListener{ys: ys, count: &t.streams, local: self.Name, remote: t.hub}
+	if evict != nil {
+		n.log.Debug("mesh: idle tunnel closed for another", "closed", evict.id, "for", p.ID, "via", s.hub)
+	}
+	listener := streamListener{ys: ys, count: &t.streams, local: self.Name, remote: t.hub, used: &t.used}
 	if !n.spawn(t.watch) || !n.spawn(func() { t.srv.Serve(listener) }) {
 		ys.Close()
 	}
