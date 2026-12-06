@@ -408,6 +408,15 @@ func (c *Config) RenameUser(from, to string) error {
 			return fmt.Errorf("device %q has a grant for %q, a user of another hub; remove it or choose another name", t.Name, to)
 		}
 	}
+	// A link's users are users of the other hub; one of this hub of the
+	// same name would be taken for them.
+	if c.Mesh != nil {
+		for _, l := range c.Mesh.Links {
+			if slices.Contains(l.Users, to) {
+				return fmt.Errorf("a link to hub %s speaks for a user %q of that hub; choose another name", FormatHubID(l.ID), to)
+			}
+		}
+	}
 	c.Users = slices.Clone(c.Users)
 	c.Users[i].Name = to
 	for j := range c.Targets {

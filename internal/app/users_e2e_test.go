@@ -404,10 +404,13 @@ func TestRemovedUserLosesTokenSessionsAndControl(t *testing.T) {
 // locks the bench out by accident. Nobody drops their own admin flag.
 func TestAdminRemovesSelf(t *testing.T) {
 	b := newDisconnectedBench(t)
+	tokens := map[string]string{}
 	for _, name := range []string{"root", "kim"} {
-		if code, body := b.admin("POST", "/api/v1/admin/users", map[string]any{"name": name, "admin": true, "password": "correct horse"}); code != http.StatusCreated {
+		code, body := b.admin("POST", "/api/v1/admin/users", map[string]any{"name": name, "admin": true, "password": "correct horse"})
+		if code != http.StatusCreated {
 			t.Fatalf("create %s: %d %v", name, code, body)
 		}
+		tokens[name], _ = body["token"].(string)
 	}
 	_, in := b.login("root", "correct horse")
 	session, _ := in["token"].(string)
@@ -449,6 +452,15 @@ func TestAdminRemovesSelf(t *testing.T) {
 	// herself.
 	if code, _ := b.rest("DELETE", "/api/v1/admin/users/alice", humanSecret, nil); code != http.StatusForbidden {
 		t.Fatalf("alice removes alice: %d", code)
+	}
+	// Once kim has no password, nobody can sign in to the page as an
+	// administrator and setup is needed already: her removal protects
+	// nothing, so she may go, with her token.
+	if code, body := b.rest("PATCH", "/api/v1/admin/users/kim", kim, map[string]any{"password": ""}); code != 200 {
+		t.Fatalf("kim removes her password: %d %v", code, body)
+	}
+	if code, body := b.rest("DELETE", "/api/v1/admin/users/kim", tokens["kim"], nil); code != http.StatusNoContent {
+		t.Fatalf("kim, without a password, removes herself: %d %v", code, body)
 	}
 }
 

@@ -111,12 +111,16 @@ func (a *App) RemoveUser(by auth.Principal, name string) error {
 			return noUser(name)
 		}
 		gone = target.Actor{Kind: target.Kind(u.Kind), Name: u.Name}
+		// Refused only when this removal is what would leave nobody to
+		// sign in as an administrator; when setup is needed already, it
+		// protects nothing.
+		neededBefore := setupNeededIn(c)
 		if err := c.RemoveUser(name); err != nil {
 			return err
 		}
 		// changeUsers holds the lock: the check and the removal are one
 		// step, so two administrators cannot both leave at once.
-		if isSelf(by, name) && setupNeededIn(c) {
+		if isSelf(by, name) && !neededBefore && setupNeededIn(c) {
 			return errLastAdmin
 		}
 		return nil

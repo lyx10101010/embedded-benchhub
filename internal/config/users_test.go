@@ -371,14 +371,15 @@ func TestRenameUserMovesGrants(t *testing.T) {
 
 func TestRenameUserRefused(t *testing.T) {
 	for name, c := range map[string]struct{ from, to, want string }{
-		"unknown user":         {"nobody", "somebody", "unknown user"},
-		"bad name":             {"agent-x", "Agent X", "user name"},
-		"empty name":           {"agent-x", " ", "user name"},
-		"name with a slash":    {"agent-x", "a/b", "user name"},
-		"reserved local":       {"agent-x", "local", "reserved"},
-		"reserved benchhub":    {"agent-x", "benchhub", "reserved"},
-		"taken":                {"agent-x", "alice", "taken"},
-		"grant of another hub": {"agent-x", "remote-bob", "another hub"},
+		"unknown user":           {"nobody", "somebody", "unknown user"},
+		"bad name":               {"agent-x", "Agent X", "user name"},
+		"empty name":             {"agent-x", " ", "user name"},
+		"name with a slash":      {"agent-x", "a/b", "user name"},
+		"reserved local":         {"agent-x", "local", "reserved"},
+		"reserved benchhub":      {"agent-x", "benchhub", "reserved"},
+		"taken":                  {"agent-x", "alice", "taken"},
+		"grant of another hub":   {"agent-x", "remote-bob", "another hub"},
+		"user a link speaks for": {"agent-x", "carol", "speaks for"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg, err := load(t, twoBoards)
@@ -386,6 +387,7 @@ func TestRenameUserRefused(t *testing.T) {
 				t.Fatal(err)
 			}
 			cfg.Targets[0].Access = &Access{Grants: []Grant{{User: "remote-bob", Level: "view"}}}
+			cfg.Mesh = &Mesh{Name: "here", Links: []Link{{Users: []string{"carol"}}}}
 			before := cfg.Clone()
 			err = cfg.RenameUser(c.from, c.to)
 			if err == nil || !strings.Contains(err.Error(), c.want) {

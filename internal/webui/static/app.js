@@ -3328,7 +3328,8 @@
   // when nobody else could manage the bench afterwards.
   function renderDeleteSection(u) {
     const you = isYou(u);
-    const last = you && !otherAdmin(u.name);
+    // Only an administrator who can sign in to the page is the last one.
+    const last = you && u.admin && u.kind === "human" && u.has_password && !otherAdmin(u.name);
     $("user-delete-title").textContent = you ? t("Delete your account") : t("Delete");
     $("user-delete").textContent = you ? t("Delete my account") : t("Delete user");
     $("user-delete").disabled = last;
