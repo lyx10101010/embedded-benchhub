@@ -161,6 +161,20 @@ func (a *Auth) Current(p Principal) (Principal, bool) {
 // added later. So do sessions of a user whose password changed: whoever
 // learned the old one is signed out.
 func (a *Auth) SetUsers(users []User) {
+	a.setUsers(users, "", "")
+}
+
+// SetUsersRenaming is SetUsers for a change that renamed the user from to
+// to. The sessions of from follow the user to the new name, in the same
+// step, instead of ending with the old name; they still end when the
+// password changed too. Tokens need nothing: they name no user.
+func (a *Auth) SetUsersRenaming(users []User, from, to string) {
+	a.setUsers(users, from, to)
+}
+
+// setUsers replaces the users. Sessions of from, when it is not empty,
+// become sessions of to first.
+func (a *Auth) setUsers(users []User, from, to string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	before := a.users
@@ -174,16 +188,22 @@ func (a *Auth) SetUsers(users []User) {
 		}
 		return list[i].PasswordHash, true
 	}
-	dropped := false
+	save := false
 	for id, s := range a.sessions {
+		wasName := s.user
+		if from != "" && s.user == from {
+			s.user = to
+			a.sessions[id] = s
+			save = true
+		}
 		now, ok := passwordOf(a.users, s.user)
-		was, _ := passwordOf(before, s.user)
+		was, _ := passwordOf(before, wasName)
 		if !ok || now != was {
 			delete(a.sessions, id)
-			dropped = true
+			save = true
 		}
 	}
-	if dropped {
+	if save {
 		a.saveSessionsLocked()
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -166,5 +167,96 @@ func TestSessionFileSavesLastUseAtMostOnceAMinute(t *testing.T) {
 	a.Lookup(session)
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("a use a minute after the last save was not written: %v", err)
+	}
+}
+
+// renamed is users with the user from called to.
+func renamed(users []User, from, to string) []User {
+	out := slices.Clone(users)
+	for i := range out {
+		if out[i].Name == from {
+			out[i].Name = to
+		}
+	}
+	return out
+}
+
+// A renamed user's sessions follow the user to the new name, in memory and
+// in the file; nobody else's change. The old name no longer signs in, the
+// new one does with the same password.
+func TestRenameKeepsSessions(t *testing.T) {
+	users := testUsers(t)
+	path := filepath.Join(t.TempDir(), "sessions.json")
+	a := restart(users, path, nil)
+	bob, _, _ := login(a, "", "bob", "bob-password")
+	alice, _, _ := login(a, "", "alice", "alice-password")
+
+	next := renamed(users, "bob", "robert")
+	a.SetUsersRenaming(next, "bob", "robert")
+	if p, ok := a.Lookup(bob); !ok || p.Name != "robert" || p.Admin {
+		t.Fatalf("bob's session after the rename: %+v %v", p, ok)
+	}
+	if p, ok := a.Lookup(alice); !ok || p.Name != "alice" || !p.Admin {
+		t.Fatalf("alice's session after bob's rename: %+v %v", p, ok)
+	}
+	if p, ok := a.Lookup("bob-token-0123456789"); !ok || p.Name != "robert" {
+		t.Fatalf("bob's token after the rename: %+v %v", p, ok)
+	}
+	if _, _, ok := login(a, "", "bob", "bob-password"); ok {
+		t.Fatal("the old name still logs in")
+	}
+	if _, _, ok := login(a, "", "robert", "bob-password"); !ok {
+		t.Fatal("the new name does not log in with the same password")
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f sessionFile
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range f.Sessions {
+		if s.User == "bob" {
+			t.Fatalf("the sessions file still names bob: %s", raw)
+		}
+		if s.Hash == hashHex(bob) && s.User != "robert" {
+			t.Fatalf("bob's saved session is %q's", s.User)
+		}
+	}
+	// And after a restart.
+	b := restart(next, path, nil)
+	if p, ok := b.Lookup(bob); !ok || p.Name != "robert" {
+		t.Fatalf("bob's session after the rename and a restart: %+v %v", p, ok)
+	}
+}
+
+// Plain SetUsers, which knows nothing of a rename, ends the sessions of the
+// old name; and a rename that changes the password too ends them as well.
+func TestRenameWithoutFollowingOrWithNewPasswordEndsSessions(t *testing.T) {
+	users := testUsers(t)
+	a := quick(New(users))
+	bob, _, _ := login(a, "", "bob", "bob-password")
+	alice, _, _ := login(a, "", "alice", "alice-password")
+	a.SetUsers(renamed(users, "bob", "robert"))
+	if _, ok := a.Lookup(bob); ok {
+		t.Fatal("a session followed a rename that SetUsers was not told of")
+	}
+
+	a = quick(New(users))
+	bob, _, _ = login(a, "", "bob", "bob-password")
+	alice, _, _ = login(a, "", "alice", "alice-password")
+	next := renamed(users, "bob", "robert")
+	next[1].PasswordHash = hashOf(t, "robert-password")
+	a.SetUsersRenaming(next, "bob", "robert")
+	if _, ok := a.Lookup(bob); ok {
+		t.Fatal("bob's session survived a rename with a new password")
+	}
+	if _, ok := a.Lookup(alice); !ok {
+		t.Fatal("alice lost her session when bob was renamed")
+	}
+	if _, _, ok := login(a, "", "robert", "bob-password"); ok {
+		t.Fatal("the old password logs in after the rename")
 	}
 }
