@@ -88,6 +88,7 @@ var meshAdminRoutes = []struct {
 	{"GET", "/api/v1/admin/mesh", nil},
 	{"PUT", "/api/v1/admin/mesh", map[string]any{"name": "lab-a"}},
 	{"GET", "/api/v1/admin/mesh/activity", nil},
+	{"GET", "/api/v1/admin/mesh/users", nil},
 	{"POST", "/api/v1/admin/mesh/links", map[string]any{"id": idB}},
 	{"PUT", "/api/v1/admin/mesh/links/lab-b", map[string]any{"off": true}},
 	{"DELETE", "/api/v1/admin/mesh/links/lab-b", nil},

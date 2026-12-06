@@ -70,11 +70,19 @@ func (a *App) newMesh(cfg *config.Config) (*mesh.Node, error) {
 		m = *cfg.Mesh.Clone()
 	}
 	events := a.meshEvents
+	a.meshUsersChanged = make(chan struct{}, 1)
 	return mesh.New(m, mesh.Options{
-		Version: a.version,
-		Auth:    a.Auth,
-		Logger:  a.logger,
-		Groups:  a.localGroups,
+		Version:   a.version,
+		Auth:      a.Auth,
+		Logger:    a.logger,
+		Groups:    a.localGroups,
+		Directory: a.meshDirectory,
+		OnDirectory: func() {
+			select {
+			case a.meshUsersChanged <- struct{}{}:
+			default:
+			}
+		},
 		OnEvent: func(e mesh.Event) {
 			events.Add(target.Event{Kind: "mesh", Time: e.Time, Detail: e.Detail})
 		},

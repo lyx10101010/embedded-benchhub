@@ -42,6 +42,23 @@ type MeshManager interface {
 	// MeshActivity is the recent mesh activity: links up and down,
 	// refused handshakes and claims, names in conflict.
 	MeshActivity() []target.Event
+	// MeshUsers lists the users a grant may name: this hub's, then
+	// those of every hub it reaches, as far as the link each is reached
+	// through may speak for them.
+	MeshUsers() []MeshUser
+}
+
+// MeshUser is a user a grant may name.
+type MeshUser struct {
+	// Hub is the name of the user's hub; for this hub's users, this
+	// hub's name, which is empty when it is in no mesh.
+	Hub string `json:"hub"`
+	// Name is the user's name on that hub.
+	Name string `json:"name"`
+	// Kind is human or agent.
+	Kind string `json:"kind"`
+	// Local marks this hub's users, whom a grant names alone.
+	Local bool `json:"local,omitempty"`
 }
 
 // MeshInfo is this hub's place in the mesh, as administrators see it.
@@ -194,6 +211,13 @@ func (s *Server) meshAdminRoutes(admin func(string, http.HandlerFunc)) {
 			evs = []target.Event{}
 		}
 		writeJSON(w, http.StatusOK, evs)
+	})
+	admin("GET /api/v1/admin/mesh/users", func(w http.ResponseWriter, _ *http.Request) {
+		users := m.MeshUsers()
+		if users == nil {
+			users = []MeshUser{}
+		}
+		writeJSON(w, http.StatusOK, users)
 	})
 	admin("POST /api/v1/admin/mesh/links", func(w http.ResponseWriter, r *http.Request) {
 		var l LinkUpdate

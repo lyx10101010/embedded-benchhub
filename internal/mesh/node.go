@@ -43,6 +43,15 @@ type Options struct {
 	// Groups returns the MCP tool groups of this hub's own hardware,
 	// which it announces. It is polled every second.
 	Groups func() []string
+	// Directory returns this hub's users and its last user renames,
+	// which its route carries. It is polled every second, and must not
+	// call the node.
+	Directory func() ([]User, []config.UserRename)
+	// OnDirectory is called after the route table changed, so the users
+	// and renames other hubs list may have changed. It runs on the
+	// node's goroutines and must not block or call the node: it may run
+	// while SetConfig does.
+	OnDirectory func()
 	// OnEvent receives the mesh activity log.
 	OnEvent func(Event)
 	// Logger is the log; nil discards.
@@ -455,6 +464,11 @@ func (n *Node) pollGroups(force bool) {
 	if changed {
 		n.table.setOrigin(g, n.opts.Version, n.epoch)
 	}
+	if n.opts.Directory != nil {
+		// The writers compare what they last sent, so a change goes out
+		// with the next batch.
+		n.table.setDirectory(n.opts.Directory())
+	}
 }
 
 // kickAll asks every link's writer to send what changed, or with full the
@@ -513,6 +527,9 @@ func (n *Node) tableChanged() {
 	}
 	n.conflicts = conflicts
 	n.mu.Unlock()
+	if n.opts.OnDirectory != nil {
+		n.opts.OnDirectory()
+	}
 	slices.Sort(newly)
 	for _, name := range newly {
 		if _, _, err := n.table.lookup(name); err != nil {
@@ -663,6 +680,51 @@ func (n *Node) ID() string { return n.selfPeer().ID }
 
 // Hubs lists the hubs this one can reach, and names in conflict.
 func (n *Node) Hubs() []Hub { return n.table.hubs() }
+
+// HubUsers is what a hub this one reaches says about its users.
+type HubUsers struct {
+	// Name and ID are the hub's name and ID.
+	Name string
+	ID   string
+	// Conflict is set when another hub claims the same name, this hub's
+	// own included: grants to that name cannot tell the two apart.
+	Conflict bool
+	// Listed is whether its route carried its users and renames.
+	Listed bool
+	// Users are its users that the link the route came through may
+	// speak for here: everyone when the link lists no users.
+	Users []User
+	// Renames are its last user renames.
+	Renames []config.UserRename
+}
+
+// Directory lists the hubs this one reaches with their users and
+// renames, sorted by name and ID.
+func (n *Node) Directory() []HubUsers {
+	dir := n.table.directory()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	out := make([]HubUsers, 0, len(dir))
+	for _, d := range dir {
+		h := HubUsers{Name: d.r.Hub, ID: d.r.ID, Conflict: d.conflict, Listed: d.r.Users != nil, Renames: d.r.Renames}
+		var allowed []string
+		s := n.byName[d.via]
+		if s != nil {
+			if ls := n.links[s.id]; ls != nil && ls.sess == s {
+				allowed = ls.cfg.Users
+			} else {
+				s = nil
+			}
+		}
+		for _, u := range d.r.Users {
+			if s != nil && (len(allowed) == 0 || slices.Contains(allowed, u.Name)) {
+				h.Users = append(h.Users, u)
+			}
+		}
+		out = append(out, h)
+	}
+	return out
+}
 
 // Reachable reports whether requests for hub have a route: it is known
 // and not in conflict.

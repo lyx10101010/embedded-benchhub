@@ -83,6 +83,9 @@ type App struct {
 	// holders released by the grace. meshLog writes it to disk.
 	meshEvents *target.EventLog
 	meshLog    *audit.Log
+	// meshUsersChanged wakes followLoop: the users or renames other hubs
+	// list may have changed.
+	meshUsersChanged chan struct{}
 }
 
 // runner stops the consoles of one target and waits for them to let go of
@@ -441,6 +444,7 @@ func (a *App) Start(ctx context.Context) {
 	go a.updateLoop(ctx)
 	go a.node.Run(ctx)
 	go a.graceLoop(ctx)
+	go a.followLoop(ctx)
 }
 
 // startTargetLocked runs the consoles and probe of a target if the app has

@@ -476,8 +476,10 @@ func (c *Config) RemoveUser(name string) error {
 // reserved and must not be another user's. No plain grant may name it
 // either: whoever added that grant meant someone else, and the renamed
 // user would get it. Grants to name@hub are users of other hubs and
-// never clash. Renaming a user to the name they have
-// changes nothing. Nothing changes when the rename is refused.
+// never clash. The rename is added to mesh.renames, so that other hubs
+// move their grants to name@<this hub> along. Renaming a user to the
+// name they have changes nothing. Nothing changes when the rename is
+// refused.
 func (c *Config) RenameUser(from, to string) error {
 	i := slices.IndexFunc(c.Users, func(u User) bool { return u.Name == from })
 	if i < 0 {
@@ -512,6 +514,7 @@ func (c *Config) RenameUser(from, to string) error {
 	}
 	c.Users = slices.Clone(c.Users)
 	c.Users[i].Name = to
+	c.recordRename(from, to)
 	for j := range c.Targets {
 		t := &c.Targets[j]
 		if t.Access == nil || !slices.ContainsFunc(t.Access.Grants, func(g Grant) bool { return g.User == from }) {

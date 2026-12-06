@@ -1,0 +1,227 @@
+package config
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+// grantUsers lists the users of a board's grants.
+func grantUsers(c *Config, board string) []string {
+	var out []string
+	for _, t := range c.Targets {
+		if t.Name == board && t.Access != nil {
+			for _, g := range t.Access.Grants {
+				out = append(out, g.User)
+			}
+		}
+	}
+	return out
+}
+
+// followCfg is a hub-a with grants to users of hub-b and hub-c.
+func followCfg(t *testing.T) *Config {
+	t.Helper()
+	c, err := load(t, twoBoards)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Mesh = &Mesh{Name: "hub-a"}
+	c.Targets[0].Access = &Access{Grants: []Grant{
+		{User: "alice@hub-b", Level: "operate"},
+		{User: "bob@hub-b", Level: "view"},
+		{User: "alice@*", Level: "view"},
+		{User: "alice", Level: "manage"},
+		{User: "carol@hub-c", Level: "view"},
+	}}
+	return c
+}
+
+func TestRenameUserIsRecorded(t *testing.T) {
+	c, err := load(t, twoBoards)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RenameUser("alice", "alicia"); err != nil {
+		t.Fatal(err)
+	}
+	c.Mesh = &Mesh{Name: "hub-a"}
+	for i := range MaxRenames + 3 {
+		from, to := "alicia", "alice"
+		if i%2 == 1 {
+			from, to = to, from
+		}
+		if err := c.RenameUser(from, to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rs := c.Mesh.Renames
+	if len(rs) != MaxRenames || rs[0].Seq != 4 || rs[len(rs)-1].Seq != MaxRenames+3 {
+		t.Fatalf("kept %d renames, seq %d..%d", len(rs), rs[0].Seq, rs[len(rs)-1].Seq)
+	}
+	if err := c.CheckMesh(); err != nil {
+		t.Fatal(err)
+	}
+	// Renaming to the same name, or a refused rename, records nothing.
+	before := len(c.Mesh.Renames)
+	cur := c.Users[0].Name
+	if err := c.RenameUser(cur, cur); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RenameUser(cur, "agent-x"); err == nil {
+		t.Fatal("rename to a taken name allowed")
+	}
+	if len(c.Mesh.Renames) != before || c.Mesh.Renames[before-1].Seq != MaxRenames+3 {
+		t.Fatalf("renames changed: %+v", c.Mesh.Renames[before-1])
+	}
+}
+
+func TestBadFollowStateRefused(t *testing.T) {
+	for _, m := range []Mesh{
+		{Renames: []UserRename{{Seq: 0, From: "a", To: "b"}}},
+		{Renames: []UserRename{{Seq: 1, From: "a", To: "a"}}},
+		{Renames: []UserRename{{Seq: 1, From: "a", To: "Bad Name"}}},
+		{Renames: []UserRename{{Seq: 2, From: "a", To: "b"}, {Seq: 2, From: "b", To: "c"}}},
+		{Applied: map[string]int64{"hub-b": 1}},
+		{Applied: map[string]int64{idB: -1}},
+		{KnownHubs: map[string]string{"x": "hub-b"}},
+		{KnownHubs: map[string]string{idB: "Hub B"}},
+	} {
+		c := &Config{Mesh: &m}
+		if err := c.CheckMesh(); err == nil {
+			t.Errorf("%+v accepted", m)
+		}
+	}
+}
+
+func TestCleanRenames(t *testing.T) {
+	in := []UserRename{
+		{Seq: 3, From: "b", To: "c"},
+		{Seq: 1, From: "a", To: "b"},
+		{Seq: 1, From: "x", To: "y"},
+		{Seq: -1, From: "a", To: "b"},
+		{Seq: 4, From: "a", To: "a"},
+		{Seq: 5, From: "../x", To: "a"},
+	}
+	got := CleanRenames(in)
+	if len(got) != 2 || got[0] != (UserRename{1, "a", "b"}) || got[1].Seq != 3 {
+		t.Fatalf("%+v", got)
+	}
+	var many []UserRename
+	for i := range 100 {
+		many = append(many, UserRename{Seq: int64(i + 1), From: "a", To: "b"})
+	}
+	if got := CleanRenames(many); len(got) != MaxRenames || got[0].Seq != 37 {
+		t.Fatalf("kept %d from seq %d", len(got), got[0].Seq)
+	}
+}
+
+func TestFollowUserRenames(t *testing.T) {
+	c := followCfg(t)
+	hubB := ReachedHub{ID: idB, Name: "hub-b", Listed: true, Renames: []UserRename{{Seq: 7, From: "x", To: "y"}}}
+	// First seen: the renames so far happened before this hub followed.
+	notes, changed := c.FollowHubs([]ReachedHub{hubB})
+	if !changed || len(notes) != 0 || c.Mesh.Applied[idB] != 7 || c.Mesh.KnownHubs[idB] != "hub-b" {
+		t.Fatalf("first seen: %v %v %+v", notes, changed, c.Mesh)
+	}
+	if notes, changed := c.FollowHubs([]ReachedHub{hubB}); changed || notes != nil {
+		t.Fatalf("again: %v %v", notes, changed)
+	}
+	// A swap: alice -> tmp, bob -> alice, tmp -> bob.
+	hubB.Renames = append(hubB.Renames,
+		UserRename{Seq: 8, From: "alice", To: "tmp"},
+		UserRename{Seq: 9, From: "bob", To: "alice"},
+		UserRename{Seq: 10, From: "tmp", To: "bob"})
+	notes, changed = c.FollowHubs([]ReachedHub{hubB})
+	if !changed || len(notes) != 3 {
+		t.Fatalf("swap: %v %v", notes, changed)
+	}
+	got := grantUsers(c, "b1")
+	want := []string{"bob@hub-b", "alice@hub-b", "alice@*", "alice", "carol@hub-c"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("after the swap: %v", got)
+	}
+	if g := c.Targets[0].Access.Grants; g[0].Level != "operate" || g[1].Level != "view" {
+		t.Fatalf("levels did not follow: %+v", g)
+	}
+	if c.Mesh.Applied[idB] != 10 {
+		t.Fatalf("applied %d", c.Mesh.Applied[idB])
+	}
+	for i := range c.Targets {
+		if err := c.CheckAccess(&c.Targets[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Away for more than MaxRenames: what is still listed is applied,
+	// and the gap is said.
+	var rs []UserRename
+	for i := range MaxRenames {
+		rs = append(rs, UserRename{Seq: int64(100 + i), From: "q", To: "r"})
+	}
+	rs[len(rs)-1] = UserRename{Seq: int64(100 + MaxRenames - 1), From: "bob", To: "robert"}
+	hubB.Renames = rs
+	notes, _ = c.FollowHubs([]ReachedHub{hubB})
+	if len(notes) != 2 || !strings.Contains(notes[0], "may name old users") || grantUsers(c, "b1")[0] != "robert@hub-b" {
+		t.Fatalf("gap: %v %v", notes, grantUsers(c, "b1"))
+	}
+}
+
+func TestFollowRenameDropsStaleGrant(t *testing.T) {
+	c := followCfg(t)
+	c.Targets[0].Access.Grants = append(c.Targets[0].Access.Grants, Grant{User: "alicia@hub-b", Level: "manage"})
+	hubB := ReachedHub{ID: idB, Name: "hub-b", Listed: true}
+	c.FollowHubs([]ReachedHub{hubB})
+	hubB.Renames = []UserRename{{Seq: 1, From: "alice", To: "alicia"}}
+	c.FollowHubs([]ReachedHub{hubB})
+	n := 0
+	for _, g := range c.Targets[0].Access.Grants {
+		if g.User == "alicia@hub-b" {
+			n++
+			if g.Level != "operate" {
+				t.Fatalf("the stale grant won: %+v", g)
+			}
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d grants for alicia@hub-b", n)
+	}
+}
+
+func TestFollowHubRename(t *testing.T) {
+	c := followCfg(t)
+	c.FollowHubs([]ReachedHub{{ID: idB, Name: "hub-b"}, {ID: idC, Name: "hub-c"}})
+	notes, changed := c.FollowHubs([]ReachedHub{{ID: idB, Name: "hub-z"}, {ID: idC, Name: "hub-c"}})
+	if !changed || len(notes) != 2 || !strings.Contains(notes[0], "hub-b is now called hub-z") {
+		t.Fatalf("%v %v", notes, changed)
+	}
+	want := []string{"alice@hub-z", "bob@hub-z", "alice@*", "alice", "carol@hub-c"}
+	if got := grantUsers(c, "b1"); !slices.Equal(got, want) {
+		t.Fatalf("%v", got)
+	}
+	if c.Mesh.KnownHubs[idB] != "hub-z" {
+		t.Fatalf("known %+v", c.Mesh.KnownHubs)
+	}
+}
+
+func TestFollowOnlyHubsGrantsName(t *testing.T) {
+	c := followCfg(t)
+	idD := "dddddddddddddddddddddddddddddddd"
+	c.FollowHubs([]ReachedHub{{ID: idD, Name: "hub-d", Listed: true, Renames: []UserRename{{Seq: 3, From: "a", To: "b"}}}})
+	if _, ok := c.Mesh.KnownHubs[idD]; ok {
+		t.Fatalf("a hub no grant names was remembered: %+v", c.Mesh)
+	}
+	// A hub that a grant no longer names is forgotten.
+	c.FollowHubs([]ReachedHub{{ID: idC, Name: "hub-c", Listed: true}})
+	c.Targets[0].Access.Grants = c.Targets[0].Access.Grants[:4]
+	c.FollowHubs([]ReachedHub{{ID: idC, Name: "hub-c", Listed: true}})
+	if len(c.Mesh.KnownHubs) != 0 || len(c.Mesh.Applied) != 0 {
+		t.Fatalf("hub-c kept: %+v", c.Mesh)
+	}
+	// This hub's own name, from a hub in conflict with it, is skipped.
+	c.Targets[0].Access.Grants = append(c.Targets[0].Access.Grants, Grant{User: "x@hub-b", Level: "view"})
+	c.FollowHubs([]ReachedHub{{ID: idB, Name: "hub-b"}})
+	c.FollowHubs([]ReachedHub{{ID: idB, Name: "hub-a"}})
+	if got := grantUsers(c, "b1"); !slices.Contains(got, "x@hub-b") {
+		t.Fatalf("moved to this hub's name: %v", got)
+	}
+}

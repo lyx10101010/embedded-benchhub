@@ -133,6 +133,11 @@ mesh:
       address: 192.0.2.20:7300   # optional: without it the link is dynamic
       users: [alice, claude]     # who lab-b may speak for here; omitted: everyone
       off: false            # keeps the link configured but down
+  # Kept by benchhub, not edited (see "Other hubs' users, and renames that follow"):
+  renames:                  # this hub's last 64 user renames, which other hubs follow
+    - {seq: 1, from: bob, to: robert}
+  applied: {91d25c07e8b34f16a2d97704bb3ec5a8: 4}       # by hub ID: its last rename applied here
+  known_hubs: {91d25c07e8b34f16a2d97704bb3ec5a8: lab-b} # by hub ID: its name, for hub renames
 ```
 
 An older mesh section that names hubs instead of IDs is refused at start, with a message telling you to remove its `id` and its links and add the hubs again.
@@ -170,15 +175,25 @@ In the page this is **Users of other hubs** on the device's **Access** tab. A gr
 - `name@hub` is that hub's user: the hub they sign in to, also when their requests reach this hub through a hub in the middle. A grant to `name@<this hub>` is refused: write the name alone.
 - `name@*` is that name on any linked hub. A `name@<hub>` grant wins over it for that hub's user.
 
-On the **Access** tab, type a plain name for this hub's users (the field suggests them) and `name@hub` for a user of another hub. The note under each grant says which it is. The levels and their rules are the same as for local users (`none` hides the board, which then reads as not found; `forbidden` for what the level does not allow). Connecting, disconnecting, power and flashing need `operate` on the whole board: a grant limited to some consoles shows the board but does not allow them, and the page disables **Connect** and says why.
+On the **Access** tab, the user field suggests this hub's users by name, the users of every hub this one reaches as `name@hub` ("person of lab-b"), and each of their names as `name@*` ("bob of any linked hub"). A user of a hub that is not reached now can still be typed as `name@hub`. The note under each grant says which it is, and warns when a reached hub lists no user of that name that its link may speak for here. The levels and their rules are the same as for local users (`none` hides the board, which then reads as not found; `forbidden` for what the level does not allow). Connecting, disconnecting, power and flashing need `operate` on the whole board: a grant limited to some consoles shows the board but does not allow them, and the page disables **Connect** and says why.
 
 **Upgrading.** Before this, a grant to `bob` applied to every hub's `bob`. The first start of a newer version rewrites each grant whose name is not a user of this hub to `name@*`, so it keeps working for the users of other hubs it was meant for, and records that in `benchhub.yaml` (`grants_by_hub: true`) so it happens once; the run log lists the grants it rewrote. A grant whose name is a user of this hub stays as it is and from then on means that user only: give a user of another hub of the same name a `name@hub` grant of their own.
 
-**Renaming a hub** to a name that grants on it give to another hub (`x@<new name>`) is refused: remove those grants first. Grants on other hubs that name this hub's users as `x@<old name>` must be changed there.
+**Renaming a hub** to a name that grants on it give to another hub (`x@<new name>`) is refused: remove those grants first. Other hubs follow the rename (below): their grants to `x@<old name>` become `x@<new name>`.
+
+### Other hubs' users, and renames that follow
+
+Each hub's route, which reaches every hub of the mesh, carries the names and kinds of its users (at most 256) and its last 64 user renames. That is where the **Access** tab's suggestions come from (`GET /api/v1/admin/mesh/users`, administrators only). A hub lists another hub's users only as far as the link they come through may speak for them here: when this hub's link to `lab-b` lists `alice` only, it lists `alice@lab-b` and `alice@lab-c` (behind `lab-b`) and nobody else of theirs. A hub of an older version sends no users, and passes on none from the hubs behind it; its users are typed by hand.
+
+- **A user renamed** on their hub (in **Settings → Users** or with `benchhub user rename`) is added to that hub's `mesh.renames`, numbered by a `seq` that only grows. Every hub that grants that user moves the grant along: `alice@lab-b` becomes `alicia@lab-b`, at the same level and consoles. Renames are applied in order, so a swap (alice → tmp, bob → alice, tmp → bob) comes out right. Each grant moved is an entry of the activity log, for example "grant alice@lab-b → alicia@lab-b on imx". A grant the board already had for the new name is dropped: it was for a user who did not exist when the rename was made.
+- **A hub renamed** keeps its ID, so the hubs that grant its users move their grants from `x@<old name>` to `x@<new name>`.
+- **A hub that was away** catches up when it reaches the other hub again. When more than 64 renames happened meanwhile, the activity log says that grants to users of that hub may name old users: check them on the **Access** tabs.
+- What a hub has followed is in its `benchhub.yaml`: `mesh.applied` (by hub ID, the last rename applied) and `mesh.known_hubs` (by hub ID, its name). Only hubs that a grant here names are kept. A hub met for the first time, or granted for the first time, starts from its latest rename: renames before that were not for these grants.
+- Hubs in conflict (two IDs of one name) are not followed until the conflict is solved. `name@*` grants and the links' `users` lists are never changed: a link's list of a renamed user is changed by hand.
 
 On a user's page (the **Users** tab) the table of boards lists this hub's boards only, with a note under it: "Boards of other hubs are granted on those hubs: lab-b, lab-c." Each owner grants access to their own boards.
 
-A grant to `bob@lab-b` is a grant to whoever `lab-b` says is `bob`, which is why each link has a list of the users it may speak for (below). Those lists hold plain names: each belongs to one link, so it is clear which hub's users it means. When a user is renamed on their own hub, change the name in the links and the `name@hub` grants of every hub that lists them too.
+A grant to `bob@lab-b` is a grant to whoever `lab-b` says is `bob`, which is why each link has a list of the users it may speak for (below). Those lists hold plain names: each belongs to one link, so it is clear which hub's users it means. When a user is renamed on their own hub, the `name@hub` grants of the other hubs follow (above); change the name in the links' lists by hand.
 
 ### Who a user of another hub is
 
@@ -193,6 +208,7 @@ A grant to `bob@lab-b` is a grant to whoever `lab-b` says is `bob`, which is why
 
 - **Trust is hop by hop.** A hub believes which user a request is for only from a hub it has a link to, and only for the users that link's `users` list allows (everyone when the list is empty). A hub in the middle checks the same for its own neighbours, so each owner's list holds on the whole way behind it. A request a link may not carry is refused with `forbidden`, for example "lab-c does not let lab-b speak for alice here", and the refusal goes into the activity log: once per neighbour and user in 10 minutes, with the number of refusals left out since, so a page or an agent polling the board list does not crowd out the link events. Every request is still refused. The hub asking keeps such a refusal for a minute before it lists that hub's boards for the user again.
 - **Accepting a request is the decision to trust.** A hub you link to can speak for any user its link allows, including users signed in to hubs behind it, and it can announce routes to any hub name. A grant to a user name (`bob`) applies to whoever a linked hub says is `bob`. So add only hubs whose owners you trust with those users, compare the ID before you click **Add**, and narrow the link's `users` to the people and agents who need your boards from there. When you narrow a link, what that hub's users who are no longer on the list hold on your boards is released at once, with the entry "control released: lab-a may no longer speak for bob here" in the board's timeline. **Remove** a link, or **Ignore** a hub, to end the trust.
+- **User names are shared.** Every hub of the mesh learns the names and kinds of every other hub's users, and their renames, from the routes (see "Other hubs' users, and renames that follow"); never a token, password or key. Renames move only grants of the form `x@<that hub>`. A linked hub you trust can pass on false renames for the hubs behind it, as it can pass on false routes; a moved grant still lets in only the users that the link's `users` list allows.
 - **No secrets are shared.** Hubs know each other by the hash of a public key, the ID; nothing a hub gives another can be used to impersonate either of them, and nothing needs to be copied between hubs but a public ID. A hub's private key never leaves its `benchhub.yaml`.
 - **Links are encrypted and authenticated.** A link is a WebSocket on the hub's web port with mutual TLS 1.3 inside it. Each side presents a certificate of its key, and the ID is the hash of that key, so each side knows whose key the other holds. A hub that dials checks the ID of the hub it reaches before it says anything, so a hub at that address with another key learns nothing. What a listener on the network sees is encrypted; a man in the middle without a linked hub's key cannot take its place, and a recorded session cannot be replayed. Only a hub the acceptor has a link to, that is on, reaches a session; any other gets "pending" or "refused" and no session. Failed handshakes and new requests slow down the next ones from the same address, as failed password logins do.
 - **Discovery is a hint.** What a LAN broadcast says (a name, an ID, a port) can be said by anyone on the LAN, and it only fills the **Nearby hubs** list. It links nothing and proves nothing: adding a nearby hub shows its full ID to compare with that hub's own **Settings → Mesh**, and the ID decides.
@@ -247,4 +263,5 @@ An agent's MCP server is its own hub; nothing changes in its setup. `list_target
 
 - Hub names: 1 to 32 lower-case letters, digits or `-`, starting with a letter or digit.
 - At most 32 links per hub, 16 hubs on a path, 256 routes from one neighbour, 256 open requests or console streams per link.
+- A route lists at most 256 users of its hub and its last 64 renames. When the directories of many hubs do not fit in one announcement, those of the farthest hubs are left out; their boards are still reached, and their users are typed by hand.
 - A listing waits up to 3 s for each hub; a hub that has not answered by then is shown as not answering.

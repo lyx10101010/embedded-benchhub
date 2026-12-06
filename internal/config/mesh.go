@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"regexp"
 	"slices"
@@ -34,6 +35,17 @@ type Mesh struct {
 	HolderGrace string `yaml:"holder_grace,omitempty" json:"holder_grace,omitempty"`
 	// Links are the hubs this hub talks to directly.
 	Links []Link `yaml:"links,omitempty" json:"links"`
+	// Renames are this hub's last MaxRenames user renames, oldest first.
+	// Its route carries them, so that other hubs move their grants to
+	// the new names.
+	Renames []UserRename `yaml:"renames,omitempty" json:"-"`
+	// Applied is, by hub ID, the seq of the last rename of that hub
+	// whose grants this hub moved.
+	Applied map[string]int64 `yaml:"applied,omitempty" json:"-"`
+	// KnownHubs is, by hub ID, the name that hub had when this hub last
+	// reached it, so that grants follow when it is renamed. Only hubs
+	// that a grant names are kept, here and in Applied.
+	KnownHubs map[string]string `yaml:"known_hubs,omitempty" json:"-"`
 
 	// OldID is read only to refuse a file from before hub keys, with a
 	// message saying what to do instead.
@@ -149,6 +161,9 @@ func (m *Mesh) Clone() *Mesh {
 	}
 	out := *m
 	out.Ignored = slices.Clone(m.Ignored)
+	out.Renames = slices.Clone(m.Renames)
+	out.Applied = maps.Clone(m.Applied)
+	out.KnownHubs = maps.Clone(m.KnownHubs)
 	if m.Discovery != nil {
 		d := *m.Discovery
 		out.Discovery = &d
@@ -218,6 +233,9 @@ func (c *Config) CheckMesh() error {
 			return fmt.Errorf("mesh: two links to hub %s; give each hub one", FormatHubID(l.ID))
 		}
 		seenID[l.ID] = true
+	}
+	if err := checkFollowed(m); err != nil {
+		return err
 	}
 	return checkIgnored(own, m)
 }

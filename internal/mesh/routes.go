@@ -2,6 +2,7 @@ package mesh
 
 import (
 	"cmp"
+	"encoding/json"
 	"regexp"
 	"slices"
 	"sync"
@@ -16,6 +17,10 @@ const MaxPath = 16
 // MaxRoutes is the most routes one neighbour may have sent. It bounds the
 // memory a misbehaving neighbour can take.
 const MaxRoutes = 256
+
+// MaxUsers is the most users one hub's route may list. A hub with more
+// lists the first of them by name.
+const MaxUsers = 256
 
 // idPattern is a hub ID: 16 random bytes in lower-case hex.
 var idPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -36,6 +41,51 @@ type Route struct {
 	// Epoch is the origin's start time in Unix seconds, so a restart is
 	// visible.
 	Epoch int64 `json:"epoch"`
+	// Users are the origin's users, at most MaxUsers, so that a grant can
+	// be given to one of them. Absent from a hub that predates them, and
+	// from a route whose directory did not fit in an announcement.
+	Users []User `json:"users,omitempty"`
+	// Renames are the origin's last user renames, at most
+	// config.MaxRenames, so that other hubs move their grants along.
+	Renames []config.UserRename `json:"renames,omitempty"`
+}
+
+// User is one user of a hub, as its route lists it.
+type User struct {
+	// Name is the user's name on that hub.
+	Name string `json:"name"`
+	// Kind is human or agent.
+	Kind string `json:"kind"`
+}
+
+// cleanUsers returns the valid users of us, one per name, at most
+// MaxUsers, sorted by name.
+func cleanUsers(us []User) []User {
+	var out []User
+	for _, u := range us {
+		if len(out) == MaxUsers {
+			break
+		}
+		if (u.Kind != config.KindHuman && u.Kind != config.KindAgent) || config.CheckUserName(u.Name) != nil {
+			continue
+		}
+		out = append(out, u)
+	}
+	slices.SortStableFunc(out, func(a, b User) int { return cmp.Compare(a.Name, b.Name) })
+	return slices.CompactFunc(out, func(a, b User) bool { return a.Name == b.Name })
+}
+
+// cleanDirectory keeps only the valid parts of the users and renames r
+// carries, within their limits. A route whose users were all invalid
+// lists nobody, which is not the same as listing no directory.
+func cleanDirectory(r *Route) {
+	if r.Users != nil {
+		r.Users = cleanUsers(r.Users)
+		if r.Users == nil {
+			r.Users = []User{}
+		}
+	}
+	r.Renames = config.CleanRenames(r.Renames)
 }
 
 // Hub is one entry of the table as people see it.
@@ -84,6 +134,8 @@ type originData struct {
 	groups  []string
 	version string
 	epoch   int64
+	users   []User
+	renames []config.UserRename
 }
 
 // newTable returns an empty table for the hub self with ID selfID.
@@ -95,7 +147,24 @@ func newTable(self, selfID string) *table {
 func (t *table) setOrigin(groups []string, version string, epoch int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.origin = originData{groups: slices.Clone(groups), version: version, epoch: epoch}
+	t.origin.groups, t.origin.version, t.origin.epoch = slices.Clone(groups), version, epoch
+}
+
+// setDirectory sets the users and renames this hub announces about
+// itself, and reports whether they changed.
+func (t *table) setDirectory(users []User, renames []config.UserRename) bool {
+	r := Route{Users: users, Renames: renames}
+	if r.Users == nil {
+		r.Users = []User{}
+	}
+	cleanDirectory(&r)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if slices.Equal(r.Users, t.origin.users) && slices.Equal(r.Renames, t.origin.renames) && t.origin.users != nil {
+		return false
+	}
+	t.origin.users, t.origin.renames = r.Users, r.Renames
+	return true
 }
 
 // SetSelf changes this hub's name and ID, as a rename does at run time.
@@ -146,6 +215,8 @@ func (t *table) acceptable(from string, r Route) bool {
 func copyRoute(r Route) Route {
 	r.Path = slices.Clone(r.Path)
 	r.Groups = slices.Clone(r.Groups)
+	r.Users = slices.Clone(r.Users)
+	r.Renames = slices.Clone(r.Renames)
 	return r
 }
 
@@ -170,7 +241,9 @@ func (t *table) learn(from string, routes []Route, full bool) (dropped int) {
 			dropped++
 			continue
 		}
-		cur[k] = copyRoute(r)
+		r = copyRoute(r)
+		cleanDirectory(&r)
+		cur[k] = r
 	}
 	if len(cur) == 0 {
 		delete(t.rib, from)
@@ -255,6 +328,8 @@ func (t *table) originRoute() Route {
 		Groups:  slices.Clone(t.origin.groups),
 		Version: t.origin.version,
 		Epoch:   t.origin.epoch,
+		Users:   slices.Clone(t.origin.users),
+		Renames: slices.Clone(t.origin.renames),
 	}
 }
 
@@ -345,5 +420,68 @@ func (t *table) announce(to string) []Route {
 		r.Path = append([]string{t.self}, r.Path...)
 		out = append(out, r)
 	}
+	fitDirectories(out, directoryBudget)
+	return out
+}
+
+// directoryBudget is how many bytes of one announcement the hubs' users
+// and renames may take, so that it stays well under maxControlLine.
+const directoryBudget = maxControlLine * 3 / 4
+
+// fitDirectories leaves out the users and renames of routes until those
+// of the rest, with the routes themselves, fit in budget bytes: those of
+// the farthest hubs first, as the nearest are the likeliest to be
+// granted. A route left without them is a route of a hub that lists no
+// directory; it still leads there.
+func fitDirectories(rs []Route, budget int) {
+	order := make([]int, len(rs))
+	sizes := make([]int, len(rs))
+	for i, r := range rs {
+		order[i] = i
+		bare := r
+		bare.Users, bare.Renames = nil, nil
+		b, _ := json.Marshal(bare)
+		budget -= len(b)
+		if r.Users != nil || r.Renames != nil {
+			u, _ := json.Marshal(r.Users)
+			n, _ := json.Marshal(r.Renames)
+			sizes[i] = len(u) + len(n) + len(`,"users":,"renames":`)
+		}
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(len(rs[a].Path), len(rs[b].Path)) })
+	for _, i := range order {
+		if sizes[i] <= budget {
+			budget -= sizes[i]
+			continue
+		}
+		rs[i].Users, rs[i].Renames = nil, nil
+	}
+}
+
+// directory is one hub's entry of the directory: its best route, which
+// neighbour it came from, and whether another hub claims its name.
+type directory struct {
+	via      string
+	r        Route
+	conflict bool
+}
+
+// directory returns every hub this one reaches, other than itself, with
+// its best route.
+func (t *table) directory() []directory {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	bs := t.bests()
+	ids := map[string]int{}
+	for k := range bs {
+		ids[k.hub]++
+	}
+	out := make([]directory, 0, len(bs))
+	for k, b := range bs {
+		out = append(out, directory{via: b.via, r: copyRoute(b.r), conflict: ids[k.hub] > 1 || k.hub == t.self})
+	}
+	slices.SortFunc(out, func(a, b directory) int {
+		return cmp.Or(cmp.Compare(a.r.Hub, b.r.Hub), cmp.Compare(a.r.ID, b.r.ID))
+	})
 	return out
 }
