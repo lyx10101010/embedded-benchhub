@@ -278,6 +278,25 @@ func TestSetupSetsTheOwnersPasswordAndSignsIn(t *testing.T) {
 	}
 }
 
+// A file converted from before the owner, whose administrator had a
+// token and no password, keeps that token through setup: scripts use it.
+func TestSetupKeepsAConvertedAdministratorsToken(t *testing.T) {
+	b := newSetupBench(t, config.Owner{Token: humanSecret, KeepTokenAtSetup: true}, nil)
+	if status, _, raw := b.setup(b.app.SetupCode(), "boss-password"); status != http.StatusOK {
+		t.Fatalf("setup: %d %s", status, raw)
+	}
+	saved, err := config.Load(b.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o := saved.Owner; o.Token != humanSecret || o.KeepTokenAtSetup || o.PasswordHash == "" {
+		t.Fatalf("saved owner: token kept %v, flag %v, password %v", o.Token == humanSecret, o.KeepTokenAtSetup, o.PasswordHash != "")
+	}
+	if _, ok := b.app.Auth.Lookup(humanSecret); !ok {
+		t.Fatal("the converted administrator's token stopped working")
+	}
+}
+
 func TestSetupAfterDone409(t *testing.T) {
 	b := newSetupBench(t, config.Owner{}, nil)
 	code := b.app.SetupCode()

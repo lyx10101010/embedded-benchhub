@@ -329,6 +329,15 @@ targets:
   - name: b2
     consoles: [{name: shell, port: /dev/ttyUSB1}]
     access: {default: none}
+  - name: b3
+    consoles: [{name: shell, port: /dev/ttyUSB2}]
+  - name: b4
+    consoles: [{name: shell, port: /dev/ttyUSB3}, {name: rtt, port: /dev/ttyUSB4}]
+    access:
+      default: none
+      grants:
+        - {user: codex, level: manage, consoles: [rtt]}
+        - {user: bob, level: manage}
 mesh:
   name: lab-a
   renames: [{seq: 1, from: al, to: alice}]
@@ -368,9 +377,20 @@ func TestLegacyConversion(t *testing.T) {
 	if c.Targets[1].Share != nil {
 		t.Fatalf("b2 share %+v", c.Targets[1].Share)
 	}
+	// Agents get what the most able of them could do before, at most
+	// operate: operate through claude's grant on b1, nothing on b2, view
+	// on b3 without an access block, and operate through codex's grant
+	// on one console of b4. A person's grant counts for no agent.
+	for i, want := range []string{"", "none", "view", ""} {
+		if got := c.Targets[i].Agents; got != want {
+			t.Errorf("%s: agents %q, want %q", c.Targets[i].Name, got, want)
+		}
+	}
 	notes := strings.Join(c.Notes, "\n")
 	for _, want := range []string{`"alice" is now this hub's owner`, `agent "claude"`, `agent "codex"`, `person "bob" was dropped`,
-		`person "carol" was dropped`, `device "b1": its 2 grants were dropped`, `device "b1": other hubs may operate it`, "lab-b no longer lists users"} {
+		`person "carol" was dropped`, `device "b1": its 2 grants were dropped`, `device "b1": other hubs may operate it`, "lab-b no longer lists users",
+		`device "b1": this hub's agents may operate it`, `device "b2": this hub's agents may not see it`, `device "b3": this hub's agents may view it`,
+		"codex could use the Bluetooth adapter"} {
 		if !strings.Contains(notes, want) {
 			t.Errorf("notes lack %q:\n%s", want, notes)
 		}
@@ -388,6 +408,18 @@ func TestLegacyConversion(t *testing.T) {
 	}
 }
 
+// With the ble tool group on, every converted agent may use the adapter,
+// also those whose own setting did not let them; the notes say so.
+func TestLegacyConversionBLEGroupOn(t *testing.T) {
+	c, err := load(t, "mcp_tools_on: [ble]\nusers:\n  - {name: claude, kind: agent, token: claude-token-0123456789}\n  - {name: codex, kind: agent, token: codex-token-0123456789, ble: true}\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if notes := strings.Join(c.Notes, "\n"); !strings.Contains(notes, "every agent may use the Bluetooth adapter") || !strings.Contains(notes, "also claude,") {
+		t.Fatalf("notes:\n%s", notes)
+	}
+}
+
 // A file whose people include no administrator gets an owner without a
 // password, to be set with the setup code; an owner already there stays.
 func TestLegacyConversionWithoutAdministrator(t *testing.T) {
@@ -400,6 +432,17 @@ func TestLegacyConversionWithoutAdministrator(t *testing.T) {
 	}
 	c, err = load(t, "owner: {token: owner-token-0123456789}\nusers: [{name: alice, kind: human, admin: true, token: alice-token-0123456789}]\n")
 	if err != nil || c.Owner.Token != "owner-token-0123456789" {
+		t.Fatalf("owner %+v, %v", c.Owner, err)
+	}
+	// An administrator with a token and no password keeps the token
+	// through setup, and is told how to set the password.
+	c, err = load(t, "users: [{name: alice, kind: human, admin: true, token: alice-token-0123456789}]\n")
+	if err != nil || c.Owner.Token != "alice-token-0123456789" || !c.Owner.KeepTokenAtSetup || !strings.Contains(strings.Join(c.Notes, "\n"), "had no password") {
+		t.Fatalf("owner %+v, notes %q, %v", c.Owner, c.Notes, err)
+	}
+	// Once a password is set the token is the owner's like any other.
+	c, err = load(t, "owner: {password_hash: $2a$10$abcdefghijklmnopqrstuv, token: owner-token-0123456789, keep_token_at_setup: true}\n")
+	if err != nil || c.Owner.KeepTokenAtSetup {
 		t.Fatalf("owner %+v, %v", c.Owner, err)
 	}
 }

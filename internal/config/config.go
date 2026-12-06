@@ -463,6 +463,11 @@ func (c *Config) normalize() (bool, error) {
 		return false, err
 	}
 	changed := c.convertLegacy()
+	if c.Owner.KeepTokenAtSetup && c.HasOwnerPassword() {
+		// Set up already, by "benchhub password" or an edit.
+		c.Owner.KeepTokenAtSetup = false
+		changed = true
+	}
 	if c.Owner.Token == "" {
 		c.Owner.Token = NewToken()
 		changed = true

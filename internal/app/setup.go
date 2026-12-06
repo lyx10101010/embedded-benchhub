@@ -134,7 +134,9 @@ func (a *App) announceSetupLocked() {
 // Wrong codes count as failed logins of their address. Setups are done
 // one at a time, so of two at once exactly one sets the password and the
 // other finds setup done. The owner's token is replaced too: whoever had
-// it knew no setup code, and must not gain the owner's page with it.
+// it knew no setup code, and must not gain the owner's page with it. Only
+// the token of a converted administrator without a password stays
+// (config.Owner.KeepTokenAtSetup): it was that person's.
 func (a *App) CompleteSetup(from, code, password string) (string, auth.Principal, error) {
 	if !a.SetupNeeded() {
 		return "", auth.Principal{}, api.ErrSetupDone
@@ -163,7 +165,11 @@ func (a *App) CompleteSetup(from, code, password string) (string, auth.Principal
 		if !setupNeededIn(c) {
 			return api.ErrSetupDone
 		}
-		c.Owner.PasswordHash, c.Owner.Token = hash, config.NewToken()
+		c.Owner.PasswordHash = hash
+		if !c.Owner.KeepTokenAtSetup {
+			c.Owner.Token = config.NewToken()
+		}
+		c.Owner.KeepTokenAtSetup = false
 		return nil
 	})
 	if err != nil {

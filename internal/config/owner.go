@@ -38,6 +38,12 @@ type Owner struct {
 	// SSHKeys are public keys, one authorized_keys line each, that log in
 	// over SSH as the owner.
 	SSHKeys []string `yaml:"ssh_keys,omitempty" json:"ssh_keys"`
+	// KeepTokenAtSetup keeps Token when the setup code sets the first
+	// password. Setup replaces the token otherwise, because nobody who
+	// set up the hub knows it; a file converted from before the owner,
+	// whose administrator had a token and no password, gives the owner
+	// that administrator's token, which scripts may use.
+	KeepTokenAtSetup bool `yaml:"keep_token_at_setup,omitempty" json:"-"`
 }
 
 // Agent is an AI agent that uses the hub with its own token. Its ID is
