@@ -24,9 +24,10 @@ import (
 
 // Proto is the version of the mesh protocol: the handshake, the control
 // stream and the requests carried on the other streams. Hubs of
-// different versions do not link. Version 2 authenticates hubs by their
-// keys; version 1 had shared secrets.
-const Proto = 2
+// different versions do not link. Version 3 names the caller of a
+// forwarded request by its hub's ID and its kind; version 2 named a user
+// and its hub's name; version 1 had shared secrets.
+const Proto = 3
 
 // LinkPath is the path of the request that opens a link.
 const LinkPath = "/mesh/v1/link"

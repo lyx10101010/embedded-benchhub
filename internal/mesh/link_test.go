@@ -529,6 +529,23 @@ func TestProtoMismatchRefused(t *testing.T) {
 	})
 }
 
+// A hub of protocol 2, the one before hubs were identified by ID in
+// forwarded requests, is refused with the reason, not linked and then
+// refused request by request.
+func TestProtoTwoRefused(t *testing.T) {
+	a, b := newHub(t, "lab-a", 1), newHub(t, "lab-b", 2)
+	bn := b.start(t, b.to(a, false))
+	bn.protoVersion.Store(2) // before anyone dials: lab-b is the old hub
+	an := a.start(t, a.to(b, true))
+	eventually(t, "a sees the refusal", func() bool {
+		l := an.Links()[0]
+		return l.State == "refused" && l.Error == fmt.Sprintf("lab-b refused the link: another mesh protocol (%d)", Proto)
+	})
+	if connected(bn) {
+		t.Error("lab-b linked with a hub of protocol 2")
+	}
+}
+
 func TestRoutesAcrossThree(t *testing.T) {
 	a, b, c := newHub(t, "lab-a", 1), newHub(t, "lab-b", 2), newHub(t, "lab-c", 3)
 	c.groups = []string{"console", "power"}

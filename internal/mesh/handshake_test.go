@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -88,8 +89,8 @@ func idOf(key ed25519.PrivateKey) string {
 var (
 	keyA   = meshKey(1)
 	keyB   = meshKey(2)
-	helloA = helloLine{Name: "lab-a", WebPort: 7301, Proto: 2, Version: "1.0.0"}
-	helloB = helloLine{Name: "lab-b", WebPort: 7302, Proto: 2, Version: "1.0.1"}
+	helloA = helloLine{Name: "lab-a", WebPort: 7301, Proto: Proto, Version: "1.0.0"}
+	helloB = helloLine{Name: "lab-b", WebPort: 7302, Proto: Proto, Version: "1.0.1"}
 )
 
 func answer(d decision) func(peer) decision { return func(peer) decision { return d } }
@@ -207,12 +208,12 @@ func TestHandshakeAccepted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := peer{Name: "lab-b", ID: idOf(keyB), WebPort: 7302, Proto: 2, Version: "1.0.1"}
+	want := peer{Name: "lab-b", ID: idOf(keyB), WebPort: 7302, Proto: Proto, Version: "1.0.1"}
 	if got != want {
 		t.Fatalf("dialer got %+v, want %+v", got, want)
 	}
 	acc.wait(t)
-	want = peer{Name: "lab-a", ID: idOf(keyA), WebPort: 7301, Proto: 2, Version: "1.0.0"}
+	want = peer{Name: "lab-a", ID: idOf(keyA), WebPort: 7301, Proto: Proto, Version: "1.0.0"}
 	if acc.err != nil || acc.tc == nil || acc.p != want {
 		t.Fatalf("acceptor got %+v, %v; want %+v", acc.p, acc.err, want)
 	}
@@ -534,7 +535,7 @@ func TestHandshakePending(t *testing.T) {
 		t.Fatalf("acceptor: %v, %v", acc.tc, acc.err)
 	}
 	asked := acc.asked()
-	if len(asked) != 1 || asked[0].ID != idOf(keyA) || asked[0].Name != "lab-a" || asked[0].WebPort != 7301 || asked[0].Proto != 2 {
+	if len(asked) != 1 || asked[0].ID != idOf(keyA) || asked[0].Name != "lab-a" || asked[0].WebPort != 7301 || asked[0].Proto != Proto {
 		t.Fatalf("decide was asked about %+v", asked)
 	}
 	if acc.p.ID != idOf(keyA) {
@@ -621,11 +622,11 @@ func TestHandshakeRefusedReasonClipped(t *testing.T) {
 func TestHandshakeDialerRefusesOtherProto(t *testing.T) {
 	d, a := connPair(t)
 	self := helloB
-	self.Proto = 3
+	self.Proto = Proto + 1
 	acc := startAcceptor(a, keyB, self, answer(decision{Result: resultAccepted}))
 	tc, _, err := dialAs(d, keyA, idOf(keyB))
 	var re *refusedError
-	if !errors.As(err, &re) || tc != nil || !strings.Contains(err.Error(), "3") {
+	if !errors.As(err, &re) || tc != nil || !strings.Contains(err.Error(), fmt.Sprint(Proto+1)) {
 		t.Fatalf("dialer: %v, %v", tc, err)
 	}
 	acc.wait(t)
