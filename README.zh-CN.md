@@ -52,7 +52,7 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
    benchhub 不会自己打开任何端口：设备默认是断开的，点 **Connect** / **Disconnect** 打开或关闭这个设备的全部端口（串口或 SSH 控制台、J-Link）。所以你可以给共用同一个 COM 口或 J-Link 的不同板子各建一个设备配置，用哪个连哪个；端口被占用时 benchhub 会问你要不要切换过去。
 4. 打开 **Connect** 标签页，选一个 agent（或新建一个，并勾选它可以操作的板子），复制 `claude mcp add …` 命令，到 agent 所在的机器上运行。同事则在 **Users** 标签页里给他添加一个用户：他打开 `http://<工作台电脑>:7300/`，用用户名和密码登录。
 
-benchhub 里的一切都要先登录，工作台电脑上的网页也不例外：不用改 YAML，也不用粘贴令牌，但要登录。只要还没有能登录网页的管理员，benchhub 每次启动都会生成一个设置码：打印在终端里（“Setup: open … and enter the setup code ABCD-EFGH-JKMN …”；`logs/benchhub.log` 里只指向那个文件），写在 `benchhub.yaml` 旁边的 `setup-code.txt` 里（只有你自己能读，设置完成后删除），放在启动器打开的网址的 `#` 后面（`#` 后面的部分不会发到服务器，也不会进日志），在 Windows 上还可以在托盘菜单的 **Show setup code** 里找到。想在另一台电脑上创建管理员，就在那台电脑上打开 `http://<工作台电脑>:7300/`，把设置码输进去。要在没有浏览器的 Linux 机器上运行 benchhub，见[在 Linux 上作为服务运行](#在-linux-上作为服务运行)。
+benchhub 里的一切都要先登录，工作台电脑上的网页也不例外：不用改 YAML，也不用粘贴令牌，但要登录。只要还没有能登录网页的管理员，benchhub 每次启动都会生成一个设置码：打印在终端里（“Setup: open … and enter the setup code ABCD-EFGH-JKMN …”；`logs/benchhub.log` 里只指向那个文件），写在 `benchhub.yaml` 旁边的 `setup-code.txt` 里（在 Linux 和 macOS 上只有你自己能读，在 Windows 上由文件夹的权限决定；设置完成后删除），放在启动器打开的网址的 `#` 后面（`#` 后面的部分不会发到服务器，也不会进日志），在 Windows 上还可以在托盘菜单的 **Show setup code** 里找到。想在另一台电脑上创建管理员，就在那台电脑上打开 `http://<工作台电脑>:7300/`，把设置码输进去。要在没有浏览器的 Linux 机器上运行 benchhub，见[在 Linux 上作为服务运行](#在-linux-上作为服务运行)。
 
 手边没有硬件？在 Linux 或 macOS 上运行 `go run ./cmd/fakedev`。它会在伪终端上模拟一块板子：先是 bootloader 倒计时，然后进 shell，并打印出伪终端的路径。添加设备时把这个路径填作串口，再点连接即可。
 
@@ -177,7 +177,7 @@ benchhub ble scan                     # bench 附近正在广播的低功耗蓝�
 benchhub release router-01
 ```
 
-`benchhub login [-url 地址] [-name 用户名]` 会问你的用户名和密码（输入时不回显，也不保存密码），把拿到的会话只针对这个地址保存在你的用户配置目录下 `benchhub` 文件夹里的 `credentials.json` 中（例如 Linux 上的 `~/.config/benchhub/`，Windows 上的 `%AppData%\benchhub\`），只有你自己能读。`benchhub logout` 结束会话并忘掉它。命令用的凭据依次是 `-token`、`$BENCHHUB_TOKEN`（个人令牌，给脚本和 agent 用）、保存下来的登录；都没有时会提示 “run benchhub login (or set BENCHHUB_TOKEN)”。会话在 benchhub 重启后仍然有效，7 天不用才失效。
+`benchhub login [-url 地址] [-name 用户名]` 会问你的用户名和密码（输入时不回显，也不保存密码），把拿到的会话只针对这个地址（`localhost` 和 `127.0.0.1` 算两个地址）保存在你的用户配置目录下 `benchhub` 文件夹里的 `credentials.json` 中（例如 Linux 上的 `~/.config/benchhub/`，Windows 上的 `%AppData%\benchhub\`），在 Linux 和 macOS 上只有你自己能读（在 Windows 上由文件夹的权限决定）。`benchhub logout` 结束会话并忘掉它。命令用的凭据依次是 `-token`、`$BENCHHUB_TOKEN`（个人令牌，给脚本和 agent 用）、保存下来的登录；都没有时会提示 “run benchhub login (or set BENCHHUB_TOKEN)”。会话在 benchhub 重启后仍然有效，7 天不用才失效。
 
 规则以服务端为准：只能在你的权限允许的地方敲键，`exec` 要先有它那个控制台的控制权。退出码告诉脚本失败的原因：被拒绝是 `3`（别人持有这个控制台、你只有查看权限、控制台正忙），命令没有按时返回是 `124`，此时已经打印出来的内容照样写到标准输出。`-json` 输出服务端的原始应答，`-console 名字` 选第一个以外的控制台。
 
