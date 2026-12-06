@@ -1570,12 +1570,6 @@ var i18nShown = map[string]bool{
 	`claude mcp add --transport http benchhub  --header "Authorization: Bearer "`: true, "ssh -p  +@": true,
 }
 
-// TestPageTextIsTranslated checks every place app.js writes text people
-// read (i18nProps, i18nCallArgs, i18nKeys): a string literal there is
-// either in a t() or tKey() call or on i18nShown, and a template literal
-// has no words in its own text. So `x.textContent = "Some English"` fails.
-// It also checks that nothing in app.js shadows t, which would turn a t()
-// call into a call of something else.
 // TestKeyConstantsAreShownTranslated checks that a constant holding a
 // tKey() text is only ever read as t(CONST): tKey leaves the text English,
 // so a constant shown any other way would show English in every language.
@@ -1612,6 +1606,12 @@ func TestKeyConstantsAreShownTranslated(t *testing.T) {
 	}
 }
 
+// TestPageTextIsTranslated checks every place app.js writes text people
+// read (i18nProps, i18nCallArgs, i18nKeys): a string literal there is
+// either in a t() or tKey() call or on i18nShown, and a template literal
+// has no words in its own text. So `x.textContent = "Some English"` fails.
+// It also checks that nothing in app.js shadows t, which would turn a t()
+// call into a call of something else.
 func TestPageTextIsTranslated(t *testing.T) {
 	data, err := files.ReadFile("static/app.js")
 	if err != nil {

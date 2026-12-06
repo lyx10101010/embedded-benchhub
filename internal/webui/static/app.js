@@ -277,7 +277,8 @@
   // wrote that is shown: the dialogs, the top bar, the device list, the
   // header with its busy states and banner, and the open page. It draws
   // from what the page already has; only Settings asks the server again,
-  // for the mesh's activity. Forms keep what was typed, and the console
+  // for the mesh's activity, and so does a device's open Power tab, for
+  // the relays it lists (loadRelays). Forms keep what was typed, and the console
   // panes and their terminals stay as they are. Toasts already shown, log
   // lines and messages from the server keep their language, and so do a
   // form's error line until the form is checked again.
