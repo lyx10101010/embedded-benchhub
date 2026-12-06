@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -34,6 +35,31 @@ type Config struct {
 	DataBits int    // default 8
 	Parity   string // none (default), odd, even, mark, space
 	StopBits string // 1 (default), 1.5, 2
+
+	// LinesLow keeps DTR and RTS off while the port is open. A chip whose
+	// reset and boot pins hang on them (Espressif's auto-reset circuit,
+	// the USB port built into newer ESP32 chips) is otherwise reset when
+	// the port opens or closes, sometimes into its bootloader, where it
+	// stays silent.
+	LinesLow bool
+}
+
+// goos is runtime.GOOS; tests replace it.
+var goos = runtime.GOOS
+
+// lineSetter is the part of a port that drives the modem lines.
+type lineSetter interface {
+	SetDTR(bool) error
+	SetRTS(bool) error
+}
+
+// dropLines turns both lines off after the system raised them on open.
+// RTS goes first: RTS on with DTR off is what resets the chip, and DTR on
+// alone only selects the boot mode for a reset that does not come. A
+// port without modem lines (a pseudo terminal) is left as it is.
+func dropLines(p lineSetter) {
+	_ = p.SetRTS(false)
+	_ = p.SetDTR(false)
 }
 
 // readTimeout lets the read loop notice cancellation even when the device is
@@ -76,6 +102,9 @@ func Opener(cfg Config) (stream.Opener, error) {
 				}
 			}
 			return nil, err
+		}
+		if cfg.LinesLow && goos != "windows" {
+			dropLines(p)
 		}
 		if ports, err := list(); err == nil {
 			for _, pi := range ports {
@@ -197,6 +226,11 @@ func toMode(cfg Config) (*bug.Mode, error) {
 	}
 	if m.DataBits == 0 {
 		m.DataBits = 8
+	}
+	if cfg.LinesLow && goos == "windows" {
+		// Windows sets the lines with the rest of the port's settings, so
+		// they are never raised at all.
+		m.InitialStatusBits = &bug.ModemOutputBits{}
 	}
 	switch strings.ToLower(cfg.Parity) {
 	case "", "none", "n":

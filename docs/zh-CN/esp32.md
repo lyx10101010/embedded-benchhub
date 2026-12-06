@@ -99,6 +99,7 @@ release_control
 
 - **烧录后的复位**：需要常见的自动复位电路（RTS 接芯片的使能脚），或者芯片自带的 USB 口。串口没有 modem 控制线时，benchhub 会说芯片没有复位：按一下板子上的复位键。
 - **进入 bootloader**：esptool 同样通过 DTR 和 RTS 来做。板子没有这个电路的话，按住 BOOT 键再复位，然后烧录。
+- **打开串口**：配了 esptool 的控制台，串口打开期间 DTR 和 RTS 一直保持低。这两根线拉高就会碰到芯片的复位和启动引脚：Windows 打开串口时把两根线都拉高，关闭时又一根一根放下，结果 ESP32-S3-BOX-3 每次连接都被复位，有时还停在 bootloader 里不出声。Linux 和 macOS 打开串口时系统仍会短暂拉高这两根线，benchhub 随后先放 RTS，再放 DTR。
 - **通过芯片自带 USB 口烧录的板子**（ESP32-C3、-S3）：芯片复位时串口可能会短暂消失。benchhub 大约一秒内重新打开它，所以启动日志的头几行可能会丢；在 ESP32-S3-DevKitM-1 上一行都没丢。给控制台填适配器的 USB 序列号而不是端口名，这样端口名变了也能找回来。
 - **在芯片自带的 USB 口上输入**：ESP-IDF 默认的控制台在 UART 上。它复制到 USB-Serial-JTAG 口的只是输出，固件从不读这个口。在这里输入的内容不会被接收：USB 口拒收，几秒后 benchhub 放弃写入并报 `not_taking_input`。请在 UART 上输入，或者把固件的主控制台改成 USB-Serial-JTAG 口（`CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG`）。
 - **esptool 版本**：benchhub 使用 esptool 4 的选项名（`write_flash`、`--after no_reset`）。esptool 5 改了名字（`write-flash`、`no-reset`），按说仍接受旧名字，但还没有验证过。

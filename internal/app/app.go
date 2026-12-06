@@ -325,6 +325,13 @@ func (a *App) build(tc config.Target, events *target.EventLog, lg *audit.Log, ri
 }
 
 // newConsole creates a console; probe is set for a probe's RTT console.
+// linesLow says whether a serial console keeps DTR and RTS off. esptool
+// drives a chip's reset and boot pins through them, so a console flashed
+// with it is wired that way, and raising them on open would reset the chip.
+func linesLow(cc config.Console) bool {
+	return cc.Flash != nil && cc.Flash.Tool == config.FlashEsptool
+}
+
 func (a *App) newConsole(targetName string, cc config.Console, lg *audit.Log, events *target.EventLog, ring *stream.Ring, probe *probe) (target.ConsoleSpec, error) {
 	fail := func(err error) (target.ConsoleSpec, error) {
 		return target.ConsoleSpec{}, fmt.Errorf("device %s console %s: %w", targetName, cc.Name, err)
@@ -352,7 +359,7 @@ func (a *App) newConsole(targetName string, cc config.Console, lg *audit.Log, ev
 		consoleName := cc.Name
 		open, err = serial.Opener(serial.Config{
 			Port: cc.Port, Baud: cc.Baud, DataBits: cc.DataBits, Parity: cc.Parity, StopBits: cc.StopBits,
-			USBSerial: cc.USBSerial, ListPorts: listPorts,
+			USBSerial: cc.USBSerial, ListPorts: listPorts, LinesLow: linesLow(cc),
 			OnPort: func(port string) { a.movePort(targetName, consoleName, port) },
 		})
 		if cc.Port == "" {
