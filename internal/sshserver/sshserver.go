@@ -27,7 +27,6 @@ import (
 	"regexp"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -98,13 +97,11 @@ func LoadOrCreateHostKey(path string) (ssh.Signer, error) {
 var errWrongLogin = errors.New("wrong user name or password")
 
 func (s *Server) config() *ssh.ServerConfig {
+	// The principal travels whole: rebuilt from its name and flags, it
+	// would lose what tells this user from a later one of the same name
+	// and which token the session was opened with (auth.Auth.Current).
 	perms := func(p auth.Principal) *ssh.Permissions {
-		return &ssh.Permissions{Extensions: map[string]string{
-			"kind":  string(p.Kind),
-			"name":  p.Name,
-			"admin": strconv.FormatBool(p.Admin),
-			"ble":   strconv.FormatBool(p.BLE),
-		}}
+		return &ssh.Permissions{ExtraData: map[any]any{principalKey{}: p}}
 	}
 	cfg := &ssh.ServerConfig{
 		PasswordCallback: func(c ssh.ConnMetadata, pw []byte) (*ssh.Permissions, error) {
@@ -177,10 +174,9 @@ func (s *Server) handleConn(ctx context.Context, c net.Conn, cfg *ssh.ServerConf
 	// Stopping the server (SSH turned off in Settings) ends the session.
 	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
 	go ssh.DiscardRequests(reqs)
-	ext := conn.Permissions.Extensions
-	principal := auth.Principal{
-		Actor: target.Actor{Kind: target.Kind(ext["kind"]), Name: ext["name"], Admin: ext["admin"] == "true"},
-		BLE:   ext["ble"] == "true",
+	principal, ok := conn.Permissions.ExtraData[principalKey{}].(auth.Principal)
+	if !ok {
+		return
 	}
 	_, device := splitLogin(conn.User())
 	if s.Logger != nil {
@@ -204,8 +200,23 @@ func (s *Server) handleConn(ctx context.Context, c net.Conn, cfg *ssh.ServerConf
 	}
 }
 
+// principalKey is where the login callbacks leave the principal in
+// ssh.Permissions.ExtraData.
+type principalKey struct{}
+
 // errUserGone ends the session of a user who was removed.
 var errUserGone = errors.New("your user was removed from this bench")
+
+// errTokenReplaced ends a session opened with a token that was replaced.
+var errTokenReplaced = errors.New("the token you logged in with was replaced; log in again")
+
+// whyGone says why the session of p, whom Current no longer knows, ends.
+func (s *Server) whyGone(p auth.Principal) error {
+	if s.Auth.TokenReplaced(p) {
+		return errTokenReplaced
+	}
+	return errUserGone
+}
 
 // current returns who p's user is now. A session lives for hours; rights
 // the user lost meanwhile must not live on in it.
@@ -225,7 +236,7 @@ const GDBHost = "gdb"
 func (s *Server) forward(ctx context.Context, nc ssh.NewChannel, device string, p auth.Principal) {
 	actor, ok := s.current(p)
 	if !ok {
-		_ = nc.Reject(ssh.Prohibited, errUserGone.Error())
+		_ = nc.Reject(ssh.Prohibited, s.whyGone(p).Error())
 		return
 	}
 	var dest struct {
@@ -350,7 +361,7 @@ func (s *Server) attach(ctx context.Context, ch ssh.Channel, device string, p au
 	users := s.Auth.Changed()
 	actor, ok := s.current(p)
 	if !ok {
-		_, _ = fmt.Fprintf(ch, "benchhub: %v\r\n", errUserGone)
+		_, _ = fmt.Fprintf(ch, "benchhub: %v\r\n", s.whyGone(p))
 		return 1
 	}
 	t, console, err := s.lookup(device, actor)
@@ -425,8 +436,10 @@ func (s *Server) attach(ctx context.Context, ch ssh.Channel, device string, p au
 			case <-users:
 				users = s.Auth.Changed()
 				now, ok := s.current(p)
-				err := errUserGone
-				if ok {
+				var err error
+				if !ok {
+					err = s.whyGone(p)
+				} else {
 					// A grant may have changed with the users.
 					err = t.MayRead(now, console.Name())
 				}
@@ -455,7 +468,7 @@ func (s *Server) attach(ctx context.Context, ch ssh.Channel, device string, p au
 		// Every key and menu choice acts as the user is configured now.
 		if actor, ok = s.current(p); !ok {
 			wmu.Lock()
-			s.notice(ch, "%v", errUserGone)
+			s.notice(ch, "%v", s.whyGone(p))
 			wmu.Unlock()
 			return 1
 		}

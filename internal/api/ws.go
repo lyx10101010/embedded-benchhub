@@ -252,6 +252,9 @@ func latestEvent(t *target.Target) (target.Event, int64) {
 // errUserGone ends the stream of a user who was removed.
 var errUserGone = errors.New("your user was removed from this bench; sign in again")
 
+// errTokenReplaced ends a stream opened with a token that was replaced.
+var errTokenReplaced = errors.New("the token this connection signed in with was replaced; sign in with the new one")
+
 // endUserGone ends conn, the stream of p's user, who is gone meanwhile.
 // A removed user's page shows why, and signing in again fails. A renamed
 // user's stream was opened under the old name: the page is told the new
@@ -260,6 +263,11 @@ func (s *Server) endUserGone(p auth.Principal, send func(wsMessage) error, conn 
 	if to, ok := s.Auth.RenamedTo(p); ok {
 		_ = send(wsMessage{Type: "error", Error: "your user was renamed to " + to + "; reconnecting", Code: "renamed"})
 		_ = conn.Close(websocket.StatusNormalClosure, "user renamed")
+		return
+	}
+	if s.Auth.TokenReplaced(p) {
+		_ = send(wsMessage{Type: "error", Error: errTokenReplaced.Error(), Code: "unauthorized"})
+		_ = conn.Close(websocket.StatusPolicyViolation, "token replaced")
 		return
 	}
 	_ = send(wsMessage{Type: "error", Error: errUserGone.Error(), Code: "unauthorized"})

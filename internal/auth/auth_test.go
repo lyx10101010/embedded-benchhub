@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -554,5 +555,80 @@ func TestSwappedNamesAreOtherUsers(t *testing.T) {
 		t.Fatal("alice's token after the swap")
 	} else if now, ok := a.Current(p); !ok || now.Name != "bob" || now.Admin {
 		t.Fatalf("the new bob: %+v %v", now, ok)
+	}
+}
+
+// A connection opened with a personal token ends when the token is
+// replaced: by "New token", or by setup claiming the account, which may
+// make it an administrator's. Whoever held the old token must not keep
+// the user's rights. A browser session of the same user follows the
+// change as before, and the principal keeps a hash of the token, never
+// the token.
+func TestReplacedTokenEndsTokenLogins(t *testing.T) {
+	const oldTok, newTok = "alice-token-0123456789", "alice-token-9876543210"
+	pw, err := HashPassword("alice-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice := User{Name: "alice", Kind: target.KindHuman, Token: oldTok, PasswordHash: pw}
+	a := New([]User{alice})
+	byToken, ok := a.Lookup(oldTok)
+	if !ok {
+		t.Fatal("alice's token")
+	}
+	if strings.Contains(fmt.Sprintf("%#v", byToken), oldTok) {
+		t.Fatalf("the principal holds the token: %#v", byToken)
+	}
+	sshLogin, _ := a.Token(oldTok)
+	_, bySession, err := a.Login("", "alice", "alice-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket := a.IssueTicket(byToken)
+
+	// Other changes leave a token login alone, also after Current.
+	a.SetUsers([]User{alice, {Name: "bob", Kind: target.KindHuman}})
+	now, ok := a.Current(byToken)
+	if !ok || a.TokenReplaced(byToken) {
+		t.Fatalf("token login after an unrelated change: %+v %v", now, ok)
+	}
+
+	claimed := alice
+	claimed.Token, claimed.Admin = newTok, true
+	a.SetUsers([]User{claimed})
+	for name, p := range map[string]Principal{"token": byToken, "ssh": sshLogin, "token after Current": now} {
+		if got, ok := a.Current(p); ok {
+			t.Errorf("%s login after the token was replaced: %+v", name, got)
+		}
+		if !a.TokenReplaced(p) {
+			t.Errorf("%s login: TokenReplaced is false", name)
+		}
+	}
+	if p, ok := a.RedeemTicket(ticket); ok {
+		if got, ok := a.Current(p); ok {
+			t.Errorf("a ticket of the old token after the change: %+v", got)
+		}
+	}
+	if got, ok := a.Current(bySession); !ok || !got.Admin || a.TokenReplaced(bySession) {
+		t.Errorf("browser session after the token change: %+v %v", got, ok)
+	}
+	if p, ok := a.Lookup(newTok); !ok || !p.Admin {
+		t.Errorf("the new token: %+v %v", p, ok)
+	} else if got, ok := a.Current(p); !ok || !got.Admin {
+		t.Errorf("the new token's login: %+v %v", got, ok)
+	}
+
+	// A token taken away ends its logins as well.
+	p, _ := a.Lookup(newTok)
+	noToken := claimed
+	noToken.Token = ""
+	a.SetUsers([]User{noToken})
+	if got, ok := a.Current(p); ok {
+		t.Errorf("token login after the token was removed: %+v", got)
+	}
+	// A user who is gone is not a replaced token.
+	a.SetUsers(nil)
+	if a.TokenReplaced(p) {
+		t.Error("TokenReplaced for a removed user")
 	}
 }

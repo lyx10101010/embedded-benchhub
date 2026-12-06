@@ -89,6 +89,7 @@ const I18N_SERVER = {"zh-CN": {
     "%w: you may only watch this device": "{1}：你只能查看此设备",
     "give the file name as ?name=uImage.bin": "请以 ?name=uImage.bin 的形式给出文件名",
     "your user was removed from this bench; sign in again": "你的用户已从此工作台移除，请重新登录",
+    "the token this connection signed in with was replaced; sign in with the new one": "此连接登录所用的令牌已被更换，请用新令牌登录",
     "%w: unknown device %q": "{1}：未知设备 {2}",
     "a device named %q already exists": "名为 {1} 的设备已存在",
     "automatic login: %w": "自动登录：{1}",

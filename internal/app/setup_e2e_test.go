@@ -273,6 +273,12 @@ func TestSetupCreatesAdminAndSignsIn(t *testing.T) {
 // rights already.
 func TestSetupNameOfPasswordlessPerson(t *testing.T) {
 	b := newSetupBench(t, harnessUsers())
+	// A connection alice's token opened before setup, such as a stream
+	// or an SSH session.
+	before, ok := b.app.Auth.Lookup(humanSecret)
+	if !ok {
+		t.Fatal("alice's token before setup")
+	}
 	status, body, raw := b.setup(b.app.SetupCode(), "alice", "alice-password")
 	if status != http.StatusOK || body["admin"] != true {
 		t.Fatalf("setup as alice: %d %s", status, raw)
@@ -284,6 +290,9 @@ func TestSetupNameOfPasswordlessPerson(t *testing.T) {
 	}
 	if _, ok := b.app.Auth.Lookup(humanSecret); ok {
 		t.Fatal("alice's old token still works, now as an administrator")
+	}
+	if p, ok := b.app.Auth.Current(before); ok {
+		t.Fatalf("a connection opened with alice's old token goes on as %+v", p)
 	}
 }
 

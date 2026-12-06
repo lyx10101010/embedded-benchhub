@@ -722,3 +722,64 @@ func TestBusySSHSessionFollowsUserChanges(t *testing.T) {
 		})
 	}
 }
+
+// A session opened with a token ends when the token is replaced, for
+// example by "New token": whoever had the old one must lose the user's
+// rights, which may have grown with the change. A session opened with the
+// user's password goes on.
+func TestSSHSessionEndsWhenItsTokenIsReplaced(t *testing.T) {
+	b := newBench(t)
+	byToken, err := b.login("alice+board", aliceTok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byPassword, err := b.login("alice+board", alicePW)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byToken.waitFor("ready")
+	byPassword.waitFor("ready")
+
+	b.auth.SetUsers([]auth.User{{Name: "alice", Kind: target.KindHuman, Admin: true, Token: "alice-token-replaced-0123", PasswordHash: hashed(t, alicePW)}})
+	byToken.waitFor("the token you logged in with was replaced")
+	select {
+	case <-byToken.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the session of the old token did not end")
+	}
+	byPassword.send("ls\r")
+	deadline := time.Now().Add(3 * time.Second)
+	for !strings.Contains(b.port.Written(), "ls") {
+		if time.Now().After(deadline) {
+			t.Fatalf("the password session stopped working: %q", byPassword.text())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := b.login("alice+board", aliceTok); err == nil {
+		t.Fatal("the old token still logs in")
+	}
+}
+
+// A user whose name was once removed and given again is a later user of
+// that name; an SSH session of theirs works like anyone's.
+func TestSSHSessionOfAReusedName(t *testing.T) {
+	b := newBench(t)
+	b.auth.SetUsers([]auth.User{{Name: "root", Kind: target.KindHuman, Admin: true, PasswordHash: hashed(t, rootPW)}})
+	b.auth.SetUsers([]auth.User{
+		{Name: "root", Kind: target.KindHuman, Admin: true, PasswordHash: hashed(t, rootPW)},
+		{Name: "alice", Kind: target.KindHuman, Token: aliceTok},
+	})
+	r, err := b.login("alice+board", aliceTok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor("ready")
+	r.send("ls\r")
+	deadline := time.Now().Add(3 * time.Second)
+	for !strings.Contains(b.port.Written(), "ls") {
+		if time.Now().After(deadline) {
+			t.Fatalf("the session of a reused name: %q", r.text())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

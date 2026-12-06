@@ -16,6 +16,7 @@ package auth
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"log/slog"
@@ -74,6 +75,11 @@ type Principal struct {
 	// make swapping names routine, and a ticket or stream of the old
 	// user must not become the new one's (Auth.Current).
 	epoch uint64
+	// token is the SHA-256 of the personal token the caller signed in
+	// with, zero for any other login. A connection opened with a token
+	// ends when the token is replaced (Auth.Current); the token itself is
+	// not kept.
+	token [sha256.Size]byte
 }
 
 // Auth checks credentials.
@@ -145,7 +151,9 @@ func (a *Auth) Changed() <-chan struct{} {
 // another hub need not be a user here: Remote is applied again to the
 // kind that hub claimed, against the current users, so the kind follows
 // this hub's user of that name while there is one, and Admin and BLE stay
-// off.
+// off. A caller who signed in with a personal token is gone once that
+// token is replaced, by "New token" or by setup claiming the account:
+// whoever held the old one must lose what the user may do now.
 func (a *Auth) Current(p Principal) (Principal, bool) {
 	if p.Origin != "" {
 		// Not Kind: a user of this hub of the same name may have
@@ -166,7 +174,27 @@ func (a *Auth) Current(p Principal) (Principal, bool) {
 	if !ok || u.epoch != p.epoch {
 		return Principal{}, false
 	}
-	return u.Principal(), true
+	now := u.Principal()
+	if p.token != ([sha256.Size]byte{}) {
+		if u.Token == "" || sha256.Sum256([]byte(u.Token)) != p.token {
+			return Principal{}, false
+		}
+		now.token = p.token
+	}
+	return now, true
+}
+
+// TokenReplaced reports whether p signed in with a personal token that its
+// user, who still exists, no longer has. Connections use it to say why
+// they end.
+func (a *Auth) TokenReplaced(p Principal) bool {
+	if p.Origin != "" || p.token == ([sha256.Size]byte{}) {
+		return false
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	u, ok := a.userLocked(p.Name)
+	return ok && u.epoch == p.epoch && (u.Token == "" || sha256.Sum256([]byte(u.Token)) != p.token)
 }
 
 // nameEpoch is a user name as one user had it.
@@ -310,6 +338,9 @@ func (a *Auth) tokenOwner(secret string) (Principal, bool) {
 		if u.Token != "" && subtle.ConstantTimeCompare([]byte(secret), []byte(u.Token)) == 1 {
 			found, ok = u.Principal(), true
 		}
+	}
+	if ok {
+		found.token = sha256.Sum256([]byte(secret))
 	}
 	return found, ok
 }
