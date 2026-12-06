@@ -22,6 +22,9 @@ const (
 	EnvEsptool = "BENCHHUB_FAKE_ESPTOOL"
 	// EnvEsptoolFail makes the simulated esptool fail with this message.
 	EnvEsptoolFail = "BENCHHUB_FAKE_ESPTOOL_FAIL"
+	// EnvEsptoolWait makes the simulated esptool take this long (a Go
+	// duration) once it has the port, like a large image does.
+	EnvEsptoolWait = "BENCHHUB_FAKE_ESPTOOL_WAIT"
 )
 
 // Esptool stands in for Espressif's esptool: it opens the serial port the
@@ -78,6 +81,9 @@ func Esptool(args []string) int {
 		return 2
 	}
 	time.Sleep(150 * time.Millisecond) // long enough to be seen running
+	if d, err := time.ParseDuration(os.Getenv(EnvEsptoolWait)); err == nil {
+		time.Sleep(d)
+	}
 	switch args[cmd] {
 	case "erase_flash":
 		fmt.Println("Erasing flash (this may take a while)...")

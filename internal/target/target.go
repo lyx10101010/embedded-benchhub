@@ -129,6 +129,9 @@ type Target struct {
 	power     Power
 	// flash is the flash running on the chip, if any (flash.go).
 	flash flashRun
+	// closing keeps new flashes off a target that is about to be
+	// reconfigured or removed (BeginClose).
+	closing bool
 	// powerCycle is the off time of a power cycle.
 	powerCycle time.Duration
 

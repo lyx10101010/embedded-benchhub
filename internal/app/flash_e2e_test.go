@@ -20,19 +20,27 @@ import (
 // the folder where it records what it did.
 func withEsptool(t *testing.T) (func(*config.Config, *fakedev.Device), string) {
 	t.Helper()
+	prog, state := fakeEsptool(t)
+	return func(cfg *config.Config, _ *fakedev.Device) {
+		cfg.Targets[0].Consoles[0].Flash = &config.Flash{Tool: config.FlashEsptool, Chip: "esp32c3", Program: prog}
+	}, state
+}
+
+// fakeEsptool makes the simulated esptool and returns its program and the
+// folder where it records what it did.
+func fakeEsptool(t *testing.T) (prog, state string) {
+	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	prog := filepath.Join(t.TempDir(), "esptool")
+	prog = filepath.Join(t.TempDir(), "esptool")
 	if err := os.Symlink(exe, prog); err != nil {
 		t.Fatal(err)
 	}
-	state := t.TempDir()
+	state = t.TempDir()
 	t.Setenv(fakedev.EnvEsptool, state)
-	return func(cfg *config.Config, _ *fakedev.Device) {
-		cfg.Targets[0].Consoles[0].Flash = &config.Flash{Tool: config.FlashEsptool, Chip: "esp32c3", Program: prog}
-	}, state
+	return prog, state
 }
 
 // The reason for serial flashing: most Espressif boards have no debug

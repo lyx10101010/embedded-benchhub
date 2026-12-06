@@ -1,0 +1,97 @@
+package target
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+)
+
+// startSlowFlash starts a serial flash by claude that runs for wait and
+// returns once the tool has the port, with the flash's result to come.
+func startSlowFlash(t *testing.T, tg *Target, f *fakeFlasher, wait time.Duration) <-chan error {
+	t.Helper()
+	if _, err := tg.Acquire(claude, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.wait = wait
+	done := make(chan error, 1)
+	go func() {
+		_, err := tg.SerialFlash(context.Background(), claude, "uart0", app, false)
+		done <- err
+	}()
+	deadline := time.Now().Add(time.Second)
+	for f.did() == "" && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if f.did() == "" {
+		t.Fatal("the flash did not start")
+	}
+	return done
+}
+
+// A person who takes control during a serial flash may not close the port,
+// hand it to another device, or reconfigure the device: the tool, which
+// keeps running, would lose the chip's replies to a console. Once the
+// flash is done, all of that works again.
+func TestSerialFlashKeepsThePort(t *testing.T) {
+	tg, f, _ := flashTarget(t, false)
+	conn := &fakeConnector{connected: true}
+	tg.SetConnector(conn)
+	done := startSlowFlash(t, tg, f, 400*time.Millisecond)
+
+	if _, err := tg.Acquire(alice, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := tg.Disconnect(context.Background(), alice); !errors.Is(err, ErrFlashing) {
+		t.Errorf("disconnect during a serial flash: %v", err)
+	}
+	if err := tg.Yield(alice, "COM5"); !errors.Is(err, ErrFlashing) {
+		t.Errorf("yield during a serial flash: %v", err)
+	}
+	if _, err := tg.BeginClose(); !errors.Is(err, ErrFlashing) {
+		t.Errorf("reconfigure during a serial flash: %v", err)
+	}
+	if !conn.Connected() {
+		t.Fatal("the port was closed during the flash")
+	}
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("flash: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the flash did not finish")
+	}
+	if err := tg.Yield(alice, "COM5"); err != nil || conn.Connected() {
+		t.Fatalf("yield after the flash: %v, connected %v", err, conn.Connected())
+	}
+	_ = conn.Connect(alice, false)
+	if err := tg.Disconnect(context.Background(), alice); err != nil || conn.Connected() {
+		t.Fatalf("disconnect after the flash: %v, connected %v", err, conn.Connected())
+	}
+}
+
+// A device about to be reconfigured or removed takes no new flash; when the
+// change does not go ahead, it does again.
+func TestBeginCloseKeepsNewFlashesOff(t *testing.T) {
+	tg, f, _ := flashTarget(t, false)
+	if _, err := tg.Acquire(claude, nil); err != nil {
+		t.Fatal(err)
+	}
+	undo, err := tg.BeginClose()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tg.SerialFlash(context.Background(), claude, "uart0", app, false); !errors.Is(err, ErrRemoved) {
+		t.Fatalf("flash while closing: %v", err)
+	}
+	if f.did() != "" {
+		t.Fatalf("the tool ran: %s", f.did())
+	}
+	undo()
+	if _, err := tg.SerialFlash(context.Background(), claude, "uart0", app, false); err != nil {
+		t.Fatalf("flash after undo: %v", err)
+	}
+}

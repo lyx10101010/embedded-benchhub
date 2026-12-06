@@ -116,6 +116,9 @@ func (t *Target) Disconnect(ctx context.Context, a Actor) error {
 	if err := t.mayConnect(a); err != nil {
 		return err
 	}
+	if err := t.serialFlashing(); err != nil {
+		return err
+	}
 	c := t.connectorOf()
 	if c == nil || !c.Connected() {
 		return nil
@@ -127,13 +130,17 @@ func (t *Target) Disconnect(ctx context.Context, a Actor) error {
 
 // Yield disconnects the device so that another device can use resource.
 // a needs operate access to the whole board but no control of this
-// device, and nobody else may hold any of it. The timeline does not name the other device: some
-// who read this one's may not see it.
+// device, and nobody else may hold any of it. A device whose chip a serial
+// flash is writing does not yield its port. The timeline does not name
+// the other device: some who read this one's may not see it.
 func (t *Target) Yield(a Actor, resource string) error {
 	if err := t.mayOperateAll(a); err != nil {
 		return err
 	}
 	if err := t.heldByOther(a); err != nil {
+		return err
+	}
+	if err := t.serialFlashing(); err != nil {
 		return err
 	}
 	c := t.connectorOf()

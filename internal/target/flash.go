@@ -32,10 +32,52 @@ func (t *Target) beginFlash(what string, serial bool) (end func(), err error) {
 	if t.flash.what != "" {
 		return nil, fmt.Errorf("%w (%s); wait until it is done", ErrFlashing, t.flash.what)
 	}
+	if t.closing || t.closed {
+		return nil, ErrRemoved
+	}
 	t.flash = flashRun{what: what, serial: serial}
 	return func() {
 		t.mu.Lock()
 		t.flash = flashRun{}
+		t.mu.Unlock()
+	}, nil
+}
+
+// Flashing says what flashes the chip, and whether it is a serial flash;
+// what is empty when nothing does.
+func (t *Target) Flashing() (what string, serial bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.flash.what, t.flash.serial
+}
+
+// serialFlashing fails with ErrFlashing while a serial flash runs. Nothing
+// stops that flash's tool but its end, so its port must not
+// be closed, reopened or handed to another device meanwhile: a console
+// reading the port would take the chip's replies away from the tool.
+func (t *Target) serialFlashing() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.flash.serial {
+		return fmt.Errorf("%w (%s); wait until it is done", ErrFlashing, t.flash.what)
+	}
+	return nil
+}
+
+// BeginClose prepares the target to be reconfigured or removed. It fails
+// with ErrFlashing while a serial flash runs (see serialFlashing) and
+// otherwise keeps new flashes from starting; undo lets them start again
+// when the change does not go ahead.
+func (t *Target) BeginClose() (undo func(), err error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.flash.serial {
+		return nil, fmt.Errorf("%w (%s); wait until it is done", ErrFlashing, t.flash.what)
+	}
+	t.closing = true
+	return func() {
+		t.mu.Lock()
+		t.closing = false
 		t.mu.Unlock()
 	}, nil
 }

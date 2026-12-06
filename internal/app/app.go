@@ -874,6 +874,18 @@ func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error)
 	if err != nil || name == "" {
 		return config.Target{}, fmt.Errorf("%w: unknown device %q", target.ErrUnknown, name)
 	}
+	// A serial flash's tool has the port; a reconfigured console would
+	// open it under the tool.
+	undo, err := old.BeginClose()
+	if err != nil {
+		return config.Target{}, err
+	}
+	saved := false
+	defer func() {
+		if !saved {
+			undo()
+		}
+	}()
 	was, err := a.consoleOrigins(name, &tc)
 	if err != nil {
 		return config.Target{}, errConfig{err}
@@ -921,6 +933,7 @@ func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error)
 	if err != nil {
 		return config.Target{}, fmt.Errorf("saving configuration: %w", err)
 	}
+	saved = true
 
 	// Release the port before the new console opens it.
 	a.mu.Lock()
@@ -988,6 +1001,10 @@ func (a *App) RemoveTarget(name string) error {
 	if err != nil || name == "" {
 		return fmt.Errorf("%w: unknown device %q", target.ErrUnknown, name)
 	}
+	undo, err := t.BeginClose()
+	if err != nil {
+		return err
+	}
 	a.mu.Lock()
 	next := a.cfg.Clone()
 	next.Targets = next.Targets[:0]
@@ -1002,6 +1019,7 @@ func (a *App) RemoveTarget(name string) error {
 	}
 	a.mu.Unlock()
 	if err != nil {
+		undo()
 		return fmt.Errorf("saving configuration: %w", err)
 	}
 	_, _ = a.Registry.Remove(name)
