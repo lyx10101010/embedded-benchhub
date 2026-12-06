@@ -714,7 +714,7 @@ func findNrfutil(path string) (string, error) {
 		}
 		return "", fmt.Errorf("%w (looked for %s)", ErrNoNrfutil, path)
 	}
-	prog, err := exec.LookPath("nrfutil")
+	prog, err := proc.LookPath("nrfutil")
 	if err != nil {
 		return "", ErrNoNrfutil
 	}

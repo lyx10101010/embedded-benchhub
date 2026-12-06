@@ -164,19 +164,19 @@ func (p *Probe) logInfo(msg string, args ...any) {
 func (p *Probe) find() (string, error) {
 	names := []string{"openocd", "openocd.exe"}
 	if dir := strings.TrimSpace(p.cfg.Program); dir != "" {
-		if path, err := exec.LookPath(dir); err == nil {
+		if path, err := proc.LookPath(dir); err == nil {
 			return path, nil
 		}
 		for _, sub := range []string{"", "bin"} {
 			for _, n := range names {
-				if path, err := exec.LookPath(filepath.Join(dir, sub, n)); err == nil {
+				if path, err := proc.LookPath(filepath.Join(dir, sub, n)); err == nil {
 					return path, nil
 				}
 			}
 		}
 		return "", fmt.Errorf("%w (looked at %s)", ErrNotFound, dir)
 	}
-	if path, err := exec.LookPath("openocd"); err == nil {
+	if path, err := proc.LookPath("openocd"); err == nil {
 		return path, nil
 	}
 	return "", ErrNotFound

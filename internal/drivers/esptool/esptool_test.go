@@ -83,6 +83,26 @@ func TestCleanKeepsTheLastStateOfRedrawnLines(t *testing.T) {
 	}
 }
 
+// Without a terminal, esptool 5 prints each progress step on a line of
+// its own; only the last of a run is worth keeping.
+func TestCleanKeepsTheLastProgressLineOfARun(t *testing.T) {
+	in := "Compressed 3072 bytes\n" +
+		"Writing at 0x00008000 [          ]   0.0% 0/103 bytes...\n" +
+		"Writing at 0x00008c00 ==========> 100.0% 103/103 bytes...\n" +
+		"Wrote 3072 bytes at 0x00008000\n" +
+		"Writing at 0x00800000 [      ]   0.0%\n" +
+		"Writing at 0x009b1844 ====== 100.0% 1.04MB/1.04MB [7s]\n" +
+		"Wrote 1775684 bytes at 0x00800000\n"
+	want := "Compressed 3072 bytes\n" +
+		"Writing at 0x00008c00 ==========> 100.0% 103/103 bytes...\n" +
+		"Wrote 3072 bytes at 0x00008000\n" +
+		"Writing at 0x009b1844 ====== 100.0% 1.04MB/1.04MB [7s]\n" +
+		"Wrote 1775684 bytes at 0x00800000"
+	if got := clean(in); got != want {
+		t.Fatalf("got %q", got)
+	}
+}
+
 // esptool's hard reset: pulse RTS with DTR released.
 func TestReset(t *testing.T) {
 	var seen []string

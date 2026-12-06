@@ -42,7 +42,7 @@ type Part struct {
 }
 
 // lookPath is exec.LookPath, replaced in tests.
-var lookPath = exec.LookPath
+var lookPath = proc.LookPath
 
 // Find returns the command line that starts esptool: the configured
 // program, or esptool from PATH, or the Python module.
@@ -152,17 +152,35 @@ func (c Config) Flash(ctx context.Context, parts []Part, eraseAll bool) (string,
 	return log, nil
 }
 
-// clean keeps the last state of each line esptool redrew in place.
+// clean keeps the last state of each line esptool redrew in place, and
+// of each run of progress lines: without a terminal, esptool 5 prints
+// every step of its progress bar on a line of its own, dozens per file,
+// which would crowd the result an agent reads.
 func clean(s string) string {
 	s = strings.ReplaceAll(s, "\r\n", "\n")
-	lines := strings.Split(s, "\n")
-	for i, l := range lines {
+	var out []string
+	for _, l := range strings.Split(s, "\n") {
 		if j := strings.LastIndex(strings.TrimRight(l, "\r"), "\r"); j >= 0 {
 			l = l[j+1:]
 		}
-		lines[i] = strings.TrimRight(l, "\r \t")
+		l = strings.TrimRight(l, "\r \t")
+		if n := len(out); n > 0 && progress(l) && progress(out[n-1]) {
+			out[n-1] = l
+			continue
+		}
+		out = append(out, l)
 	}
-	return strings.TrimSpace(strings.Join(lines, "\n"))
+	return strings.TrimSpace(strings.Join(out, "\n"))
+}
+
+// progress says whether a line is a step of esptool's progress bar.
+func progress(l string) bool {
+	for _, p := range []string{"Writing at 0x", "Reading at 0x", "Erasing at 0x"} {
+		if strings.HasPrefix(l, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // Reset restarts the chip into its firmware the way esptool's "hard

@@ -7,8 +7,8 @@ package jlink
 import (
 	"errors"
 	"fmt"
+	"github.com/lyx10101010/embedded-benchhub/internal/drivers/proc"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -116,8 +116,8 @@ func FindTools(dir string) (Tools, error) {
 			return t, nil
 		}
 	}
-	if g, err := exec.LookPath(gdb); err == nil {
-		if c, err := exec.LookPath(cmd); err == nil {
+	if g, err := proc.LookPath(gdb); err == nil {
+		if c, err := proc.LookPath(cmd); err == nil {
 			return Tools{GDBServer: g, Commander: c}, nil
 		}
 	}
