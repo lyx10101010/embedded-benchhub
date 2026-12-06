@@ -399,18 +399,18 @@ func TestRemovedUserLosesTokenSessionsAndControl(t *testing.T) {
 	}
 }
 
-// An administrator cannot lock themselves out; another administrator can
-// do it for them.
-func TestAdminCannotRemoveSelf(t *testing.T) {
+// An administrator may delete their own account while another
+// administrator who is a person remains; the last one may not, so nobody
+// locks the bench out by accident. Nobody drops their own admin flag.
+func TestAdminRemovesSelf(t *testing.T) {
 	b := newDisconnectedBench(t)
-	if code, body := b.admin("POST", "/api/v1/admin/users", map[string]any{"name": "root", "admin": true, "password": "correct horse"}); code != http.StatusCreated {
-		t.Fatalf("create root: %d %v", code, body)
+	for _, name := range []string{"root", "kim"} {
+		if code, body := b.admin("POST", "/api/v1/admin/users", map[string]any{"name": name, "admin": true, "password": "correct horse"}); code != http.StatusCreated {
+			t.Fatalf("create %s: %d %v", name, code, body)
+		}
 	}
 	_, in := b.login("root", "correct horse")
 	session, _ := in["token"].(string)
-	if code, body := b.rest("DELETE", "/api/v1/admin/users/root", session, nil); code != http.StatusForbidden || body["code"] != "forbidden" {
-		t.Fatalf("root removes root: %d %v", code, body)
-	}
 	if code, body := b.rest("PATCH", "/api/v1/admin/users/root", session, map[string]any{"admin": false}); code != http.StatusForbidden || body["code"] != "forbidden" {
 		t.Fatalf("root drops own admin: %d %v", code, body)
 	}
@@ -421,14 +421,34 @@ func TestAdminCannotRemoveSelf(t *testing.T) {
 	if code, body := b.rest("DELETE", "/api/v1/admin/users/watcher", session, nil); code != http.StatusNoContent {
 		t.Fatalf("root removes watcher: %d %v", code, body)
 	}
-	if code, body := b.admin("PATCH", "/api/v1/admin/users/root", map[string]any{"admin": false}); code != 200 || body["admin"] != false {
-		t.Fatalf("ada drops root's admin: %d %v", code, body)
+	// With the harness's administrator and kim left, root may go, and
+	// root's session ends.
+	if code, body := b.rest("DELETE", "/api/v1/admin/users/root", session, nil); code != http.StatusNoContent {
+		t.Fatalf("root removes root: %d %v", code, body)
 	}
-	if code, _ := b.rest("GET", "/api/v1/admin/settings", session, nil); code != http.StatusForbidden {
-		t.Fatalf("root's session after losing admin: %d", code)
+	if code, _ := b.raw("GET", "/api/v1/targets", session); code != http.StatusUnauthorized {
+		t.Fatalf("root's session after removing root: %d", code)
 	}
-	if code, body := b.admin("DELETE", "/api/v1/admin/users/root", nil); code != http.StatusNoContent {
-		t.Fatalf("ada removes root: %d %v", code, body)
+	// kim removes the harness's administrator, and is then the last one.
+	_, in = b.login("kim", "correct horse")
+	kim, _ := in["token"].(string)
+	if code, body := b.rest("DELETE", "/api/v1/admin/users/"+adminName, kim, nil); code != http.StatusNoContent {
+		t.Fatalf("kim removes %s: %d %v", adminName, code, body)
+	}
+	code, body := b.rest("DELETE", "/api/v1/admin/users/kim", kim, nil)
+	if code != http.StatusForbidden || body["code"] != "forbidden" {
+		t.Fatalf("the last administrator removes herself: %d %v", code, body)
+	}
+	if msg, _ := body["error"].(string); !strings.Contains(msg, "last administrator") || strings.Contains(msg, "device") {
+		t.Fatalf("refusal: %q", msg)
+	}
+	if code, _ := b.raw("GET", "/api/v1/admin/users", kim); code != 200 {
+		t.Fatalf("kim after the refusal: %d", code)
+	}
+	// A person who is not an administrator removes nobody, not even
+	// herself.
+	if code, _ := b.rest("DELETE", "/api/v1/admin/users/alice", humanSecret, nil); code != http.StatusForbidden {
+		t.Fatalf("alice removes alice: %d", code)
 	}
 }
 

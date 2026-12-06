@@ -607,13 +607,15 @@
           <div class="grid2">
             <label class="field" id="u-name-field"><span>Name</span>
               <input id="u-name" type="text" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="alice">
-              <small>Lower-case letters, digits, '.', '_' or '-'.</small></label>
+              <small>Required. Lower-case letters, digits, '.', '_' or '-'. Used to sign in and shown in logs; it can be renamed later.</small></label>
             <label class="field"><span>Kind</span>
-              <select id="u-kind"><option value="human">Person</option><option value="agent">AI agent</option></select></label>
+              <select id="u-kind"><option value="human">Person</option><option value="agent">AI agent</option></select>
+              <small>A person uses this page. An AI agent connects over MCP or the REST API with its token only.</small></label>
           </div>
           <div class="field">
             <label class="check"><input type="checkbox" id="u-admin"> <span>Administrator: may change devices, users and settings</span></label>
             <label class="check"><input type="checkbox" id="u-ble"> <span>May use this bench's Bluetooth adapter</span></label>
+            <small>Both optional. Make only the people who manage devices, users and settings administrators. Bluetooth is needed only for the Bluetooth LE tools and page.</small>
           </div>
           <div id="u-human">
             <label class="field"><span>Password</span>
@@ -621,9 +623,9 @@
               <small id="u-password-hint"></small></label>
             <label class="check" id="u-password-clear-row"><input type="checkbox" id="u-password-clear"> <span>Remove the password</span></label>
           </div>
-          <label class="field"><span>SSH public keys</span>
+          <label class="field"><span>SSH public keys (optional)</span>
             <textarea id="u-ssh-keys" rows="3" spellcheck="false" placeholder="ssh-ed25519 AAAA… alice@laptop"></textarea>
-            <small>One per line, as in authorized_keys. With a key, the user logs in over SSH without a password.</small></label>
+            <small>Leave it empty if unsure. Only needed when the SSH server is on (Settings → Network) and this user wants to open consoles or attach GDB from their own terminal without typing a password. One key per line, as in authorized_keys.</small></label>
         </div>
 
         <div id="user-token-section">
@@ -634,7 +636,7 @@
               <div class="copy-box"><code id="users-token-value"></code><button type="button" class="btn small" data-copy="users-token-value">Copy</button></div>
             </div>
             <div class="card-line">
-              <p class="hint" id="user-token-hint">The token is shown once, when it is made. If it is lost or may have leaked, make a new one: the old one stops working at once.</p>
+              <p class="hint" id="user-token-hint">The token signs in AI agents, scripts and the benchhub login command. It is shown once, when it is made. If it is lost or may have leaked, make a new one: the old one stops working at once.</p>
               <button id="user-token-new" type="button" class="btn">New token</button>
             </div>
           </div>
@@ -646,10 +648,10 @@
         </div>
 
         <div id="user-delete-section">
-          <h2 class="section-label">Delete</h2>
+          <h2 class="section-label" id="user-delete-title">Delete</h2>
           <div class="card form-card">
             <div class="card-line">
-              <p class="hint">Their grants go too, and any control they hold is released.</p>
+              <p class="hint" id="user-delete-hint">Their grants go too, and any control they hold is released.</p>
               <button id="user-delete" type="button" class="btn danger">Delete user</button>
             </div>
             <p id="user-delete-error" class="form-error" hidden></p>

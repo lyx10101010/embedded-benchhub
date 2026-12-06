@@ -100,11 +100,10 @@ func (a *App) UpdateUser(by auth.Principal, name string, u api.UserUpdate) (api.
 
 // RemoveUser deletes a user and the user's grants. The token, sessions
 // and SSH keys stop working at once, and control the user holds on any
-// board is released.
+// board is released. Administrators may delete their own account while
+// another administrator can still sign in to the page (setupNeededIn):
+// otherwise nobody would be left to manage the bench.
 func (a *App) RemoveUser(by auth.Principal, name string) error {
-	if isSelf(by, name) {
-		return fmt.Errorf("%w: you cannot remove yourself; another administrator can", target.ErrForbidden)
-	}
 	var gone target.Actor
 	_, err := a.changeUsers(func(c *config.Config) error {
 		u, ok := c.User(name)
@@ -112,7 +111,15 @@ func (a *App) RemoveUser(by auth.Principal, name string) error {
 			return noUser(name)
 		}
 		gone = target.Actor{Kind: target.Kind(u.Kind), Name: u.Name}
-		return c.RemoveUser(name)
+		if err := c.RemoveUser(name); err != nil {
+			return err
+		}
+		// changeUsers holds the lock: the check and the removal are one
+		// step, so two administrators cannot both leave at once.
+		if isSelf(by, name) && setupNeededIn(c) {
+			return errLastAdmin
+		}
+		return nil
 	})
 	if err != nil {
 		return err
@@ -217,6 +224,19 @@ func (a *App) SetUserGrants(name string, g api.UserGrants) (api.UserGrants, erro
 	}
 	return grantsOf(next, name), nil
 }
+
+// errLastAdmin refuses the last administrator's removal of their own
+// account. It is an access error, but about the bench, not a device, so
+// it carries its own message.
+var errLastAdmin error = lastAdmin{}
+
+type lastAdmin struct{}
+
+func (lastAdmin) Error() string {
+	return "you are the last administrator who can sign in to the page; make another person an administrator, with a password, first"
+}
+
+func (lastAdmin) Unwrap() error { return target.ErrForbidden }
 
 // isSelf says by is the user name.
 func isSelf(by auth.Principal, name string) bool {

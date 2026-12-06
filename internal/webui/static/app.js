@@ -3143,6 +3143,7 @@
     $("user-token-section").hidden = !u;
     $("user-boards-section").hidden = !u;
     $("user-delete-section").hidden = !u;
+    if (u) renderDeleteSection(u);
     if (u) $("user-boards").replaceChildren(boardsTable(u));
     $("user-form").hidden = false;
     if (!u) $("u-name").focus();
@@ -3171,6 +3172,7 @@
     renderUserTitle(u);
     syncPasswordHint(u);
     renderTokenText();
+    if (u) renderDeleteSection(u);
     const rows = $("user-boards").querySelector("tbody");
     if (u && $("user-boards").firstChild) {
       const picked = rows ? [...rows.children].map((r) => ({ target: r.dataset.target, ...r.read() })).filter((g) => g.level) : state.userGrants;
@@ -3193,7 +3195,7 @@
   function syncPasswordHint(u) {
     $("u-password-hint").textContent = u && u.has_password
       ? t("Leave it empty to keep the password.")
-      : t("To sign in with a name and password. Without one, the person signs in with the token.");
+      : t("Optional, recommended for people: to sign in to this page with a name and password. Without one, the person signs in with the token.");
   }
 
   // boardsTable is a user's Boards table: a level and consoles per board,
@@ -3314,18 +3316,62 @@
     }
   }
 
+  // otherAdmin says another administrator than name could sign in to
+  // the page: a person with a password. The server refuses the last such
+  // administrator's removal of their own account by the same rule.
+  function otherAdmin(name) {
+    return state.users.some((x) => x.admin && x.kind === "human" && x.has_password && x.name !== name);
+  }
+
+  // renderDeleteSection words the Delete card for user u: on your own
+  // page it deletes your account, and it is turned off, with the reason,
+  // when nobody else could manage the bench afterwards.
+  function renderDeleteSection(u) {
+    const you = isYou(u);
+    const last = you && !otherAdmin(u.name);
+    $("user-delete-title").textContent = you ? t("Delete your account") : t("Delete");
+    $("user-delete").textContent = you ? t("Delete my account") : t("Delete user");
+    $("user-delete").disabled = last;
+    $("user-delete-hint").textContent = !you
+      ? t("Their grants go too, and any control they hold is released.")
+      : last
+        ? t("You are the last administrator who can sign in to this page, so your account cannot be deleted. Make another person an administrator, with a password, first.")
+        : t("Your grants go too, any control you hold is released, and this page signs you out.");
+  }
+
   async function deleteUser(name) {
     $("user-delete-error").hidden = true;
-    if (!name || !confirm(t("Delete {name}? Their grants go too, and any control they hold is released.", { name }))) return;
+    if (!name) return;
+    const you = !!state.you && state.you.name === name;
+    if (you) {
+      // Deleting yourself cannot be undone from here: ask for the name.
+      const typed = prompt(t("This deletes your own account, {name}, and signs you out. Type your name to confirm:", { name }));
+      if (typed === null) return;
+      if (typed.trim() !== name) return deleteFailed(t("The name you typed is not {name}. Nothing was deleted.", { name }));
+    } else if (!confirm(t("Delete {name}? Their grants go too, and any control they hold is released.", { name }))) return;
     try {
       await api("DELETE", `/api/v1/admin/users/${encodeURIComponent(name)}`);
     } catch (err) {
-      return formError("user-delete-error", err.message);
+      return deleteFailed(err.message);
     }
     toast(t("Deleted {name}", { name }));
     state.dirty = false;
     state.editor = null;
+    if (you) {
+      // The session ended with the account; forget it and start over.
+      saveToken("");
+      location.replace(location.pathname);
+      return;
+    }
     go("/users", true);
+  }
+
+  // deleteFailed shows why nothing was deleted, under the button and as a
+  // toast: the button sits at the bottom of a long page.
+  function deleteFailed(msg) {
+    formError("user-delete-error", msg);
+    $("user-delete-error").scrollIntoView({ block: "nearest" });
+    toast(msg, "error");
   }
 
   // openRename opens the dialog that gives user name another name. Unsaved

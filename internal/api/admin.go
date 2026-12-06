@@ -21,7 +21,8 @@ type Manager interface {
 	// remove their own administrator flag (target.ErrForbidden).
 	UpdateUser(by auth.Principal, name string, u UserUpdate) (UserInfo, error)
 	// RemoveUser deletes a user and the user's grants, and releases the
-	// control the user holds. An administrator may not remove themselves
+	// control the user holds. An administrator may remove their own
+	// account unless no other administrator could sign in to the page then
 	// (target.ErrForbidden).
 	RemoveUser(by auth.Principal, name string) error
 	// RenameUser renames the user old to name on behalf of by. Grants and
