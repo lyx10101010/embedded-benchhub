@@ -51,7 +51,10 @@ func (c *cli) login(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
-	hub, err := client.NormalizeURL(hubURL(*rawURL))
+	// Requests go to the address as given, which may have a path behind
+	// a reverse proxy; the sign-in is kept under its normalized form.
+	raw := hubURL(*rawURL)
+	hub, err := client.NormalizeURL(raw)
 	if err != nil {
 		return c.fail(err)
 	}
@@ -76,7 +79,7 @@ func (c *cli) login(args []string) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	token, err := (&client.Client{URL: hub}).Login(ctx, *name, password)
+	token, err := (&client.Client{URL: raw}).Login(ctx, *name, password)
 	if err != nil {
 		return c.fail(err)
 	}
@@ -116,7 +119,8 @@ func (c *cli) logout(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
-	hub, err := client.NormalizeURL(hubURL(*rawURL))
+	raw := hubURL(*rawURL)
+	hub, err := client.NormalizeURL(raw)
 	if err != nil {
 		return c.fail(err)
 	}
@@ -128,7 +132,7 @@ func (c *cli) logout(args []string) int {
 		if token != "" {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			if err := (&client.Client{URL: hub, Token: token}).Logout(ctx); err != nil {
+			if err := (&client.Client{URL: raw, Token: token}).Logout(ctx); err != nil {
 				fmt.Fprintf(c.stderr, "benchhub: could not end the session on the hub (it ends by itself after a week unused): %v\n", err)
 			}
 		}

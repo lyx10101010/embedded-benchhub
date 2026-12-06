@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -232,4 +234,42 @@ func TestStoredCredentialFileIsCorrupt(t *testing.T) {
 	if code, _, _ := b.runAs(cred, "", map[string]string{"BENCHHUB_TOKEN": humanToken}, "list"); code != exitOK {
 		t.Fatal("a token given on purpose must not need the file")
 	}
+}
+
+// Behind a reverse proxy at a path, login and logout talk to the address
+// as given, like every other command, and keep the sign-in under the
+// normalized address.
+func TestLoginBehindAPathPrefix(t *testing.T) {
+	b, cred := newLoginBench(t)
+	proxy := httptest.NewServer(http.StripPrefix("/bench", httputil.NewSingleHostReverseProxy(mustParse(t, b.url))))
+	t.Cleanup(proxy.Close)
+	prefixed := proxy.URL + "/bench"
+	run := func(stdin string, args ...string) (int, string, string) {
+		var out, errOut syncBuffer
+		c := &cli{stdin: strings.NewReader(stdin), stdout: &out, stderr: &errOut, credFile: cred, getenv: func(string) string { return "" }}
+		code := c.run(args[0], append(args[1:], "-url", prefixed))
+		return code, out.String(), errOut.String()
+	}
+	if code, out, errOut := run(alicePassword+"\n", "login", "-name", "alice"); code != exitOK || out != "signed in to "+proxy.URL+" as alice\n" {
+		t.Fatalf("login: %d %q %q", code, out, errOut)
+	}
+	if code, _, errOut := run("", "list"); code != exitOK {
+		t.Fatalf("list with the saved sign-in: %d %q", code, errOut)
+	}
+	cred1, _, _ := client.LoadCredential(cred, proxy.URL)
+	if code, _, errOut := run("", "logout"); code != exitOK || strings.Contains(errOut, "could not end") {
+		t.Fatalf("logout: %d %q", code, errOut)
+	}
+	if code, _, _ := b.runAs(cred, "", map[string]string{"BENCHHUB_TOKEN": cred1.Token}, "list"); code != exitError {
+		t.Fatal("the session still works after logout")
+	}
+}
+
+func mustParse(t *testing.T, raw string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
 }
