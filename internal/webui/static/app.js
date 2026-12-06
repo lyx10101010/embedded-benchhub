@@ -1,9 +1,9 @@
 // benchhub web UI.
 //
-// Every page signs in: with a user name and password, or with a personal
-// token, which a link may carry in the URL fragment. A bench with no
-// administrator yet shows the setup dialog first, which takes the setup
-// code benchhub printed. Console output streams over a WebSocket as
+// Every page signs in: the hub's owner with the password, or anyone with a
+// token (the owner's or an agent's), which a link may carry in the URL
+// fragment. A hub whose owner has no password yet shows the setup dialog
+// first, which takes the setup code benchhub printed. Console output streams over a WebSocket as
 // binary frames; control changes and timeline events arrive as JSON.
 (function () {
   "use strict";
@@ -39,11 +39,12 @@
   const state = {
     token: "", // the session or personal token every request carries
     you: null,
-    self: null, // the user as whoami named them; you follows each stream's hello
+    self: null, // who whoami says is signed in; you follows each stream's hello
     hub: "", // this hub's name in the mesh; "" when it is in none
+    hubId: "", // this hub's ID, once the owner's page has asked for the mesh
     hubs: [], // the other hubs and whether they answered, from /api/v1/mesh/hubs
     linkDown: null, // {name, hub, board}: the shown board, whose hub's link went down
-    admin: false,
+    owner: false, // the hub's owner is signed in, not an agent
     targets: [],
     current: null,
     panes: [], // the console panes shown, made by makePane
@@ -65,16 +66,8 @@
     control: { state: "free" },
     editing: null,
     settings: null,
-    users: [], // the users, for administrators
-    grants: [], // the grants of the device in the editor
-    accessRevision: "", // the revision of those grants, as loaded
-    boards: [], // every board's default level and consoles, for a user's Boards table
-    userGrants: [], // the grants of the user on the user page
-    userGrantsRevision: "", // the revision of those grants, as loaded
-    boardsDirty: false, // the user page's Boards table has changes not saved yet
-    profileDirty: false, // the user page's profile fields have changes not saved yet
-    editingUser: "", // the user on the user page; "" for a new one
-    freshToken: null, // {name, token, agent}: a token just made, shown once on its user's page
+    share: [], // the hubs of the Sharing tab: [{hub, name, level, reached}]
+    shareRevision: "", // the revision of the device's sharing, as loaded
     settingsTab: "general", // the settings page's tab
     mesh: null, // this hub's place in the mesh, as Settings → Mesh loaded it
     meshEdit: null, // the ID of the link the edit form changes, null while it is closed
@@ -83,7 +76,8 @@
     meshAdd: null, // a hub being added, so that its button cannot be pressed twice
     meshRequest: null, // the request the accept dialog is about
     meshAddHub: null, // the hub the accept dialog adds, when it is not a request
-    agents: [], // agent users, for the Connect page
+    agents: [], // this hub's agents, for Settings → AI tools
+    ownerInfo: null, // the owner's name and SSH keys as loaded, for Settings → Account
     hostKey: "",
     page: "", // the page shown, as in PAGES
     address: "", // the address shown, such as "/devices/router-01/general"
@@ -301,14 +295,8 @@
       if (state.editor) renderDeviceEditor();
       else if (state.page === "devices") renderDeviceRows();
       else renderAddPorts();
-    } else if (state.page === "users") {
-      if (state.editor) renderUserPage();
-      else renderUsers();
     } else if (state.page === "connect") {
-      if (state.settings && !$("page-connect").hidden) {
-        fillAgents($("connect-agent").value);
-        renderConnect();
-      }
+      if (state.settings && !$("page-connect").hidden) renderConnect();
     } else if (state.page === "settings") {
       renderSettingsText();
     } else if (state.page === "bluetooth") {
@@ -603,43 +591,30 @@
   $("setup-form").addEventListener("submit", onSetup);
   $("login-mode").onclick = () => setLoginMode($("login-token").hidden ? "token" : "password");
   $("sign-out").onclick = signOut;
-  $("connect-agent").onchange = renderConnect;
-  $("new-agent-create").onclick = createAgent;
-  $("agent-rotate").onclick = rotateAgentToken;
   $("device-form").addEventListener("submit", onSaveDevice);
   // Any change of a field leaves the editor with something to lose.
   $("device-form").addEventListener("input", markDirty);
   $("device-form").addEventListener("change", markDirty);
   $("device-delete").onclick = onDeleteDevice;
-  $("f-grant-add").onclick = () => {
-    markDirty();
-    addGrant();
-  };
-  $("user-form").addEventListener("submit", onSaveUser);
-  // Each part is saved only when changed: the Boards table, so that a
-  // save of the profile alone is not refused for grants changed meanwhile
-  // from a device; the profile, so that it is not sent again after the
-  // server saved it but refused the Boards table.
-  for (const type of ["input", "change"]) {
-    $("user-form").addEventListener(type, (e) => {
-      markDirty();
-      if ($("user-boards").contains(e.target)) state.boardsDirty = true;
-      else state.profileDirty = true;
-    });
-  }
-  $("user-token-new").onclick = () => newToken(state.editingUser);
-  $("user-delete").onclick = () => deleteUser(state.editingUser);
-  $("user-rename").onclick = () => openRename(state.editingUser);
-  $("user-rename-form").addEventListener("submit", onRenameUser);
-  $("u-kind").onchange = syncUserKind;
-  $("u-password-clear").onchange = () => ($("u-password").disabled = $("u-password-clear").checked);
+  $("f-share-others").onchange = renderShare;
   $("settings-form").addEventListener("submit", onSaveSettings);
-  // A link is saved by its own form's buttons, not by Save.
+  // A link and an agent are saved by their own buttons, not by Save.
   for (const type of ["input", "change"]) {
     $("settings-form").addEventListener(type, (e) => {
-      if (!$("mesh-link-form").contains(e.target)) markDirty();
+      if (!$("mesh-link-form").contains(e.target) && !$("agents-box").contains(e.target)) markDirty();
     });
   }
+  $("agent-add-go").onclick = addAgent;
+  $("agent-name").addEventListener("keydown", (e) => {
+    // Enter adds the agent rather than saving the settings.
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    addAgent();
+  });
+  $("agent-address").onchange = renderAgentToken;
+  $("agent-token-done").onclick = hideAgentToken;
+  $("s-owner-token-show").onclick = () => ($("s-owner-token-box").hidden ? showOwnerToken(false) : hideOwnerToken());
+  $("s-owner-token-new").onclick = newOwnerToken;
   $("mesh-link-form").addEventListener("keydown", (e) => {
     // Enter saves the link rather than the settings.
     if (e.key !== "Enter" || e.target.tagName !== "INPUT") return;
@@ -783,8 +758,8 @@
   // ---- startup & auth -------------------------------------------------------
 
   // boot picks who we are. A token in the URL wins; otherwise a stored
-  // session or token; otherwise the setup dialog if the bench has no
-  // administrator yet, or else the sign-in dialog. A setup code in the URL
+  // session or token; otherwise the setup dialog if the owner has no
+  // password yet, or else the sign-in dialog. A setup code in the URL
   // (from the page the launcher opens) is kept for the setup dialog and
   // taken out of the address at once.
   async function boot() {
@@ -837,7 +812,7 @@
       $(which + "-error").hidden = !text;
       $(which + "-error").textContent = text;
     }
-    $("login-mode").textContent = $("login-token").hidden ? t("Use a token instead") : t("Use a user name and password instead");
+    $("login-mode").textContent = $("login-token").hidden ? t("Use a token instead") : t("Use the password instead");
   }
 
   // authError is what the sign-in and setup dialogs say for a refused
@@ -846,11 +821,11 @@
   function authError(err) {
     switch (err.code) {
       case "bad_login":
-        return () => t("Wrong user name or password.");
+        return () => t("Wrong password.");
       case "bad_setup_code":
         return () => t("Wrong setup code. It is in the window benchhub started in, in setup-code.txt next to its configuration and, on Windows, behind Show setup code in the tray menu.");
       case "too_many_attempts":
-        return () => t("Too many failed attempts from this address or for this user name. Try again in {n} seconds.", { n: err.retryAfter || 1 });
+        return () => t("Too many failed attempts. Try again in {n} seconds.", { n: err.retryAfter || 1 });
     }
     return err.message;
   }
@@ -870,7 +845,7 @@
     loginFocus();
   }
 
-  // askSetup opens the dialog that creates the first administrator, with
+  // askSetup opens the dialog that sets the owner's first password, with
   // the setup code filled in when the page came with one.
   function askSetup(code, message) {
     if (code) $("setup-code").value = code;
@@ -878,28 +853,26 @@
     renderDialogMessages();
     if (!$("setup").open) $("setup").showModal();
     if (!$("setup-code").value) $("setup-code").focus();
-    else if (!$("setup-name").value) $("setup-name").focus();
     else $("setup-pass").focus();
   }
 
-  // onSetup creates the first administrator with the setup code, which
-  // signs the page in as them. The server checks everything again.
+  // onSetup sets the owner's password with the setup code, which signs
+  // the page in as the owner. The server checks everything again.
   async function onSetup(e) {
     e.preventDefault();
     const code = $("setup-code").value.trim();
-    const name = $("setup-name").value.trim();
     const password = $("setup-pass").value;
-    if (!code || !name || !password) return askSetup("", () => t("Enter the setup code, a user name and a password."));
+    if (!code || !password) return askSetup("", () => t("Enter the setup code and a password."));
     if (password.length < MIN_PASSWORD) return askSetup("", () => t("The password needs at least {n} characters.", { n: MIN_PASSWORD }));
     if (password !== $("setup-pass2").value) return askSetup("", () => t("The two passwords are not the same."));
     let credential;
     try {
-      credential = (await api("POST", "/api/v1/setup", { code, name, password })).token;
+      credential = (await api("POST", "/api/v1/setup", { code, password })).token;
     } catch (err) {
       if (err.code === "setup_done") {
         // Someone else finished the setup first: sign in instead.
         for (const id of ["setup-code", "setup-pass", "setup-pass2"]) $(id).value = "";
-        return askLogin(() => t("An administrator already exists. Sign in with your user name and password."));
+        return askLogin(() => t("This hub's owner has a password already. Sign in with it."));
       }
       return askSetup("", authError(err));
     }
@@ -916,8 +889,8 @@
     }
   }
 
-  // setLoginMode switches the sign-in dialog between a user name and
-  // password and a personal token.
+  // setLoginMode switches the sign-in dialog between the owner's password
+  // and a token.
   function setLoginMode(mode) {
     const token = mode === "token";
     $("login-password").hidden = token;
@@ -928,13 +901,11 @@
   }
 
   function loginFocus() {
-    if (!$("login-token").hidden) $("token").focus();
-    else if ($("login-name").value) $("login-pass").focus();
-    else $("login-name").focus();
+    $(!$("login-token").hidden ? "token" : "login-pass").focus();
   }
 
-  // onLogin signs in with a name and password, which starts a session, or
-  // checks a personal token. Either is kept under TOKEN_KEY.
+  // onLogin signs in with the owner's password, which starts a session,
+  // or checks a token. Either is kept under TOKEN_KEY.
   async function onLogin(e) {
     e.preventDefault();
     let credential;
@@ -945,11 +916,10 @@
       if (m) credential = decodeURIComponent(m[1]);
       if (!credential) return askLogin(() => t("Enter your token."));
     } else {
-      const name = $("login-name").value.trim();
       const password = $("login-pass").value;
-      if (!name || !password) return askLogin(() => t("Enter your user name and password."));
+      if (!password) return askLogin(() => t("Enter your password."));
       try {
-        credential = (await api("POST", "/api/v1/login", { name, password })).token;
+        credential = (await api("POST", "/api/v1/login", { password })).token;
       } catch (err) {
         $("login-pass").value = "";
         return askLogin(authError(err));
@@ -962,9 +932,9 @@
       $("login-pass").value = "";
       $("token").value = "";
       if (state.you) {
-        // Signed in again over a page with unsaved changes. The same user
-        // carries on where they were; another one starts afresh.
-        if (me.actor.name !== state.you.name || me.actor.kind !== state.you.kind) {
+        // Signed in again over a page with unsaved changes. The same
+        // owner or agent carries on where they were; another starts afresh.
+        if (!sameActor(me.actor, state.self)) {
           state.dirty = false;
           return location.reload();
         }
@@ -994,16 +964,16 @@
     state.you = me.actor;
     state.self = me.actor;
     state.hub = me.hub || "";
-    state.admin = !!me.admin;
+    state.owner = !!me.owner;
     state.ble.allowed = !!me.ble;
     state.version = me.version;
-    document.querySelectorAll(".admin-only").forEach((n) => (n.hidden = !state.admin));
+    document.querySelectorAll(".owner-only").forEach((n) => (n.hidden = !state.owner));
     renderWhoami();
     // Hidden until here so that the sign-in and setup dialogs open over a
     // bar with nothing to sign out of; whoever is signed in can always.
     $("sign-out").hidden = false;
     await refreshTargets();
-    if (state.admin) {
+    if (state.owner) {
       loadUpdate();
       // benchhub checks GitHub once a day; look at what it found now and then.
       setInterval(loadUpdate, 30 * 60 * 1000);
@@ -1025,14 +995,15 @@
     const me = state.self;
     if (!me) return;
     $("whoami").textContent = t("Signed in as {name}", { name: me.name });
-    const vars = { name: me.name, kind: kindWord(me.kind), version: state.version };
-    $("whoami").title = state.admin ? t("{name} ({kind}, administrator) · {version}", vars) : t("{name} ({kind}) · {version}", vars);
+    const vars = { name: me.name, version: state.version };
+    $("whoami").title = state.owner ? t("{name} (owner of this hub) · {version}", vars) : t("{name} (AI agent) · {version}", vars);
   }
 
-  // kindWord names a kind of user ("human" or "agent"): a person or an
-  // agent.
-  function kindWord(kind) {
-    return kind === "agent" ? t("agent") : t("person");
+  // sameActor says a and b are the same owner or agent: actors are told
+  // apart by kind, ID and the hub they come from, never by name, which
+  // may change.
+  function sameActor(a, b) {
+    return !!a && !!b && a.kind === b.kind && (a.id || "") === (b.id || "") && (a.origin_id || "") === (b.origin_id || "");
   }
 
   // ---- pages and addresses ----------------------------------------------------
@@ -1041,15 +1012,14 @@
   // that Back and Forward move between pages and a link opens one.
 
   // PAGES are the tabs, in their order on the bar.
-  const PAGES = ["console", "devices", "add", "users", "connect", "settings", "bluetooth"];
+  const PAGES = ["console", "devices", "add", "connect", "settings", "bluetooth"];
 
-  // mayOpen says whether the user may see a page: the console always,
-  // Bluetooth when the bench has it and the user may use it, the rest only
-  // administrators.
+  // mayOpen says whether the page may be shown: the console always,
+  // Bluetooth when the bench has it, the rest only to the owner.
   function mayOpen(page) {
     if (page === "console") return true;
     if (page === "bluetooth") return state.ble.supported;
-    return PAGES.includes(page) && state.admin;
+    return PAGES.includes(page) && state.owner;
   }
 
   // go opens an address such as "/devices" and shows it. It is a step in
@@ -1100,10 +1070,11 @@
       state.editor = null;
     }
     state.address = path;
-    // A token shown on a user's page or on Connect is gone once the page
-    // is left.
-    if (!path.startsWith("/users/")) hideToken();
-    if (page !== "connect") hideAgentToken();
+    // A token shown once is gone once Settings is left.
+    if (page !== "settings") {
+      hideAgentToken();
+      hideOwnerToken();
+    }
     // The editor of a new device is part of Add device, but sits on the
     // Devices page with the editor of the others.
     showPage(page, page === "add" && parts[1] === "device" ? "devices" : page);
@@ -1115,8 +1086,6 @@
       showDevices(parts);
     } else if (page === "add") {
       showAdd(parts);
-    } else if (page === "users") {
-      showUsers(parts);
     } else if (page === "connect") {
       openConnect();
     } else if (page === "settings") {
@@ -1196,7 +1165,7 @@
     if (down && down.name === state.current && !state.targets.some((tg) => tg.name === down.name)) {
       state.targets.push({ ...down.board, linkDown: true });
     }
-    if (state.admin) pollMesh();
+    if (state.owner) pollMesh();
     if (retry) {
       retry.terminate();
       retry = null;
@@ -1249,7 +1218,7 @@
   function reloadIfUpdated() {
     if (!state.newVersion || state.inflight || state.dirty || document.querySelector("dialog[open]")) return false;
     // A token shown once would be lost for good.
-    if (!$("users-token").hidden) return false;
+    if (!$("agent-token-box").hidden) return false;
     location.reload();
     return true;
   }
@@ -1266,8 +1235,8 @@
       : groups.flatMap((g) => [groupHead(g, "dev-group"), ...g.boards.map((tg) => deviceButton(tg))]));
   }
 
-  // localTargets are this hub's own boards: the ones it sets up, grants
-  // access to and opens ports for.
+  // localTargets are this hub's own boards: the ones it sets up, shares
+  // and opens ports for.
   function localTargets() {
     return state.targets.filter((tg) => !tg.hub);
   }
@@ -1520,7 +1489,7 @@
     }
     const c = currentConsole(tg) || {};
     // A board of another hub is set up there.
-    $("edit-device").hidden = !state.admin || !!tg.hub;
+    $("edit-device").hidden = !state.owner || !!tg.hub;
     $("device-name").textContent = tg.name;
     $("device-meta").textContent = connectionText(c, true);
     $("key-cluster").hidden = !tg.consoles.length;
@@ -2001,8 +1970,6 @@
   // hub from before operate_board leaves it to the server.
   function connectRefusal(tg) {
     if (tg.operate_board !== false) return "";
-    const mine = tg.consoles.filter((c) => c.your_level === "operate" || c.your_level === "manage").map((c) => c.name);
-    if (mine.length) return t("Your grant covers only the consoles {consoles}; connecting, power and flashing need the whole board.", { consoles: mine.join(", ") });
     return t("You may only view this device; connecting needs operate on the whole board.");
   }
 
@@ -2051,17 +2018,17 @@
   }
 
   // renderNoDevices replaces the console with a short message when the bench
-  // has no device: administrators are pointed to Add device.
+  // has no device: the owner is pointed to Add device.
   function renderNoDevices() {
     $("stage").hidden = true;
     $("no-devices").hidden = false;
     $("banner").hidden = true;
     $("focus-hint").hidden = true;
     renderHeader();
-    $("no-devices-text").textContent = state.admin
+    $("no-devices-text").textContent = state.owner
       ? t("Add a board from the Add device tab.")
-      : t("Ask an administrator to add devices.");
-    $("no-devices-add").hidden = !state.admin;
+      : t("Ask this hub's owner to add devices.");
+    $("no-devices-add").hidden = !state.owner;
   }
 
   // ---- the Add device page ----------------------------------------------------
@@ -2130,7 +2097,7 @@
   // tab selected and leaves a device called "new" its own address. The tabs
   // are DEVICE_TABS.
 
-  const DEVICE_TABS = ["general", "consoles", "probe", "power", "access"];
+  const DEVICE_TABS = ["general", "consoles", "probe", "power", "sharing"];
 
   // newDevice opens the editor for a new device. With a port its first
   // console is a serial one on that port, with driver "ssh" an SSH one; with
@@ -2190,9 +2157,9 @@
       for (let i = 1; ; i++) if (!taken.includes(bare + i)) return bare + i;
     };
     return driver === "ssh"
-      ? { name: pick("shell", "shell"), driver: "ssh", user: "root", newline: "\\r", prompt: PROMPTS.auto, isNew: true, key: newKey() }
+      ? { name: pick("shell", "shell"), driver: "ssh", user: "root", newline: "\\r", prompt: PROMPTS.auto, isNew: true }
       : { name: pick("uart0", "uart"), driver: "serial", port: port || "", baud: 115200, data_bits: 8, parity: "none", stop_bits: "1",
-          newline: "\\r", prompt: PROMPTS.auto, isNew: true, key: newKey() };
+          newline: "\\r", prompt: PROMPTS.auto, isNew: true };
   }
 
   // remoteHub is the hub of board name when it is another hub's, else "".
@@ -2233,17 +2200,14 @@
     }
     let cfg = { name: suggestName(), description: "", consoles: [newConsole(fresh.driver, fresh.port)] };
     try {
-      const [saved, users, meshUsers] = await Promise.all([
+      const [saved, hubs] = await Promise.all([
         name ? api("GET", `/api/v1/admin/targets/${encodeURIComponent(name)}`) : cfg,
-        api("GET", "/api/v1/admin/users"),
-        // The users of the hubs this one reaches, for the Access tab; a
-        // grant to one can still be typed without them.
-        api("GET", "/api/v1/admin/mesh/users").catch(() => []),
+        // The hubs this one reaches, for the Sharing tab.
+        api("GET", "/api/v1/mesh/hubs").catch(() => []),
       ]);
       if (moot()) return;
       cfg = saved;
-      state.users = users || [];
-      state.meshUsers = (meshUsers || []).filter((u) => !u.local);
+      state.hubs = hubs || [];
     } catch (err) {
       if (moot()) return;
       toast(err.message, "error");
@@ -2251,16 +2215,12 @@
     }
     state.consoles = cfg.consoles || [];
     // Remember each saved console's name: when it is renamed, the server
-    // is told, so its history and saved passwords follow it. The key
-    // stays as it was, so that grants follow a rename too.
-    for (const c of state.consoles) {
-      c.savedAs = c.name;
-      c.key = SAVED + c.name;
-    }
-    loadAccess(cfg.access);
-    // Sent back with the access, so the server can refuse a save that
-    // would undo a change of the grants made since the editor opened.
-    state.accessRevision = cfg.access_revision || "";
+    // is told, so its history and saved passwords follow it.
+    for (const c of state.consoles) c.savedAs = c.name;
+    loadShare(cfg);
+    // Sent back with the sharing, so the server can refuse a save that
+    // would undo a change of it made since the editor opened.
+    state.shareRevision = cfg.share_revision || "";
     state.conIndex = -1;
     $("f-name").value = cfg.name;
     $("f-description").value = cfg.description || "";
@@ -2338,7 +2298,7 @@
       const c = state.consoles[state.conIndex];
       if (state.ports && c && c.driver !== "ssh") fillPorts(c.port);
       if (!$("power-fields").hidden) loadRelays();
-      renderAccess(true);
+      renderShare();
     }
   }
 
@@ -2364,11 +2324,6 @@
     state.deviceTab = name;
     showTab("d-tabs", "d-", name);
     if (state.editor) setAddress(state.editor + name);
-    // The consoles may have changed since the grants were drawn.
-    if (name === "access") {
-      storeConsole();
-      renderAccess(true);
-    }
   }
 
   // syncDeviceTabs shows on the tabs what the device has: how many consoles,
@@ -2786,8 +2741,8 @@
     const body = {
       name: $("f-name").value.trim(),
       description: $("f-description").value.trim(),
-      // isNew, followUsb, savedAs and key are the form's own notes.
-      consoles: state.consoles.map(({ isNew, followUsb, savedAs, key, ...c }) =>
+      // isNew, followUsb and savedAs are the form's own notes.
+      consoles: state.consoles.map(({ isNew, followUsb, savedAs, ...c }) =>
         savedAs && savedAs !== c.name ? { ...c, renamed_from: savedAs } : c),
     };
     if ($("f-probe").checked && $("f-pkind").value === "openocd") {
@@ -2839,11 +2794,12 @@
     }
     if (!body.name) return formError("device-error", t("Give the device a name."));
     if (!body.consoles.length && !body.probe) return deviceError("consoles", t("Add a console, or turn on the debug probe in its tab."));
-    // Access is always sent: the server keeps the old access only for an
-    // editor that leaves it out, and this one shows it.
-    body.access = accessToSave();
-    if (!body.access) return deviceError("access", t("Enter a user name in every grant, or remove the grant."));
-    if (state.editing) body.access_revision = state.accessRevision;
+    // The sharing is always sent: the server keeps the old one only for
+    // an editor that leaves it out, and this one shows it.
+    body.agents = $("f-agents").value;
+    const share = shareToSave();
+    if (share) body.share = share;
+    if (state.editing) body.share_revision = state.shareRevision;
     for (const c of body.consoles) {
       if (c.driver === "ssh" && !c.password && !c.key_file && !c.password_set &&
           !confirm(t("No password or key file is set for {name}. benchhub will log in as {user} without one, which works only if the board allows it.", { name: c.name, user: c.user }) +
@@ -2862,7 +2818,7 @@
         remember(panesKey(was), null);
       }
       // Load the device again as saved: a second save needs the new
-      // access revision and the consoles' saved names.
+      // share revision and the consoles' saved names.
       state.dirty = false;
       state.editor = null;
       if (was && was === state.current) {
@@ -2874,7 +2830,7 @@
       await refreshTargets();
       go(`/devices/${encodeURIComponent(saved.name)}/${state.deviceTab}`, true);
     } catch (err) {
-      if (/^access:/.test(err.message)) showDeviceTab("access");
+      if (/^(share|agents)\b/.test(err.message) || err.code === "conflict") showDeviceTab("sharing");
       formError("device-error", err.message);
     }
   }
@@ -2896,10 +2852,13 @@
     }
   }
 
-  // ---- who may do what on a board ---------------------------------------------
+  // ---- the device editor's Sharing tab ----------------------------------------
+  //
+  // What this hub's agents may do on the board, and what other hubs may:
+  // a level per hub, told apart by its ID, and one for every other hub. A
+  // hub's name is only a label; a shared hub not reached now keeps the
+  // name it had when last seen.
 
-  // LEVELS are the access levels, lowest first.
-  const LEVELS = ["none", "view", "operate", "manage"];
   // LEVEL_WORDS name the levels where they are shown.
   const LEVEL_WORDS = { none: tKey("none"), view: tKey("view"), operate: tKey("operate"), manage: tKey("manage") };
 
@@ -2908,889 +2867,402 @@
     return LEVEL_WORDS[l] ? t(LEVEL_WORDS[l]) : l;
   }
 
-  // grantRow draws one grant as a table row: whom or what it is for, a
-  // level and the consoles it is limited to. A user's page shows one per
-  // board for the user, the device editor one per user for a board. o holds:
-  //   first:        the node of the first cell (the board, or a user field)
-  //   level:        the grant's level; "" for no grant
-  //   defaultLevel: when set, "default (level)" is offered, meaning no grant
-  //   consoles:     the board's consoles as [{key, name}]
-  //   picked:       keys of the consoles the grant is limited to
-  //   prefix:       what keys add to a saved console's name
-  //   agent:        hides manage, which agents never get
-  //   remove:       when set, a Remove button deletes the row and calls it
-  // The row's read() returns {level, consoles} with console keys, and
-  // setAgent(on) hides or shows manage.
-  function grantRow(o) {
-    const tr = el("tr", "grant-row");
-    const who = el("td", "grant-who");
-    who.append(o.first);
-    const level = document.createElement("select");
-    level.className = "grant-level";
-    level.setAttribute("aria-label", t("Level"));
-    if (o.defaultLevel) level.appendChild(new Option(t("default ({level})", { level: levelWord(o.defaultLevel) }), ""));
-    for (const l of LEVELS) level.appendChild(new Option(levelWord(l), l));
-    level.value = o.level || (o.defaultLevel ? "" : "view");
-    const manage = level.querySelector('option[value="manage"]');
-    // A manage an agent already has stays visible, so that the server's
-    // refusal names what is wrong instead of the page changing it.
-    tr.setAgent = (on) => (manage.hidden = on && level.value !== "manage");
-    tr.setAgent(!!o.agent);
+  // loadShare fills the Sharing tab from device cfg as GET returned it.
+  function loadShare(cfg) {
+    $("f-agents").value = cfg.agents || "operate";
+    const share = cfg.share || {};
+    $("f-share-others").value = share.others || "none";
+    state.share = (share.hubs || []).map((h) => ({ hub: h.hub, name: h.name || "", level: h.level }));
+    $("f-share").replaceChildren();
+    renderShare();
+  }
 
-    const cons = el("td", "grant-consoles");
-    const box = el("div", "con-checks");
-    box.title = t("Tick consoles to limit the grant to them; none ticked means the whole board.");
-    const picked = o.picked || [];
-    const known = o.consoles.map((c) => c.key);
-    // A console the board no longer has stays listed: the server refuses
-    // it with a message, rather than the grant silently covering more.
-    const prefix = o.prefix || "";
-    const all = o.consoles.concat(picked.filter((k) => !known.includes(k)).map((k) => ({ key: k, name: k.slice(prefix.length), gone: true })));
-    for (const c of all) {
-      const row = el("label", "check" + (c.gone ? " gone" : ""));
-      const cb = document.createElement("input");
-      cb.type = "checkbox";
-      cb.value = c.key;
-      cb.checked = picked.includes(c.key);
-      row.append(cb, el("span", "", c.name));
-      if (c.gone) row.title = t("This device has no such console");
-      box.appendChild(row);
+  // readShare takes the levels picked in the rows shown into state.share,
+  // which then lists only the hubs with a level of their own. A hub
+  // reached now is labelled with the name it has now.
+  function readShare() {
+    for (const r of $("f-share").children) {
+      const h = state.share.find((x) => x.hub === r.dataset.hub);
+      if (h) {
+        h.level = r.level.value;
+        if (r.dataset.name) h.name = r.dataset.name;
+      }
+      else if (r.level.value) state.share.push({ hub: r.dataset.hub, name: r.dataset.name, level: r.level.value });
     }
-    if (!all.length) box.appendChild(el("span", "none", t("no consoles")));
-    const syncConsoles = () => {
-      for (const cb of box.querySelectorAll("input")) cb.disabled = !level.value;
-    };
-    level.addEventListener("change", syncConsoles);
-    syncConsoles();
-    cons.appendChild(box);
+    state.share = state.share.filter((h) => h.level);
+  }
 
+  // renderShare draws a row per hub: every hub reached now, then the
+  // shared hubs not reached. The levels already picked are kept.
+  function renderShare() {
+    readShare();
+    const reached = state.hubs.filter((h) => h.id);
+    const rows = reached.map((h) => shareRow(h.id, h.name, state.share.find((x) => x.hub === h.id)?.level || "", true));
+    for (const h of state.share) {
+      if (!reached.some((x) => x.id === h.hub)) rows.push(shareRow(h.hub, h.name, h.level, false));
+    }
+    $("f-share").replaceChildren(...rows);
+    $("f-share-table").hidden = !rows.length;
+    $("f-share-none").hidden = rows.length > 0;
+    $("d-sharing-on").hidden = !state.share.some((h) => h.level !== "none") && $("f-share-others").value === "none";
+  }
+
+  // shareRow is the row of hub id, called name, at level ("" for the level
+  // of all other hubs). reached says the hub answers now; one that does
+  // not shows the name it had and says so.
+  function shareRow(id, name, level, reached) {
+    const tr = el("tr", "share-row");
+    tr.dataset.hub = id;
+    tr.dataset.name = name;
+    const who = el("td", "share-hub");
+    who.append(el("span", "mono", name || t("(no name)")), " ", el("small", "mono share-id", groupedID(id).slice(0, 9)));
+    if (!reached) who.append(el("small", "share-note", t("Not reached now. Shown under the name it had when last seen.")));
+    const sel = document.createElement("select");
+    sel.className = "share-level";
+    sel.setAttribute("aria-label", t("Level"));
+    sel.appendChild(new Option(t("as all other hubs ({level})", { level: levelWord($("f-share-others").value) }), ""));
+    for (const l of ["none", "view", "operate", "manage"]) sel.appendChild(new Option(levelWord(l), l));
+    sel.value = level;
+    sel.onchange = renderShare;
+    tr.level = sel;
     const lv = el("td");
-    lv.appendChild(level);
-    tr.append(who, lv, cons);
-    if (o.remove) {
-      const td = el("td", "actions");
-      const rm = el("button", "btn small", t("Remove"));
-      rm.type = "button";
-      rm.onclick = () => {
-        tr.remove();
-        o.remove();
-      };
-      td.appendChild(rm);
-      tr.appendChild(td);
-    }
-    tr.read = () => ({
-      level: level.value,
-      consoles: level.value ? [...box.querySelectorAll("input:checked")].map((cb) => cb.value) : [],
-    });
+    lv.appendChild(sel);
+    tr.append(who, lv);
     return tr;
   }
 
-  // boardConsoles lists the consoles a grant may name: the board's own and,
-  // with RTT on, the probe's RTT console. A console without a key is keyed
-  // by prefix and its name.
-  function boardConsoles(consoles, rtt, prefix = "") {
-    const out = consoles.map((c) => ({ key: c.key || prefix + c.name, name: c.name }));
-    if (rtt && !out.some((c) => c.name === "rtt")) out.push({ key: prefix + "rtt", name: "rtt" });
-    return out;
+  // shareToSave returns the share to send with the device, or null when it
+  // shares nothing.
+  function shareToSave() {
+    readShare();
+    const hubs = state.share.map((h) => (h.name ? { hub: h.hub, name: h.name, level: h.level } : { hub: h.hub, level: h.level }));
+    const others = $("f-share-others").value;
+    if (!hubs.length && others === "none") return null;
+    return others === "none" ? { hubs } : { hubs, others };
   }
 
-  // ---- the device editor's Access tab -------------------------------------------
-  //
-  // Grants name consoles by their key, which a console keeps when it is
-  // renamed in the form; saving turns keys back into names. A saved name
-  // is keyed SAVED + name, a console added in the form "+" and a number,
-  // so the two never meet.
+  // ---- connect ------------------------------------------------------------------
 
-  const SAVED = "=";
-  let keySeq = 0;
-  function newKey() {
-    return "+" + ++keySeq;
-  }
-
-  function loadAccess(access) {
-    $("f-default").value = (access && access.default) || "view";
-    $("d-access-mesh").value = (access && access.mesh) || "none";
-    state.grants = ((access && access.grants) || []).map((g) => ({
-      user: g.user,
-      level: g.level,
-      consoles: (g.consoles || []).map((n) => SAVED + n),
-    }));
-    fillGrantUsers();
-    $("f-grants").replaceChildren();
-    renderAccess(false);
-  }
-
-  // fillGrantUsers offers the users a grant may name: this hub's users by
-  // name, the users of every hub this one reaches as name@hub, and each
-  // of their names on any linked hub as name@*. A user of a hub not
-  // reached now is typed as name@hub.
-  function fillGrantUsers() {
-    const remote = state.meshUsers || [];
-    const any = [...new Set(remote.map((u) => u.name))].sort();
-    $("f-users").replaceChildren(
-      ...state.users.map((u) => new Option(t("{kind}, this hub", { kind: kindWord(u.kind) }), u.name)),
-      ...remote.map((u) => new Option(t("{kind} of {hub}", { kind: kindWord(u.kind), hub: u.hub }), `${u.name}@${u.hub}`)),
-      ...any.map((name) => new Option(t("{name} of any linked hub", { name }), `${name}@*`)),
-    );
-  }
-
-  // remoteUser is the user name@hub as the hub's route lists it, or null.
-  function remoteUser(name, hub) {
-    return (state.meshUsers || []).find((u) => u.name === name && u.hub === hub) || null;
-  }
-
-  // grantUserNote says who a grant's user is: this hub's user, a user of
-  // another hub, or a name that matches nobody. warn marks the last.
-  function grantUserNote(user) {
-    if (!user) return { text: "" };
-    const at = user.indexOf("@");
-    if (at < 0) {
-      const u = state.users.find((x) => x.name === user);
-      return u
-        ? { text: t("this hub's user") }
-        : { text: t("not a user of this hub: this grant matches nobody until one is added"), warn: true };
-    }
-    const name = user.slice(0, at);
-    const hub = user.slice(at + 1);
-    if (!name || !hub) return { text: t("write name, name@hub or name@*"), warn: true };
-    if (hub === "*") return { text: t("{name} of any linked hub", { name }) };
-    if (state.hub && hub === state.hub) return { text: t("this hub's user: write {name} alone", { name }), warn: true };
-    // A hub that lists users but not this one: renamed or removed there,
-    // or one its link here does not speak for.
-    const listed = (state.meshUsers || []).some((u) => u.hub === hub);
-    if (listed && !remoteUser(name, hub)) return { text: t("{hub} lists no user {name} that it may speak for here", { hub, name }), warn: true };
-    return { text: t("a user of {hub}", { hub }) };
-  }
-
-  // renderAccess draws the grants. With keep, it first reads back the rows
-  // shown, so nothing typed is lost when the consoles changed.
-  function renderAccess(keep) {
-    if (keep) state.grants = readAccess();
-    const cons = deviceConsoles();
-    $("f-grants").replaceChildren(...state.grants.map((g) => accessRow(g, cons)));
-    syncAccess();
-  }
-
-  function deviceConsoles() {
-    return boardConsoles(state.consoles, $("f-probe").checked && $("f-jrtt").checked, SAVED);
-  }
-
-  // accessRow is a grant row whose first cell picks the user: one of this
-  // hub's users by name, or a user of another hub as name@hub (name@* for
-  // any linked hub). A note under it says which.
-  function accessRow(g, cons) {
-    const who = el("div");
-    const input = document.createElement("input");
-    input.className = "grant-user";
-    input.setAttribute("list", "f-users");
-    input.setAttribute("aria-label", t("User"));
-    input.autocomplete = "off";
-    input.spellcheck = false;
-    input.placeholder = t("name or name@hub");
-    input.value = g.user;
-    const note = el("small", "grant-note");
-    who.append(input, note);
-    const row = grantRow({ first: who, level: g.level, consoles: cons, picked: g.consoles, prefix: SAVED, remove: () => {
-      markDirty();
-      syncAccess();
-    } });
-    const sync = () => {
-      const name = input.value.trim();
-      const at = name.indexOf("@");
-      const u = at < 0 ? state.users.find((x) => x.name === name) : remoteUser(name.slice(0, at), name.slice(at + 1));
-      const n = grantUserNote(name);
-      note.textContent = n.text;
-      note.hidden = !n.text;
-      note.classList.toggle("warn", !!n.warn);
-      row.setAgent(!!u && u.kind === "agent");
-    };
-    input.addEventListener("input", sync);
-    sync();
-    row.user = input;
-    return row;
-  }
-
-  function addGrant() {
-    const row = accessRow({ user: "", level: "operate", consoles: [] }, deviceConsoles());
-    $("f-grants").appendChild(row);
-    syncAccess();
-    row.user.focus();
-  }
-
-  function readAccess() {
-    return [...$("f-grants").children].map((r) => ({ user: r.user.value.trim(), ...r.read() }));
-  }
-
-  // syncAccess shows the number of grants on the tab.
-  function syncAccess() {
-    const n = $("f-grants").children.length;
-    $("d-access-count").textContent = n || "";
-    $("f-grants-table").hidden = !n;
-    $("f-grants-none").hidden = n > 0;
-  }
-
-  // accessToSave returns the access to send with the device, or null when a
-  // grant has no user.
-  function accessToSave() {
-    const names = new Map(state.consoles.map((c) => [c.key, c.name]));
-    const grants = [];
-    for (const g of readAccess()) {
-      if (!g.user) return null;
-      const out = { user: g.user, level: g.level };
-      // A key no console has is a saved name: a console since removed,
-      // or the probe's RTT console.
-      if (g.consoles.length) out.consoles = g.consoles.map((k) => names.get(k) ?? k.slice(SAVED.length));
-      grants.push(out);
-    }
-    const out = { default: $("f-default").value, grants };
-    // none is what a board without it gets.
-    if ($("d-access-mesh").value !== "none") out.mesh = $("d-access-mesh").value;
-    return out;
-  }
-
-  // ---- users --------------------------------------------------------------------
-  //
-  // The Users tab lists the users, #/users. Each user has a page,
-  // #/users/<name>, and a new one #/users/_new: its profile, its token,
-  // what it may do on each board, and Delete. The page is an editor like a
-  // device's: leaving it with unsaved changes asks first.
-
-  // NEW_USER is the address part of a new user's page. User names never
-  // start with "_", so a user called "new" keeps #/users/new.
-  const NEW_USER = "_new";
-
-  // showUsers shows the list, or with a user in parts (the address's parts,
-  // still encoded) that user's page.
-  function showUsers(parts) {
-    const key = parts[1];
-    $("users-view").hidden = !!key;
-    if (!key) {
-      $("user-form").hidden = true;
-      hideToken();
-      return loadUsers();
-    }
-    if (parts.length > 2) setAddress(`/users/${key}`);
-    const prefix = `/users/${key}/`;
-    if (state.editor === prefix) return;
-    state.editor = prefix;
-    state.dirty = false;
-    openUserPage(key === NEW_USER ? null : safeDecode(key));
-  }
-
-  // loadUsers fetches the users and lists them.
-  async function loadUsers() {
-    try {
-      state.users = (await api("GET", "/api/v1/admin/users")) || [];
-    } catch (err) {
-      return toast(err.message, "error");
-    }
-    if (state.page === "users" && !state.editor) renderUsers();
-  }
-
-  // loadBoards fetches each board's default level and consoles, which a
-  // user's Boards table shows, from the board's settings.
-  function loadBoards() {
-    return Promise.all(
-      localTargets().map(async (tg) => {
-        try {
-          const cfg = await api("GET", `/api/v1/admin/targets/${encodeURIComponent(tg.name)}`);
-          const rtt = !!cfg.probe && cfg.probe.rtt !== false;
-          return { name: tg.name, default: (cfg.access && cfg.access.default) || "view", consoles: boardConsoles(cfg.consoles || [], rtt) };
-        } catch (_) {
-          return { name: tg.name, default: "view", consoles: boardConsoles(tg.consoles, false) };
-        }
-      }),
-    );
-  }
-
-  function isYou(u) {
-    return !!state.you && state.you.name === u.name;
-  }
-
-  // renderUsers draws a row per user that leads to the user's page.
-  function renderUsers() {
-    const box = $("users-rows");
-    if (!state.users.length) {
-      box.replaceChildren(el("div", "dev-none", t("No users yet. Add one for each person and each AI agent.")));
-      return;
-    }
-    box.replaceChildren(...state.users.map((u) => {
-      const agent = u.kind === "agent";
-      const row = el("a", "dev-row user-row");
-      row.href = `#/users/${encodeURIComponent(u.name)}`;
-      row.dataset.user = u.name;
-      const name = el("span", "dev-name", u.name);
-      if (isYou(u)) name.appendChild(el("span", "you", " " + t("(you)")));
-      const text = el("span", "dev-text");
-      text.append(name, el("span", "dev-sub", agent ? t("Signs in with its token") : u.has_password ? t("Signs in with a password or token") : t("Signs in with a token")));
-      const chips = el("span", "dev-cons");
-      chips.appendChild(el("span", "chip " + (agent ? "agent" : "human"), kindWord(u.kind)));
-      if (u.admin) chips.appendChild(el("span", "chip accent", t("admin")));
-      if (u.ble) chips.appendChild(el("span", "chip", t("Bluetooth")));
-      if (u.has_password) chips.appendChild(el("span", "chip", t("password set")));
-      const chev = svgIcon("M6 3.5l4.5 4.5L6 12.5");
-      chev.classList.add("chev");
-      row.append(text, chips, chev);
-      return row;
-    }));
-  }
-
-  // openUserPage loads user name's page, or a new user's (name null), and
-  // shows it.
-  async function openUserPage(name) {
-    const gen = ++editorGen;
-    const prefix = state.editor;
-    // A later address, or leaving the page, makes this load moot.
-    const moot = () => gen !== editorGen || state.editor !== prefix;
-    $("user-form").hidden = true;
-    hideToken();
-    let u = null;
-    try {
-      const path = name && `/api/v1/admin/users/${encodeURIComponent(name)}/grants`;
-      const [users, grants, boards] = await Promise.all([
-        api("GET", "/api/v1/admin/users"),
-        name ? api("GET", path) : { grants: [], revision: "" },
-        name ? loadBoards() : [],
-      ]);
-      if (moot()) return;
-      state.users = users || [];
-      u = name ? state.users.find((x) => x.name === name) : null;
-      if (name && !u) throw new Error(t("There is no user called {name}.", { name }));
-      state.userGrants = grants.grants || [];
-      state.userGrantsRevision = grants.revision;
-      state.boards = boards;
-    } catch (err) {
-      if (moot()) return;
-      toast(err.message, "error");
-      return go("/users", true);
-    }
-    state.editingUser = name || "";
-    state.boardsDirty = false;
-    state.profileDirty = false;
-    renderUserTitle(u);
-    $("u-name-field").hidden = !!u;
-    $("u-name").value = "";
-    $("u-kind").value = u ? u.kind : "human";
-    $("u-kind").disabled = !!u;
-    $("u-admin").checked = !!(u && u.admin);
-    $("u-ble").checked = !!(u && u.ble);
-    $("u-ssh-keys").value = ((u && u.ssh_keys) || []).join("\n");
-    showPasswordState(u);
-    $("user-error").hidden = true;
-    $("user-delete-error").hidden = true;
-    syncUserKind();
-    // A token is shown once: on the page that follows its making.
-    const fresh = state.freshToken;
-    state.freshToken = null;
-    if (u && fresh && fresh.name === u.name) showToken(u, fresh.token, fresh.agent ? tKey("Added {name}. This is its token.") : tKey("Added {name}. This is their token."));
-    else hideToken();
-    $("user-token-section").hidden = !u;
-    $("user-boards-section").hidden = !u;
-    $("user-delete-section").hidden = !u;
-    if (u) renderDeleteSection(u);
-    if (u) $("user-boards").replaceChildren(boardsTable(u));
-    $("user-form").hidden = false;
-    if (!u) $("u-name").focus();
-  }
-
-  // renderUserTitle writes the user page's title, kind and Save button for
-  // user u, null for a new one.
-  function renderUserTitle(u) {
-    $("user-page-title").textContent = u ? u.name : t("New user");
-    if (u && isYou(u)) $("user-page-title").appendChild(el("span", "you", " " + t("(you)")));
-    $("user-page-kind").hidden = !u;
-    $("user-rename").hidden = !u;
-    if (u) {
-      $("user-page-kind").textContent = kindWord(u.kind);
-      $("user-page-kind").className = "chip " + (u.kind === "agent" ? "agent" : "human");
-    }
-    $("user-save").textContent = u ? t("Save") : t("Add user");
-  }
-
-  // renderUserPage draws again, in the page's language, what app.js wrote
-  // on the open user page. The fields, and the Boards table's choices,
-  // keep what was picked.
-  function renderUserPage() {
-    const u = state.editingUser ? state.users.find((x) => x.name === state.editingUser) : null;
-    if ($("user-form").hidden || (state.editingUser && !u)) return;
-    renderUserTitle(u);
-    syncPasswordHint(u);
-    renderTokenText();
-    if (u) renderDeleteSection(u);
-    const rows = $("user-boards").querySelector("tbody");
-    if (u && $("user-boards").firstChild) {
-      const picked = rows ? [...rows.children].map((r) => ({ target: r.dataset.target, ...r.read() })).filter((g) => g.level) : state.userGrants;
-      $("user-boards").replaceChildren(boardsTable(u, picked));
-    }
-  }
-
-  // showPasswordState empties the password fields and says whether user u
-  // (null for a new one) has a password.
-  function showPasswordState(u) {
-    $("u-password").value = "";
-    $("u-password").disabled = false;
-    $("u-password-clear").checked = false;
-    $("u-password-clear-row").hidden = !(u && u.has_password);
-    syncPasswordHint(u);
-  }
-
-  // syncPasswordHint says under the password field what leaving it empty
-  // does for user u.
-  function syncPasswordHint(u) {
-    $("u-password-hint").textContent = u && u.has_password
-      ? t("Leave it empty to keep the password.")
-      : t("Optional, recommended for people: to sign in to this page with a name and password. Without one, the person signs in with the token.");
-  }
-
-  // boardsTable is a user's Boards table: a level and consoles per board,
-  // as grants say.
-  function boardsTable(u, grants = state.userGrants) {
-    const box = el("div", "boards-box");
-    box.appendChild(el("p", "hint", t("What this user may do on each device. \"default\" is the device's level for users without a grant.")));
-    if (u.admin) box.appendChild(el("p", "hint", t("An administrator may do everything on every board. These grants apply once that changes.")));
-    // The hubs this one reaches grant their boards themselves.
-    const hubs = el("p", "hint boards-hubs");
-    hubs.hidden = true;
-    fillOtherHubsNote(hubs);
-    if (!state.boards.length) {
-      box.append(el("p", "hint", t("No devices yet.")), hubs);
-      return box;
-    }
-    const table = el("table", "grid-table");
-    const head = el("tr");
-    for (const h of [t("Board"), t("Level"), t("Consoles")]) head.appendChild(el("th", "", h));
-    table.appendChild(el("thead")).appendChild(head);
-    const rows = el("tbody");
-    for (const b of state.boards) {
-      const g = grants.find((x) => x.target === b.name);
-      const row = grantRow({
-        first: el("span", "mono", b.name),
-        level: g ? g.level : "",
-        defaultLevel: b.default,
-        consoles: b.consoles,
-        picked: (g && g.consoles) || [],
-        agent: u.kind === "agent",
-      });
-      row.dataset.target = b.name;
-      rows.appendChild(row);
-    }
-    table.appendChild(rows);
-    box.append(table, hubs);
-    return box;
-  }
-
-  // fillOtherHubsNote says in p which hubs this one reaches, whose boards
-  // are granted on those hubs and not in the table above; p stays hidden
-  // when this hub reaches none.
-  async function fillOtherHubsNote(p) {
-    let m;
-    try {
-      m = await api("GET", "/api/v1/admin/mesh");
-    } catch (_) {
-      return;
-    }
-    // A name two hubs claim is no hub whose boards are listed.
-    const names = [...new Set((m.hubs || []).filter((h) => h.name && !h.conflict && h.name !== m.name).map((h) => h.name))].sort();
-    if (!names.length || !p.isConnected) return;
-    p.textContent = t("Boards of other hubs are granted on those hubs: {hubs}.", { hubs: names.join(", ") });
-    p.hidden = false;
-  }
-
-  // saveBoards saves the grants of user name as the Boards table rows show
-  // them, and throws when the server refuses.
-  async function saveBoards(name, rows) {
-    const grants = [];
-    for (const r of rows.children) {
-      const g = r.read();
-      if (!g.level) continue;
-      const out = { target: r.dataset.target, level: g.level };
-      if (g.consoles.length) out.consoles = g.consoles;
-      grants.push(out);
-    }
-    // The revision loaded makes the server refuse the save if a device
-    // changed these grants meanwhile; the error says to reopen.
-    const saved = await api("PUT", `/api/v1/admin/users/${encodeURIComponent(name)}/grants`, { grants, revision: state.userGrantsRevision });
-    state.userGrants = saved.grants || [];
-    state.userGrantsRevision = saved.revision;
-  }
-
-  // showToken shows a user's token on their page, to copy and hand to its
-  // owner.
-  // why is English, a key of t() with {name} for the user's name.
-  let tokenShown = null;
-  function showToken(u, token, why) {
-    tokenShown = { u, why };
-    renderTokenText();
-    $("users-token-value").textContent = token;
-    $("users-token").hidden = false;
-  }
-
-  // renderTokenText says above the shown token whose it is.
-  function renderTokenText() {
-    if (!tokenShown) return;
-    const { u, why } = tokenShown;
-    $("users-token-text").textContent = sentences(t(why, { name: u.name }), u.kind === "agent"
-      ? t("Copy it now and give it to whoever sets up the agent:")
-      : t("Copy it now and give it to {name}:", { name: u.name }));
-  }
-
-  // hideToken hides the token box and takes the token out of the page, so
-  // that it is not left behind in a hidden element.
-  function hideToken() {
-    tokenShown = null;
-    $("users-token").hidden = true;
-    $("users-token-text").textContent = "";
-    $("users-token-value").textContent = "";
-  }
-
-  async function newToken(name) {
-    $("user-error").hidden = true;
-    if (!name || !confirm(t("Make a new token for {name}? Wherever the old one is used, it stops working.", { name }))) return;
-    const btn = $("user-token-new");
-    btn.disabled = true;
-    try {
-      const out = await api("POST", `/api/v1/admin/users/${encodeURIComponent(name)}/token`);
-      state.users = state.users.map((u) => (u.name === name ? out : u));
-      showToken(out, out.token, tKey("New token for {name}."));
-      toast(t("New token for {name} made", { name }));
-    } catch (err) {
-      formError("user-error", err.message);
-    } finally {
-      btn.disabled = false;
-    }
-  }
-
-  // otherAdmin says another administrator than name could sign in to
-  // the page: a person with a password. The server refuses the last such
-  // administrator's removal of their own account by the same rule.
-  function otherAdmin(name) {
-    return state.users.some((x) => x.admin && x.kind === "human" && x.has_password && x.name !== name);
-  }
-
-  // renderDeleteSection words the Delete card for user u: on your own
-  // page it deletes your account, and it is turned off, with the reason,
-  // when nobody else could manage the bench afterwards.
-  function renderDeleteSection(u) {
-    const you = isYou(u);
-    // Only an administrator who can sign in to the page is the last one.
-    const last = you && u.admin && u.kind === "human" && u.has_password && !otherAdmin(u.name);
-    $("user-delete-title").textContent = you ? t("Delete your account") : t("Delete");
-    $("user-delete").textContent = you ? t("Delete my account") : t("Delete user");
-    $("user-delete").disabled = last;
-    $("user-delete-hint").textContent = !you
-      ? t("Their grants go too, and any control they hold is released.")
-      : last
-        ? t("You are the last administrator who can sign in to this page, so your account cannot be deleted. Make another person an administrator, with a password, first.")
-        : t("Your grants go too, any control you hold is released, and this page signs you out.");
-  }
-
-  async function deleteUser(name) {
-    $("user-delete-error").hidden = true;
-    if (!name) return;
-    const you = !!state.you && state.you.name === name;
-    if (you) {
-      // Deleting yourself cannot be undone from here: ask for the name.
-      const typed = prompt(t("This deletes your own account, {name}, and signs you out. Type your name to confirm:", { name }));
-      if (typed === null) return;
-      if (typed.trim() !== name) return deleteFailed(t("The name you typed is not {name}. Nothing was deleted.", { name }));
-    } else if (!confirm(t("Delete {name}? Their grants go too, and any control they hold is released.", { name }))) return;
-    try {
-      await api("DELETE", `/api/v1/admin/users/${encodeURIComponent(name)}`);
-    } catch (err) {
-      return deleteFailed(err.message);
-    }
-    toast(t("Deleted {name}", { name }));
-    state.dirty = false;
-    state.editor = null;
-    if (you) {
-      // The session ended with the account; forget it and start over.
-      saveToken("");
-      location.replace(location.pathname);
-      return;
-    }
-    go("/users", true);
-  }
-
-  // deleteFailed shows why nothing was deleted, under the button and as a
-  // toast: the button sits at the bottom of a long page.
-  function deleteFailed(msg) {
-    formError("user-delete-error", msg);
-    $("user-delete-error").scrollIntoView({ block: "nearest" });
-    toast(msg, "error");
-  }
-
-  // openRename opens the dialog that gives user name another name. Unsaved
-  // changes on the user's page would be lost, so it asks first.
-  function openRename(name) {
-    if (!name) return;
-    if (state.dirty && !confirm(t("Your unsaved changes to {name} are lost when you rename them. Rename anyway?", { name }))) return;
-    $("ur-name").value = name;
-    $("ur-error").hidden = true;
-    $("ur-go").disabled = false;
-    $("user-rename-dialog").showModal();
-    $("ur-name").select();
-  }
-
-  // onRenameUser renames the user whose page is open and opens the page
-  // under the new name. Renaming oneself changes who the top bar names.
-  // refreshWhoami asks again who this page is signed in as, after a
-  // rename, and says whether it could. Streams of several panes may ask
-  // at once; one request serves them all.
-  let whoamiAsked = null;
-  function refreshWhoami() {
-    whoamiAsked ||= api("GET", "/api/v1/whoami")
-      .then((me) => {
-        state.you = me.actor;
-        state.self = me.actor;
-        renderWhoami();
-        return true;
-      })
-      .catch(() => false)
-      .finally(() => (whoamiAsked = null));
-    return whoamiAsked;
-  }
-
-  async function onRenameUser(e) {
-    e.preventDefault();
-    const old = state.editingUser;
-    const name = $("ur-name").value.trim();
-    if (!old) return;
-    if (!name) return formError("ur-error", t("Enter a name."));
-    if (name === old) return $("user-rename-dialog").close();
-    $("ur-go").disabled = true;
-    $("ur-error").hidden = true;
-    let saved;
-    try {
-      saved = await api("POST", `/api/v1/admin/users/${encodeURIComponent(old)}/rename`, { name });
-    } catch (err) {
-      return formError("ur-error", err.message);
-    } finally {
-      $("ur-go").disabled = false;
-    }
-    $("user-rename-dialog").close();
-    if (state.you && state.you.name === old && !(await refreshWhoami())) {
-      // The session follows the rename; should it not, a reload signs in.
-      state.dirty = false;
-      return location.reload();
-    }
-    toast(t("Renamed {old} to {name}", { old, name: saved.name }));
-    state.dirty = false;
-    state.editor = null;
-    go(`/users/${encodeURIComponent(saved.name)}`, true);
-  }
-
-  // syncUserKind leaves out what agents cannot have: administration and
-  // a password.
-  function syncUserKind() {
-    const agent = $("u-kind").value === "agent";
-    $("u-admin").disabled = agent;
-    if (agent) $("u-admin").checked = false;
-    $("u-human").hidden = agent;
-  }
-
-  // onSaveUser saves the profile and the Boards table, each when it was
-  // changed, then loads the user's page again as saved. A new user's page
-  // then shows the new token. When the profile is saved but the Boards
-  // table is refused (someone changed the user's grants meanwhile), the
-  // page stays, with the profile shown as saved and only the Boards table
-  // left unsaved.
-  async function onSaveUser(e) {
-    e.preventDefault();
-    const editing = state.editingUser;
-    const agent = $("u-kind").value === "agent";
-    const body = {
-      admin: !agent && $("u-admin").checked,
-      ble: $("u-ble").checked,
-      ssh_keys: $("u-ssh-keys").value.split("\n").map((l) => l.trim()).filter(Boolean),
-    };
-    if (!agent) {
-      if ($("u-password-clear").checked) body.password = "";
-      else if ($("u-password").value) body.password = $("u-password").value;
-    }
-    if (!editing) {
-      body.name = $("u-name").value.trim();
-      body.kind = $("u-kind").value;
-      if (!body.name) return formError("user-error", t("Enter a name."));
-    }
-    const btn = $("user-save");
-    btn.disabled = true;
-    $("user-error").hidden = true;
-    let saved = null; // the profile as saved by this click
-    try {
-      if (!editing || state.profileDirty) {
-        saved = editing
-          ? await api("PATCH", `/api/v1/admin/users/${encodeURIComponent(editing)}`, body)
-          : await api("POST", "/api/v1/admin/users", body);
-        state.profileDirty = false;
-        showPasswordState(saved);
-      }
-      const name = saved ? saved.name : editing;
-      if (editing && state.boardsDirty) await saveBoards(editing, $("user-boards").querySelector("tbody"));
-      if (editing) toast(t("Saved {name}", { name }));
-      else state.freshToken = { name, token: saved.token, agent };
-      state.dirty = false;
-      state.editor = null;
-      go(`/users/${encodeURIComponent(name)}`, true);
-    } catch (err) {
-      if (!saved) return formError("user-error", err.message);
-      // The profile is saved; what is left unsaved is the Boards table.
-      state.users = state.users.map((x) => (x.name === saved.name ? saved : x));
-      state.dirty = state.boardsDirty;
-      formError("user-error", t("Profile saved; Boards not saved: {error}", { error: err.message }));
-    } finally {
-      btn.disabled = false;
-    }
-  }
-
-  // ---- connect & settings ---------------------------------------------------
-
-  // NEW_AGENT is the agent select's entry for creating one. User names
-  // never start with "_", so it is never an agent's.
-  const NEW_AGENT = "_new";
-
-  // openConnect fills the Connect page: the addresses, the agents and how
-  // to set each up.
+  // openConnect fills the Connect page: the addresses, where agents
+  // connect, and the SSH command.
   async function openConnect() {
-    let st, users;
+    let st;
     try {
-      [st, users] = await Promise.all([api("GET", "/api/v1/admin/settings"), api("GET", "/api/v1/admin/users")]);
+      st = await api("GET", "/api/v1/admin/settings");
     } catch (err) {
       return toast(err.message, "error");
     }
     if (state.page !== "connect") return;
     state.settings = st;
-    state.agents = (users || []).filter((u) => u.kind === "agent");
     const sel = $("connect-address");
+    const picked = sel.value;
     sel.replaceChildren();
     for (const a of st.addresses) sel.appendChild(new Option(a.interface ? `${a.base}  (${a.interface})` : a.base, a.base));
+    if (st.addresses.some((a) => a.base === picked)) sel.value = picked;
     $("connect-local-only").hidden = !st.local_only;
     $("connect-address-field").hidden = st.addresses.length < 2;
-    // The agent picked stays picked when the page is shown again.
-    fillAgents($("connect-agent").value || state.agents[0]?.name || NEW_AGENT);
     renderConnect();
   }
 
-  // fillAgents lists the agent users, then "New agent…", and picks one.
-  function fillAgents(pick) {
-    const sel = $("connect-agent");
-    sel.replaceChildren(...state.agents.map((u) => new Option(u.name, u.name)), new Option(t("New agent…"), NEW_AGENT));
-    sel.value = state.agents.some((u) => u.name === pick) ? pick : NEW_AGENT;
+  // pickAddress is the address of st that agents and other computers use:
+  // the one base names, else the one this page was opened at, else the
+  // first.
+  function pickAddress(st, base) {
+    const list = st.addresses || [];
+    return list.find((x) => x.base === base) || list.find((x) => x.base === location.origin) || list[0] || {
+      base: location.origin,
+      mcp_url: location.origin + "/mcp",
+    };
   }
 
   function renderConnect() {
     const st = state.settings;
-    const a = st.addresses.find((x) => x.base === $("connect-address").value) || st.addresses[0] || {
-      base: location.origin,
-      mcp_url: location.origin + "/mcp",
-    };
-    const agent = state.agents.find((u) => u.name === $("connect-agent").value);
-    $("agent-setup").hidden = !agent;
-    $("new-agent").hidden = !!agent;
-    if (agent) {
-      $("mcp-command").textContent =
-        `claude mcp add --transport http benchhub ${a.mcp_url} --header "Authorization: Bearer ${agent.token}"`;
-      $("mcp-json").textContent = JSON.stringify(
-        { mcpServers: { benchhub: { type: "http", url: a.mcp_url, headers: { Authorization: "Bearer " + agent.token } } } },
-        null,
-        2,
-      );
-    } else {
-      hideAgentToken();
-      renderBoardChecks();
-    }
+    const a = pickAddress(st, $("connect-address").value);
+    $("mcp-url").textContent = a.mcp_url;
     $("page-url").textContent = a.base + "/";
     const sshUp = st.ssh && !st.ssh_error;
     $("ssh-block").hidden = !sshUp;
     $("ssh-off").hidden = sshUp;
     $("ssh-off-text").textContent = st.ssh
       ? t("The SSH server is not running: {error}. Choose another port in Settings, on the Network tab.", { error: st.ssh_error })
-      : t("SSH is off. To let people use PuTTY or ssh, turn it on in Settings, on the Network tab.");
+      : t("SSH is off. To use PuTTY or ssh, turn it on in Settings, on the Network tab.");
     if (sshUp) {
       const host = new URL(a.base).hostname;
       const device = (currentTarget() && !currentTarget().hub && state.current) || localTargets()[0]?.name || "DEVICE";
-      $("ssh-command").textContent = `ssh -p ${st.ssh_port} ${state.you.name}+${device}@${host}`;
+      $("ssh-command").textContent = `ssh -p ${st.ssh_port} ${device}@${host}`;
     }
   }
 
-  // hideAgentToken takes the shown agent's token out of the Connect page,
-  // so that it is not left behind in a hidden element; renderConnect puts
-  // it back.
-  function hideAgentToken() {
-    $("mcp-command").textContent = "";
-    $("mcp-json").textContent = "";
-  }
+  // ---- Settings → AI tools: the agents ---------------------------------------------
+  //
+  // Each agent has an ID that never changes, a name and a token. The list
+  // never shows tokens: one is shown once, when the agent is added or gets
+  // a new one, with the command that connects it. Agents are changed by
+  // their own buttons at once, not by Save.
 
-  // renderBoardChecks offers every board to a new agent, the shown one
-  // ticked. A ticked board lets the agent operate it.
-  function renderBoardChecks() {
-    const box = $("new-agent-boards");
-    const ticked = new Set([...box.querySelectorAll("input:checked")].map((cb) => cb.value));
-    if (!box.children.length && state.current) ticked.add(state.current);
-    box.replaceChildren();
-    // Only this hub's boards: a board of another hub is granted there.
-    const boards = localTargets();
-    if (!boards.length) box.appendChild(el("span", "none", t("No devices yet. Add a device first, or give access later.")));
-    for (const tg of boards) {
-      const row = el("label", "check");
-      const cb = document.createElement("input");
-      cb.type = "checkbox";
-      cb.value = tg.name;
-      cb.checked = ticked.has(tg.name);
-      row.append(cb, el("span", "", tg.name));
-      box.appendChild(row);
+  // agentToken is the token shown in the box, {id, name, token}, or null.
+  let agentToken = null;
+
+  // loadAgents fetches the agents and lists them.
+  async function loadAgents() {
+    try {
+      state.agents = (await api("GET", "/api/v1/admin/agents")) || [];
+    } catch (err) {
+      return formError("agents-error", err.message);
     }
-    $("new-agent-error").hidden = true;
+    renderAgents();
   }
 
-  // createAgent makes an agent user and lets it operate the ticked boards.
-  async function createAgent() {
-    const name = $("new-agent-name").value.trim();
-    if (!name) return formError("new-agent-error", t("Enter a name for the agent."));
-    const boards = [...$("new-agent-boards").querySelectorAll("input:checked")].map((cb) => cb.value);
-    const btn = $("new-agent-create");
+  // renderAgents draws a row per agent with its buttons.
+  function renderAgents() {
+    const list = state.agents;
+    $("agents-table").hidden = !list.length;
+    $("agents-none").hidden = list.length > 0;
+    showNodes($("agents"), list.map(agentRow));
+  }
+
+  function agentRow(a) {
+    const tr = el("tr");
+    const name = el("td", "mono", a.name);
+    const actions = el("td", "actions");
+    const button = (text, cls, onclick) => {
+      const b = el("button", "btn small" + cls, text);
+      b.type = "button";
+      b.onclick = onclick;
+      return b;
+    };
+    actions.append(
+      button(t("Rename"), "", () => editAgentName(tr, a)),
+      button(t("New token"), "", () => newAgentToken(a)),
+      button(t("Remove"), " danger", () => removeAgent(a)),
+    );
+    tr.append(name, actions);
+    return tr;
+  }
+
+  // editAgentName turns agent a's row into a field for its new name.
+  function editAgentName(tr, a) {
+    const input = document.createElement("input");
+    input.value = a.name;
+    input.maxLength = 32;
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.setAttribute("aria-label", t("New name"));
+    const cell = el("td");
+    cell.appendChild(input);
+    const actions = el("td", "actions");
+    const save = el("button", "btn small primary", t("Rename"));
+    save.type = "button";
+    const cancel = el("button", "btn small", t("Cancel"));
+    cancel.type = "button";
+    cancel.onclick = renderAgents;
+    save.onclick = () => renameAgent(a, input.value.trim());
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        save.click();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        renderAgents();
+      }
+    });
+    actions.append(save, cancel);
+    tr.replaceChildren(cell, actions);
+    input.select();
+  }
+
+  async function renameAgent(a, name) {
+    if (!name) return formError("agents-error", t("Enter a name."));
+    if (name === a.name) return renderAgents();
+    try {
+      const out = await api("PATCH", `/api/v1/admin/agents/${encodeURIComponent(a.id)}`, { name });
+      state.agents = state.agents.map((x) => (x.id === a.id ? out : x));
+      if (agentToken && agentToken.id === a.id) agentToken.name = out.name;
+      toast(t("Renamed {old} to {name}", { old: a.name, name: out.name }));
+    } catch (err) {
+      return formError("agents-error", err.message);
+    }
+    $("agents-error").hidden = true;
+    renderAgents();
+    renderAgentToken();
+  }
+
+  // addAgent adds an agent with the name typed and shows its token.
+  async function addAgent() {
+    const name = $("agent-name").value.trim();
+    if (!name) return formError("agents-error", t("Enter a name for the agent."));
+    const btn = $("agent-add-go");
     btn.disabled = true;
     try {
-      let agent;
-      try {
-        agent = await api("POST", "/api/v1/admin/users", { name, kind: "agent" });
-      } catch (err) {
-        return formError("new-agent-error", err.message);
-      }
-      state.agents.push(agent);
-      try {
-        if (boards.length) {
-          // A new agent may already have grants, made for its name on another bench.
-          const path = `/api/v1/admin/users/${encodeURIComponent(name)}/grants`;
-          const { grants, revision } = await api("GET", path);
-          const kept = grants.filter((g) => !boards.includes(g.target));
-          await api("PUT", path, { grants: [...kept, ...boards.map((target) => ({ target, level: "operate" }))], revision });
-        }
-      } catch (err) {
-        toast(t("Agent \"{name}\" was created, but its boards were not saved: {error}", { name, error: err.message }), "error");
-      }
-      $("new-agent-name").value = "";
-      $("new-agent-boards").replaceChildren();
-      fillAgents(agent.name);
-      renderConnect();
-      toast(t("Agent \"{name}\" created", { name }));
+      const out = await api("POST", "/api/v1/admin/agents", { name });
+      state.agents.push({ id: out.id, name: out.name });
+      $("agent-name").value = "";
+      $("agents-error").hidden = true;
+      renderAgents();
+      showAgentToken(out, tKey("Added {name}. This is its token: copy it now, it is not shown again."));
+    } catch (err) {
+      formError("agents-error", err.message);
     } finally {
       btn.disabled = false;
     }
   }
 
-  // rotateAgentToken gives the shown agent a new token; the old one stops
-  // working at once.
-  async function rotateAgentToken() {
-    const name = $("connect-agent").value;
-    if (!confirm(t("Make a new token for agent \"{name}\"? Wherever the old one is set up, it stops working.", { name }))) return;
+  // newAgentToken gives agent a a new token; the old one stops working,
+  // and its connections end, at once.
+  async function newAgentToken(a) {
+    if (!confirm(t("Make a new token for {name}? Wherever the old one is set up, it stops working at once.", { name: a.name }))) return;
     try {
-      const agent = await api("POST", `/api/v1/admin/users/${encodeURIComponent(name)}/token`);
-      state.agents = state.agents.map((u) => (u.name === name ? agent : u));
-      renderConnect();
-      toast(t("New token for \"{name}\" created", { name }));
+      const out = await api("POST", `/api/v1/admin/agents/${encodeURIComponent(a.id)}/token`);
+      showAgentToken(out, tKey("New token for {name}: copy it now, it is not shown again."));
     } catch (err) {
-      toast(err.message, "error");
+      formError("agents-error", err.message);
     }
+  }
+
+  async function removeAgent(a) {
+    if (!confirm(t("Remove {name}? Its token stops working, its connections end and any control it holds is released.", { name: a.name }))) return;
+    try {
+      await api("DELETE", `/api/v1/admin/agents/${encodeURIComponent(a.id)}`);
+    } catch (err) {
+      return formError("agents-error", err.message);
+    }
+    state.agents = state.agents.filter((x) => x.id !== a.id);
+    if (agentToken && agentToken.id === a.id) hideAgentToken();
+    $("agents-error").hidden = true;
+    renderAgents();
+    toast(t("Removed {name}", { name: a.name }));
+  }
+
+  // showAgentToken shows agent out's token, {id, name, token}, with why
+  // (a tKey text with {name}) above it.
+  function showAgentToken(out, why) {
+    agentToken = { id: out.id, name: out.name, token: out.token, why };
+    const sel = $("agent-address");
+    const st = state.settings || {};
+    const addrs = st.addresses || [];
+    sel.replaceChildren(...addrs.map((a) => new Option(a.interface ? `${a.base}  (${a.interface})` : a.base, a.base)));
+    sel.value = pickAddress(st, "").base;
+    $("agent-address-field").hidden = addrs.length < 2;
+    renderAgentToken();
+    $("agent-token-box").hidden = false;
+    $("agent-token-box").scrollIntoView({ block: "nearest" });
+  }
+
+  // renderAgentToken writes the shown token and the commands that use it.
+  function renderAgentToken() {
+    if (!agentToken) return;
+    const a = pickAddress(state.settings || {}, $("agent-address").value);
+    const { token, why } = agentToken;
+    $("agent-token-text").textContent = t(why, { name: agentToken.name });
+    $("agent-token").textContent = token;
+    $("mcp-command").textContent = `claude mcp add --transport http benchhub ${a.mcp_url} --header "Authorization: Bearer ${token}"`;
+    $("mcp-json").textContent = JSON.stringify(
+      { mcpServers: { benchhub: { type: "http", url: a.mcp_url, headers: { Authorization: "Bearer " + token } } } },
+      null,
+      2,
+    );
+  }
+
+  // hideAgentToken takes the shown agent's token out of the page, so that
+  // it is not left behind in a hidden element.
+  function hideAgentToken() {
+    agentToken = null;
+    $("agent-token-box").hidden = true;
+    $("agent-token-text").textContent = "";
+    $("agent-token").textContent = "";
+    $("mcp-command").textContent = "";
+    $("mcp-json").textContent = "";
+  }
+
+  // ---- Settings → Account: the owner -------------------------------------------
+  //
+  // The owner's name and SSH keys, and a new password, are saved by Save
+  // with the other settings; the token has buttons of its own.
+
+  // fillOwner shows the owner o, as GET /api/v1/admin/owner returned it.
+  function fillOwner(o) {
+    state.ownerInfo = o;
+    $("s-owner-name").value = o.name || "";
+    $("s-owner-keys").value = (o.ssh_keys || []).join("\n");
+    $("s-owner-pass").value = "";
+    $("s-owner-pass2").value = "";
+  }
+
+  // ownerToSave returns the owner's changes to send, {} when there are
+  // none, or null after showing why they cannot be saved.
+  function ownerToSave() {
+    const o = state.ownerInfo;
+    if (!o) return {};
+    const out = {};
+    const name = $("s-owner-name").value.trim();
+    if (name !== (o.name || "")) out.name = name;
+    const keys = $("s-owner-keys").value.split("\n").map((l) => l.trim()).filter(Boolean);
+    if (keys.join("\n") !== (o.ssh_keys || []).join("\n")) out.ssh_keys = keys;
+    const pass = $("s-owner-pass").value;
+    if (pass || $("s-owner-pass2").value) {
+      let problem = "";
+      if (pass.length < MIN_PASSWORD) problem = t("The password needs at least {n} characters.", { n: MIN_PASSWORD });
+      else if (pass !== $("s-owner-pass2").value) problem = t("The two passwords are not the same.");
+      if (problem) {
+        settingsError("account", problem);
+        return null;
+      }
+      out.password = pass;
+    }
+    return out;
+  }
+
+  // saveOwner sends the owner's changes. A new password ends every
+  // browser session; this page goes on with the one the answer carries.
+  async function saveOwner(change) {
+    const o = await api("PATCH", "/api/v1/admin/owner", change);
+    if (o.session) {
+      state.token = o.session;
+      saveToken(o.session);
+    }
+    fillOwner(o);
+    if (change.name !== undefined) await refreshWhoami();
+  }
+
+  // refreshWhoami asks again who this page is signed in as, after the
+  // owner's name changed.
+  async function refreshWhoami() {
+    try {
+      const me = await api("GET", "/api/v1/whoami");
+      state.you = me.actor;
+      state.self = me.actor;
+      renderWhoami();
+    } catch (_) {}
+  }
+
+  // showOwnerToken shows the owner's token; fresh says it was just made.
+  let ownerTokenFresh = false;
+  function showOwnerToken(fresh) {
+    const o = state.ownerInfo;
+    if (!o) return;
+    ownerTokenFresh = fresh;
+    $("s-owner-token").textContent = o.token;
+    $("s-owner-token-text").textContent = fresh ? t("Your new token. The old one has stopped working.") : t("Your token. Keep it to yourself: it does everything you may.");
+    $("s-owner-token-box").hidden = false;
+    $("s-owner-token-show").textContent = t("Hide");
+  }
+
+  function hideOwnerToken() {
+    $("s-owner-token-box").hidden = true;
+    $("s-owner-token").textContent = "";
+    $("s-owner-token-text").textContent = "";
+    $("s-owner-token-show").textContent = t("Show");
+  }
+
+  async function newOwnerToken() {
+    if (!confirm(t("Make a new token for you? Wherever the old one is used, it stops working at once. This page stays signed in."))) return;
+    try {
+      state.ownerInfo = { ...state.ownerInfo, ...(await api("POST", "/api/v1/admin/owner/token")) };
+    } catch (err) {
+      return settingsError("account", err.message);
+    }
+    showOwnerToken(true);
+    toast(t("New token made"));
   }
 
   // ---- settings ----------------------------------------------------------------
@@ -3799,7 +3271,7 @@
   // leaving it with unsaved changes asks first. About & updates shows the
   // version and installs a new release; it has nothing to save.
 
-  const SETTINGS_TABS = ["general", "network", "tools", "mesh", "about"];
+  const SETTINGS_TABS = ["general", "account", "network", "tools", "mesh", "about"];
 
   // showSettings shows the settings on the tab parts names (the address's
   // parts), loading them when the page is opened.
@@ -3823,12 +3295,13 @@
     const moot = () => gen !== editorGen || state.editor !== "/settings/";
     state.settingsTab = tab;
     $("settings-form").hidden = true;
-    let st, mesh;
+    let st, mesh, owner;
     try {
       // Settings → Mesh says why it is empty rather than the page failing.
-      [st, mesh] = await Promise.all([
+      [st, mesh, owner] = await Promise.all([
         api("GET", "/api/v1/admin/settings"),
         api("GET", "/api/v1/admin/mesh").catch((err) => ({ error: err.message })),
+        api("GET", "/api/v1/admin/owner"),
       ]);
     } catch (err) {
       if (moot()) return;
@@ -3838,6 +3311,10 @@
     if (moot()) return;
     state.settings = st;
     fillMesh(mesh);
+    fillOwner(owner);
+    hideOwnerToken();
+    $("agents-error").hidden = true;
+    loadAgents();
     fillIdle($("s-idle"), st.idle_release);
     fillIdle($("s-agent-idle"), st.agent_idle_release);
     fillHosts(st);
@@ -3878,6 +3355,10 @@
     syncSSHFields();
     const off = toolsOff();
     renderToolGroups((st.mcp_tools || []).map((g) => ({ ...g, on: !off.includes(g.name) })));
+    renderAgents();
+    renderAgentToken();
+    if (!$("s-owner-token-box").hidden) showOwnerToken(ownerTokenFresh);
+    else hideOwnerToken();
     $("s-listen").textContent = listenText(st);
     if (!$("ab-check").disabled) $("ab-check").textContent = t("Check for updates");
     if (state.update) renderUpdate(state.update);
@@ -4024,6 +3505,8 @@
     e.preventDefault();
     const meshChange = meshToSave();
     if (meshChange === null) return;
+    const ownerChange = ownerToSave();
+    if (ownerChange === null) return;
     const before = state.settings || {};
     const port = Number($("s-port").value);
     const sshPort = Number($("s-ssh-port").value);
@@ -4059,6 +3542,14 @@
     state.settings = st;
     state.dirty = false;
     syncSSHFields();
+    if (Object.keys(ownerChange).length) {
+      try {
+        await saveOwner(ownerChange);
+      } catch (err) {
+        state.dirty = true;
+        return settingsError("account", err.message);
+      }
+    }
     if (Object.keys(meshChange).length) {
       try {
         const m = await api("PUT", "/api/v1/admin/mesh", meshChange);
@@ -4147,6 +3638,7 @@
     $("mesh-error").hidden = !m.error;
     state.meshError = m.error || "";
     state.mesh = m.error ? null : m;
+    if (!m.error) state.hubId = m.id || "";
     $("s-mesh-name").value = m.name || "";
     $("s-mesh-id").textContent = groupedID(m.id);
     $("s-mesh-id").parentElement.hidden = !m.id;
@@ -4238,6 +3730,7 @@
       return;
     }
     state.meshAt = Date.now();
+    state.hubId = m.id || "";
     setMeshDot((m.pending || []).length);
     // Until Settings has been opened, only the dot is wanted.
     if (!state.mesh) return;
@@ -4247,7 +3740,7 @@
   }
 
   // setMeshDot shows a dot on the Settings tab, and on its Mesh tab, while n
-  // hubs wait for an administrator to add or ignore them.
+  // hubs wait for the owner to add or ignore them.
   function setMeshDot(n) {
     const title = n === 1 ? t("A hub asks to link with this one") : t("{n} hubs ask to link with this one", { n });
     for (const id of ["settings-dot", "s-mesh-dot"]) {
@@ -4302,11 +3795,10 @@
     renderAcceptRequest(r);
     $("mq-warn").hidden = true;
     $("mq-next").hidden = true;
-    $("mq-users").value = "";
     $("mq-error").hidden = true;
     $("mq-go").disabled = false;
     $("mesh-accept-dialog").showModal();
-    $("mq-users").focus();
+    $("mq-go").focus();
   }
 
   // renderAcceptRequest writes the accept dialog's text for request r.
@@ -4321,14 +3813,13 @@
   // to it, which comes up within a few seconds.
   async function onAcceptRequest(e) {
     e.preventDefault();
-    const users = $("mq-users").value.split(",").map((u) => u.trim()).filter(Boolean);
-    if (state.meshAddHub) return addHub(state.meshAddHub, users);
+    if (state.meshAddHub) return addHub(state.meshAddHub);
     const id = state.meshRequest;
     if (!id) return;
     const r = ((state.mesh && state.mesh.pending) || []).find((x) => x.id === id);
     $("mq-go").disabled = true;
     try {
-      await api("POST", `/api/v1/admin/mesh/pending/${encodeURIComponent(id)}/accept`, { users });
+      await api("POST", `/api/v1/admin/mesh/pending/${encodeURIComponent(id)}/accept`);
     } catch (err) {
       $("mq-go").disabled = false;
       return formError("mq-error", err.message);
@@ -4351,8 +3842,7 @@
   }
 
   // linkRow is a link's row: the hub, where it is dialed, its state with
-  // the last error and since when, the users it may speak for, and its
-  // buttons.
+  // the last error and since when, and its buttons.
   function linkRow(l) {
     const tr = el("tr");
     const hub = el("td", "hub-cell");
@@ -4369,8 +3859,6 @@
     // Only a refusal or a failure is red; waiting is no failure.
     if (l.error) st.append(el("small", l.state === "refused" || l.state === "unreachable" ? "link-error" : "", tServer(l.error)));
     tr.append(st);
-    const users = l.users || [];
-    tr.append(el("td", users.length ? "" : "no", users.length ? users.join(", ") : t("everyone")));
     const actions = el("td", "actions");
     const button = (text, cls, onclick) => {
       const b = el("button", "btn small" + cls, text);
@@ -4410,7 +3898,6 @@
         return row;
       }));
     }
-    renderKnownHubs(m);
     const other = hubs.filter((h) => h.version && h.version !== state.version);
     $("mesh-version-note").hidden = !other.length;
     const vars = { hubs: other.map((h) => h.name).join(", "), version: state.version };
@@ -4418,34 +3905,6 @@
       : other.length === 1
         ? t("{hubs} runs another version of benchhub than this hub ({version}). They work together, but what one of them lacks is refused; update them to one release.", vars)
         : t("{hubs} run another version of benchhub than this hub ({version}). They work together, but what one of them lacks is refused; update them to one release.", vars);
-  }
-
-  // renderKnownHubs lists the hubs this hub follows that it does not
-  // reach now, each with a button that forgets it.
-  function renderKnownHubs(m) {
-    const known = m.known || [];
-    $("mesh-known-box").hidden = !known.length;
-    showNodes($("mesh-known"), known.map((h) => {
-      const row = el("div", "mesh-hub");
-      const b = el("button", "btn small", t("Forget"));
-      b.type = "button";
-      b.onclick = () => forgetHub(h);
-      row.append(el("span", "mono hub", h.name), el("span", "mono path", "ID " + groupedID(h.id)), b);
-      return row;
-    }));
-  }
-
-  // forgetHub forgets the known hub h, after asking.
-  async function forgetHub(h) {
-    const hub = hubLabel(h.name, h.id);
-    if (!confirm(t("Forget {hub}? Grants to its users stay; another hub of that name is then followed.", { hub }))) return;
-    try {
-      await api("DELETE", `/api/v1/admin/mesh/known/${encodeURIComponent(h.id)}`);
-    } catch (err) {
-      return toast(err.message, "error");
-    }
-    toast(t("Forgot {hub}", { hub }));
-    loadMesh();
   }
 
   // loadMeshActivity shows the mesh activity log, newest first.
@@ -4525,18 +3984,16 @@
 
   // openConfirmAdd asks for the confirmation of adding hub h ({id, name,
   // address, heard, nearby, shared}), as for a request: the full ID to
-  // compare with that hub's own Settings → Mesh, the users it may speak
-  // for here, and the warning. A name or an announcement proves nothing;
-  // the ID does.
+  // compare with that hub's own Settings → Mesh, and the warning. A name
+  // or an announcement proves nothing; the ID does.
   function openConfirmAdd(h) {
     state.meshRequest = null;
     state.meshAddHub = h;
     renderConfirmAdd(h);
-    $("mq-users").value = "";
     $("mq-error").hidden = true;
     $("mq-go").disabled = false;
     $("mesh-accept-dialog").showModal();
-    $("mq-users").focus();
+    $("mq-go").focus();
   }
 
   // renderConfirmAdd writes the accept dialog's text for adding hub h.
@@ -4566,14 +4023,13 @@
       : t("This hub waits for {hub} to add it; give it an address if it is on another network.", { hub: label });
   }
 
-  // addHub links to hub h, with the users it may speak for here. A hub
-  // heard nearby is added without an address: discovery, and where it
-  // last dialed from, find it.
-  async function addHub(h, users) {
+  // addHub links to hub h. A hub heard nearby is added without an
+  // address: discovery, and where it last dialed from, find it.
+  async function addHub(h) {
     if (state.meshAdd) return;
     state.meshAdd = h.id;
     $("mq-go").disabled = true;
-    const body = { id: h.id, users };
+    const body = { id: h.id };
     if (h.address) body.address = h.address;
     try {
       await api("POST", "/api/v1/admin/mesh/links", body);
@@ -4596,7 +4052,6 @@
     state.meshEdit = l.id;
     renderLinkForm(l);
     $("ml-address").value = l.address || "";
-    $("ml-users").value = (l.users || []).join(", ");
     $("ml-off").checked = !!l.off;
     $("ml-error").hidden = true;
     $("mesh-link-form").hidden = false;
@@ -4620,7 +4075,6 @@
     if (!id) return;
     const body = {
       address: $("ml-address").value.trim(),
-      users: $("ml-users").value.split(",").map((u) => u.trim()).filter(Boolean),
       off: $("ml-off").checked,
     };
     try {
@@ -4658,10 +4112,10 @@
     }
   }
 
-  // onVersion answers a click on the version in the top bar: administrators
-  // go to About & updates, others see the version in a small box.
+  // onVersion answers a click on the version in the top bar: the owner
+  // goes to About & updates, agents see the version in a small box.
   function onVersion() {
-    if (state.admin) return go("/settings/about");
+    if (state.owner) return go("/settings/about");
     const pop = $("version-pop");
     const open = pop.hidden;
     $("vp-version").textContent = state.version || "";
@@ -5198,12 +4652,6 @@
           if (m.event.kind === "connection") refreshTargets();
           break;
         case "error":
-          // An administrator renamed this user: the stream closes and is
-          // opened again under the new name, which the top bar shows.
-          if (m.code === "renamed") {
-            refreshWhoami();
-            break;
-          }
           if (m.control) setControl(m.control);
           // Keys refused because someone holds this console: a manager
           // keeps the Take control button.
@@ -5297,14 +4745,13 @@
   // who holds a console the user may not watch.
   const SOMEONE = { kind: "", name: "" };
 
-  // isMe says actor a is the user. A board of another hub knows the user
-  // with this hub as origin.
+  // isMe says actor a is the one signed in. A board of another hub knows
+  // them with this hub as origin; the stream's hello says how.
   function isMe(a) {
     if (!a || !a.name) return false;
     const self = state.self;
-    if (self && state.hub && a.origin === state.hub && a.name === self.name) return true;
-    const same = (x) => !!x && a.name === x.name && a.kind === x.kind;
-    return same(state.you) || (same(self) && !a.origin);
+    if (self && state.hubId && a.origin_id === state.hubId && sameActor(a, { ...self, origin_id: state.hubId })) return true;
+    return sameActor(a, state.you) || sameActor(a, self);
   }
 
   // consoleControl is console name's entry in the shown device's Control.
@@ -5455,15 +4902,13 @@
     return true;
   }
 
-  // readOnly says the user may only watch board t. The server decides each
-  // console on its own: a user who may type on only some consoles of a board
-  // gets operate here, and the server refuses the others with its reason.
+  // readOnly says the user may only watch board t.
   function readOnly(tg) {
     return !!tg && tg.your_level === "view";
   }
 
   // who names actor a in a sentence, on a board of hub (another hub's
-  // name, "" for this hub's own; the shown board's when left out). A user
+  // name, "" for this hub's own; the shown board's when left out). Someone
   // of another hub is name@hub. "local" is the person at the board's bench
   // machine on its loopback GDB port, who needs no login there.
   function who(a, hub = currentTarget()?.hub) {
@@ -5486,12 +4931,14 @@
   // is at: "" for this hub's, a hub's name for another's, or null when a
   // is someone else.
   function benchOf(a, hub) {
-    return a.name === "local" && !a.origin ? hub || "" : null;
+    return a.id === "local" && !a.origin_id ? hub || "" : null;
   }
 
-  // actorName is a's name, with @hub for a user of another hub.
+  // actorName is a's name, with @hub for an owner or agent of another hub.
+  // An owner who goes by their hub's name is that hub's name alone.
   function actorName(a) {
-    return a.origin ? `${a.name}@${a.origin}` : a.name;
+    if (!a.origin) return a.name;
+    return a.kind === "human" && a.name === a.origin ? a.origin : `${a.name}@${a.origin}`;
   }
 
   function typeKey(data) {
@@ -5650,8 +5097,8 @@
     try {
       conns = await api("GET", "/api/v1/ble/connections");
     } catch (err) {
-      // 404: no Bluetooth on this system; 403: a user without the
-      // Bluetooth permission.
+      // 404: no Bluetooth on this system; 403: an agent while the
+      // Bluetooth tools are off.
       if (err.status !== undefined) {
         state.ble.supported = false;
         renderTabs();
@@ -5701,7 +5148,7 @@
 
   // loadBLEAgents tells the owner when agents may not use Bluetooth.
   async function loadBLEAgents() {
-    if (!state.admin) return;
+    if (!state.owner) return;
     try {
       const st = await api("GET", "/api/v1/admin/settings");
       const g = (st.mcp_tools || []).find((x) => x.name === "ble");
@@ -5947,10 +5394,10 @@
       } catch (_) {}
     }
     if (res.status === 401 && state.you && path !== "/api/v1/login" && path !== "/api/v1/setup") {
-      // The session ended: signed out elsewhere, the user was removed or
-      // lost the password, or the session expired. Loading the page
-      // again finds the stored session refused and asks to sign in (or to
-      // set up, if the bench has no administrator any more). An
+      // The session ended: signed out elsewhere, the password or token
+      // changed, the agent was removed, or the session expired. Loading
+      // the page again finds the stored session refused and asks to sign
+      // in (or to set up, if the owner has no password any more). An
       // editor with unsaved changes is not lost that way: the sign-in
       // dialog opens over it, and what was asked fails, to be tried again
       // once signed in. Before start (state.you unset), and for a sign-in,

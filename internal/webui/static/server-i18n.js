@@ -51,7 +51,7 @@ const I18N_SERVER = {"zh-CN": {
     "unsupported": "不支持这个操作",
     "update_failed": "更新失败",
     "updating": "正在安装更新",
-    "owner_only": "只有这个 hub 的所有者可以这样做"
+    "owner_only": "只有这个 hub 的主人可以这样做"
   },
   "messages": {
     "cannot update": "无法更新",
@@ -474,8 +474,25 @@ const I18N_SERVER = {"zh-CN": {
     "wrong password": "密码不对",
     "the sharing of this device changed since you opened it; reopen the device": "打开之后，这个设备的共享设置被别人改过了；请重新打开设备",
     "share_revision is required with share or agents: send back the share_revision that GET returned": "提交共享或智能体权限时必须带上 share_revision：请把 GET 返回的 share_revision 原样发回",
-    "the owner's password cannot be removed: without it nobody can sign in to the page": "不能删除所有者的密码：没有密码就没人能登录网页",
-    "the Bluetooth adapter of this hub is for its own owner and agents only": "这个 hub 的蓝牙适配器只供它自己的所有者和智能体使用",
-    "you are signed out of this hub: the agent was removed or the password changed; sign in again": "你已从这个 hub 退出：智能体已被删除或密码已更改；请重新登录"
+    "the owner's password cannot be removed: without it nobody can sign in to the page": "不能删除主人的密码：没有密码就没人能登录网页",
+    "the Bluetooth adapter of this hub is for its own owner and agents only": "这个 hub 的蓝牙适配器只供它自己的主人和智能体使用",
+    "you are signed out of this hub: the agent was removed or the password changed; sign in again": "你已从这个 hub 退出：智能体已被删除或密码已更改；请重新登录",
+    "agent name %q: use 1-32 lower-case letters, digits, '.', '_' or '-', starting with a letter or digit": "AI 代理名称 {1}：请用 1 到 32 个小写字母、数字、'.'、'_' 或 '-'，并以字母或数字开头",
+    "the agent name %q is reserved": "AI 代理名称 {1} 是保留名称",
+    "an agent is already called %q; choose another name": "已经有 AI 代理叫 {1}；请换一个名字",
+    "unknown agent %q": "没有 AI 代理 {1}",
+    "%w: unknown agent %q": "{1}：没有 AI 代理 {2}",
+    "owner name %q: use at most %d characters, without spaces at the ends": "主人名字 {1}：最多 {2} 个字符，首尾不能有空格",
+    "owner name %q: use printable characters": "主人名字 {1}：请使用可打印字符",
+    "the owner name %q is reserved": "主人名字 {1} 是保留名称",
+    "owner: %w": "主人：{1}",
+    "owner: ssh_keys: key %d is listed twice": "主人：SSH 公钥第 {1} 个重复了",
+    "owner: ssh_keys: key %d is not an OpenSSH public key (paste the content of a .pub file, such as id_ed25519.pub)": "主人：SSH 公钥第 {1} 个不是 OpenSSH 公钥（请粘贴 .pub 文件的内容，例如 id_ed25519.pub）",
+    "agents: agents may operate a board at most; use none, view or operate": "AI 代理：AI 代理最多只能 operate 一块板子；请选 none、view 或 operate",
+    "share: a board is not shared with its own hub": "共享：板子不能共享给它自己所在的 hub",
+    "share: hub %s is listed twice; give each hub one level": "共享：hub {1} 出现了两次；每个 hub 只能设一个级别",
+    "share: hub %s: %w": "共享：hub {1}：{2}",
+    "share: hub %d: %w": "共享：第 {1} 个 hub：{2}",
+    "share: others: %w": "共享：其他所有 hub：{1}"
   }
 }};

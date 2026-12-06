@@ -20,13 +20,12 @@
       <a role="tab" href="#/console" data-page="console" aria-selected="true">Console</a>
       <a role="tab" href="#/devices" data-page="devices" aria-selected="false" hidden>Devices</a>
       <a role="tab" href="#/add" data-page="add" aria-selected="false" hidden>Add device</a>
-      <a role="tab" href="#/users" data-page="users" aria-selected="false" hidden>Users</a>
       <a role="tab" href="#/connect" data-page="connect" aria-selected="false" hidden>Connect</a>
       <a role="tab" href="#/settings" data-page="settings" aria-selected="false" hidden>Settings <i class="req-dot" id="settings-dot" hidden></i></a>
       <a role="tab" href="#/bluetooth" data-page="bluetooth" id="open-ble" aria-selected="false" hidden>Bluetooth <span id="ble-count" class="badge" hidden></span></a>
     </nav>
     <div class="top-tools">
-      <!-- Administrators go to Settings → About & updates; others see the version here. -->
+      <!-- The owner goes to Settings → About & updates; agents see the version here. -->
       <div class="menu-wrap">
         <button id="open-about" type="button" class="version-btn" title="Version and updates" aria-controls="version-pop">
           <span class="status-dot" aria-hidden="true"></span>
@@ -132,7 +131,7 @@
           <button id="flash-chip" type="button" class="btn key" title="Program the chip through this serial port with the console's flashing tool" hidden>Flash…</button>
         </div>
         <div class="cluster" id="view-cluster" hidden>
-          <button id="edit-device" type="button" class="icon-btn admin-only" title="Device settings" aria-label="Device settings">
+          <button id="edit-device" type="button" class="icon-btn owner-only" title="Device settings" aria-label="Device settings">
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 2.5l3 3L6 13H3v-3z"/></svg>
           </button>
           <button id="toggle-activity" type="button" class="icon-btn" title="Show or hide activity" aria-label="Show or hide activity" aria-pressed="true">
@@ -212,7 +211,7 @@
     <div class="page-body" id="devices-view">
       <div class="page-head">
         <p class="page-intro">Devices on this bench.</p>
-        <a href="#/add" class="btn admin-only"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>Add device</a>
+        <a href="#/add" class="btn owner-only"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>Add device</a>
       </div>
       <div id="devices-rows" class="card dev-rows"></div>
     </div>
@@ -234,7 +233,7 @@
           <button type="button" role="tab" data-tab="consoles" aria-selected="false">Consoles <span class="count" id="d-count"></span></button>
           <button type="button" role="tab" data-tab="probe" aria-selected="false">Debug probe <i class="on-dot" id="d-probe-on" title="This board has a debug probe" hidden></i></button>
           <button type="button" role="tab" data-tab="power" aria-selected="false">Power <i class="on-dot" id="d-power-on" title="This board has a power relay" hidden></i></button>
-          <button type="button" role="tab" data-tab="access" aria-selected="false">Access <span class="count" id="d-access-count"></span></button>
+          <button type="button" role="tab" data-tab="sharing" aria-selected="false">Sharing <i class="on-dot" id="d-sharing-on" title="Shared with other hubs" hidden></i></button>
         </div>
         <div class="d-panels card" id="d-panels">
         <section class="d-panel" id="d-general" role="tabpanel">
@@ -518,36 +517,34 @@
           <datalist id="relay-serials"></datalist>
         </div>
         </section>
-        <section class="d-panel" id="d-access" role="tabpanel" hidden>
-          <h3>Everyone else</h3>
+        <section class="d-panel" id="d-sharing" role="tabpanel" hidden>
+          <h3>This hub</h3>
           <div class="grid2">
-            <label class="field"><span>Users without a grant may</span>
-              <select id="f-default">
+            <label class="field"><span>This hub's AI agents may</span>
+              <select id="f-agents">
                 <option value="none">none: not see this device</option>
                 <option value="view">view: watch its consoles</option>
                 <option value="operate">operate: take free control and type</option>
-                <option value="manage">manage: also take control from others</option>
               </select>
-              <small>Administrators may always do everything; agents operate at most.</small></label>
-            <label class="field"><span>Users of other hubs</span>
-              <select id="d-access-mesh">
-                <option value="none">none: not see this device</option>
-                <option value="view">view: watch its consoles</option>
-                <option value="operate">operate: take free control and type</option>
-                <option value="manage">manage: also take control from others</option>
-              </select>
-              <small>Users of linked hubs without a grant.</small></label>
+              <small>You, the owner, may always do everything. Agents never take control from others.</small></label>
           </div>
-          <h3>Grants</h3>
-          <p class="hint">A grant is for one user: this hub's, or another linked hub's. The same name on two hubs is two users.</p>
-          <table id="f-grants-table" class="grid-table">
-            <thead><tr><th>User</th><th>Level</th><th>Consoles</th><th></th></tr></thead>
-            <tbody id="f-grants"></tbody>
+          <h3>Other hubs</h3>
+          <p class="hint">Share this device with a linked hub: its owner gets the level, and its AI agents get it too, up to operate.</p>
+          <table id="f-share-table" class="grid-table">
+            <thead><tr><th>Hub</th><th>Level</th></tr></thead>
+            <tbody id="f-share"></tbody>
           </table>
-          <p id="f-grants-none" class="hint">No grants: every user has the level above.</p>
-          <div class="row"><button id="f-grant-add" type="button" class="btn small">Add a grant</button></div>
-          <p class="hint">A grant limited to some consoles leaves the rest of the device at the level above. Write a user of another hub as name@hub, or name@* for that name on any linked hub.</p>
-          <datalist id="f-users"></datalist>
+          <p id="f-share-none" class="hint">No other hub is reached. Link hubs in Settings → Mesh.</p>
+          <div class="grid2">
+            <label class="field"><span>All other hubs</span>
+              <select id="f-share-others">
+                <option value="none">none: not see this device</option>
+                <option value="view">view: watch its consoles</option>
+                <option value="operate">operate: take free control and type</option>
+                <option value="manage">manage: also take control from others</option>
+              </select>
+              <small>Every hub without a level of its own above, including hubs linked later.</small></label>
+          </div>
         </section>
         </div>
       </div>
@@ -584,92 +581,9 @@
     </div>
   </section>
 
-  <section class="page" id="page-users" hidden>
-    <div class="page-body" id="users-view">
-      <div class="page-head">
-        <p class="page-intro">People and AI agents who may use this bench, and what they may do on each device.</p>
-        <a id="users-add" href="#/users/_new" class="btn"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>Add user</a>
-      </div>
-      <div id="users-rows" class="card dev-rows"></div>
-      <p class="page-note">People sign in with their name and password, or their token; agents use their token. Open a user to change what they may do on each device.</p>
-    </div>
-
-    <!-- A user: #/users/<name>, or a new one's #/users/_new -->
-    <form id="user-form" class="device-page" novalidate hidden>
-      <div class="page-body">
-        <header class="editor-head">
-          <h1 id="user-page-title">New user</h1>
-          <span id="user-page-kind" class="chip"></span>
-          <button id="user-rename" type="button" class="btn small" title="Give this user another name" hidden>Rename</button>
-        </header>
-
-        <h2 class="section-label">Profile</h2>
-        <div class="card form-card">
-          <div class="grid2">
-            <label class="field" id="u-name-field"><span>Name</span>
-              <input id="u-name" type="text" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="alice">
-              <small>Required. Lower-case letters, digits, '.', '_' or '-'. Used to sign in and shown in logs; it can be renamed later.</small></label>
-            <label class="field"><span>Kind</span>
-              <select id="u-kind"><option value="human">Person</option><option value="agent">AI agent</option></select>
-              <small>A person uses this page. An AI agent connects over MCP or the REST API with its token only.</small></label>
-          </div>
-          <div class="field">
-            <label class="check"><input type="checkbox" id="u-admin"> <span>Administrator: may change devices, users and settings</span></label>
-            <label class="check"><input type="checkbox" id="u-ble"> <span>May use this bench's Bluetooth adapter</span></label>
-            <small>Both optional. Make only the people who manage devices, users and settings administrators. Bluetooth is needed only for the Bluetooth LE tools and page.</small>
-          </div>
-          <div id="u-human">
-            <label class="field"><span>Password</span>
-              <input id="u-password" type="password" autocomplete="new-password">
-              <small id="u-password-hint"></small></label>
-            <label class="check" id="u-password-clear-row"><input type="checkbox" id="u-password-clear"> <span>Remove the password</span></label>
-          </div>
-          <label class="field"><span>SSH public keys (optional)</span>
-            <textarea id="u-ssh-keys" rows="3" spellcheck="false" placeholder="ssh-ed25519 AAAA… alice@laptop"></textarea>
-            <small>Leave it empty if unsure. Only needed when the SSH server is on (Settings → Network) and this user wants to open consoles or attach GDB from their own terminal without typing a password. One key per line, as in authorized_keys.</small></label>
-        </div>
-
-        <div id="user-token-section">
-          <h2 class="section-label">Token</h2>
-          <div class="card form-card">
-            <div id="users-token" class="token-box" hidden>
-              <p id="users-token-text" class="hint"></p>
-              <div class="copy-box"><code id="users-token-value"></code><button type="button" class="btn small" data-copy="users-token-value">Copy</button></div>
-            </div>
-            <div class="card-line">
-              <p class="hint" id="user-token-hint">The token signs in AI agents, scripts and the benchhub login command. It is shown once, when it is made. If it is lost or may have leaked, make a new one: the old one stops working at once.</p>
-              <button id="user-token-new" type="button" class="btn">New token</button>
-            </div>
-          </div>
-        </div>
-
-        <div id="user-boards-section">
-          <h2 class="section-label">Boards</h2>
-          <div class="card form-card" id="user-boards"></div>
-        </div>
-
-        <div id="user-delete-section">
-          <h2 class="section-label" id="user-delete-title">Delete</h2>
-          <div class="card form-card">
-            <div class="card-line">
-              <p class="hint" id="user-delete-hint">Their grants go too, and any control they hold is released.</p>
-              <button id="user-delete" type="button" class="btn danger">Delete user</button>
-            </div>
-            <p id="user-delete-error" class="form-error" hidden></p>
-          </div>
-        </div>
-      </div>
-      <footer class="page-foot">
-        <div class="spacer"></div>
-        <p id="user-error" class="form-error" hidden></p>
-        <button id="user-save" type="submit" class="btn primary">Add user</button>
-      </footer>
-    </form>
-  </section>
-
   <section class="page" id="page-connect" hidden>
     <div class="page-body">
-      <p class="page-intro">Let an AI agent work at the bench over MCP, and people reach it from their own computers.</p>
+      <p class="page-intro">Let AI agents work at the bench over MCP, and reach it from your other computers.</p>
       <p id="connect-local-only" class="notice" hidden>
         benchhub only listens on this machine, so other computers cannot reach it.
         Choose another address under Settings, on the Network tab, to share it.
@@ -683,40 +597,17 @@
 
       <h2 class="section-label">AI agent (MCP)</h2>
       <section class="card form-card">
-        <p class="hint">Each agent is a user of its own, with its own token and the boards it may use. Boards of linked hubs show as hub/board.</p>
-        <label class="field">
-          <span>Agent</span>
-          <select id="connect-agent"></select>
-        </label>
-        <div id="new-agent" hidden>
-          <label class="field">
-            <span>Name</span>
-            <input id="new-agent-name" type="text" autocomplete="off" spellcheck="false" placeholder="claude-laptop">
-            <small>Lower-case letters, digits, '.', '_' or '-'.</small>
-          </label>
-          <div class="field">
-            <span>Boards it may operate</span>
-            <div id="new-agent-boards" class="board-checks"></div>
-          </div>
-          <p id="new-agent-error" class="form-error" hidden></p>
-          <div class="row"><button id="new-agent-create" type="button" class="btn primary">Create agent</button></div>
-        </div>
-        <div id="agent-setup" hidden>
-          <p class="hint">Run this on the computer where Claude Code runs:</p>
-          <div class="copy-box"><code id="mcp-command"></code><button type="button" class="btn small" data-copy="mcp-command">Copy</button></div>
-          <p class="hint">Other MCP clients (streamable HTTP):</p>
-          <div class="copy-box"><code id="mcp-json"></code><button type="button" class="btn small" data-copy="mcp-json">Copy</button></div>
-          <div class="card-line">
-            <p class="hint">If this token leaked, make a new one. The old one stops working at once.</p>
-            <button id="agent-rotate" type="button" class="btn">New token</button>
-          </div>
-        </div>
+        <p class="hint">Each AI agent has a name and a token of its own. Add one in Settings → AI tools: its token, and the command that connects it, are shown there once. A device's Sharing tab says what agents may do on it.</p>
+        <p class="hint">MCP address (streamable HTTP):</p>
+        <div class="copy-box"><code id="mcp-url"></code><button type="button" class="btn small" data-copy="mcp-url">Copy</button></div>
+        <div class="row"><a id="connect-agents" href="#/settings/tools" class="btn">Add or manage agents</a></div>
       </section>
 
-      <h2 class="section-label">People on your network</h2>
+      <h2 class="section-label">From another computer</h2>
       <section class="card form-card">
-        <p class="hint">To let a person in, create a user for them on the <a href="#/users">Users</a> tab. They open this address and sign in with their name and password:</p>
+        <p class="hint">Open this address on your other computers and sign in with your password:</p>
         <div class="copy-box"><code id="page-url"></code><button type="button" class="btn small" data-copy="page-url">Copy</button></div>
+        <p class="hint">Other people use a hub of their own: link it in Settings → Mesh and share devices with it on their Sharing tab.</p>
       </section>
 
       <h2 class="section-label">Your own terminal (SSH)</h2>
@@ -724,9 +615,9 @@
         <p class="hint" id="ssh-off-text">SSH is off. To let people use PuTTY or <code>ssh</code>, turn it on in Settings.</p>
       </section>
       <section class="card form-card" id="ssh-block" hidden>
-        <p class="hint">Log in to a device's console from PuTTY or <code>ssh</code>, with your user name before the device:</p>
+        <p class="hint">Log in to a device's console from PuTTY or <code>ssh</code>, with the device as the user name:</p>
         <div class="copy-box"><code id="ssh-command"></code><button type="button" class="btn small" data-copy="ssh-command">Copy</button></div>
-        <p class="hint">The password is the user's own. A user with a public key needs none.</p>
+        <p class="hint">The password is yours, or an agent's token. With your public key in Settings → Account you need none.</p>
         <p class="hint">In the session, <kbd>Ctrl</kbd>+<kbd>]</kbd> opens a menu: then <kbd>t</kbd> takes this console, <kbd>w</kbd> the whole board, <kbd>r</kbd> releases everything, <kbd>b</kbd> sends a break, <kbd>c</kbd>/<kbd>d</kbd> connect/disconnect, <kbd>q</kbd> quits.</p>
       </section>
     </div>
@@ -736,9 +627,10 @@
     <!-- #/settings/<tab>; Save and Cancel apply to every tab but About & updates. -->
     <form id="settings-form" class="device-page" novalidate hidden>
       <div class="page-body">
-        <p class="page-intro">How this bench runs: control hand-over, updates, network, the tools AI agents get and links to other hubs.</p>
+        <p class="page-intro">How this bench runs: control hand-over, updates, your account, network, AI agents and their tools, and links to other hubs.</p>
         <div class="d-tabs" id="s-tabs" role="tablist" aria-label="Settings">
           <button type="button" role="tab" data-tab="general" aria-selected="true">General</button>
+          <button type="button" role="tab" data-tab="account" aria-selected="false">Account</button>
           <button type="button" role="tab" data-tab="network" aria-selected="false">Network <i class="on-dot" id="s-ssh-on" hidden></i></button>
           <button type="button" role="tab" data-tab="tools" aria-selected="false">AI tools <span class="count" id="s-tools-badge"></span></button>
           <button type="button" role="tab" data-tab="mesh" aria-selected="false">Mesh <span class="count" id="s-mesh-count"></span> <i class="on-dot wait" id="s-mesh-dot" hidden></i></button>
@@ -772,6 +664,37 @@
             <small>benchhub asks GitHub and shows a dot next to its version when there is one. It never installs a release on its own; install it from About &amp; updates.</small>
           </div>
         </section>
+        <section class="d-panel" id="s-panel-account" role="tabpanel" hidden>
+          <h3>You, the owner of this hub</h3>
+          <div class="grid2">
+            <label class="field"><span>Your name</span>
+              <input id="s-owner-name" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false">
+              <small id="s-owner-name-hint">Shown in timelines here and on other hubs. Empty: this hub's name.</small></label>
+          </div>
+          <h3>Password</h3>
+          <p class="hint">You sign in to this page, and over SSH, with it. Changing it signs out every other browser.</p>
+          <div class="grid2">
+            <label class="field"><span>New password</span>
+              <input id="s-owner-pass" type="password" autocomplete="new-password"></label>
+            <label class="field"><span>Repeat new password</span>
+              <input id="s-owner-pass2" type="password" autocomplete="new-password"></label>
+          </div>
+          <small class="hint">Leave both empty to keep the password.</small>
+          <h3>Token</h3>
+          <div id="s-owner-token-box" class="token-box" hidden>
+            <p id="s-owner-token-text" class="hint"></p>
+            <div class="copy-box"><code id="s-owner-token"></code><button type="button" class="btn small" data-copy="s-owner-token">Copy</button></div>
+          </div>
+          <div class="card-line">
+            <p class="hint">Your token signs in scripts, the REST API and the benchhub login command as you. Agents get tokens of their own under AI tools.</p>
+            <button id="s-owner-token-show" type="button" class="btn">Show</button>
+            <button id="s-owner-token-new" type="button" class="btn">New token</button>
+          </div>
+          <h3>SSH public keys</h3>
+          <label class="field"><span>Keys that log in as you (optional)</span>
+            <textarea id="s-owner-keys" rows="3" spellcheck="false" placeholder="ssh-ed25519 AAAA… me@laptop"></textarea>
+            <small>Only needed when the SSH server is on (Network tab) and you want to open consoles or attach GDB from your own terminal without typing the password. One key per line, as in authorized_keys.</small></label>
+        </section>
         <section class="d-panel" id="s-panel-network" role="tabpanel" hidden>
           <h3>Web page</h3>
           <div class="grid2">
@@ -795,6 +718,33 @@
           <p id="s-ssh-error" class="form-error" hidden></p>
         </section>
         <section class="d-panel" id="s-panel-tools" role="tabpanel" hidden>
+          <h3>AI agents</h3>
+          <p class="hint">Each agent connects over MCP with a token of its own. Renaming an agent keeps its token; a new token or removing it ends its connections at once.</p>
+          <div id="agents-box">
+          <div id="agent-token-box" class="token-box" hidden>
+            <p id="agent-token-text" class="hint"></p>
+            <div class="copy-box"><code id="agent-token"></code><button type="button" class="btn small" data-copy="agent-token">Copy</button></div>
+            <label class="field" id="agent-address-field"><span>Address the agent uses</span>
+              <select id="agent-address"></select></label>
+            <p class="hint">Run this on the computer where Claude Code runs:</p>
+            <div class="copy-box"><code id="mcp-command"></code><button type="button" class="btn small" data-copy="mcp-command">Copy</button></div>
+            <p class="hint">Other MCP clients (streamable HTTP):</p>
+            <div class="copy-box"><code id="mcp-json"></code><button type="button" class="btn small" data-copy="mcp-json">Copy</button></div>
+            <div class="row"><button id="agent-token-done" type="button" class="btn small">Done</button></div>
+          </div>
+          <table id="agents-table" class="grid-table">
+            <thead><tr><th>Name</th><th></th></tr></thead>
+            <tbody id="agents"></tbody>
+          </table>
+          <p id="agents-none" class="hint" hidden>No agent yet.</p>
+          <div id="agent-add" class="agent-add">
+            <label class="field"><span>New agent</span>
+              <input id="agent-name" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="claude-laptop">
+              <small>Lower-case letters, digits, '.', '_' or '-'.</small></label>
+            <button id="agent-add-go" type="button" class="btn">Add agent</button>
+          </div>
+          <p id="agents-error" class="form-error" hidden></p>
+          </div>
           <h3>Tools AI agents may use</h3>
           <p class="hint">Every tool an agent is offered takes room in its context, used or not. Reading and typing on consoles is always offered; untick what your agents do not need. Tools for hardware no device has are left out anyway.</p>
           <div id="s-tools" class="tool-groups"></div>
@@ -808,7 +758,7 @@
             <label class="field"><span>Name in the mesh</span>
               <input id="s-mesh-name" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="lab-a">
               <small>Lower-case letters, digits and '-'. Other hubs show this name; renaming it closes every link, and they come back by themselves.</small></label>
-            <label class="field"><span>Keep control of users of an unreachable hub for</span>
+            <label class="field"><span>Keep control held from an unreachable hub for</span>
               <select id="s-mesh-grace">
                 <option value="0s">No time: release it at once</option>
                 <option value="30s">30 seconds</option><option value="1m">1 minute</option><option value="2m">2 minutes</option>
@@ -820,16 +770,16 @@
           <div class="field">
             <span>ID</span>
             <div class="copy-box"><code id="s-mesh-id" class="mesh-id"></code><button id="s-mesh-id-copy" type="button" class="btn small" data-copy="s-mesh-id">Copy</button></div>
-            <small>The other hub's administrator adds this hub by its ID, or this hub appears in their nearby list.</small>
+            <small>The other hub's owner adds this hub by its ID, or this hub appears in their nearby list.</small>
           </div>
           <div class="field">
             <label class="check"><input type="checkbox" id="s-mesh-discovery"> <span>Show this hub to other hubs on the local network</span></label>
             <small id="s-mesh-discovery-note">Other hubs on the same network then list this one under Nearby hubs. It only helps to find a hub: nothing links until both sides add each other.</small>
           </div>
           <h3>Linked hubs</h3>
-          <p class="hint">A link joins this hub to one other hub. Boards of every hub the links reach show as hub/board. Link only hubs whose owners you trust with the users you let through.</p>
+          <p class="hint">A link joins this hub to one other hub. Boards of every hub the links reach show as hub/board. A link shares nothing by itself: each device's Sharing tab says which hubs may use it.</p>
           <table id="mesh-links-table" class="grid-table mesh-links">
-            <thead><tr><th>Hub</th><th>Address</th><th>State</th><th>Users</th><th></th></tr></thead>
+            <thead><tr><th>Hub</th><th>Address</th><th>State</th><th></th></tr></thead>
             <tbody id="mesh-links"></tbody>
           </table>
           <p id="mesh-links-none" class="hint" hidden>No hub is linked yet.</p>
@@ -840,9 +790,6 @@
               <label class="field"><span>Its address</span>
                 <input id="ml-address" autocomplete="off" spellcheck="false" placeholder="host:7300">
                 <small>Its web page's host and port. Empty: this hub waits for the other to dial, or finds it on the local network.</small></label>
-              <label class="field"><span>Users it may speak for here</span>
-                <input id="ml-users" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Everyone">
-                <small>User names, separated by commas. Empty: every user.</small></label>
             </div>
             <label class="check"><input type="checkbox" id="ml-off"> <span>Keep the link down for now</span></label>
             <p id="ml-error" class="form-error" hidden></p>
@@ -852,11 +799,6 @@
           <h3>Hubs reached</h3>
           <p id="mesh-version-note" class="notice" hidden></p>
           <div id="mesh-hubs" class="mesh-list"></div>
-          <div id="mesh-known-box" hidden>
-            <h3>Known hubs not reached</h3>
-            <p class="hint">Grants name users of these hubs, so this hub follows their renames. While one is known, no other hub is followed under its name: if a hub was set up again under the same name, forget the old one.</p>
-            <div id="mesh-known" class="mesh-list"></div>
-          </div>
           <h3>Activity</h3>
           <ol id="mesh-activity" class="timeline mesh-activity"></ol>
         </section>
@@ -895,7 +837,7 @@
       <div class="ble-main">
         <p id="ble-off" class="ble-note" hidden>
           Agents can't use Bluetooth LE.
-          <button id="ble-turn-on" type="button" class="link-btn admin-only">Turn it on in Settings → AI tools</button>
+          <button id="ble-turn-on" type="button" class="link-btn owner-only">Turn it on in Settings → AI tools</button>
           People can still use it here.
         </p>
         <section class="ble-card" aria-labelledby="ble-scan-title">
@@ -993,10 +935,10 @@
     </form>
   </dialog>
 
-  <!-- First run: create the first administrator with the setup code -->
+  <!-- First run: set the owner's password with the setup code -->
   <dialog id="setup" class="dialog">
     <form id="setup-form" method="dialog" novalidate>
-      <header><h2>Create the first administrator</h2>
+      <header><h2>Set up this hub</h2>
         <!-- The top bar's language menu is behind this dialog. -->
         <div class="dialog-lang" role="group" aria-label="Language">
           <button type="button" data-lang="en" aria-pressed="false"><span lang="en" data-i18n-skip>English</span></button>
@@ -1007,15 +949,14 @@
         <label class="field"><span>Setup code</span>
           <input id="setup-code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABCD-EFGH-JKMN">
           <small>The setup code was printed by benchhub when it started, and is in setup-code.txt next to its config. On Windows, Show setup code in the tray menu opens the page with it filled in.</small></label>
-        <label class="field"><span>Name</span>
-          <input id="setup-name" type="text" autocomplete="username" autocapitalize="none" spellcheck="false"></label>
+        <p class="hint">You own this hub. Choose the password you sign in with.</p>
         <label class="field"><span>Password</span>
           <input id="setup-pass" type="password" autocomplete="new-password"></label>
         <label class="field"><span>Repeat password</span>
           <input id="setup-pass2" type="password" autocomplete="new-password"></label>
         <p id="setup-error" class="form-error" hidden></p>
       </div>
-      <footer><div class="spacer"></div><button type="submit" class="btn primary">Create administrator</button></footer>
+      <footer><div class="spacer"></div><button type="submit" class="btn primary">Set password</button></footer>
     </form>
   </dialog>
 
@@ -1031,36 +972,18 @@
       </header>
       <div class="dialog-body">
         <div id="login-password">
-          <label class="field"><span>User name</span>
-            <input id="login-name" type="text" autocomplete="username" autocapitalize="none" spellcheck="false"></label>
           <label class="field"><span>Password</span>
             <input id="login-pass" type="password" autocomplete="current-password"></label>
         </div>
         <div id="login-token" hidden>
           <label class="field"><span>Token</span>
             <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="bh_…">
-            <small>Your personal token, or a link with <code>#token=…</code> at its end.</small></label>
+            <small>Your token or an agent's, or a link with <code>#token=…</code> at its end.</small></label>
         </div>
         <p id="login-error" class="form-error" hidden></p>
         <button id="login-mode" type="button" class="link-btn">Use a token instead</button>
       </div>
       <footer><div class="spacer"></div><button type="submit" class="btn primary">Sign in</button></footer>
-    </form>
-  </dialog>
-
-  <!-- A user's new name -->
-  <dialog id="user-rename-dialog" class="dialog">
-    <form id="user-rename-form" method="dialog" novalidate>
-      <header><h2>Rename user</h2></header>
-      <div class="dialog-body">
-        <label class="field"><span>New name</span>
-          <input id="ur-name" type="text" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false">
-          <small>Lower-case letters, digits, '.', '_' or '-'.</small></label>
-        <p class="hint">Grants and browser sessions move to the new name; control the user holds is released.</p>
-        <p class="notice">Agents keep their token. Other hubs whose links list this user by name must be updated there.</p>
-        <p id="ur-error" class="form-error" hidden></p>
-      </div>
-      <footer><div class="spacer"></div><button type="button" class="btn" data-close>Cancel</button><button id="ur-go" type="submit" class="btn primary">Rename</button></footer>
     </form>
   </dialog>
 
@@ -1078,7 +1001,7 @@
         <label class="field"><span>Address (optional)</span>
           <input id="ma-address" autocomplete="off" spellcheck="false" placeholder="host:7300">
           <small>Its web page's host and port, for a hub on another subnet or a VPN.</small></label>
-        <p class="hint">Next you compare its ID with the one that hub shows, and choose the users it may speak for here.</p>
+        <p class="hint">Next you compare its ID with the one that hub shows.</p>
         <p id="ma-error" class="form-error" hidden></p>
       </div>
       <footer><div class="spacer"></div><button type="button" class="btn" data-close>Cancel</button><button id="ma-go" type="submit" class="btn primary">Add hub</button></footer>
@@ -1094,10 +1017,7 @@
         <div class="copy-box"><code id="mq-id" class="mesh-id"></code><button id="mq-copy" type="button" class="btn small" data-copy="mq-id">Copy</button></div>
         <p id="mq-address" class="hint" hidden></p>
         <p id="mq-warn" class="notice mesh-warn" hidden></p>
-        <label class="field"><span>Users it may speak for here</span>
-          <input id="mq-users" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Everyone">
-          <small>User names, separated by commas. Empty: every user.</small></label>
-        <p class="notice">A grant to a user name applies to whoever this hub says is that user; limit the users if you do not trust its owner with all of them.</p>
+        <p class="hint">Adding a hub shares no device with it: each device's Sharing tab does.</p>
         <p id="mq-next" class="hint" hidden></p>
         <p id="mq-error" class="form-error" hidden></p>
       </div>

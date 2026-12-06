@@ -88,7 +88,7 @@ func TestSettingsTabs(t *testing.T) {
 	for _, m := range regexp.MustCompile(`(?s)<section class="d-panel" id="s-panel-([a-z]+)".*?</section>`).FindAllStringSubmatch(settings, -1) {
 		panels[m[1]] = m[0]
 	}
-	if got, want := strings.Join(tabs, " "), "general network tools mesh about"; got != want {
+	if got, want := strings.Join(tabs, " "), "general account network tools mesh about"; got != want {
 		t.Errorf("settings tabs are %q, want %q", got, want)
 	}
 	list := regexp.MustCompile(`const SETTINGS_TABS = \[([^\]]*)\]`).FindStringSubmatch(js)
@@ -105,7 +105,8 @@ func TestSettingsTabs(t *testing.T) {
 	}
 	for _, id := range []string{"s-idle", "s-update-check", "s-port", "s-agent-idle", "s-ssh", "s-ssh-port", "s-ssh-error", "s-tools", "s-tools-count", "s-listen",
 		"ab-version", "ab-latest", "ab-checked", "ab-message", "ab-check", "ab-install",
-		"s-mesh-name", "s-mesh-grace", "mesh-links", "mesh-hubs", "mesh-activity"} {
+		"s-mesh-name", "s-mesh-grace", "mesh-links", "mesh-hubs", "mesh-activity",
+		"s-owner-name", "s-owner-pass", "s-owner-pass2", "s-owner-token-new", "s-owner-keys", "agents", "agent-name", "agent-token-box"} {
 		n := 0
 		for _, body := range panels {
 			if strings.Contains(body, `id="`+id+`"`) {
@@ -119,6 +120,16 @@ func TestSettingsTabs(t *testing.T) {
 	for _, id := range []string{"ab-version", "ab-check", "ab-install"} {
 		if !strings.Contains(panels["about"], `id="`+id+`"`) {
 			t.Errorf("#%s is not on About & updates", id)
+		}
+	}
+	for _, id := range []string{"s-owner-name", "s-owner-pass", "s-owner-token-new", "s-owner-keys"} {
+		if !strings.Contains(panels["account"], `id="`+id+`"`) {
+			t.Errorf("#%s is not on Account", id)
+		}
+	}
+	for _, id := range []string{"agents", "agent-name", "agent-token-box", "mcp-command", "mcp-json", "s-tools"} {
+		if !strings.Contains(panels["tools"], `id="`+id+`"`) {
+			t.Errorf("#%s is not on AI tools", id)
 		}
 	}
 	_, foot, ok := strings.Cut(settings, `<footer class="page-foot">`)
@@ -230,8 +241,11 @@ func TestTopTabsHavePages(t *testing.T) {
 			t.Errorf("tab %q has no page-%s", name, name)
 		}
 	}
-	if len(tabs) < 7 {
-		t.Errorf("the top bar has %d tabs, want 7", len(tabs))
+	if len(tabs) != 6 {
+		t.Errorf("the top bar has %d tabs, want 6", len(tabs))
+	}
+	if tabs["users"] {
+		t.Error("the top bar still has a Users tab")
 	}
 	list := regexp.MustCompile(`const PAGES = \[([^\]]*)\]`).FindStringSubmatch(string(js))
 	if list == nil {
@@ -251,11 +265,11 @@ func TestTopTabsHavePages(t *testing.T) {
 	}
 }
 
-// TestSignInWithUsers checks that the page signs people in with a user
-// name and password, keeps a token as the alternative, and has none of the
-// shared role tokens left: share links, watch-only links, the one agent
+// TestSignInAsOwner checks that the page signs the owner in with the
+// password alone, keeps a token as the alternative, and has none of the
+// old ways left: user names, share links, watch-only links, the one agent
 // token and the bench-wide SSH keys.
-func TestSignInWithUsers(t *testing.T) {
+func TestSignInAsOwner(t *testing.T) {
 	data, err := files.ReadFile("static/index.html")
 	if err != nil {
 		t.Fatal(err)
@@ -270,16 +284,22 @@ func TestSignInWithUsers(t *testing.T) {
 		t.Fatal("index.html has no sign-in dialog")
 	}
 	login, _, _ := strings.Cut(page[start:], "</dialog>")
-	for _, id := range []string{"login-name", "login-pass", "token", "login-mode"} {
+	for _, id := range []string{"login-pass", "token", "login-mode"} {
 		if !strings.Contains(login, `id="`+id+`"`) {
 			t.Errorf("the sign-in dialog lacks #%s", id)
 		}
 	}
+	if strings.Contains(login, `id="login-name"`) {
+		t.Error("the sign-in dialog still asks for a user name")
+	}
+	if !strings.Contains(funcBody(t, string(js), "onLogin"), `api("POST", "/api/v1/login", { password })`) {
+		t.Error("onLogin does not send the password alone")
+	}
 	if !strings.Contains(page, `id="sign-out"`) {
 		t.Error("index.html lacks #sign-out")
 	}
-	if !strings.Contains(pageSection(t, page, "connect"), `id="connect-agent"`) {
-		t.Error("the Connect page lacks #connect-agent")
+	if !strings.Contains(pageSection(t, page, "connect"), `id="mcp-url"`) {
+		t.Error("the Connect page lacks #mcp-url")
 	}
 	if !strings.Contains(pageSection(t, page, "settings"), `id="s-agent-idle"`) {
 		t.Error("the Settings page lacks #s-agent-idle")
@@ -289,7 +309,7 @@ func TestSignInWithUsers(t *testing.T) {
 			t.Errorf("index.html still has %s", gone)
 		}
 	}
-	for _, gone := range []string{"share_token", "viewer_token", "agent_token", "ssh_authorized_keys", `role === "viewer"`, "/admin/tokens/"} {
+	for _, gone := range []string{"share_token", "viewer_token", "agent_token", "ssh_authorized_keys", `role === "viewer"`, "/admin/tokens/", "/admin/users", "me.admin"} {
 		if strings.Contains(string(js), gone) {
 			t.Errorf("app.js still uses %s", gone)
 		}
@@ -323,10 +343,10 @@ func TestPageAlwaysSignsIn(t *testing.T) {
 	if got := strings.Count(js, `$("sign-out").hidden`); got != 1 || !strings.Contains(funcBody(t, js, "start"), `$("sign-out").hidden = false;`) {
 		t.Error("start() must show Sign out unconditionally, and nothing else may touch its hidden state")
 	}
-	if got := funcBody(t, js, "isYou"); strings.Contains(got, "local") {
-		t.Errorf("isYou special-cases local: %s", got)
+	if got := funcBody(t, js, "isMe"); strings.Contains(got, "local") {
+		t.Errorf("isMe special-cases local: %s", got)
 	}
-	if strings.Contains(js, `? "USER" :`) {
+	if strings.Contains(js, `? "USER" :`) || strings.Contains(js, "+${device}") {
 		t.Error("the SSH hint falls back to a placeholder user name")
 	}
 	// The person at another hub's bench machine (local@<hub>) is gone.
@@ -367,12 +387,15 @@ func TestSetupDialog(t *testing.T) {
 		t.Fatal("index.html has no setup dialog")
 	}
 	setup, _, _ := strings.Cut(page[start:], "</dialog>")
-	for _, id := range []string{"setup-form", "setup-code", "setup-name", "setup-pass", "setup-pass2", "setup-error"} {
+	for _, id := range []string{"setup-form", "setup-code", "setup-pass", "setup-pass2", "setup-error"} {
 		if !strings.Contains(setup, `id="`+id+`"`) {
 			t.Errorf("the setup dialog lacks #%s", id)
 		}
 	}
-	for _, want := range []string{"Create the first administrator", "setup-code.txt"} {
+	if strings.Contains(setup, `id="setup-name"`) {
+		t.Error("the setup dialog still asks for a name")
+	}
+	for _, want := range []string{"Set up this hub", "setup-code.txt"} {
 		if !strings.Contains(setup, want) {
 			t.Errorf("the setup dialog does not say %q", want)
 		}
@@ -394,19 +417,19 @@ func TestSetupDialog(t *testing.T) {
 		}
 	}
 	on := funcBody(t, js, "onSetup")
-	for _, want := range []string{`"/api/v1/setup"`, "MIN_PASSWORD", "setup_done", "askLogin("} {
+	for _, want := range []string{`api("POST", "/api/v1/setup", { code, password })`, "MIN_PASSWORD", "setup_done", "askLogin("} {
 		if !strings.Contains(on, want) {
 			t.Errorf("onSetup lacks %q", want)
 		}
 	}
 }
 
-// TestUsersAndGrants checks that administrators manage users on the Users
-// tab, each on a page of its own, and grants from both sides with one row
-// renderer: per board on the user's page and per user on the device
-// editor's Access tab. User names are not trusted, so the script never
-// builds HTML from strings.
-func TestUsersAndGrants(t *testing.T) {
+// TestAgentsAndSharing checks that the users and grants are gone: the
+// owner manages the agents on Settings → AI tools, where a token is shown
+// once with the command that connects it, and shares each device by hub
+// on the device editor's Sharing tab, sending the revision it loaded.
+// Names are not trusted, so the script never builds HTML from strings.
+func TestAgentsAndSharing(t *testing.T) {
 	data, err := files.ReadFile("static/index.html")
 	if err != nil {
 		t.Fatal(err)
@@ -417,65 +440,47 @@ func TestUsersAndGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 	js := string(data)
-	users := pageSection(t, page, "users")
-	// User names never start with "_": #/users/new stays free for a user
-	// called new.
-	if !regexp.MustCompile(`<a id="users-add"[^>]*href="#/users/_new"`).MatchString(users) {
-		t.Error("the Users page has no Add user link to #/users/_new")
+	if strings.Contains(page, `id="page-users"`) || strings.Contains(page, "#/users") {
+		t.Error("index.html still has the Users page")
 	}
-	if !strings.Contains(js, `const NEW_USER = "_new";`) || strings.Contains(js, `key === "new"`) {
-		t.Error(`app.js does not route a new user to #/users/_new`)
-	}
-	for _, want := range []string{`$("users-token-value").textContent = "";`, `if (!path.startsWith("/users/")) hideToken();`} {
-		if !strings.Contains(js, want) {
-			t.Errorf("app.js lacks %q: a token shown would stay in the page", want)
+	for _, gone := range []string{"/admin/users", "/admin/mesh/users", "/admin/mesh/known", "access_revision", "grantRow", `"renamed"`, "name or name@hub", "mq-users", "ml-users"} {
+		if strings.Contains(js, gone) {
+			t.Errorf("app.js still has %q", gone)
 		}
 	}
-	for _, id := range []string{"users-rows", "user-form", "user-page-title", "user-rename", "users-token-value", "user-token-new", "user-boards", "user-delete", "user-delete-error"} {
-		if !strings.Contains(users, `id="`+id+`"`) {
-			t.Errorf("the Users page lacks #%s", id)
-		}
-	}
-	form, foot, ok := strings.Cut(users, `<footer class="page-foot">`)
-	if !ok {
-		t.Fatal("the user page has no footer")
-	}
-	for _, id := range []string{"u-name", "u-kind", "u-admin", "u-ble", "u-password", "u-password-clear", "u-ssh-keys"} {
-		if !strings.Contains(form, `id="`+id+`"`) {
-			t.Errorf("the user page lacks #%s", id)
-		}
-	}
-	for _, id := range []string{"user-error", "user-save"} {
-		if !strings.Contains(foot, `id="`+id+`"`) {
-			t.Errorf("#%s is not in the user page's footer", id)
-		}
-	}
-	// A user is renamed in a small dialog that warns what does not follow
-	// the name, and shows its errors in itself.
-	rename := regexp.MustCompile(`(?s)<dialog id="user-rename-dialog".*?</dialog>`).FindString(page)
-	for _, want := range []string{`id="ur-name"`, `id="ur-error"`, `id="ur-go"`, "Agents keep their token. Other hubs whose links list this user by name must be updated there."} {
-		if !strings.Contains(rename, want) {
-			t.Errorf("the rename dialog lacks %q", want)
-		}
-	}
-	if body := funcBody(t, js, "onRenameUser"); !strings.Contains(body, "/rename`, { name })") || !strings.Contains(body, `formError("ur-error", err.message)`) || !strings.Contains(body, "refreshWhoami()") || !strings.Contains(funcBody(t, js, "refreshWhoami"), "state.you = me.actor;") {
-		t.Error("onRenameUser does not call the rename route, show its error in the dialog, or follow a rename of oneself")
-	}
-	device := pageSection(t, page, "devices")
-	if !strings.Contains(device, `data-tab="access"`) || !strings.Contains(device, `id="d-access"`) {
-		t.Error("the device editor has no Access tab")
-	}
-	for _, id := range []string{"f-default", "f-grants", "f-grant-add"} {
-		if !strings.Contains(device, `id="`+id+`"`) {
-			t.Errorf("the Access tab lacks #%s", id)
-		}
-	}
-	if n := strings.Count(js, "grantRow({"); n < 2 {
-		t.Errorf("grantRow is called %d times, want it shared by the user page and the device editor", n)
-	}
-	for _, want := range []string{"/grants`, { grants, revision: state.userGrantsRevision })", "body.access = "} {
+	for _, want := range []string{
+		`api("GET", "/api/v1/admin/agents")`,
+		`api("POST", "/api/v1/admin/agents", { name })`,
+		"/api/v1/admin/agents/${encodeURIComponent(a.id)}/token`",
+		`api("DELETE", ` + "`/api/v1/admin/agents/${encodeURIComponent(a.id)}`)",
+		`api("PATCH", "/api/v1/admin/owner", change)`,
+	} {
 		if !strings.Contains(js, want) {
 			t.Errorf("app.js lacks %q", want)
+		}
+	}
+	if !strings.Contains(funcBody(t, js, "removeAgent"), "confirm(") || !strings.Contains(funcBody(t, js, "newAgentToken"), "confirm(") {
+		t.Error("an agent is removed, or its token replaced, without asking")
+	}
+	if !strings.Contains(funcBody(t, js, "saveOwner"), "saveToken(o.session);") {
+		t.Error("a new password signs this page out: it must go on with the session the answer carries")
+	}
+	device := pageSection(t, page, "devices")
+	if !strings.Contains(device, `data-tab="sharing"`) || !strings.Contains(device, `id="d-sharing"`) || strings.Contains(device, `id="d-access"`) {
+		t.Error("the device editor has no Sharing tab, or still has Access")
+	}
+	for _, id := range []string{"f-agents", "f-share", "f-share-others"} {
+		if !strings.Contains(device, `id="`+id+`"`) {
+			t.Errorf("the Sharing tab lacks #%s", id)
+		}
+	}
+	if _, rest, _ := strings.Cut(device, `<select id="f-agents">`); strings.Contains(strings.SplitN(rest, "</select>", 2)[0], `value="manage"`) {
+		t.Error("this hub's agents are offered manage")
+	}
+	save := funcBody(t, js, "onSaveDevice")
+	for _, want := range []string{"body.agents = ", "body.share = share;", "body.share_revision = state.shareRevision;"} {
+		if !strings.Contains(save, want) {
+			t.Errorf("onSaveDevice lacks %q", want)
 		}
 	}
 	for _, unsafe := range []string{"innerHTML", "insertAdjacentHTML", "outerHTML"} {
@@ -567,7 +572,7 @@ func TestDeviceEditorIsAPage(t *testing.T) {
 			t.Errorf("tab %q has no panel d-%s", m[1], m[1])
 		}
 	}
-	if got, want := strings.Join(names, " "), "general consoles probe power access"; got != want {
+	if got, want := strings.Join(names, " "), "general consoles probe power sharing"; got != want {
 		t.Errorf("device editor tabs are %q, want %q", got, want)
 	}
 	list := regexp.MustCompile(`const DEVICE_TABS = \[([^\]]*)\]`).FindStringSubmatch(js)
@@ -642,7 +647,7 @@ func TestAddDeviceIsATab(t *testing.T) {
 
 // TestDialogsBecamePages checks that only the sign-in, memory, send-file
 // and flash dialogs are left, besides the two that link hubs (Add a hub,
-// and the confirmation of adding a request, which must show the hub's ID), that the version button leads administrators
+// and the confirmation of adding a request, which must show the hub's ID), that the version button leads the owner
 // to About & updates, that closing the browser tab with unsaved changes
 // asks first, and that a failure to list the serial ports is not taken for
 // a bench without ports.
@@ -661,20 +666,20 @@ func TestDialogsBecamePages(t *testing.T) {
 	for _, m := range regexp.MustCompile(`<dialog id="([a-z-]+)"`).FindAllStringSubmatch(page, -1) {
 		dialogs = append(dialogs, m[1])
 	}
-	if got, want := strings.Join(dialogs, " "), "memory-dialog send-dialog flash-dialog setup login user-rename-dialog mesh-add-dialog mesh-accept-dialog"; got != want {
+	if got, want := strings.Join(dialogs, " "), "memory-dialog send-dialog flash-dialog setup login mesh-add-dialog mesh-accept-dialog"; got != want {
 		t.Errorf("dialogs are %q, want %q", got, want)
 	}
 	connect := pageSection(t, page, "connect")
-	for _, id := range []string{"connect-agent", "new-agent", "agent-setup", "mcp-command", "mcp-json", "agent-rotate", "page-url", "ssh-command", "connect-address"} {
+	for _, id := range []string{"mcp-url", "connect-agents", "page-url", "ssh-command", "connect-address"} {
 		if !strings.Contains(connect, `id="`+id+`"`) {
 			t.Errorf("the Connect page lacks #%s", id)
 		}
 	}
 	if !strings.Contains(page, `id="version-pop"`) {
-		t.Error("index.html has no version box for users who are not administrators")
+		t.Error("index.html has no version box for agents")
 	}
 	for _, want := range []string{
-		`if (state.admin) return go("/settings/about");`,
+		`if (state.owner) return go("/settings/about");`,
 		"state.portsError = err.message;",
 	} {
 		if !strings.Contains(js, want) {
@@ -807,20 +812,10 @@ func TestUnsavedWorkOutlivesASignOut(t *testing.T) {
 	if again < 0 || start < 0 || again > start {
 		t.Error("signing in again over unsaved changes starts the page afresh")
 	}
-	save := funcBody(t, js, "onSaveUser")
-	for _, want := range []string{
-		"if (!editing || state.profileDirty) {",
-		`t("Profile saved; Boards not saved: {error}", { error: err.message })`,
-		"state.dirty = state.boardsDirty;",
-	} {
-		if !strings.Contains(save, want) {
-			t.Errorf("onSaveUser lacks %q", want)
-		}
-	}
 }
 
-// TestPagesLeaveNothingBehind checks that an agent's token on the Connect
-// page is taken out when the page is left, and that a device's remembered
+// TestPagesLeaveNothingBehind checks that a token shown on Settings is
+// taken out when the page is left, and that a device's remembered
 // split layout follows a rename and goes with a delete.
 func TestPagesLeaveNothingBehind(t *testing.T) {
 	data, err := files.ReadFile("static/app.js")
@@ -828,13 +823,13 @@ func TestPagesLeaveNothingBehind(t *testing.T) {
 		t.Fatal(err)
 	}
 	js := string(data)
-	if !strings.Contains(funcBody(t, js, "route"), `if (page !== "connect") hideAgentToken();`) {
-		t.Error("leaving the Connect page leaves the agent's token in it")
+	if !regexp.MustCompile(`if \(page !== "settings"\) \{\s*hideAgentToken\(\);\s*hideOwnerToken\(\);`).MatchString(funcBody(t, js, "route")) {
+		t.Error("leaving Settings leaves a token in it")
 	}
-	hide := funcBody(t, js, "hideAgentToken")
-	for _, id := range []string{"mcp-command", "mcp-json"} {
+	hide := funcBody(t, js, "hideAgentToken") + funcBody(t, js, "hideOwnerToken")
+	for _, id := range []string{"agent-token", "mcp-command", "mcp-json", "s-owner-token"} {
 		if !strings.Contains(hide, `$("`+id+`").textContent = "";`) {
-			t.Errorf("hideAgentToken does not empty #%s", id)
+			t.Errorf("hiding the tokens does not empty #%s", id)
 		}
 	}
 	if !strings.Contains(funcBody(t, js, "onSaveDevice"), "remember(panesKey(saved.name), panes);") {
@@ -932,8 +927,8 @@ func TestControlPerPane(t *testing.T) {
 // TestMeshPage checks that the page knows the mesh: Settings → Mesh with
 // the hub's name and ID, requests to link, its links, the add dialogs, the
 // hubs it reaches and the mesh activity; boards of other hubs, whose settings are on their own
-// hub; the level of users of other hubs in the access editor; and the
-// banner of a pane whose link went down.
+// hub; the level of all other hubs on the Sharing tab; and the banner of a
+// pane whose link went down.
 func TestMeshPage(t *testing.T) {
 	read := func(name string) string {
 		t.Helper()
@@ -945,7 +940,7 @@ func TestMeshPage(t *testing.T) {
 	}
 	page, js := read("index.html"), read("app.js")
 	for _, want := range []string{`data-tab="mesh"`, `id="s-mesh-name"`, `id="mesh-links"`, `id="mesh-link-add"`,
-		`id="mesh-hubs"`, `id="mesh-activity"`, `id="remote-note"`, `id="d-access-mesh"`} {
+		`id="mesh-hubs"`, `id="mesh-activity"`, `id="remote-note"`, `id="f-share-others"`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("index.html lacks %s", want)
 		}
@@ -955,14 +950,14 @@ func TestMeshPage(t *testing.T) {
 			t.Errorf("app.js lacks %q", want)
 		}
 	}
-	if !strings.Contains(page+js, "Users of other hubs") {
-		t.Error(`neither index.html nor app.js says "Users of other hubs"`)
+	if !strings.Contains(page, "All other hubs") {
+		t.Error(`index.html does not say "All other hubs"`)
 	}
-	if !strings.Contains(pageSection(t, page, "connect"), "Boards of linked hubs show as hub/board.") {
-		t.Error("the Connect page does not say how boards of linked hubs are named")
+	if !strings.Contains(pageSection(t, page, "settings"), "Boards of every hub the links reach show as hub/board.") {
+		t.Error("Settings → Mesh does not say how boards of linked hubs are named")
 	}
-	if !strings.Contains(pageSection(t, page, "devices"), `id="d-access-mesh"`) {
-		t.Error("#d-access-mesh is not in the device editor")
+	if !strings.Contains(pageSection(t, page, "devices"), `id="f-share-others"`) {
+		t.Error("#f-share-others is not in the device editor")
 	}
 }
 
@@ -979,10 +974,10 @@ func TestRemoteBoardsLeaveNothingLocal(t *testing.T) {
 	if !strings.Contains(funcBody(t, js, "renderProbe"), `gdb.hidden = !p.gdb_port || viewer || !!tg.hub;`) {
 		t.Error("a board of another hub offers a GDB command for a port on this machine")
 	}
-	if !strings.Contains(funcBody(t, js, "renderHeader"), `$("edit-device").hidden = !state.admin || !!tg.hub;`) {
+	if !strings.Contains(funcBody(t, js, "renderHeader"), `$("edit-device").hidden = !state.owner || !!tg.hub;`) {
 		t.Error("a board of another hub offers its settings button")
 	}
-	if !strings.Contains(funcBody(t, js, "reloadIfUpdated"), `!$("users-token").hidden`) {
+	if !strings.Contains(funcBody(t, js, "reloadIfUpdated"), `!$("agent-token-box").hidden`) {
 		t.Error("an update reloads the page over a token shown once")
 	}
 }
@@ -1004,8 +999,8 @@ func TestMeshPageHasNoSecret(t *testing.T) {
 // TestMeshLinkingPage checks the elements of the flow that links two hubs:
 // the discovery switch and the ID with its Copy button on This hub, the
 // requests' box, the Add a hub dialog with its nearby list, the dialog
-// that confirms adding a request, the Settings tab's dot, the polling that
-// feeds it for administrators only, and the note on a user's Boards.
+// that confirms adding a request, the Settings tab's dot and the polling
+// that feeds it for the owner only.
 func TestMeshLinkingPage(t *testing.T) {
 	read := func(name string) string {
 		t.Helper()
@@ -1017,7 +1012,7 @@ func TestMeshLinkingPage(t *testing.T) {
 	}
 	page, js := read("index.html"), read("app.js")
 	mesh := pageSection(t, page, "settings")
-	for _, id := range []string{"s-mesh-discovery", "s-mesh-id", "s-mesh-id-copy", "mesh-requests", "mesh-links", "mesh-link-add", "ml-address", "ml-users"} {
+	for _, id := range []string{"s-mesh-discovery", "s-mesh-id", "s-mesh-id-copy", "mesh-requests", "mesh-links", "mesh-link-add", "ml-address", "ml-off"} {
 		if !strings.Contains(mesh, `id="`+id+`"`) {
 			t.Errorf("Settings → Mesh lacks #%s", id)
 		}
@@ -1032,25 +1027,24 @@ func TestMeshLinkingPage(t *testing.T) {
 		}
 	}
 	accept := regexp.MustCompile(`(?s)<dialog id="mesh-accept-dialog".*?</dialog>`).FindString(page)
-	for _, id := range []string{"mq-id", "mq-users", "mq-go", "mq-error"} {
+	for _, id := range []string{"mq-id", "mq-go", "mq-error"} {
 		if !strings.Contains(accept, `id="`+id+`"`) {
 			t.Errorf("the dialog that adds a request lacks #%s", id)
 		}
 	}
-	// The warning is the plan's, word for word.
-	if !strings.Contains(accept, "A grant to a user name applies to whoever this hub says is that user; limit the users if you do not trust its owner with all of them.") {
-		t.Error("the dialog that adds a request lacks the warning about users")
+	if !strings.Contains(accept, "Adding a hub shares no device with it: each device's Sharing tab does.") {
+		t.Error("the dialog that adds a request does not say that linking shares nothing")
 	}
 	if !strings.Contains(accept, "Settings → Mesh") {
 		t.Error("the dialog that adds a request does not say where to compare the ID")
 	}
-	for _, want := range []string{"/pending/", "/accept", "/ignore", "/api/v1/admin/mesh/links", "Waiting for {hub} to accept this hub", "Boards of other hubs are granted on those hubs: {hubs}."} {
+	for _, want := range []string{"/pending/", "/accept", "/ignore", "/api/v1/admin/mesh/links", "Waiting for {hub} to accept this hub"} {
 		if !strings.Contains(js, want) {
 			t.Errorf("app.js lacks %q", want)
 		}
 	}
-	if !strings.Contains(funcBody(t, js, "refreshTargets"), "if (state.admin) pollMesh();") {
-		t.Error("only administrators poll the mesh for requests")
+	if !strings.Contains(funcBody(t, js, "refreshTargets"), "if (state.owner) pollMesh();") {
+		t.Error("only the owner polls the mesh for requests")
 	}
 	if !strings.Contains(funcBody(t, js, "pollMesh"), "MESH_SLOW_POLL") {
 		t.Error("the mesh is polled as fast outside Settings as in it")
@@ -1097,13 +1091,13 @@ func TestMeshAddIsConfirmed(t *testing.T) {
 		t.Error("adding a hub by its ID does not open the confirmation")
 	}
 	confirmAdd := funcBody(t, js, "openConfirmAdd") + funcBody(t, js, "renderConfirmAdd")
-	for _, want := range []string{`"mesh-accept-dialog"`, "groupedID(", `"mq-users"`} {
+	for _, want := range []string{`"mesh-accept-dialog"`, "groupedID("} {
 		if !strings.Contains(confirmAdd, want) {
 			t.Errorf("openConfirmAdd lacks %s", want)
 		}
 	}
-	if !strings.Contains(funcBody(t, js, "addHub"), "users") {
-		t.Error("adding a hub does not send the users it may speak for")
+	if strings.Contains(funcBody(t, js, "addHub"), "users") {
+		t.Error("adding a hub still sends users")
 	}
 	for _, want := range []string{"will see a request to add this hub", "give it an address if it is on another network"} {
 		if !strings.Contains(js, want) {
@@ -1276,7 +1270,7 @@ var untranslated = map[string]bool{
 	"interface/ftdi/esp32_devkitj_v1.cfg": true, "target/stm32f4x.cfg": true, "nRF54L10_M33": true,
 	"SWD": true, "JTAG": true, "1 MHz": true, "4 MHz": true, "8 MHz": true, "12 MHz": true, "kHz": true,
 	"J-Link Commander": true, "nrfutil (Nordic)": true,
-	"alice": true, "claude-laptop": true, "lab-a": true, "host:7300": true,
+	"claude-laptop": true, "lab-a": true, "host:7300": true,
 	"Kermit (U-Boot loadb)": true, "YMODEM (U-Boot loady)": true, "0x0": true, "0x8000": true, "0x10000": true,
 	"ABCD-EFGH-JKMN": true, "bh_…": true, "3f9c-0e12-…": true, "ID": true, "Shell": true,
 }
@@ -1544,7 +1538,7 @@ var tVariables = map[string]bool{
 	"b.dataset.title":     true, // a button's title as index.html wrote it (staticAttr)
 	"PROBE_BUSY[p.busy]":  true,
 	"LEVEL_WORDS[l]":      true,
-	"why":                 true, // showToken: tKey literals
+	"why":                 true, // showAgentToken: tKey literals
 	"l.label":             true, // LAYOUTS: tKey literals
 	"TOOL_GROUPS[g.name]": true,
 	"DEFAULT_OFF_WHY[g.name] || DEFAULT_OFF_WHY.flash": true,
@@ -1578,7 +1572,7 @@ var i18nShown = map[string]bool{
 	"": true, "benchhub": true, "SSH": true, "+ SSH": true, "GDB :": true, "?": true, "▾": true, "1": true,
 	"ID ": true, " dBm": true,
 	// commands to copy, filled with addresses, names and tokens
-	`claude mcp add --transport http benchhub  --header "Authorization: Bearer "`: true, "ssh -p  +@": true,
+	`claude mcp add --transport http benchhub  --header "Authorization: Bearer "`: true, "ssh -p  @": true,
 }
 
 // TestKeyConstantsAreShownTranslated checks that a constant holding a
