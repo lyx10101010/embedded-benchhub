@@ -76,7 +76,8 @@ func (f *fakeRemote) Self() string { return f.self }
 func (f *fakeRemote) Hubs() []Hub  { return f.hubs }
 
 // ownerSide is what an owner's dispatcher does before MeshHandler: it
-// records the request and builds the user's principal from the headers.
+// records the request and builds the user's principal from the headers,
+// of the hub the link proves (f.self): no header says which hub.
 func (f *fakeRemote) ownerSide(hub string, h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -84,8 +85,7 @@ func (f *fakeRemote) ownerSide(hub string, h http.Handler) http.Handler {
 		f.mu.Unlock()
 		p := auth.Principal{Actor: target.Actor{
 			Kind: target.Kind(r.Header.Get("Benchhub-Mesh-Kind")), ID: r.Header.Get("Benchhub-Mesh-Agent"),
-			Name: r.Header.Get("Benchhub-Mesh-Name"), OriginID: r.Header.Get("Benchhub-Mesh-Origin"),
-			Origin: r.Header.Get("Benchhub-Mesh-Origin-Name"),
+			Name: r.Header.Get("Benchhub-Mesh-Name"), OriginID: fakeHubID(f.self), Origin: f.self,
 		}}
 		h.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), p)))
 	})
@@ -133,8 +133,6 @@ func (f *fakeRemote) Transport(p auth.Principal, hub string) (http.RoundTripper,
 		if p.Kind == target.KindAgent {
 			out.Header.Set("Benchhub-Mesh-Agent", p.ID)
 		}
-		out.Header.Set("Benchhub-Mesh-Origin", fakeHubID(f.self))
-		out.Header.Set("Benchhub-Mesh-Origin-Name", f.self)
 		return tr.RoundTrip(out)
 	}), nil
 }

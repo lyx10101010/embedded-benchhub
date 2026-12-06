@@ -7,7 +7,6 @@ package jlink
 import (
 	"errors"
 	"fmt"
-	"github.com/lyx10101010/embedded-benchhub/internal/drivers/proc"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,6 +14,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/drivers/proc"
 )
 
 // Tools are the SEGGER programs benchhub runs.

@@ -103,15 +103,15 @@ func (w *teeWriter) Flush() {
 }
 
 // ownerSide records each request and its answer, and puts the user the
-// mesh headers name into the context.
+// mesh headers name into the context, of the hub the link proves: the
+// headers never say which hub a request is from.
 func (f *fakeRemote) ownerSide(hub string, h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		p := auth.Principal{Actor: target.Actor{
 			Kind: target.Kind(r.Header.Get("Benchhub-Mesh-Kind")), ID: r.Header.Get("Benchhub-Mesh-Agent"),
-			Name: r.Header.Get("Benchhub-Mesh-Name"), OriginID: r.Header.Get("Benchhub-Mesh-Origin"),
-			Origin: r.Header.Get("Benchhub-Mesh-Origin-Name"),
+			Name: r.Header.Get("Benchhub-Mesh-Name"), OriginID: hubA, Origin: f.self,
 		}}
 		tw := &teeWriter{ResponseWriter: w}
 		h.ServeHTTP(tw, r.WithContext(auth.WithPrincipal(r.Context(), p)))
@@ -140,8 +140,6 @@ func (f *fakeRemote) Transport(p auth.Principal, hub string) (http.RoundTripper,
 		out.Header.Set("Benchhub-Mesh-Name", p.Name)
 		out.Header.Set("Benchhub-Mesh-Kind", string(p.Kind))
 		out.Header.Set("Benchhub-Mesh-Agent", p.ID)
-		out.Header.Set("Benchhub-Mesh-Origin", hubA)
-		out.Header.Set("Benchhub-Mesh-Origin-Name", f.self)
 		return http.DefaultTransport.RoundTrip(out)
 	}), nil
 }
