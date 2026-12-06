@@ -45,10 +45,11 @@ Usage:
                          token (shown once); people are asked for a
                          password. Needed to make the first administrator
                          on a machine without a browser.
-  benchhub user list | passwd NAME | token NAME | rm NAME
+  benchhub user list | passwd NAME | token NAME | rename OLD NEW | rm NAME
                          list users, change a password, give a user a new
-                         token, remove a user. These edit the file, so
-                         stop benchhub first (list may run any time).
+                         token, rename a user, remove a user. These edit
+                         the file, so stop benchhub first (list may run
+                         any time).
   benchhub mesh [name NAME]
                          print this hub's name and ID, which other hubs
                          link to, or name this hub in a mesh of hubs.
