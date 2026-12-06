@@ -617,6 +617,8 @@ const I18N = {"zh-CN": {
   "{name} of any linked hub": "任何已连接 hub 上的 {name}",
   "this hub's user: write {name} alone": "本 hub 的用户：只写 {name} 即可",
   "a user of {hub}": "{hub} 的用户",
+  "{kind} of {hub}": "{kind}，{hub}",
+  "{hub} lists no user {name} that it may speak for here": "{hub} 没有列出它在这里可以代表的用户 {name}",
   "No users yet. Add one for each person and each AI agent.": "还没有用户。请为每个人和每个 AI 代理各添加一个。",
   "(you)": "（你）",
   "Signs in with its token": "用它的令牌登录",

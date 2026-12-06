@@ -2222,13 +2222,17 @@
     }
     let cfg = { name: suggestName(), description: "", consoles: [newConsole(fresh.driver, fresh.port)] };
     try {
-      const [saved, users] = await Promise.all([
+      const [saved, users, meshUsers] = await Promise.all([
         name ? api("GET", `/api/v1/admin/targets/${encodeURIComponent(name)}`) : cfg,
         api("GET", "/api/v1/admin/users"),
+        // The users of the hubs this one reaches, for the Access tab; a
+        // grant to one can still be typed without them.
+        api("GET", "/api/v1/admin/mesh/users").catch(() => []),
       ]);
       if (moot()) return;
       cfg = saved;
       state.users = users || [];
+      state.meshUsers = (meshUsers || []).filter((u) => !u.local);
     } catch (err) {
       if (moot()) return;
       toast(err.message, "error");
@@ -3006,10 +3010,22 @@
   }
 
   // fillGrantUsers offers the users a grant may name: this hub's users by
-  // name. A user of another hub is typed as name@hub, or name@* for that
-  // name on any linked hub.
+  // name, the users of every hub this one reaches as name@hub, and each
+  // of their names on any linked hub as name@*. A user of a hub not
+  // reached now is typed as name@hub.
   function fillGrantUsers() {
-    $("f-users").replaceChildren(...state.users.map((u) => new Option(t("{kind}, this hub", { kind: kindWord(u.kind) }), u.name)));
+    const remote = state.meshUsers || [];
+    const any = [...new Set(remote.map((u) => u.name))].sort();
+    $("f-users").replaceChildren(
+      ...state.users.map((u) => new Option(t("{kind}, this hub", { kind: kindWord(u.kind) }), u.name)),
+      ...remote.map((u) => new Option(t("{kind} of {hub}", { kind: kindWord(u.kind), hub: u.hub }), `${u.name}@${u.hub}`)),
+      ...any.map((name) => new Option(t("{name} of any linked hub", { name }), `${name}@*`)),
+    );
+  }
+
+  // remoteUser is the user name@hub as the hub's route lists it, or null.
+  function remoteUser(name, hub) {
+    return (state.meshUsers || []).find((u) => u.name === name && u.hub === hub) || null;
   }
 
   // grantUserNote says who a grant's user is: this hub's user, a user of
@@ -3028,6 +3044,10 @@
     if (!name || !hub) return { text: t("write name, name@hub or name@*"), warn: true };
     if (hub === "*") return { text: t("{name} of any linked hub", { name }) };
     if (state.hub && hub === state.hub) return { text: t("this hub's user: write {name} alone", { name }), warn: true };
+    // A hub that lists users but not this one: renamed or removed there,
+    // or one its link here does not speak for.
+    const listed = (state.meshUsers || []).some((u) => u.hub === hub);
+    if (listed && !remoteUser(name, hub)) return { text: t("{hub} lists no user {name} that it may speak for here", { hub, name }), warn: true };
     return { text: t("a user of {hub}", { hub }) };
   }
 
@@ -3065,7 +3085,8 @@
     } });
     const sync = () => {
       const name = input.value.trim();
-      const u = state.users.find((x) => x.name === name);
+      const at = name.indexOf("@");
+      const u = at < 0 ? state.users.find((x) => x.name === name) : remoteUser(name.slice(0, at), name.slice(at + 1));
       const n = grantUserNote(name);
       note.textContent = n.text;
       note.hidden = !n.text;
