@@ -122,4 +122,4 @@ benchhub 还在配置文件旁边的 `logs/benchhub.log` 里记自己的日志�
 5. 启动 benchhub。本 hub 的 agent 可以操作每块板子，除非你在设备的 **共享**（Sharing）标签页里改掉。
 6. 在每个运行 agent 的地方，执行新的 `claude mcp add …` 命令：添加 agent 或给它换新令牌时，**设置 → AI 工具** 会显示这条命令。旧的共享 agent 令牌已经不能用了。
 
-有多个用户的较新版本的配置文件不用这样做：benchhub 加载时会自动转换，journal 里会写明改了什么，见 [README 里的“安全”一节](../../README.zh-CN.md#安全)。
+有多个用户的较新版本的配置文件不用这样做：benchhub 加载时会自动转换，journal 里会写明改了什么。如果先运行的是会修改文件的命令，例如 `benchhub password` 或 `benchhub agent add`，它也会转换文件，并把改动打印出来；`benchhub agent list` 会保存转换结果，这样它显示的 agent ID 不会再变。见 [README 里的“安全”一节](../../README.zh-CN.md#安全)。

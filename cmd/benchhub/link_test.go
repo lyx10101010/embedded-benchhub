@@ -366,3 +366,12 @@ func TestLinkAddLiftsIgnore(t *testing.T) {
 		t.Fatalf("saved: links %+v, ignored %v", m.Links, m.Ignored)
 	}
 }
+
+// The mesh and link commands print the conversion of an old file too.
+func TestMeshNamePrintsTheConversion(t *testing.T) {
+	path := writeOld(t)
+	code, _, errOut := meshCmd("", "name", "lab-a", "-config", path)
+	if code != exitOK || !strings.Contains(errOut, "is converted to the new form") || !strings.Contains(errOut, `"alice" is now this hub's owner`) {
+		t.Fatalf("mesh name on an old file: exit %d, stderr %q", code, errOut)
+	}
+}

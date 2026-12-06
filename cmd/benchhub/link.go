@@ -159,6 +159,7 @@ func (c *linkCmd) saveMesh(cfg *config.Config) error {
 	if err := cfg.CheckMesh(); err != nil {
 		return err
 	}
+	c.printNotes(cfg)
 	return cfg.Save()
 }
 

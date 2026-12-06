@@ -132,7 +132,23 @@ func (u *fileCmd) save(cfg *config.Config) error {
 	if err := cfg.CheckPeople(); err != nil {
 		return err
 	}
+	u.printNotes(cfg)
 	return cfg.Save()
+}
+
+// printNotes prints to stderr what loading cfg changed, such as the
+// conversion of a file from before the owner and agents, before the
+// change is saved: once saved, the server has nothing left to convert and
+// would log nothing.
+func (u *fileCmd) printNotes(cfg *config.Config) {
+	if len(cfg.Notes) == 0 {
+		return
+	}
+	fmt.Fprintf(u.stderr, "benchhub: %s is converted to the new form:\n", cfg.Path)
+	for _, n := range cfg.Notes {
+		fmt.Fprintf(u.stderr, "  - %s\n", n)
+	}
+	cfg.Notes = nil
 }
 
 // runPassword is the "benchhub password" command: it sets the owner's
@@ -154,7 +170,7 @@ func runPassword(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		return u.fail(err)
 	}
-	cfg.Owner.PasswordHash = hash
+	cfg.Owner.PasswordHash, cfg.Owner.KeepTokenAtSetup = hash, false
 	if err := u.save(cfg); err != nil {
 		return u.fail(err)
 	}
@@ -246,6 +262,16 @@ func (u *fileCmd) agentList(args []string) int {
 	cfg, err := config.Load(*path)
 	if err != nil {
 		return u.fail(err)
+	}
+	if len(cfg.Notes) > 0 {
+		// An agent of a file not converted yet has an ID only in memory,
+		// a new one on every load. Convert the file, so the IDs listed
+		// are the ones it keeps; benchhub converts it when it starts.
+		if serverRunning(cfg) {
+			fmt.Fprintf(u.stderr, "benchhub: %s is not converted yet; the agent IDs below change until benchhub converts it\n", cfg.Path)
+		} else if err := u.save(cfg); err != nil {
+			return u.fail(err)
+		}
 	}
 	tw := tabwriter.NewWriter(u.stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "NAME\tID")

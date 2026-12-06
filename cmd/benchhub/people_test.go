@@ -310,3 +310,47 @@ func TestServerRunning(t *testing.T) {
 		}
 	}
 }
+
+// oldFile is a file from before the owner and agents: an administrator
+// and an agent. Nothing listens on its address.
+const oldFile = `listen: 127.0.0.1:0
+users:
+  - {name: alice, kind: human, admin: true, token: alice-token-0123456789}
+  - {name: claude, kind: agent, token: claude-token-0123456789}
+`
+
+func writeOld(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "benchhub.yaml")
+	if err := os.WriteFile(path, []byte(oldFile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// A command that converts an old file prints what the conversion did,
+// since the server will find nothing left to convert and log.
+func TestCommandsPrintTheConversion(t *testing.T) {
+	path := writeOld(t)
+	code, _, errOut := people(goodPass+"\n", "password", "-config", path)
+	if code != exitOK || !strings.Contains(errOut, "is converted to the new form") || !strings.Contains(errOut, `agent "claude" is now an agent of this hub`) {
+		t.Fatalf("password on an old file: exit %d, stderr %q", code, errOut)
+	}
+	if code, _, errOut := people("", "token", "-config", path); code != exitOK || strings.Contains(errOut, "converted") {
+		t.Fatalf("a second command: exit %d, stderr %q", code, errOut)
+	}
+}
+
+// agent list on an old file converts it, so the IDs it shows are those
+// the file keeps.
+func TestAgentListConvertsAnOldFile(t *testing.T) {
+	path := writeOld(t)
+	code, out, errOut := people("", "agent", "list", "-config", path)
+	if code != exitOK || !strings.Contains(errOut, "is converted to the new form") {
+		t.Fatalf("agent list: exit %d, stderr %q", code, errOut)
+	}
+	_, again, _ := people("", "agent", "list", "-config", path)
+	if again != out || !strings.Contains(out, "claude") {
+		t.Fatalf("agent list twice:\n%s\n%s", out, again)
+	}
+}

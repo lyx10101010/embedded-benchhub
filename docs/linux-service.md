@@ -122,4 +122,4 @@ Old versions of benchhub kept role tokens (`tokens:`) and one list of SSH keys (
 5. Start benchhub. This hub's agents may operate every board until you change that on the device's **Sharing** tab.
 6. Run the new `claude mcp add …` command wherever an agent runs: **Settings → AI tools** shows it when you add the agent or give it a new token. The old shared agent token no longer works.
 
-A file from a later version with several users needs none of this: benchhub converts it when it loads it, and the journal says what changed. See [Security in the README](../README.md#security).
+A file from a later version with several users needs none of this: benchhub converts it when it loads it, and the journal says what changed. A command that changes the file, such as `benchhub password` or `benchhub agent add`, converts it too when it runs first, and prints the changes instead; `benchhub agent list` saves the conversion so that the agent IDs it shows stay. See [Security in the README](../README.md#security).
