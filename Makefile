@@ -40,6 +40,8 @@ fmt:
 	gofmt -w .
 
 ## check: formatting, vet, tests and the third-party notices
+## (the notices need every release platform's modules in the module
+## cache: the first run downloads them)
 check:
 	@test -z "$$(gofmt -l .)" || (echo "gofmt needed:"; gofmt -l .; exit 1)
 	go vet ./...
