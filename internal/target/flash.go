@@ -234,6 +234,13 @@ func (t *Target) SerialFlash(ctx context.Context, a Actor, console string, parts
 	if len(parts) > MaxFlashParts {
 		return SerialFlashResult{}, fmt.Errorf("more than %d files", MaxFlashParts)
 	}
+	// Who may flash is checked first, without acquiring anything: a
+	// caller who may not learns nothing of the tool, nor makes the bench
+	// look for it. The tool is then looked for before Session acquires
+	// control or the port is touched.
+	if err := t.mayStartSession(a, a.Kind == KindHuman); err != nil {
+		return SerialFlashResult{}, err
+	}
 	if err := spec.Flasher.Ready(); err != nil {
 		return SerialFlashResult{}, &ToolMissingError{Err: err}
 	}

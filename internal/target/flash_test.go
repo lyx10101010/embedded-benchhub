@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -50,11 +51,15 @@ type fakeFlasher struct {
 	wait    time.Duration
 	hadPort bool
 	missing error
+	readies atomic.Int64
 }
 
 func (f *fakeFlasher) Tool() string { return "faketool" }
 
-func (f *fakeFlasher) Ready() error { return f.missing }
+func (f *fakeFlasher) Ready() error {
+	f.readies.Add(1)
+	return f.missing
+}
 
 func (f *fakeFlasher) Flash(ctx context.Context, parts []FlashPart, eraseAll bool) (string, error) {
 	f.mu.Lock()
@@ -240,6 +245,35 @@ func TestSerialFlashWithoutTheToolLeavesThePort(t *testing.T) {
 	}
 	if what, _ := tg.Flashing(); what != "" {
 		t.Fatalf("board still marked as flashing: %s", what)
+	}
+}
+
+// Access and control are checked before the tool is looked for: a
+// caller who may not flash learns nothing about the tool, and does not
+// make the bench look for it.
+func TestSerialFlashChecksControlBeforeTheTool(t *testing.T) {
+	tg, f, _ := flashTarget(t, false)
+	f.missing = errors.New("faketool not found")
+	ctx := context.Background()
+	if _, err := tg.SerialFlash(ctx, viewer, "uart0", app, false); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("viewer: %v", err)
+	}
+	if _, err := tg.SerialFlash(ctx, claude, "uart0", app, false); !errors.Is(err, ErrNotHolder) {
+		t.Fatalf("agent without control: %v", err)
+	}
+	if _, err := tg.Acquire(alice, nil); err != nil {
+		t.Fatal(err)
+	}
+	var held *HeldError
+	if _, err := tg.SerialFlash(ctx, bob, "uart0", app, false); !errors.As(err, &held) {
+		t.Fatalf("another person: %v", err)
+	}
+	if f.readies.Load() != 0 {
+		t.Fatalf("the tool was looked for %d times for callers who may not flash", f.readies.Load())
+	}
+	var missing *ToolMissingError
+	if _, err := tg.SerialFlash(ctx, alice, "uart0", app, false); !errors.As(err, &missing) {
+		t.Fatalf("the holder: %v", err)
 	}
 }
 

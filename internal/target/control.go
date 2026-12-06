@@ -516,6 +516,30 @@ func (t *Target) ReleaseWhere(match func(Actor) bool, why string) bool {
 	return len(released) > 0
 }
 
+// mayStartSession reports what Session for the whole board would refuse
+// now, changing nothing: a may not operate the board, someone else
+// holds part of it, or, without autoAcquire, a does not hold it all.
+func (t *Target) mayStartSession(a Actor, autoAcquire bool) error {
+	if err := t.mayOperateAll(a); err != nil {
+		return err
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	free := false
+	for _, n := range t.resources() {
+		switch h := t.holders[n]; {
+		case h == nil:
+			free = true
+		case !h.actor.Same(a):
+			return &HeldError{Resource: n, Holder: h.actor, Since: h.since}
+		}
+	}
+	if free && !autoAcquire {
+		return notHolder("")
+	}
+	return nil
+}
+
 // sessionHolders returns the holders of names and counts a session on
 // each, when a holds them all. Otherwise it returns a HeldError for the
 // first one someone else holds, or nothing when some are free.
