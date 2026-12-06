@@ -190,3 +190,45 @@ func TestFlashGateRefuses(t *testing.T) {
 	}
 	done()
 }
+
+// lateDisconnect is a device that is connected when a flash checks first
+// and disconnected for every later check: a disconnect that began and
+// ended between the flash's first check and its start.
+type lateDisconnect struct {
+	fakeConnector
+	checks int
+}
+
+func (c *lateDisconnect) Connected() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.checks++
+	return c.checks == 1
+}
+
+// A serial flash whose device was disconnected after its first check
+// fails at once with not_connected; it does not wait on a stopped console
+// with the device marked as being flashed.
+func TestSerialFlashAfterADisconnectFails(t *testing.T) {
+	tg, f, _ := flashTarget(t, false)
+	if _, err := tg.Acquire(claude, nil); err != nil {
+		t.Fatal(err)
+	}
+	tg.SetConnector(&lateDisconnect{})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, err := tg.SerialFlash(ctx, claude, "uart0", app, false)
+	if !errors.Is(err, ErrDisconnected) || ctx.Err() != nil {
+		t.Fatalf("flash after a disconnect: %v (context %v)", err, ctx.Err())
+	}
+	if f.did() != "" {
+		t.Fatalf("the tool ran: %s", f.did())
+	}
+	if what, _ := tg.Flashing(); what != "" {
+		t.Fatalf("still flashing: %s", what)
+	}
+	// Nor does a probe flash start on a disconnected device.
+	if _, err := tg.beginFlash("x", false); !errors.Is(err, ErrDisconnected) {
+		t.Fatalf("beginFlash on a disconnected device: %v", err)
+	}
+}

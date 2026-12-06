@@ -32,30 +32,48 @@ type flashRun struct {
 }
 
 // beginFlash marks the chip as being flashed, or says what flashes it.
-// end clears the mark.
+// end clears the mark. It fails with ErrDisconnected when the device is
+// disconnected once the mark is set: a disconnect that began and ended
+// after the caller's own check would otherwise leave a serial flash
+// waiting on a console that no longer runs.
 func (t *Target) beginFlash(what string, serial bool) (end func(), err error) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.flash.what != "" {
-		return nil, fmt.Errorf("%w (%s); wait until it is done", ErrFlashing, t.flash.what)
-	}
-	if t.closing > 0 || t.closed {
-		return nil, ErrRemoved
-	}
-	if t.disconnecting > 0 {
-		return nil, fmt.Errorf("%w: the device is being disconnected", stream.ErrNotConnected)
-	}
-	if t.flashGate != nil {
-		if err := t.flashGate(); err != nil {
-			return nil, err
-		}
+	if err := t.mayBeginFlashLocked(); err != nil {
+		t.mu.Unlock()
+		return nil, err
 	}
 	t.flash = flashRun{what: what, serial: serial}
-	return func() {
+	t.mu.Unlock()
+	end = func() {
 		t.mu.Lock()
 		t.flash = flashRun{}
 		t.mu.Unlock()
-	}, nil
+	}
+	// Checked once the mark keeps a disconnect from beginning (see
+	// beginDisconnect), and without t.mu: the connector takes the app's
+	// lock, which is taken before t.mu.
+	if err := t.live(); err != nil {
+		end()
+		return nil, err
+	}
+	return end, nil
+}
+
+// mayBeginFlashLocked says why no flash may start now. t.mu is held.
+func (t *Target) mayBeginFlashLocked() error {
+	if t.flash.what != "" {
+		return fmt.Errorf("%w (%s); wait until it is done", ErrFlashing, t.flash.what)
+	}
+	if t.closing > 0 || t.closed {
+		return ErrRemoved
+	}
+	if t.disconnecting > 0 {
+		return fmt.Errorf("%w: the device is being disconnected", stream.ErrNotConnected)
+	}
+	if t.flashGate != nil {
+		return t.flashGate()
+	}
+	return nil
 }
 
 // Flashing says what flashes the chip, and whether it is a serial flash;
