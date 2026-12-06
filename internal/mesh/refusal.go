@@ -18,6 +18,10 @@ const (
 	HeaderAgent = "Benchhub-Mesh-Agent"
 	// HeaderName is the owner's or the agent's name, shown only.
 	HeaderName = "Benchhub-Mesh-Name"
+	// HeaderGone is, for an agent, the number of the last note its hub
+	// sent that it was gone (AgentGone); absent for none. A note that
+	// number or lower does not end what the request gets.
+	HeaderGone = "Benchhub-Mesh-Gone"
 	// HeaderHops is on the CONNECT that opens a tunnel: how many hubs
 	// the tunnel passed so far, the hub that opens it included.
 	HeaderHops = "Benchhub-Mesh-Hops"

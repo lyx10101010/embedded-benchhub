@@ -143,8 +143,9 @@ type Auth struct {
 	// change.
 	changed chan struct{}
 	// gone are the agents of other hubs that their hub removed or gave a
-	// new token, and goneSeq counts them (remotegone.go).
-	gone    map[remoteAgent]remoteGone
+	// new token, by hub ID and agent ID, and goneSeq counts the notes
+	// (remotegone.go).
+	gone    map[string]map[string]remoteGone
 	goneSeq uint64
 	// throttle slows down password logins (throttle.go).
 	throttle *throttle

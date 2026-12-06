@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
@@ -26,27 +27,53 @@ const (
 	goneRetry = 5 * time.Second
 	// goneTimeout bounds one delivery.
 	goneTimeout = 5 * time.Second
+	// goneWorkers is how many hubs are told at once, so that hubs that
+	// do not answer do not hold up the others.
+	goneWorkers = 8
 	// maxGoneBody bounds the body of a note.
 	maxGoneBody = 16 << 10
 )
 
 // goneEntry is an agent of this hub that was removed or got a new token,
-// when, and the hubs that were told.
+// when, the number of the note, and the hubs that were told.
 type goneEntry struct {
 	agent string
 	at    time.Time
+	seq   int64
 	told  map[string]bool
 }
 
-// goneMsg is the body of a note: the agents and when each went, in Unix
-// nanoseconds of the sending hub's clock.
+// goneMsg is the body of a note: the agents, each with the number of its
+// note.
 type goneMsg struct {
 	Agents []goneAgent `json:"agents"`
 }
 
 type goneAgent struct {
-	ID string `json:"id"`
-	At int64  `json:"at"`
+	ID  string `json:"id"`
+	Seq int64  `json:"seq"`
+}
+
+// nextGoneSeqLocked numbers a new note: the time in Unix nanoseconds, so
+// numbers still grow across a restart, but always above the last one,
+// so they grow when the clock steps back too. n.goneMu is held.
+func (n *Node) nextGoneSeqLocked() int64 {
+	n.goneLast = max(n.goneLast+1, time.Now().UnixNano())
+	return n.goneLast
+}
+
+// goneSeqOf is the number of the note about the agent agentID that is
+// kept now, 0 for none. Requests of that agent carry it (HeaderGone), so
+// the note does not end what they get even when it arrives after them.
+func (n *Node) goneSeqOf(agentID string) int64 {
+	n.goneMu.Lock()
+	defer n.goneMu.Unlock()
+	for _, e := range n.gone {
+		if e.agent == agentID {
+			return e.seq
+		}
+	}
+	return 0
 }
 
 // AgentGone tells every hub this one reaches that its agent agentID was
@@ -56,7 +83,7 @@ type goneAgent struct {
 func (n *Node) AgentGone(agentID string) {
 	n.goneMu.Lock()
 	n.gone = slices.DeleteFunc(n.gone, func(e *goneEntry) bool { return e.agent == agentID })
-	n.gone = append(n.gone, &goneEntry{agent: agentID, at: time.Now(), told: map[string]bool{}})
+	n.gone = append(n.gone, &goneEntry{agent: agentID, at: time.Now(), seq: n.nextGoneSeqLocked(), told: map[string]bool{}})
 	if len(n.gone) > maxGone {
 		n.gone = slices.Delete(n.gone, 0, len(n.gone)-maxGone)
 	}
@@ -99,7 +126,8 @@ func (n *Node) goneLoop() {
 }
 
 // deliverGone tells every hub reached now the notes it was not told yet,
-// one request per hub, and drops the notes past the keep time.
+// one request per hub and goneWorkers hubs at once, and drops the notes
+// past the keep time.
 func (n *Node) deliverGone() {
 	keep := n.goneKeep()
 	n.goneMu.Lock()
@@ -118,26 +146,44 @@ func (n *Node) deliverGone() {
 		}
 	}
 	delete(ids, self)
-	for id := range ids {
-		n.goneMu.Lock()
-		var msg goneMsg
-		var sent []*goneEntry
-		for _, e := range n.gone {
-			if !e.told[id] {
-				msg.Agents = append(msg.Agents, goneAgent{ID: e.agent, At: e.at.UnixNano()})
-				sent = append(sent, e)
+	work := make(chan string)
+	var wg sync.WaitGroup
+	for range min(goneWorkers, len(ids)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for id := range work {
+				n.tellGone(id)
 			}
-		}
-		n.goneMu.Unlock()
-		if len(sent) == 0 || !n.sendGone(id, msg) {
-			continue
-		}
-		n.goneMu.Lock()
-		for _, e := range sent {
-			e.told[id] = true
-		}
-		n.goneMu.Unlock()
+		}()
 	}
+	for id := range ids {
+		work <- id
+	}
+	close(work)
+	wg.Wait()
+}
+
+// tellGone sends the hub with ID id the notes it was not told yet.
+func (n *Node) tellGone(id string) {
+	n.goneMu.Lock()
+	var msg goneMsg
+	var sent []*goneEntry
+	for _, e := range n.gone {
+		if !e.told[id] {
+			msg.Agents = append(msg.Agents, goneAgent{ID: e.agent, Seq: e.seq})
+			sent = append(sent, e)
+		}
+	}
+	n.goneMu.Unlock()
+	if len(sent) == 0 || !n.sendGone(id, msg) {
+		return
+	}
+	n.goneMu.Lock()
+	for _, e := range sent {
+		e.told[id] = true
+	}
+	n.goneMu.Unlock()
 }
 
 // sendGone posts msg to the hub with ID id, over its link or the tunnel
@@ -175,11 +221,11 @@ func (n *Node) serveGone(w http.ResponseWriter, r *http.Request, origin, name st
 		return
 	}
 	for _, a := range msg.Agents {
-		if config.CheckAgentID(a.ID) != nil {
+		if config.CheckAgentID(a.ID) != nil || a.Seq <= 0 {
 			continue
 		}
 		if n.opts.OnAgentGone != nil {
-			n.opts.OnAgentGone(origin, name, a.ID, time.Unix(0, a.At))
+			n.opts.OnAgentGone(origin, name, a.ID, a.Seq)
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)

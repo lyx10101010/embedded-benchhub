@@ -441,7 +441,7 @@ func TestTransitCarriesUpgradeAndBody(t *testing.T) {
 // The mesh header names are the wire protocol; api strips every header
 // of the prefix from public requests without importing this package.
 func TestHeaderNames(t *testing.T) {
-	want := []string{"Benchhub-Mesh-Kind", "Benchhub-Mesh-Agent", "Benchhub-Mesh-Name"}
+	want := []string{"Benchhub-Mesh-Kind", "Benchhub-Mesh-Agent", "Benchhub-Mesh-Name", "Benchhub-Mesh-Gone"}
 	if !slices.Equal(meshHeaders, want) {
 		t.Errorf("headers %q, want %q", meshHeaders, want)
 	}

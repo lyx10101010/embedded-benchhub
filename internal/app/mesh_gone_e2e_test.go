@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lyx10101010/embedded-benchhub/internal/config"
+	"github.com/lyx10101010/embedded-benchhub/internal/fakedev"
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
 
@@ -104,4 +106,27 @@ func TestMeshRemovedAgentReleasedWhenReachedAgain(t *testing.T) {
 		t.Fatalf("link lab-b to lab-c on: %d %v", code, body)
 	}
 	eventually(t, "lab-c releases claude of lab-a", func() bool { return !holdsLike(tg, claudeOfA, "uart0") })
+}
+
+// A note that arrives after the agent took control with a request its
+// hub sent after that note (the agent's new token) leaves that control
+// alone; control taken before the note is released.
+func TestLateGoneNoteKeepsNewControl(t *testing.T) {
+	b := newBench(t, func(cfg *config.Config, _ *fakedev.Device) {
+		cfg.Targets[0].Share = &config.Share{Others: "operate"}
+	})
+	tg := board(t, b)
+	const hubA = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+	renewed := target.Actor{Kind: target.KindAgent, ID: claudeID, Name: "claude", OriginID: hubA, Origin: "lab-a", GoneSeq: 2000}
+	if _, err := tg.Acquire(renewed, []string{"uart0"}); err != nil {
+		t.Fatal(err)
+	}
+	b.app.remoteAgentGone(hubA, "lab-a", claudeID, 2000)
+	if !holdsLike(tg, renewed, "uart0") {
+		t.Fatal("a late note released control taken after it")
+	}
+	b.app.remoteAgentGone(hubA, "lab-a", claudeID, 2001)
+	if holdsLike(tg, renewed, "uart0") {
+		t.Fatal("a later note left control taken before it")
+	}
 }

@@ -38,6 +38,12 @@ type Actor struct {
 	OriginID string `json:"origin_id,omitempty"`
 	// Origin is that hub's name, shown only.
 	Origin string `json:"origin,omitempty"`
+	// GoneSeq is, for an agent of another hub, the number of its hub's
+	// last note that the agent was gone (removed, or given a new token)
+	// when its hub sent the request; 0 for none. A later note ends what
+	// the agent got here; this one or an earlier note, arriving late or
+	// again, does not end what it got with its new token.
+	GoneSeq int64 `json:"-"`
 }
 
 // Same reports whether a and b are the same caller: the same kind, agent

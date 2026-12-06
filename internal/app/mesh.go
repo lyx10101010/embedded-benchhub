@@ -86,19 +86,21 @@ func (a *App) newMesh(cfg *config.Config) (*mesh.Node, error) {
 }
 
 // remoteAgentGone ends what the agent agentID of the hub originID, called
-// origin, has here, as that hub said it was removed or got a new token at
-// the time at of its clock: the control it holds on every board is
+// origin, has here, as that hub said in its note numbered seq that the
+// agent was removed or got a new token: the control it holds on every
+// board, if it took it with a request its hub sent before the note, is
 // released, and its streams end (auth.RemoteAgentGone). A note this hub
-// had already is ignored, so a note sent again does not end what the
-// agent opened with its new token.
-func (a *App) remoteAgentGone(originID, origin, agentID string, at time.Time) {
-	if !a.Auth.RemoteAgentGone(originID, agentID, at) {
+// had already is ignored, and control taken with a request sent after
+// the note stays, so a note that arrives again or late does not end
+// what the agent got with its new token.
+func (a *App) remoteAgentGone(originID, origin, agentID string, seq int64) {
+	if !a.Auth.RemoteAgentGone(originID, agentID, seq) {
 		return
 	}
 	why := "control released: the agent was removed or got a new token on " + origin
 	for _, t := range a.Registry.All() {
 		match := func(actor target.Actor) bool {
-			return actor.OriginID == originID && actor.Kind == target.KindAgent && actor.ID == agentID
+			return actor.OriginID == originID && actor.Kind == target.KindAgent && actor.ID == agentID && actor.GoneSeq < seq
 		}
 		if t.ReleaseWhere(match, why) {
 			a.meshEvents.Add(target.Event{Kind: "mesh", Detail: "released an agent of " + origin + " on " + t.Name + ": it was removed or got a new token there"})

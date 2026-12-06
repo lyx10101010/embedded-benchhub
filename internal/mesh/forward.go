@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -29,7 +30,7 @@ const copyBuffer = 32 << 10
 var credentialHeaders = []string{"Authorization", "Cookie", auth.LocalHeader, "Proxy-Authorization"}
 
 // meshHeaders are the headers of a request between hubs.
-var meshHeaders = []string{HeaderKind, HeaderAgent, HeaderName}
+var meshHeaders = []string{HeaderKind, HeaderAgent, HeaderName, HeaderGone}
 
 // meshHeaderPrefix starts the name of every header between hubs. None
 // of them goes on from a caller: the edge sets the ones it means.
@@ -174,7 +175,7 @@ type hopTransport struct {
 // Whatever URL a request has, it goes to hub with the path and query it
 // has, less the query parameter ticket; the caller's credentials stay
 // here, and the mesh headers say who it is for: the kind, the agent's ID
-// and the name. Which hub it comes from is not said: the hub at the other
+// and the name, and for an agent the number of its last gone note. Which hub it comes from is not said: the hub at the other
 // end knows it from the key of the link or the tunnel it arrives on.
 //
 // It fails before any I/O, with an *Error: forbidden for benchhub
@@ -228,6 +229,9 @@ func (t *hopTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	out.Header.Set(HeaderKind, t.kind)
 	if t.agent != "" {
 		out.Header.Set(HeaderAgent, t.agent)
+		if seq := t.n.goneSeqOf(t.agent); seq > 0 {
+			out.Header.Set(HeaderGone, strconv.FormatInt(seq, 10))
+		}
 	}
 	out.Header.Set(HeaderName, t.display)
 	return t.n.http.RoundTrip(out)
@@ -279,11 +283,28 @@ func (n *Node) dispatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, err := n.opts.Auth.Remote(r.Header.Get(HeaderKind), r.Header.Get(HeaderAgent), r.Header.Get(HeaderName), id, name)
+	if err == nil {
+		p.GoneSeq, err = goneSeqHeader(r.Header, p.Kind)
+	}
 	if err != nil {
 		writeMeshErr(w, self, forbidden(self, err.Error()))
 		return
 	}
 	n.ownerHandler().ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), p)))
+}
+
+// goneSeqHeader reads HeaderGone: a positive number, for an agent only;
+// 0 when absent.
+func goneSeqHeader(h http.Header, kind target.Kind) (int64, error) {
+	v := h.Get(HeaderGone)
+	if v == "" {
+		return 0, nil
+	}
+	seq, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || seq <= 0 || kind != target.KindAgent {
+		return 0, auth.ErrBadClaim
+	}
+	return seq, nil
 }
 
 // liveSession reports whether s is the live session of its link, and the

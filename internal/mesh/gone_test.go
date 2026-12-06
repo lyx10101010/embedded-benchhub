@@ -6,25 +6,30 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/auth"
 )
 
 // goneNote is one call of Options.OnAgentGone.
 type goneNote struct{ origin, name, agent string }
 
-// goneRecorder records the notes a hub takes.
+// goneRecorder records the notes a hub takes, and their numbers.
 type goneRecorder struct {
 	mu    sync.Mutex
 	notes []goneNote
+	seqs  []int64
 }
 
-func (g *goneRecorder) note(origin, name, agent string, _ time.Time) {
+func (g *goneRecorder) note(origin, name, agent string, seq int64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.notes = append(g.notes, goneNote{origin, name, agent})
+	g.seqs = append(g.seqs, seq)
 }
 
 func (g *goneRecorder) has(n goneNote) bool {
@@ -125,7 +130,7 @@ func TestAgentGoneIsTheSendersOwn(t *testing.T) {
 		}
 		defer conn.Close()
 		conn.SetDeadline(time.Now().Add(5 * time.Second))
-		fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: lab-c.mesh\r\nContent-Length: %d\r\nBenchhub-Mesh-Origin: %s\r\n\r\n%s", GonePath, len(body), a.id, body)
+		fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: lab-c.mesh\r\nContent-Length: %d\r\n\r\n%s", GonePath, len(body), body)
 		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
 		if err != nil {
 			t.Fatal(err)
@@ -133,20 +138,76 @@ func TestAgentGoneIsTheSendersOwn(t *testing.T) {
 		io.Copy(io.Discard, resp.Body)
 		return resp.StatusCode
 	}
-	if code := post(`{"agents":[{"id":"` + agentID + `","at":1}]}`); code != http.StatusNoContent {
+	if code := post(`{"agents":[{"id":"` + agentID + `","seq":1}]}`); code != http.StatusNoContent {
 		t.Fatalf("lab-b's note: %d", code)
 	}
 	if !gc.has(goneNote{b.id, "lab-b", agentID}) || gc.has(goneNote{a.id, "lab-a", agentID}) {
 		t.Fatalf("lab-c's notes: %+v", gc.notes)
 	}
-	if code := post(`{"agents":[{"id":"nope","at":1}]}`); code != http.StatusNoContent || gc.count() != 1 {
+	if code := post(`{"agents":[{"id":"nope","seq":1}]}`); code != http.StatusNoContent || gc.count() != 1 {
 		t.Fatalf("a note of no agent ID: %d, %d notes", code, gc.count())
 	}
-	many := strings.Repeat(`{"id":"`+agentID+`","at":1},`, maxGone+1)
+	many := strings.Repeat(`{"id":"`+agentID+`","seq":1},`, maxGone+1)
 	if code := post(`{"agents":[` + strings.TrimSuffix(many, ",") + `]}`); code != http.StatusForbidden {
 		t.Fatalf("a note of too many agents: %d", code)
 	}
 	if code := post(`not json`); code != http.StatusForbidden {
 		t.Fatalf("a malformed note: %d", code)
+	}
+}
+
+// Notes are numbered in increasing order by the hub that sends them, and
+// that hub's requests for the agent carry the number of its last note,
+// so the hubs they reach know them for requests sent after it.
+func TestAgentGoneNumbersNotes(t *testing.T) {
+	a, b := newHub(t, "lab-a", 1), newHub(t, "lab-b", 2)
+	recordGone(a, time.Hour)
+	gb := recordGone(b, time.Hour)
+	bn := b.start(t, b.to(a, false))
+	rec := &recorder{}
+	// The principal's number, which the recorder's JSON leaves out.
+	bn.SetInbound(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p, ok := auth.From(r.Context()); ok {
+			w.Header().Set("X-Gone-Seq", strconv.FormatInt(p.GoneSeq, 10))
+		}
+		rec.ServeHTTP(w, r)
+	}))
+	an := a.start(t, a.to(b, true))
+	eventually(t, "lab-a reaches lab-b", func() bool { return an.Reachable("lab-b") })
+	rt, err := an.Transport(principalOf("agent", "claude"), "lab-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, body := get(t, rt, "/before", nil)
+	if h := decodeRecorded(t, body).Header.Get(HeaderGone); h != "" || resp.Header.Get("X-Gone-Seq") != "0" {
+		t.Fatalf("before any note: %s %q, principal's %q", HeaderGone, h, resp.Header.Get("X-Gone-Seq"))
+	}
+
+	an.goneMu.Lock()
+	an.goneLast = time.Now().Add(time.Hour).UnixNano() // as if the clock stepped back
+	an.goneMu.Unlock()
+	an.AgentGone(agentID)
+	eventually(t, "lab-b is told", func() bool { return gb.count() == 1 })
+	an.AgentGone(agentID)
+	eventually(t, "lab-b is told again", func() bool { return gb.count() == 2 })
+	gb.mu.Lock()
+	first, second := gb.seqs[0], gb.seqs[1]
+	gb.mu.Unlock()
+	if second <= first {
+		t.Fatalf("notes numbered %d, then %d", first, second)
+	}
+	resp, body = get(t, rt, "/after", nil)
+	want := strconv.FormatInt(second, 10)
+	if h := decodeRecorded(t, body).Header.Get(HeaderGone); h != want || resp.Header.Get("X-Gone-Seq") != want {
+		t.Fatalf("after the notes: %s %q, principal's %q, want %s", HeaderGone, h, resp.Header.Get("X-Gone-Seq"), want)
+	}
+	// Only an agent carries a number, and only a positive one.
+	for _, h := range []http.Header{{HeaderGone: {"x"}}, {HeaderGone: {"-1"}}} {
+		if seq, err := goneSeqHeader(h, "agent"); err == nil {
+			t.Errorf("%v: %d", h, seq)
+		}
+	}
+	if _, err := goneSeqHeader(http.Header{HeaderGone: {"5"}}, "human"); err == nil {
+		t.Error("an owner with a number")
 	}
 }
