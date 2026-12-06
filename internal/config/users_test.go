@@ -215,7 +215,7 @@ func TestGrantToThisHubByItsNameRefused(t *testing.T) {
 mesh: {name: hub-a}
 targets: [{name: b1, consoles: [{name: shell, port: x}], access: {grants: [{user: yancy@hub-a, level: view}]}}]
 `)
-	if err == nil || !strings.Contains(err.Error(), `"yancy@hub-a" is a user of this hub; grant it as "yancy"`) {
+	if err == nil || !strings.Contains(err.Error(), `"yancy@hub-a" names this hub; grant this hub's user as "yancy"`) {
 		t.Fatalf("grant to name@<this hub>: %v", err)
 	}
 	c, err := load(t, `grants_by_hub: true

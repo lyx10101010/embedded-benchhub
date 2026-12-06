@@ -153,11 +153,17 @@ func takesValue(fs *flag.FlagSet, s string) bool {
 	return !ok || !b.IsBoolFlag()
 }
 
-// saveMesh gives this hub a key if it has none, checks the mesh, and
-// writes the file. Its errors never show the key.
+// saveMesh gives this hub a key if it has none, checks the mesh and that
+// no grant names a user of a hub called as this one, and writes the
+// file. Its errors never show the key.
 func (c *linkCmd) saveMesh(cfg *config.Config) error {
 	cfg.EnsureMeshIdentity()
 	if err := cfg.CheckMesh(); err != nil {
+		return err
+	}
+	// As when benchhub renames itself: a grant to name@<new name> was for
+	// a user of another hub of that name, and the file would not load.
+	if err := cfg.CheckOwnHubGrants(); err != nil {
 		return err
 	}
 	return cfg.Save()

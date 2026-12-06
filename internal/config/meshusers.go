@@ -2,6 +2,7 @@ package config
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -11,6 +12,11 @@ import (
 // announces. A hub that missed more than these while it was away cannot
 // follow the older ones.
 const MaxRenames = 64
+
+// MaxRenameSeq is the largest seq of a rename. It is far more than any
+// hub makes, and a page can still read it as a number exactly; a larger
+// seq in a file is refused rather than wrapped into a negative one.
+const MaxRenameSeq = 1<<53 - 1
 
 // UserRename is one rename of a user of a hub. Seq numbers a hub's
 // renames: it only grows, so other hubs apply each rename once and in
@@ -24,8 +30,8 @@ type UserRename struct {
 // checkRename reports whether r could be a rename: a positive seq and
 // two different valid user names.
 func checkRename(r UserRename) error {
-	if r.Seq <= 0 {
-		return fmt.Errorf("rename %d: seq must be positive", r.Seq)
+	if r.Seq <= 0 || r.Seq > MaxRenameSeq {
+		return fmt.Errorf("rename %d: seq must be from 1 to %d", r.Seq, int64(MaxRenameSeq))
 	}
 	if err := CheckUserName(r.From); err != nil {
 		return fmt.Errorf("rename %d: %w", r.Seq, err)
@@ -57,16 +63,28 @@ func CleanRenames(rs []UserRename) []UserRename {
 	return out
 }
 
-// recordRename adds the rename of from to to to this hub's renames, which
-// other hubs follow, keeping the newest MaxRenames. A hub in no mesh has
-// nobody to tell.
-func (c *Config) recordRename(from, to string) {
+// nextRenameSeq is the seq of this hub's next user rename; 0 when it is
+// in no mesh, which has nobody to tell.
+func (c *Config) nextRenameSeq() (int64, error) {
 	if c.Mesh == nil {
-		return
+		return 0, nil
 	}
 	var seq int64 = 1
 	if n := len(c.Mesh.Renames); n > 0 {
 		seq = c.Mesh.Renames[n-1].Seq + 1
+	}
+	if seq > MaxRenameSeq {
+		return 0, fmt.Errorf("mesh.renames has reached seq %d; remove its entries to rename users again (other hubs then no longer follow renames of this hub's users)", int64(MaxRenameSeq))
+	}
+	return seq, nil
+}
+
+// recordRename adds the rename of from to to, with the seq nextRenameSeq
+// gave, to this hub's renames, which other hubs follow, keeping the
+// newest MaxRenames. A seq of 0 records nothing.
+func (c *Config) recordRename(seq int64, from, to string) {
+	if c.Mesh == nil || seq == 0 {
+		return
 	}
 	rs := append(slices.Clone(c.Mesh.Renames), UserRename{Seq: seq, From: from, To: to})
 	if len(rs) > MaxRenames {
@@ -91,6 +109,14 @@ func checkFollowed(m *Mesh) error {
 			return fmt.Errorf("mesh: applied: %q: give a hub ID and the seq of its last rename applied here", id)
 		}
 	}
+	for id, v := range m.SeenVersions {
+		if !hubID.MatchString(id) || v < 0 {
+			return fmt.Errorf("mesh: seen_versions: %q: give a hub ID and the version of its directory", id)
+		}
+	}
+	if m.DirectoryVersion < 0 {
+		return errors.New("mesh: directory_version must not be negative")
+	}
 	for id, name := range m.KnownHubs {
 		if !hubID.MatchString(id) {
 			return fmt.Errorf("mesh: known_hubs: %q is not a hub ID", id)
@@ -102,87 +128,163 @@ func checkFollowed(m *Mesh) error {
 	return nil
 }
 
-// ReachedHub is a hub this hub reaches, as FollowHubs needs it.
+// ReachedHub is a hub this hub reaches, as FollowHubs needs it: what
+// its signed directory says. A hub whose directory is not signed, such as
+// a hub of an older version, is no ReachedHub: nothing proves what it
+// said.
 type ReachedHub struct {
-	// ID and Name are the hub's ID and the name it has now.
-	ID, Name string
-	// Listed is whether its route carried its users and renames; a hub
-	// of an older version, or one whose directory did not fit, has none.
-	Listed bool
+	// ID is the hub's ID, which its directory's key hashes to.
+	ID string
+	// Name is the name its directory gives it now.
+	Name string
+	// Version is its directory's version, which only grows.
+	Version int64
 	// Renames are its last renames, as CleanRenames returns them.
 	Renames []UserRename
 }
 
+// RoutedName is a name some hub is reached under now, signed or not. A
+// name another hub is reached under is not moved to or from.
+type RoutedName struct {
+	ID, Name string
+}
+
+// hubMove is the rename of a hub whose grants FollowHubs moves.
+type hubMove struct{ id, from, to string }
+
 // FollowHubs keeps the grants to users of other hubs pointing at the
-// same users when those users or their hubs are renamed. For each hub of
-// hubs, which must not be in conflict:
+// same users when those users or their hubs are renamed. hubs are the
+// hubs reached now, with signed directories and not in conflict; routed
+// are every hub ID and name the route table has now.
 //
-//   - when its ID had another name, the grants to x@old become x@new;
-//   - the renames it made since the last one applied here move the grants
-//     from@hub to to@hub, in order, so a swap comes out right.
+//   - When a hub's ID had another name, the grants to x@old become x@new.
+//     All these moves are worked out from the names known before any of
+//     them, and each grant moves at most once, so a chain (b becomes c
+//     while c becomes d) or a swap comes out right. A move is skipped
+//     when the old name may be another hub's (another ID was known by it
+//     or is reached under it, as when a machine was set up again under
+//     the old name), or when another hub has or ends with the new name:
+//     that would give one hub's grants to another hub's users.
+//   - The renames a hub made since the last one applied here move the
+//     grants from@hub to to@hub, in order, so a swap comes out right. A
+//     lower seq than the one applied is ignored.
+//   - A directory older than the one a move was last made for is
+//     ignored.
 //
-// Only hubs that some grant names are remembered, in mesh.known_hubs and
-// mesh.applied, which bounds what other hubs can make this one save. A
-// hub seen for the first time has its renames taken as applied: they
-// happened before any grant here followed them. FollowHubs returns what
-// it did, one line per change, and whether the configuration changed.
-func (c *Config) FollowHubs(hubs []ReachedHub) (notes []string, changed bool) {
+// Only hubs that some grant names are remembered, in mesh.known_hubs,
+// mesh.applied and mesh.seen_versions, which bounds what other hubs can
+// make this one save. A hub seen for the first time has its renames taken
+// as applied: they happened before any grant here followed them.
+// FollowHubs returns what it did, one line per change; what it skipped,
+// one line per hub, which stays the same until the cause goes away; and
+// whether the configuration changed.
+func (c *Config) FollowHubs(hubs []ReachedHub, routed []RoutedName) (notes, skipped []string, changed bool) {
 	m := c.Mesh
 	if m == nil {
-		return nil, false
+		return nil, nil, false
 	}
-	known, applied := maps.Clone(m.KnownHubs), maps.Clone(m.Applied)
+	known, applied, seenV := maps.Clone(m.KnownHubs), maps.Clone(m.Applied), maps.Clone(m.SeenVersions)
 	if known == nil {
 		known = map[string]string{}
 	}
 	if applied == nil {
 		applied = map[string]int64{}
 	}
-	hubs = slices.Clone(hubs)
-	slices.SortFunc(hubs, func(a, b ReachedHub) int { return cmp.Compare(a.ID, b.ID) })
+	if seenV == nil {
+		seenV = map[string]int64{}
+	}
+	var hs []ReachedHub
 	for _, h := range hubs {
-		if h.Name == m.Name || CheckHubName(h.Name) != nil {
+		if h.Name == m.Name || CheckHubName(h.Name) != nil || !hubID.MatchString(h.ID) {
 			continue
 		}
+		if v, ok := seenV[h.ID]; ok && h.Version < v {
+			continue
+		}
+		hs = append(hs, h)
+	}
+	slices.SortFunc(hs, func(a, b ReachedHub) int { return cmp.Compare(a.ID, b.ID) })
+	hs = slices.CompactFunc(hs, func(a, b ReachedHub) bool { return a.ID == b.ID })
+
+	// The hub moves, from one snapshot of the known names.
+	under := map[string][]string{} // name -> IDs reached under it
+	for _, r := range routed {
+		under[r.Name] = append(under[r.Name], r.ID)
+	}
+	moves := map[string]hubMove{}
+	for _, h := range hs {
 		if old, ok := known[h.ID]; ok && old != h.Name {
-			for _, n := range c.moveGrants(func(name, hub string) (string, bool) {
-				return name, hub == old
-			}, h.Name) {
-				notes = append(notes, n+" ("+old+" is now called "+h.Name+")")
+			moves[h.ID] = hubMove{h.ID, old, h.Name}
+		}
+	}
+	why := map[string]string{}
+	for dropped := true; dropped; {
+		dropped = false
+		for _, id := range slices.Sorted(maps.Keys(moves)) {
+			if w := moveConflict(moves[id], known, moves, under); w != "" {
+				why[id] = w
+				delete(moves, id)
+				dropped = true
 			}
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(why)) {
+		mv := hubMove{id, known[id], ""}
+		for _, h := range hs {
+			if h.ID == id {
+				mv.to = h.Name
+			}
+		}
+		skipped = append(skipped, fmt.Sprintf("%s (hub %s) is now called %s, but its grants were not moved: %s", mv.from, ShortHubID(id), mv.to, why[id]))
+	}
+	if len(moves) > 0 {
+		notes = append(notes, c.moveHubs(moves)...)
+	}
+
+	for _, h := range hs {
+		if _, ok := why[h.ID]; ok {
+			// Its grants still name the old name; leave all as it was.
+			continue
 		}
 		if !c.grantsName(h.Name) {
 			delete(known, h.ID)
 			delete(applied, h.ID)
+			delete(seenV, h.ID)
 			continue
 		}
+		_, moved := moves[h.ID]
 		known[h.ID] = h.Name
-		if !h.Listed {
-			continue
-		}
 		var last int64
 		if n := len(h.Renames); n > 0 {
 			last = h.Renames[n-1].Seq
 		}
 		done, seen := applied[h.ID]
-		if !seen || last <= done {
-			// First seen, nothing new, or a hub whose history started
-			// again.
+		switch {
+		case !seen:
+			// First seen: those renames were not for these grants.
 			applied[h.ID] = last
-			continue
-		}
-		if h.Renames[0].Seq > done+1 {
-			notes = append(notes, fmt.Sprintf("%s renamed more users than this hub could follow while it was away: grants to users of %s may name old users", h.Name, h.Name))
-		}
-		for _, r := range h.Renames {
-			if r.Seq <= done {
-				continue
+			moved = true
+		case last > done:
+			if h.Renames[0].Seq > done+1 {
+				notes = append(notes, fmt.Sprintf("%s renamed more users than this hub could follow while it was away: grants to users of %s may name old users", h.Name, h.Name))
 			}
-			notes = append(notes, c.moveGrants(func(name, hub string) (string, bool) {
-				return r.To, hub == h.Name && name == r.From
-			}, h.Name)...)
+			for _, r := range h.Renames {
+				if r.Seq <= done {
+					continue
+				}
+				notes = append(notes, c.moveGrants(func(name, hub string) (string, bool) {
+					return r.To, hub == h.Name && name == r.From
+				}, h.Name)...)
+			}
+			applied[h.ID] = last
+			moved = true
 		}
-		applied[h.ID] = last
+		// A lower seq than the one applied is a directory older than
+		// what was applied, or a hub whose history started again: either
+		// way nothing is moved back.
+		if moved {
+			seenV[h.ID] = h.Version
+		}
 	}
 	if len(known) == 0 {
 		known = nil
@@ -190,11 +292,99 @@ func (c *Config) FollowHubs(hubs []ReachedHub) (notes []string, changed bool) {
 	if len(applied) == 0 {
 		applied = nil
 	}
-	if !maps.Equal(known, m.KnownHubs) || !maps.Equal(applied, m.Applied) {
-		m.KnownHubs, m.Applied = known, applied
+	if len(seenV) == 0 {
+		seenV = nil
+	}
+	if !maps.Equal(known, m.KnownHubs) || !maps.Equal(applied, m.Applied) || !maps.Equal(seenV, m.SeenVersions) {
+		m.KnownHubs, m.Applied, m.SeenVersions = known, applied, seenV
 		changed = true
 	}
-	return notes, changed || len(notes) > 0
+	return notes, skipped, changed || len(notes) > 0
+}
+
+// moveConflict says why the hub move mv must not be made, given the
+// names known before any move, the other moves still to be made and the
+// IDs reached under each name now; empty when it may.
+func moveConflict(mv hubMove, known map[string]string, moves map[string]hubMove, under map[string][]string) string {
+	final := func(id string) string {
+		if o, ok := moves[id]; ok {
+			return o.to
+		}
+		return known[id]
+	}
+	for id, name := range known {
+		if id == mv.id {
+			continue
+		}
+		if name == mv.from {
+			return fmt.Sprintf("hub %s was known as %s too", ShortHubID(id), mv.from)
+		}
+		if final(id) == mv.to {
+			return fmt.Sprintf("hub %s is called %s", ShortHubID(id), mv.to)
+		}
+	}
+	for _, id := range under[mv.from] {
+		// Another hub reached under the old name is fine only when it
+		// takes that name over in this same step, as in a swap.
+		if o, ok := moves[id]; id != mv.id && !(ok && o.to == mv.from) {
+			return fmt.Sprintf("hub %s is reached as %s now", ShortHubID(id), mv.from)
+		}
+	}
+	for _, id := range under[mv.to] {
+		// Another hub reached under the new name is fine only when it
+		// leaves that name in this same step, as in a chain.
+		if o, ok := moves[id]; id != mv.id && !(ok && o.from == mv.to) {
+			return fmt.Sprintf("hub %s is reached as %s now", ShortHubID(id), mv.to)
+		}
+	}
+	return ""
+}
+
+// moveHubs gives every grant to a user of a hub that moves the hub's new
+// name, each grant at most once, and returns one line per grant moved. A
+// grant the board already had for the new user is dropped: it was for a
+// user nobody reached under that name.
+func (c *Config) moveHubs(moves map[string]hubMove) []string {
+	to := map[string]string{} // old name -> new name
+	for _, mv := range moves {
+		to[mv.from] = mv.to
+	}
+	var notes []string
+	for i := range c.Targets {
+		t := &c.Targets[i]
+		if t.Access == nil {
+			continue
+		}
+		a := t.Access.Clone()
+		renamed := map[string]bool{}
+		var lines []string
+		for k, g := range a.Grants {
+			name, h := SplitGrantUser(g.User)
+			if h == "" || h == AnyHub || to[h] == "" {
+				continue
+			}
+			nu := name + "@" + to[h]
+			lines = append(lines, fmt.Sprintf("grant %s → %s on %s (%s is now called %s)", g.User, nu, t.Name, h, to[h]))
+			a.Grants[k].User = nu
+			renamed[nu] = true
+		}
+		if len(lines) == 0 {
+			continue
+		}
+		var kept []Grant
+		for k, g := range a.Grants {
+			_, h := SplitGrantUser(t.Access.Grants[k].User)
+			wasMoved := h != "" && h != AnyHub && to[h] != ""
+			if renamed[g.User] && !wasMoved {
+				continue
+			}
+			kept = append(kept, g)
+		}
+		a.Grants = kept
+		t.Access = a
+		notes = append(notes, lines...)
+	}
+	return notes
 }
 
 // grantsName reports whether a grant on any board names a user of hub.

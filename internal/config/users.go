@@ -317,7 +317,7 @@ func (c *Config) CheckAccess(t *Target) error {
 	}
 	for _, g := range t.Access.Grants {
 		if name, hub := SplitGrantUser(g.User); self != "" && hub == self {
-			return fmt.Errorf("access: %q is a user of this hub; grant it as %q", g.User, name)
+			return fmt.Errorf("access: %q names this hub; grant this hub's user as %q, or rename this hub if the grant is for another hub of that name", g.User, name)
 		}
 		if err := c.checkAgentLevel(g.User, g.Level); err != nil {
 			return fmt.Errorf("access: %w", err)
@@ -512,9 +512,13 @@ func (c *Config) RenameUser(from, to string) error {
 			}
 		}
 	}
+	seq, err := c.nextRenameSeq()
+	if err != nil {
+		return err
+	}
 	c.Users = slices.Clone(c.Users)
 	c.Users[i].Name = to
-	c.recordRename(from, to)
+	c.recordRename(seq, from, to)
 	for j := range c.Targets {
 		t := &c.Targets[j]
 		if t.Access == nil || !slices.ContainsFunc(t.Access.Grants, func(g Grant) bool { return g.User == from }) {

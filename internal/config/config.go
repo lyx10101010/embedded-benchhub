@@ -876,10 +876,16 @@ const fileHeader = `# benchhub configuration. benchhub edits this file when you 
 `
 
 // Save writes the configuration to Path atomically with private
-// permissions.
+// permissions. It advances mesh.directory_version first, so that what
+// the hub announces after the save is newer than anything before it.
 func (c *Config) Save() error {
 	if c.Path == "" {
 		return errors.New("configuration has no file path")
+	}
+	if c.Mesh != nil {
+		// Any save may change what this hub announces; a larger version
+		// than needed costs nothing.
+		c.Mesh.DirectoryVersion = max(c.Mesh.DirectoryVersion+1, time.Now().UnixMilli())
 	}
 	body, err := yaml.Marshal(c)
 	if err != nil {

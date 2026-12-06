@@ -192,6 +192,7 @@ type session struct {
 	kick     chan struct{}
 	wantFull atomic.Bool
 	last     []Route // what the neighbour was last sent; the writer's own
+	lastGen  uint64  // the table's generation of last; the writer's own
 
 	reasonMu sync.Mutex
 	reason   string
@@ -288,16 +289,24 @@ func (s *session) writer() {
 			return
 		}
 		full := s.wantFull.Swap(false)
-		cur := s.n.table.announce(s.hub)
+		since := s.lastGen
+		if full || s.last == nil {
+			since = 0
+		}
+		cur, gen, changed := s.n.table.announceSince(s.hub, since)
+		if !changed {
+			continue
+		}
 		msg, ok := routesUpdate(s.last, cur, full)
 		if !ok {
+			s.lastGen = gen
 			continue
 		}
 		if err := s.write(msg, controlWriteTimeout); err != nil {
 			s.close("control stream: " + err.Error())
 			return
 		}
-		s.last = cur
+		s.last, s.lastGen = cur, gen
 	}
 }
 

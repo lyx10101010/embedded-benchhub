@@ -55,7 +55,7 @@ func TestMeshGrantNamesTheUsersHub(t *testing.T) {
 	}
 	// name@<this hub> is refused: this hub's ada is granted as ada.
 	raw := setGrants(t, a, []map[string]any{{"user": adminName + "@lab-a", "level": "manage"}}, http.StatusBadRequest)
-	if !strings.Contains(raw, "is a user of this hub") {
+	if !strings.Contains(raw, "names this hub") {
 		t.Fatalf("grant to ada@lab-a: %s", raw)
 	}
 

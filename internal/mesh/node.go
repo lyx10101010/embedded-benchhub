@@ -33,6 +33,19 @@ const (
 // rnd is the jitter source of the dial backoff.
 var rnd = rand.Float64
 
+// OwnDirectory is what a hub says about its users.
+type OwnDirectory struct {
+	// Name is the hub's name the directory is read with: a directory
+	// read before a rename of the hub is not signed for the new name.
+	Name string
+	// Version only grows: config.Mesh.DirectoryVersion.
+	Version int64
+	// Users are the hub's users; the first MaxUsers by name are listed.
+	Users []User
+	// Renames are its last user renames.
+	Renames []config.UserRename
+}
+
 // Options are what a Node needs from the rest of benchhub.
 type Options struct {
 	// Version is this hub's benchhub version, sent to neighbours.
@@ -43,10 +56,10 @@ type Options struct {
 	// Groups returns the MCP tool groups of this hub's own hardware,
 	// which it announces. It is polled every second.
 	Groups func() []string
-	// Directory returns this hub's users and its last user renames,
-	// which its route carries. It is polled every second, and must not
-	// call the node.
-	Directory func() ([]User, []config.UserRename)
+	// Directory returns this hub's directory, which its route carries
+	// signed with its key. It is polled every second, and must not call
+	// the node.
+	Directory func() OwnDirectory
 	// OnDirectory is called after the route table changed, so the users
 	// and renames other hubs list may have changed. It runs on the
 	// node's goroutines and must not block or call the node: it may run
@@ -465,9 +478,16 @@ func (n *Node) pollGroups(force bool) {
 		n.table.setOrigin(g, n.opts.Version, n.epoch)
 	}
 	if n.opts.Directory != nil {
-		// The writers compare what they last sent, so a change goes out
-		// with the next batch.
-		n.table.setDirectory(n.opts.Directory())
+		d := n.opts.Directory()
+		n.mu.Lock()
+		key, self := n.key, n.self.Name
+		n.mu.Unlock()
+		// The writers see the table changed, so a change goes out with
+		// the next batch. A directory read for another name waits for
+		// the next poll.
+		if key != nil && d.Name == self {
+			n.table.setDirectory(key, d.Version, d.Users, d.Renames)
+		}
 	}
 }
 
@@ -689,8 +709,8 @@ type HubUsers struct {
 	// Conflict is set when another hub claims the same name, this hub's
 	// own included: grants to that name cannot tell the two apart.
 	Conflict bool
-	// Listed is whether its route carried its users and renames.
-	Listed bool
+	// Version is the version of its directory.
+	Version int64
 	// Users are its users that the link the route came through may
 	// speak for here: everyone when the link lists no users.
 	Users []User
@@ -698,15 +718,18 @@ type HubUsers struct {
 	Renames []config.UserRename
 }
 
-// Directory lists the hubs this one reaches with their users and
-// renames, sorted by name and ID.
+// Directory lists the hubs this one reaches that signed their
+// directories, once per ID under the name the newest directory gives,
+// with their users and renames, sorted by name and ID. A hub that signs
+// no directory, such as one of an older version, is not listed: nothing
+// shows that what its route says comes from it.
 func (n *Node) Directory() []HubUsers {
 	dir := n.table.directory()
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	out := make([]HubUsers, 0, len(dir))
 	for _, d := range dir {
-		h := HubUsers{Name: d.r.Hub, ID: d.r.ID, Conflict: d.conflict, Listed: d.r.Users != nil, Renames: d.r.Renames}
+		h := HubUsers{Name: d.r.Hub, ID: d.r.ID, Conflict: d.conflict, Version: d.r.DirVersion, Renames: d.r.Renames}
 		var allowed []string
 		s := n.byName[d.via]
 		if s != nil {
@@ -725,6 +748,10 @@ func (n *Node) Directory() []HubUsers {
 	}
 	return out
 }
+
+// Routed lists every hub ID this hub reaches and the names it is reached
+// under, whether it signs its directory or not.
+func (n *Node) Routed() []config.RoutedName { return n.table.routed() }
 
 // Reachable reports whether requests for hub have a route: it is known
 // and not in conflict.

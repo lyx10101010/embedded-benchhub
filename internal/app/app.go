@@ -86,6 +86,9 @@ type App struct {
 	// meshUsersChanged wakes followLoop: the users or renames other hubs
 	// list may have changed.
 	meshUsersChanged chan struct{}
+	// followSkipped are the hub renames followHubs skipped last time,
+	// so each is logged once; followLoop's own.
+	followSkipped map[string]bool
 }
 
 // runner stops the consoles of one target and waits for them to let go of

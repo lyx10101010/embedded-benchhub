@@ -14,19 +14,19 @@ import (
 )
 
 // meshDirectory is what this hub's route says about its users: their
-// names and kinds, and its last user renames. The node polls it.
-func (a *App) meshDirectory() ([]mesh.User, []config.UserRename) {
+// names and kinds, and its last user renames, with the name and version
+// they are signed with. The node polls it.
+func (a *App) meshDirectory() mesh.OwnDirectory {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	users := make([]mesh.User, 0, len(a.cfg.Users))
+	d := mesh.OwnDirectory{Users: make([]mesh.User, 0, len(a.cfg.Users))}
 	for _, u := range a.cfg.Users {
-		users = append(users, mesh.User{Name: u.Name, Kind: u.Kind})
+		d.Users = append(d.Users, mesh.User{Name: u.Name, Kind: u.Kind})
 	}
-	var renames []config.UserRename
-	if a.cfg.Mesh != nil {
-		renames = slices.Clone(a.cfg.Mesh.Renames)
+	if m := a.cfg.Mesh; m != nil {
+		d.Name, d.Version, d.Renames = m.Name, m.DirectoryVersion, slices.Clone(m.Renames)
 	}
-	return users, renames
+	return d
 }
 
 // followEvery is how often followLoop looks without being woken: a grant
@@ -50,37 +50,33 @@ func (a *App) followLoop(ctx context.Context) {
 	}
 }
 
-// followHubs applies config.FollowHubs to the hubs this one reaches now,
-// saves what changed the way every change of grants is saved, and writes
-// each grant it moved to the mesh activity log. Hubs in conflict are left
-// out: a grant's hub name cannot tell them apart.
+// followHubs applies config.FollowHubs to the hubs this one reaches now
+// that signed their directories, saves what changed the way every change
+// of grants is saved, and writes each grant it moved to the mesh activity
+// log. Hubs in conflict are left out: a grant's hub name cannot tell them
+// apart. A hub rename it had to skip is logged once, until the cause
+// goes away.
 func (a *App) followHubs() {
 	var hubs []config.ReachedHub
-	dir := a.node.Directory()
-	names := map[string]int{}
-	for _, h := range dir {
-		names[h.ID]++
-	}
-	for _, h := range dir {
-		// A hub seen under two names is being renamed: its old routes
-		// have not gone yet.
-		if h.Conflict || names[h.ID] > 1 {
-			continue
+	for _, h := range a.node.Directory() {
+		if !h.Conflict {
+			hubs = append(hubs, config.ReachedHub{ID: h.ID, Name: h.Name, Version: h.Version, Renames: h.Renames})
 		}
-		hubs = append(hubs, config.ReachedHub{ID: h.ID, Name: h.Name, Listed: h.Listed, Renames: h.Renames})
 	}
 	if len(hubs) == 0 {
 		return
 	}
-	var notes []string
+	routed := a.node.Routed()
+	var notes, skipped []string
 	_, err := a.changeUsers(func(c *config.Config) error {
 		var changed bool
-		notes, changed = c.FollowHubs(hubs)
+		notes, skipped, changed = c.FollowHubs(hubs, routed)
 		if !changed {
 			return errNoChange
 		}
 		return nil
 	})
+	a.noteSkipped(skipped)
 	switch {
 	case errors.Is(err, errNoChange):
 		return
@@ -93,6 +89,20 @@ func (a *App) followHubs() {
 		a.logger.Info("mesh: " + n)
 		a.meshEvents.Add(target.Event{Kind: "mesh", Detail: n})
 	}
+}
+
+// noteSkipped logs the hub renames followHubs skipped that it did not
+// log last time. Only followLoop calls it.
+func (a *App) noteSkipped(skipped []string) {
+	now := make(map[string]bool, len(skipped))
+	for _, s := range skipped {
+		now[s] = true
+		if !a.followSkipped[s] {
+			a.logger.Warn("mesh: " + s)
+			a.meshEvents.Add(target.Event{Kind: "mesh", Detail: s})
+		}
+	}
+	a.followSkipped = now
 }
 
 // MeshUsers lists the users a grant may name: this hub's, then those of

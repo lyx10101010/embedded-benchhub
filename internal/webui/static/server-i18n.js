@@ -240,7 +240,7 @@ const I18N_SERVER = {"zh-CN": {
     "access: mesh: %w": "access：mesh：{1}",
     "access: user %q has two grants; give each user one": "access：用户 {1} 有两条授权，每个用户只能有一条",
     "agent_idle_release %q: use a duration such as 10m, or 0 to turn it off": "agent_idle_release {1}：请使用如 10m 的时长，或用 0 关闭",
-    "access: %q is a user of this hub; grant it as %q": "access：{1} 是这个 hub 的用户；请授权给 {2}",
+    "access: %q names this hub; grant this hub's user as %q, or rename this hub if the grant is for another hub of that name": "access：{1} 指的是这个 hub；要授权这个 hub 的用户请写 {2}；如果是给另一个同名 hub 的用户，请给这个 hub 改名",
     "device %q has a grant for %q, a user of a hub called %s; remove it or give this hub another name": "设备 {1} 有一条授权给 {2}，它是名为 {3} 的 hub 的用户；请删除该授权，或给这个 hub 换个名称",
     "device %q has a grant for %q, which is no user of this hub; remove it or choose another name": "设备 {1} 有一条授权给 {2}，而这个 hub 没有该用户；请删除该授权或选择其他名称",
     "device %q: two grants; give the user one per device": "设备 {1}：有两条授权，每个设备对每个用户只能有一条",

@@ -2,6 +2,7 @@ package mesh
 
 import (
 	"cmp"
+	"crypto/ed25519"
 	"encoding/json"
 	"regexp"
 	"slices"
@@ -19,7 +20,7 @@ const MaxPath = 16
 const MaxRoutes = 256
 
 // MaxUsers is the most users one hub's route may list. A hub with more
-// lists the first of them by name.
+// lists the first of them in name order.
 const MaxUsers = 256
 
 // idPattern is a hub ID: 16 random bytes in lower-case hex.
@@ -41,13 +42,29 @@ type Route struct {
 	// Epoch is the origin's start time in Unix seconds, so a restart is
 	// visible.
 	Epoch int64 `json:"epoch"`
+
+	// The origin's directory: Users, Renames, DirVersion, Key and Sig.
+	// They are absent from a hub that predates them, and from a route
+	// whose directory did not fit in an announcement; a receiver drops
+	// all of them unless Sig verifies (see verifyDirectory).
+
 	// Users are the origin's users, at most MaxUsers, so that a grant can
-	// be given to one of them. Absent from a hub that predates them, and
-	// from a route whose directory did not fit in an announcement.
+	// be given to one of them.
 	Users []User `json:"users,omitempty"`
 	// Renames are the origin's last user renames, at most
 	// config.MaxRenames, so that other hubs move their grants along.
 	Renames []config.UserRename `json:"renames,omitempty"`
+	// DirVersion is the version of the directory; the origin's grows
+	// with every change.
+	DirVersion int64 `json:"dir_version,omitempty"`
+	// Key is the origin's public key in base64url, whose hash is ID, and
+	// Sig its signature of the directory with Hub and ID.
+	Key string `json:"key,omitempty"`
+	Sig string `json:"sig,omitempty"`
+
+	// dirSize is the size of the directory's fields in JSON, which
+	// fitDirectories needs; set where the directory is checked.
+	dirSize int
 }
 
 // User is one user of a hub, as its route lists it.
@@ -58,34 +75,22 @@ type User struct {
 	Kind string `json:"kind"`
 }
 
-// cleanUsers returns the valid users of us, one per name, at most
-// MaxUsers, sorted by name.
+// cleanUsers returns the valid users of us, one per name, sorted by
+// name, the first MaxUsers of them.
 func cleanUsers(us []User) []User {
 	var out []User
 	for _, u := range us {
-		if len(out) == MaxUsers {
-			break
-		}
 		if (u.Kind != config.KindHuman && u.Kind != config.KindAgent) || config.CheckUserName(u.Name) != nil {
 			continue
 		}
 		out = append(out, u)
 	}
 	slices.SortStableFunc(out, func(a, b User) int { return cmp.Compare(a.Name, b.Name) })
-	return slices.CompactFunc(out, func(a, b User) bool { return a.Name == b.Name })
-}
-
-// cleanDirectory keeps only the valid parts of the users and renames r
-// carries, within their limits. A route whose users were all invalid
-// lists nobody, which is not the same as listing no directory.
-func cleanDirectory(r *Route) {
-	if r.Users != nil {
-		r.Users = cleanUsers(r.Users)
-		if r.Users == nil {
-			r.Users = []User{}
-		}
+	out = slices.CompactFunc(out, func(a, b User) bool { return a.Name == b.Name })
+	if len(out) > MaxUsers {
+		out = out[:MaxUsers]
 	}
-	r.Renames = config.CleanRenames(r.Renames)
+	return out
 }
 
 // Hub is one entry of the table as people see it.
@@ -127,6 +132,9 @@ type table struct {
 	selfID string
 	origin originData
 	rib    map[string]map[ribKey]Route // neighbour -> routes
+	// gen counts the changes of what announce returns, so that a writer
+	// with nothing new to send does not build the announcement.
+	gen uint64
 }
 
 // originData is what this hub says about itself.
@@ -134,13 +142,16 @@ type originData struct {
 	groups  []string
 	version string
 	epoch   int64
-	users   []User
-	renames []config.UserRename
+	// dir is this hub's signed directory: a Route of which only Hub, ID
+	// and the directory's fields are set. Hub and ID are what it was
+	// signed for; it is announced only while they are this hub's.
+	dir Route
 }
 
 // newTable returns an empty table for the hub self with ID selfID.
 func newTable(self, selfID string) *table {
-	return &table{self: self, selfID: selfID, rib: map[string]map[ribKey]Route{}}
+	// gen starts above 0, which a writer that sent nothing yet asks for.
+	return &table{self: self, selfID: selfID, rib: map[string]map[ribKey]Route{}, gen: 1}
 }
 
 // setOrigin sets what this hub announces about itself.
@@ -148,22 +159,25 @@ func (t *table) setOrigin(groups []string, version string, epoch int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.origin.groups, t.origin.version, t.origin.epoch = slices.Clone(groups), version, epoch
+	t.gen++
 }
 
-// setDirectory sets the users and renames this hub announces about
-// itself, and reports whether they changed.
-func (t *table) setDirectory(users []User, renames []config.UserRename) bool {
-	r := Route{Users: users, Renames: renames}
-	if r.Users == nil {
-		r.Users = []User{}
-	}
-	cleanDirectory(&r)
+// setDirectory signs with key, and sets as what this hub announces about
+// itself, its directory: users, renames and version, with this hub's name
+// and ID. It reports whether that changed.
+func (t *table) setDirectory(key ed25519.PrivateKey, version int64, users []User, renames []config.UserRename) bool {
+	users, renames = cleanUsers(users), config.CleanRenames(renames)
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if slices.Equal(r.Users, t.origin.users) && slices.Equal(r.Renames, t.origin.renames) && t.origin.users != nil {
+	d := t.origin.dir
+	if d.Sig != "" && d.Hub == t.self && d.ID == t.selfID && d.DirVersion == version &&
+		slices.Equal(d.Users, users) && slices.Equal(d.Renames, renames) {
 		return false
 	}
-	t.origin.users, t.origin.renames = r.Users, r.Renames
+	r := Route{Hub: t.self, ID: t.selfID, Users: users, Renames: renames, DirVersion: version}
+	signDirectory(key, &r)
+	t.origin.dir = r
+	t.gen++
 	return true
 }
 
@@ -174,6 +188,7 @@ func (t *table) SetSelf(name, id string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.self, t.selfID = name, id
+	t.gen++
 	for from, routes := range t.rib {
 		for k, r := range routes {
 			if !t.acceptable(from, r) {
@@ -227,10 +242,12 @@ func copyRoute(r Route) Route {
 func (t *table) learn(from string, routes []Route, full bool) (dropped int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	cur := t.rib[from]
+	prev := t.rib[from]
+	cur := prev
 	if full || cur == nil {
 		cur = map[ribKey]Route{}
 	}
+	t.gen++
 	for _, r := range routes {
 		if !t.acceptable(from, r) {
 			dropped++
@@ -242,7 +259,7 @@ func (t *table) learn(from string, routes []Route, full bool) (dropped int) {
 			continue
 		}
 		r = copyRoute(r)
-		cleanDirectory(&r)
+		checkDirectory(&r, prev[k])
 		cur[k] = r
 	}
 	if len(cur) == 0 {
@@ -258,6 +275,7 @@ func (t *table) withdraw(from string, hubs []string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	routes := t.rib[from]
+	t.gen++
 	for k := range routes {
 		if slices.Contains(hubs, k.hub) {
 			delete(routes, k)
@@ -274,6 +292,7 @@ func (t *table) forget(from string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	delete(t.rib, from)
+	t.gen++
 }
 
 // best is the route this hub uses to reach one hub ID, and the neighbour
@@ -319,18 +338,21 @@ func (t *table) claims(name string, bs map[ribKey]best) ([]Claim, []best) {
 	return claims, cs
 }
 
-// originRoute is this hub's route to itself. t.mu is held.
+// originRoute is this hub's route to itself, with its directory when
+// that was signed for its name and ID. t.mu is held.
 func (t *table) originRoute() Route {
-	return Route{
+	r := Route{
 		Hub:     t.self,
 		ID:      t.selfID,
 		Path:    []string{t.self},
 		Groups:  slices.Clone(t.origin.groups),
 		Version: t.origin.version,
 		Epoch:   t.origin.epoch,
-		Users:   slices.Clone(t.origin.users),
-		Renames: slices.Clone(t.origin.renames),
 	}
+	if d := t.origin.dir; d.Sig != "" && d.Hub == t.self && d.ID == t.selfID {
+		setDirectoryOf(&r, d)
+	}
+	return r
 }
 
 // lookup finds the neighbour a request for hub goes to, and the route it
@@ -404,8 +426,26 @@ func (t *table) hubs() []Hub {
 func (t *table) announce(to string) []Route {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	return t.announceLocked(to)
+}
+
+// announceSince is announce, unless what announce returns has not changed
+// since the generation since: then it returns nil, false. gen is the
+// generation of what it returned.
+func (t *table) announceSince(to string, since uint64) (rs []Route, gen uint64, ok bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if since == t.gen {
+		return nil, t.gen, false
+	}
+	return t.announceLocked(to), t.gen, true
+}
+
+// announceLocked is announce with t.mu held.
+func (t *table) announceLocked(to string) []Route {
 	out := []Route{t.originRoute()}
 	bs := t.bests()
+	newest := t.newestDirectories()
 	keys := make([]ribKey, 0, len(bs))
 	for k, b := range bs {
 		if !slices.Contains(b.r.Path, to) && len(b.r.Path) < MaxPath {
@@ -417,6 +457,11 @@ func (t *table) announce(to string) []Route {
 	})
 	for _, k := range keys {
 		r := copyRoute(bs[k].r)
+		// Passed on is the newest directory of that hub any neighbour
+		// sent, so that one sending an older one cannot hold it back.
+		if d, ok := newest[k.id]; ok && d.Hub == k.hub && (r.Sig == "" || d.DirVersion > r.DirVersion) {
+			setDirectoryOf(&r, d)
+		}
 		r.Path = append([]string{t.self}, r.Path...)
 		out = append(out, r)
 	}
@@ -439,13 +484,11 @@ func fitDirectories(rs []Route, budget int) {
 	for i, r := range rs {
 		order[i] = i
 		bare := r
-		bare.Users, bare.Renames = nil, nil
+		stripDirectory(&bare)
 		b, _ := json.Marshal(bare)
 		budget -= len(b)
-		if r.Users != nil || r.Renames != nil {
-			u, _ := json.Marshal(r.Users)
-			n, _ := json.Marshal(r.Renames)
-			sizes[i] = len(u) + len(n) + len(`,"users":,"renames":`)
+		if r.Sig != "" {
+			sizes[i] = r.dirSize
 		}
 	}
 	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(len(rs[a].Path), len(rs[b].Path)) })
@@ -454,20 +497,22 @@ func fitDirectories(rs []Route, budget int) {
 			budget -= sizes[i]
 			continue
 		}
-		rs[i].Users, rs[i].Renames = nil, nil
+		stripDirectory(&rs[i])
 	}
 }
 
-// directory is one hub's entry of the directory: its best route, which
-// neighbour it came from, and whether another hub claims its name.
+// directory is one hub's entry of the directory: its newest signed
+// directory, the neighbour its best route came from, and whether another
+// hub claims its name.
 type directory struct {
 	via      string
 	r        Route
 	conflict bool
 }
 
-// directory returns every hub this one reaches, other than itself, with
-// its best route.
+// directory returns every hub this one reaches with a signed directory,
+// other than itself, once per ID: under the name its newest directory
+// gives it, with that directory.
 func (t *table) directory() []directory {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -476,12 +521,58 @@ func (t *table) directory() []directory {
 	for k := range bs {
 		ids[k.hub]++
 	}
-	out := make([]directory, 0, len(bs))
-	for k, b := range bs {
-		out = append(out, directory{via: b.via, r: copyRoute(b.r), conflict: ids[k.hub] > 1 || k.hub == t.self})
+	out := []directory{}
+	for id, d := range t.newestDirectories() {
+		b := bs[ribKey{d.Hub, id}]
+		r := copyRoute(b.r)
+		setDirectoryOf(&r, d)
+		out = append(out, directory{via: b.via, r: r, conflict: ids[d.Hub] > 1 || d.Hub == t.self})
 	}
 	slices.SortFunc(out, func(a, b directory) int {
 		return cmp.Or(cmp.Compare(a.r.Hub, b.r.Hub), cmp.Compare(a.r.ID, b.r.ID))
+	})
+	return out
+}
+
+// newestDirectories returns, by hub ID, the route that carries the newest
+// signed directory of that hub any neighbour sent; a tie goes to the
+// shorter route, then to the neighbour whose name sorts first. t.mu is
+// held.
+func (t *table) newestDirectories() map[string]Route {
+	type cand struct {
+		from string
+		r    Route
+	}
+	best := map[string]cand{}
+	for from, routes := range t.rib {
+		for _, r := range routes {
+			if r.Sig == "" {
+				continue
+			}
+			c, ok := best[r.ID]
+			if !ok || cmp.Or(-cmp.Compare(r.DirVersion, c.r.DirVersion), cmp.Compare(len(r.Path), len(c.r.Path)), cmp.Compare(from, c.from)) < 0 {
+				best[r.ID] = cand{from, r}
+			}
+		}
+	}
+	out := make(map[string]Route, len(best))
+	for id, c := range best {
+		out[id] = c.r
+	}
+	return out
+}
+
+// routed lists every hub ID and the names it is reached under now, signed
+// or not.
+func (t *table) routed() []config.RoutedName {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := []config.RoutedName{}
+	for k := range t.bests() {
+		out = append(out, config.RoutedName{ID: k.id, Name: k.hub})
+	}
+	slices.SortFunc(out, func(a, b config.RoutedName) int {
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
 	})
 	return out
 }

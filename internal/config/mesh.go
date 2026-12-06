@@ -46,6 +46,16 @@ type Mesh struct {
 	// reached it, so that grants follow when it is renamed. Only hubs
 	// that a grant names are kept, here and in Applied.
 	KnownHubs map[string]string `yaml:"known_hubs,omitempty" json:"-"`
+	// SeenVersions is, by hub ID, the version of that hub's signed
+	// directory when this hub last moved grants for it, so that an older
+	// directory a neighbour sends again moves nothing back. Kept for the
+	// hubs in KnownHubs.
+	SeenVersions map[string]int64 `yaml:"seen_versions,omitempty" json:"-"`
+	// DirectoryVersion numbers what this hub announces about itself, its
+	// name, users and renames, which it signs: every save makes it larger
+	// (see Save), so other hubs can tell a newer directory from an older
+	// one sent again.
+	DirectoryVersion int64 `yaml:"directory_version,omitempty" json:"-"`
 
 	// OldID is read only to refuse a file from before hub keys, with a
 	// message saying what to do instead.
@@ -164,6 +174,7 @@ func (m *Mesh) Clone() *Mesh {
 	out.Renames = slices.Clone(m.Renames)
 	out.Applied = maps.Clone(m.Applied)
 	out.KnownHubs = maps.Clone(m.KnownHubs)
+	out.SeenVersions = maps.Clone(m.SeenVersions)
 	if m.Discovery != nil {
 		d := *m.Discovery
 		out.Discovery = &d

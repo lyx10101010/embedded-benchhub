@@ -367,3 +367,27 @@ func TestLinkAddLiftsIgnore(t *testing.T) {
 		t.Fatalf("saved: links %+v, ignored %v", m.Links, m.Ignored)
 	}
 }
+
+func TestMeshNameRefusesANameAGrantNames(t *testing.T) {
+	path := userConfig(t, "")
+	cfg := load(t, path)
+	cfg.Targets[0].Access.Grants = append(cfg.Targets[0].Access.Grants, config.Grant{User: "carol@lab-b", Level: "view"})
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	// lab-b is the hub carol@lab-b is for: as this hub's name, the grant
+	// would match nobody, and the file would not load.
+	code, _, errOut := meshCmd("", "name", "lab-b", "-config", path)
+	if code != exitError || !strings.Contains(errOut, "give this hub another name") {
+		t.Fatalf("mesh name lab-b: exit %d, %q", code, errOut)
+	}
+	if m := load(t, path).Mesh; m != nil && m.Name == "lab-b" {
+		t.Fatal("the refused name was saved")
+	}
+	if code, _, errOut := meshCmd("", "name", "lab-a", "-config", path); code != exitOK {
+		t.Fatalf("mesh name lab-a: exit %d, %q", code, errOut)
+	}
+	if _, err := config.Load(path); err != nil {
+		t.Fatal(err)
+	}
+}
