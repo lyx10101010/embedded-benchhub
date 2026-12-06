@@ -1846,6 +1846,34 @@ func TestLanguageSwitch(t *testing.T) {
 	}
 }
 
+// TestSignInErrorsAreThePagesOwnText checks that a refused sign-in or
+// setup shows the page's own text for the server's codes, so a Chinese
+// page does not answer in English, with the wait from Retry-After.
+func TestSignInErrorsAreThePagesOwnText(t *testing.T) {
+	data, err := files.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(data)
+	auth := funcBody(t, js, "authError")
+	for _, code := range []string{"bad_login", "bad_setup_code", "too_many_attempts"} {
+		if !regexp.MustCompile(`case "` + code + `":\s*return \(\) => t\(`).MatchString(auth) {
+			t.Errorf("authError does not give the page's own text for %s", code)
+		}
+	}
+	if !strings.Contains(auth, "err.retryAfter") {
+		t.Error("authError does not say how long to wait")
+	}
+	if !strings.Contains(funcBody(t, js, "api"), `err.retryAfter = Number(res.headers.get("Retry-After"))`) {
+		t.Error("api() does not keep Retry-After")
+	}
+	for _, fn := range []string{"onLogin", "onSetup"} {
+		if !strings.Contains(funcBody(t, js, fn), "authError(err)") {
+			t.Errorf("%s does not show authError", fn)
+		}
+	}
+}
+
 // TestEscapeKeepsTheSignInDialogs checks that Escape cannot close the
 // sign-in or setup dialog into an empty page.
 func TestEscapeKeepsTheSignInDialogs(t *testing.T) {

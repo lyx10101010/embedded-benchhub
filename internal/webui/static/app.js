@@ -748,6 +748,21 @@
     $("login-mode").textContent = $("login-token").hidden ? t("Use a token instead") : t("Use a user name and password instead");
   }
 
+  // authError is what the sign-in and setup dialogs say for a refused
+  // sign-in or setup: the page's own text for the server's codes, so it
+  // follows the page's language, else the server's message.
+  function authError(err) {
+    switch (err.code) {
+      case "bad_login":
+        return () => t("Wrong user name or password.");
+      case "bad_setup_code":
+        return () => t("Wrong setup code. It is in the window benchhub started in, in setup-code.txt next to its configuration and, on Windows, behind Show setup code in the tray menu.");
+      case "too_many_attempts":
+        return () => t("Too many failed attempts from this address or for this user name. Try again in {n} seconds.", { n: err.retryAfter || 1 });
+    }
+    return err.message;
+  }
+
   function askLogin(message) {
     if ($("setup").open) $("setup").close();
     dialogMessage.login = message;
@@ -787,7 +802,7 @@
         for (const id of ["setup-code", "setup-pass", "setup-pass2"]) $(id).value = "";
         return askLogin(() => t("An administrator already exists. Sign in with your user name and password."));
       }
-      return askSetup("", err.message);
+      return askSetup("", authError(err));
     }
     state.token = credential;
     try {
@@ -838,7 +853,7 @@
         credential = (await api("POST", "/api/v1/login", { name, password })).token;
       } catch (err) {
         $("login-pass").value = "";
-        return askLogin(err.message);
+        return askLogin(authError(err));
       }
     }
     state.token = credential;
@@ -5651,6 +5666,7 @@
       err.code = data && data.code;
       err.device = data && data.device;
       err.partial = data && data.partial;
+      err.retryAfter = Number(res.headers.get("Retry-After")) || 0;
       throw err;
     }
     return data;
