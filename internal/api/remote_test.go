@@ -990,3 +990,30 @@ func TestWhoamiHub(t *testing.T) {
 		t.Fatalf("whoami without a mesh: %s", w.Body)
 	}
 }
+
+// A renamed user's stream ends, as it was opened under the old name, but
+// the page is told the new name and that it may reconnect, not that the
+// user is gone.
+func TestRemoteStreamOfRenamedUserSaysSo(t *testing.T) {
+	owner, _ := ownerServer(t)
+	e := newEdge(t, map[string]http.Handler{"lab-c": owner.MeshHandler()})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, _, err := e.dial(ctx, aliceToken, "lab-c%2Fboard/consoles/uart", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseNow()
+	next(ctx, t, c, isType("live"))
+	renamed := slices.Clone(edgeUsers)
+	renamed[0].Name = "alicia"
+	e.s.Auth.SetUsersRenaming(renamed, "alice", "alicia")
+	m := next(ctx, t, c, isType("error"))
+	if m.Code != "renamed" || !strings.Contains(m.Error, "alicia") {
+		t.Fatalf("error: %+v", m)
+	}
+	code, reason := closeOf(ctx, t, c)
+	if code != websocket.StatusNormalClosure || reason != "user renamed" {
+		t.Fatalf("close: %d %q", code, reason)
+	}
+}

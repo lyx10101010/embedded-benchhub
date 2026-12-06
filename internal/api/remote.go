@@ -313,7 +313,7 @@ func (s *Server) relayConsole(w http.ResponseWriter, r *http.Request, p auth.Pri
 					defer c()
 					return browser.Write(wctx, websocket.MessageText, b)
 				}
-				endUserGone(send, browser)
+				s.endUserGone(p, send, browser)
 				return
 			}
 		}

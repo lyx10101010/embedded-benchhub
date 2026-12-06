@@ -139,8 +139,10 @@ func (s *Server) serveConsole(w http.ResponseWriter, r *http.Request, p auth.Pri
 	}
 
 	// gone ends the stream of a user who was removed meanwhile; the page
-	// shows why, and signing in again fails.
-	gone := func() { endUserGone(send, conn) }
+	// shows why, and signing in again fails. A renamed user's stream ends
+	// too, since it was opened under the old name, and the page opens it
+	// again under the new one.
+	gone := func() { s.endUserGone(p, send, conn) }
 	go s.wsReader(ctx, cancel, conn, t, console.Name(), p, send, gone)
 
 	ring := console.Ring()
@@ -250,9 +252,16 @@ func latestEvent(t *target.Target) (target.Event, int64) {
 // errUserGone ends the stream of a user who was removed.
 var errUserGone = errors.New("your user was removed from this bench; sign in again")
 
-// endUserGone ends conn, the stream of a user who was removed meanwhile:
-// the page shows why, and signing in again fails.
-func endUserGone(send func(wsMessage) error, conn *websocket.Conn) {
+// endUserGone ends conn, the stream of p's user, who is gone meanwhile.
+// A removed user's page shows why, and signing in again fails. A renamed
+// user's stream was opened under the old name: the page is told the new
+// one and opens the stream again, as the session follows the rename.
+func (s *Server) endUserGone(p auth.Principal, send func(wsMessage) error, conn *websocket.Conn) {
+	if to, ok := s.Auth.RenamedTo(p); ok {
+		_ = send(wsMessage{Type: "error", Error: "your user was renamed to " + to + "; reconnecting", Code: "renamed"})
+		_ = conn.Close(websocket.StatusNormalClosure, "user renamed")
+		return
+	}
 	_ = send(wsMessage{Type: "error", Error: errUserGone.Error(), Code: "unauthorized"})
 	_ = conn.Close(websocket.StatusPolicyViolation, "user removed")
 }

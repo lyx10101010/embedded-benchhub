@@ -93,6 +93,9 @@ type Auth struct {
 	// epochs counts, per name, how often a user of that name was removed
 	// or renamed away.
 	epochs map[string]uint64
+	// renames maps a name and the epoch it had to the name its user was
+	// renamed to, so a stream ended by a rename can say so (RenamedTo).
+	renames map[nameEpoch]string
 	// changed is closed, and replaced, when the users change.
 	changed chan struct{}
 	// throttle slows down password logins (throttle.go).
@@ -123,7 +126,7 @@ const TicketTTL = 30 * time.Second
 // New creates an authenticator for the given users. It keeps a copy, so
 // later changes to the slice need SetUsers.
 func New(users []User) *Auth {
-	return &Auth{users: slices.Clone(users), sessions: make(map[string]session), tickets: make(map[string]ticket), epochs: make(map[string]uint64), changed: make(chan struct{}), throttle: newThrottle()}
+	return &Auth{users: slices.Clone(users), sessions: make(map[string]session), tickets: make(map[string]ticket), epochs: make(map[string]uint64), renames: make(map[nameEpoch]string), changed: make(chan struct{}), throttle: newThrottle()}
 }
 
 // Changed returns a channel that is closed the next time the users
@@ -166,6 +169,25 @@ func (a *Auth) Current(p Principal) (Principal, bool) {
 	return u.Principal(), true
 }
 
+// nameEpoch is a user name as one user had it.
+type nameEpoch struct {
+	name  string
+	epoch uint64
+}
+
+// RenamedTo returns the name p's user was renamed to, when p's user is
+// gone by a rename rather than removed. The new name may have changed
+// again since; Current says whether the session still works.
+func (a *Auth) RenamedTo(p Principal) (string, bool) {
+	if p.Origin != "" {
+		return "", false
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	to, ok := a.renames[nameEpoch{p.Name, p.epoch}]
+	return to, ok
+}
+
 // SetUsers replaces the users, for example after one was added or changed.
 // Sessions of users who are gone end, also if a user of the same name is
 // added later. So do sessions of a user whose password changed: whoever
@@ -193,6 +215,9 @@ func (a *Auth) setUsers(users []User, from, to string) {
 	// later user of that name is someone else to tickets and streams.
 	for _, u := range before {
 		if !slices.ContainsFunc(a.users, func(n User) bool { return n.Name == u.Name }) {
+			if from != "" && u.Name == from {
+				a.renames[nameEpoch{u.Name, u.epoch}] = to
+			}
 			a.epochs[u.Name]++
 			for id, t := range a.tickets {
 				if t.p.Origin == "" && t.p.Name == u.Name {

@@ -458,7 +458,7 @@ func TestUsersAndGrants(t *testing.T) {
 			t.Errorf("the rename dialog lacks %q", want)
 		}
 	}
-	if body := funcBody(t, js, "onRenameUser"); !strings.Contains(body, "/rename`, { name })") || !strings.Contains(body, `formError("ur-error", err.message)`) || !strings.Contains(body, "state.you = me.actor;") {
+	if body := funcBody(t, js, "onRenameUser"); !strings.Contains(body, "/rename`, { name })") || !strings.Contains(body, `formError("ur-error", err.message)`) || !strings.Contains(body, "refreshWhoami()") || !strings.Contains(funcBody(t, js, "refreshWhoami"), "state.you = me.actor;") {
 		t.Error("onRenameUser does not call the rename route, show its error in the dialog, or follow a rename of oneself")
 	}
 	device := pageSection(t, page, "devices")

@@ -3389,6 +3389,23 @@
 
   // onRenameUser renames the user whose page is open and opens the page
   // under the new name. Renaming oneself changes who the top bar names.
+  // refreshWhoami asks again who this page is signed in as, after a
+  // rename, and says whether it could. Streams of several panes may ask
+  // at once; one request serves them all.
+  let whoamiAsked = null;
+  function refreshWhoami() {
+    whoamiAsked ||= api("GET", "/api/v1/whoami")
+      .then((me) => {
+        state.you = me.actor;
+        state.self = me.actor;
+        renderWhoami();
+        return true;
+      })
+      .catch(() => false)
+      .finally(() => (whoamiAsked = null));
+    return whoamiAsked;
+  }
+
   async function onRenameUser(e) {
     e.preventDefault();
     const old = state.editingUser;
@@ -3407,17 +3424,10 @@
       $("ur-go").disabled = false;
     }
     $("user-rename-dialog").close();
-    if (state.you && state.you.name === old) {
-      try {
-        const me = await api("GET", "/api/v1/whoami");
-        state.you = me.actor;
-        state.self = me.actor;
-        renderWhoami();
-      } catch (_) {
-        // The session follows the rename; should it not, a reload signs in.
-        state.dirty = false;
-        return location.reload();
-      }
+    if (state.you && state.you.name === old && !(await refreshWhoami())) {
+      // The session follows the rename; should it not, a reload signs in.
+      state.dirty = false;
+      return location.reload();
     }
     toast(t("Renamed {old} to {name}", { old, name: saved.name }));
     state.dirty = false;
@@ -5015,6 +5025,12 @@
           if (m.event.kind === "connection") refreshTargets();
           break;
         case "error":
+          // An administrator renamed this user: the stream closes and is
+          // opened again under the new name, which the top bar shows.
+          if (m.code === "renamed") {
+            refreshWhoami();
+            break;
+          }
           if (m.control) setControl(m.control);
           // Keys refused because someone holds this console: a manager
           // keeps the Take control button.

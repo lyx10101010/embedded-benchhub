@@ -335,7 +335,7 @@ func (u *userCmd) rename(args []string) int {
 		return u.fail(err)
 	}
 	fmt.Fprintf(u.stdout, "user %s renamed to %s\n", from, to)
-	fmt.Fprintln(u.stderr, "Agents keep their token; the user signs in again in the browser. Other hubs whose links list this user by name must be updated there.")
+	fmt.Fprintln(u.stderr, "Agents keep their token. Browser sessions under the old name end when benchhub next starts; the user then signs in with the new name. Other hubs whose links list this user by name must be updated there.")
 	return exitOK
 }
 
