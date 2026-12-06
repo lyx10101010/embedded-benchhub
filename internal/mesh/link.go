@@ -24,10 +24,13 @@ import (
 
 // Proto is the version of the mesh protocol: the handshake, the control
 // stream and the requests carried on the other streams. Hubs of
-// different versions do not link. Version 3 names the caller of a
-// forwarded request by its hub's ID and its kind; version 2 named a user
-// and its hub's name; version 1 had shared secrets.
-const Proto = 3
+// different versions do not link. Version 4 carries the requests for a
+// hub that is not a neighbour through an end-to-end tunnel, so the hub
+// a request comes from is always the one whose key a handshake proved;
+// version 3 had the hubs in between say which hub a request came from;
+// version 2 named a user and its hub's name; version 1 had shared
+// secrets.
+const Proto = 4
 
 // LinkPath is the path of the request that opens a link.
 const LinkPath = "/mesh/v1/link"
@@ -443,30 +446,37 @@ func (c *streamConn) Close() error {
 	return err
 }
 
-// streamListener hands the streams the neighbour opens to the link's
-// HTTP server. Streams past maxStreams are closed at once.
-type streamListener struct{ s *session }
+// streamListener hands the streams the other end of a link or a tunnel
+// opens to the HTTP server that serves them. Streams past maxStreams are
+// closed at once.
+type streamListener struct {
+	ys *yamux.Session
+	// count is the number of streams accepted and not yet closed.
+	count *atomic.Int64
+	// local and remote name this hub and the hub at the other end.
+	local, remote string
+}
 
-// Accept returns the next stream the neighbour opened.
+// Accept returns the next stream the other end opened.
 func (l streamListener) Accept() (net.Conn, error) {
-	s := l.s
 	for {
-		st, err := s.ys.AcceptStream()
+		st, err := l.ys.AcceptStream()
 		if err != nil {
 			// Not wrapped: http.Server would retry an error that says
 			// it is temporary, for ever.
-			return nil, fmt.Errorf("the link to %s closed: %v", s.hub, err)
+			return nil, fmt.Errorf("the link to %s closed: %v", l.remote, err)
 		}
-		if s.accepted.Add(1) > int64(maxStreams) {
-			s.accepted.Add(-1)
+		if l.count.Add(1) > int64(maxStreams) {
+			l.count.Add(-1)
 			st.Close()
 			continue
 		}
+		count := l.count
 		return &streamConn{
 			Stream:  st,
-			local:   Addr{Hub: s.self.Name},
-			remote:  Addr{Hub: s.hub},
-			release: func() { s.accepted.Add(-1) },
+			local:   Addr{Hub: l.local},
+			remote:  Addr{Hub: l.remote},
+			release: func() { count.Add(-1) },
 		}, nil
 	}
 }
@@ -475,11 +485,33 @@ func (l streamListener) Accept() (net.Conn, error) {
 func (l streamListener) Close() error { return nil }
 
 // Addr names this hub.
-func (l streamListener) Addr() net.Addr { return Addr{Hub: l.s.self.Name} }
+func (l streamListener) Addr() net.Addr { return Addr{Hub: l.local} }
 
-// openStream opens a stream to the neighbour, for one HTTP exchange. It
-// fails with mesh_unreachable when there is no link to it, and mesh_busy
-// when the link has maxStreams open.
+// openOn opens a stream on ys for one HTTP exchange or one tunnel, as
+// long as fewer than maxStreams counted by count are open. It fails with
+// mesh_busy for hub when they are, and mesh_unreachable when ys is
+// closed.
+func openOn(ys *yamux.Session, count *atomic.Int64, local, hub string) (net.Conn, error) {
+	if count.Add(1) > int64(maxStreams) {
+		count.Add(-1)
+		return nil, busy(hub)
+	}
+	st, err := ys.OpenStream()
+	if err != nil {
+		count.Add(-1)
+		return nil, unreachable(hub)
+	}
+	return &streamConn{
+		Stream:  st,
+		local:   Addr{Hub: local},
+		remote:  Addr{Hub: hub},
+		release: func() { count.Add(-1) },
+	}, nil
+}
+
+// openStream opens a stream to the neighbour, for one HTTP exchange or
+// one tunnel. It fails with mesh_unreachable when there is no link to
+// it, and mesh_busy when the link has maxStreams open.
 func (n *Node) openStream(ctx context.Context, neighbour string) (net.Conn, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -488,21 +520,7 @@ func (n *Node) openStream(ctx context.Context, neighbour string) (net.Conn, erro
 	if s == nil {
 		return nil, unreachable(neighbour)
 	}
-	if s.opened.Add(1) > int64(maxStreams) {
-		s.opened.Add(-1)
-		return nil, busy(neighbour)
-	}
-	st, err := s.ys.OpenStream()
-	if err != nil {
-		s.opened.Add(-1)
-		return nil, unreachable(neighbour)
-	}
-	return &streamConn{
-		Stream:  st,
-		local:   Addr{Hub: s.self.Name},
-		remote:  Addr{Hub: neighbour},
-		release: func() { s.opened.Add(-1) },
-	}, nil
+	return openOn(s.ys, &s.opened, s.self.Name, neighbour)
 }
 
 // dial opens a link to the hub with the ID id at address, and registers
@@ -868,7 +886,7 @@ func (n *Node) register(s *session) error {
 		loser.farewell("duplicate")
 		n.emit("link_down", s.hub, fmt.Sprintf("duplicate link to %s closed; the one %s dialed stays", s.hub, keeper))
 	}
-	for _, f := range []func(){s.reader, s.writer, func() { s.srv.Serve(streamListener{s}) }} {
+	for _, f := range []func(){s.reader, s.writer, func() { s.srv.Serve(streamListener{ys: s.ys, count: &s.accepted, local: s.self.Name, remote: s.hub}) }} {
 		if !n.spawn(f) {
 			s.close(errStopped.Error())
 			return errStopped

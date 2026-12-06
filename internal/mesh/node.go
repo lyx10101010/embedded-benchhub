@@ -115,15 +115,14 @@ type Node struct {
 	// fullTablesIn counts the full tables received, for tests.
 	fullTablesIn atomic.Int64
 	inbound      atomic.Pointer[http.Handler]
-	// refusals rate-limits refused claims in the activity log, and
+	// refusals rate-limits refused tunnels in the activity log, and
 	// handshakeRefusals refused handshakes, per hub ID or, before the
 	// ID is known, per address.
 	refusals          refusalLog
 	handshakeRefusals refusalLog
 	// reqs are the link requests of hubs without a link here.
 	reqs requests
-	// http carries every request to another hub, from this hub as the
-	// edge and in transit.
+	// http carries every request of this hub to another hub.
 	http *http.Transport
 	// webPort is this hub's web port, which it tells the hubs it links
 	// with so they can dial back; 0 while it is not known.
@@ -138,6 +137,16 @@ type Node struct {
 
 	// tcMu orders tableChanged calls, so the newest table wins.
 	tcMu sync.Mutex
+
+	// tmu guards the tunnels: those this hub opened, by the ID of the
+	// hub they go to; those other hubs opened to this one, by the ID of
+	// that hub; and the tunnels being opened, closed when done. tclosed
+	// is set when the node closes.
+	tmu           sync.Mutex
+	tunnelsOut    map[string]*tunnel
+	tunnelsIn     map[string]*tunnel
+	tunnelDialing map[string]chan struct{}
+	tclosed       bool
 
 	mu   sync.Mutex
 	self peer
@@ -196,6 +205,10 @@ func New(cfg config.Mesh, opts Options) (*Node, error) {
 		seen:      map[string]string{},
 		lostSince: map[string]time.Time{},
 		conflicts: map[string]bool{},
+
+		tunnelsOut:    map[string]*tunnel{},
+		tunnelsIn:     map[string]*tunnel{},
+		tunnelDialing: map[string]chan struct{}{},
 
 		announceNow: make(chan struct{}, 1),
 		discoveryOn: m.DiscoveryOn(),
@@ -384,11 +397,11 @@ func (n *Node) spawn(f func()) bool {
 	return true
 }
 
-// SetInbound sets the handler of the requests for this hub that
-// neighbours send over the links. The dispatcher stands in front of it:
-// it refuses requests the link may not send and requests that loop,
-// sends requests for other hubs on, and gives h only requests for this
-// hub, with the caller's principal (auth.Remote) in the context.
+// SetInbound sets the handler of the requests that other hubs send over
+// the links and the tunnels. The dispatcher stands in front of it: it
+// refuses requests of a link or tunnel that is no longer live, carries
+// tunnels for other hubs, and gives h the requests for this hub, with
+// the caller's principal (auth.Remote) in the context.
 func (n *Node) SetInbound(h http.Handler) { n.inbound.Store(&h) }
 
 // inboundHandler serves every request that arrives over a link: the
@@ -622,6 +635,9 @@ func (n *Node) SetConfig(cfg config.Mesh) error {
 	n.mu.Unlock()
 	// A hub linked or ignored now is no request any more.
 	n.reqs.dropWhere(func(id string) bool { _, linked := want[id]; return linked || ignored[id] })
+	// A tunnel proved the key this hub had; one with a hub ignored now
+	// ends.
+	n.closeTunnels(func(t *tunnel) bool { return renamed || ignored[t.id] })
 
 	for _, d := range downs {
 		go d.s.farewell(d.reason)
@@ -739,6 +755,10 @@ func (n *Node) Close() {
 		}
 	}
 	n.mu.Unlock()
+	n.tmu.Lock()
+	n.tclosed = true
+	n.tmu.Unlock()
+	n.closeTunnels(func(*tunnel) bool { return true })
 	// Say goodbye on every link at once, briefly, before the WebSockets
 	// below them are cancelled.
 	var bye sync.WaitGroup

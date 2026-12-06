@@ -5,16 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/http"
-	"net/http/httputil"
-	"slices"
 	"strings"
 	"sync"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/auth"
-	"github.com/lyx10101010/embedded-benchhub/internal/config"
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
 
@@ -32,8 +28,12 @@ const copyBuffer = 32 << 10
 // honour it.
 var credentialHeaders = []string{"Authorization", "Cookie", auth.LocalHeader, "Proxy-Authorization"}
 
-// meshHeaders are the headers between hubs.
-var meshHeaders = []string{HeaderTo, HeaderOrigin, HeaderOriginName, HeaderKind, HeaderAgent, HeaderName, HeaderVia}
+// meshHeaders are the headers of a request between hubs.
+var meshHeaders = []string{HeaderKind, HeaderAgent, HeaderName}
+
+// meshHeaderPrefix starts the name of every header between hubs. None
+// of them goes on from a caller: the edge sets the ones it means.
+const meshHeaderPrefix = "Benchhub-Mesh-"
 
 // statusOf is the HTTP status that answers a mesh error code.
 func statusOf(code string) int {
@@ -109,10 +109,18 @@ func (n *Node) newHTTPTransport() *http.Transport {
 	}
 }
 
-// dialHub opens a stream for a request to <hub>.mesh, to the next hop on
-// the way to hub. It fails with the route table's *Error when hub is
-// unreachable or in conflict, and with openStream's when the link to the
-// next hop is gone or busy.
+// idSuffix ends the host of a request for a hub named by its ID rather
+// than by its name: http://<id>.id.mesh/…. A hub name has no dots, so
+// the two never mix.
+const idSuffix = ".id" + meshSuffix
+
+// dialHub opens a stream for a request to <hub>.mesh, or to <id>.id.mesh.
+// A hub that is a neighbour gets a stream of its link; any other hub a
+// stream of the tunnel to it, which is opened first when there is none
+// (tunnelTo). It fails with the route table's *Error when the hub is
+// unreachable or its name in conflict, with openStream's when the link
+// to the next hop is gone or busy, and with tunnelTo's when the tunnel
+// cannot be opened.
 //
 // Opening a stream does not wait for the neighbour's acknowledgement.
 // yamux closes the whole link when one does not come within 5 s
@@ -124,30 +132,43 @@ func (n *Node) dialHub(ctx context.Context, _, addr string) (net.Conn, error) {
 	if err != nil {
 		host = addr
 	}
-	hub, ok := strings.CutSuffix(host, meshSuffix)
-	if !ok {
+	var next string
+	var r Route
+	if id, ok := strings.CutSuffix(host, idSuffix); ok {
+		next, r, err = n.table.lookupID(id)
+	} else if hub, ok := strings.CutSuffix(host, meshSuffix); ok {
+		next, r, err = n.table.lookup(hub)
+	} else {
 		return nil, unreachable(printable(host, 64))
 	}
-	next, _, err := n.table.lookup(hub)
 	if err != nil {
 		return nil, err
 	}
-	return n.openStream(ctx, next)
+	if len(r.Path) == 1 {
+		// The neighbour itself: its link's key is the hub's.
+		return n.openStream(ctx, next)
+	}
+	t, err := n.tunnelTo(ctx, r.ID, r.Hub, next)
+	if err != nil {
+		return nil, err
+	}
+	return t.open()
 }
 
 // hopTransport carries the requests of this hub's owner or one of its
 // agents from this hub, the edge, to another hub.
 type hopTransport struct {
 	n                    *Node
-	hub, self, selfID    string
+	hub                  string
 	kind, agent, display string
 }
 
 // Transport returns the RoundTripper that carries p's requests to hub.
 // Whatever URL a request has, it goes to hub with the path and query it
 // has, less the query parameter ticket; the caller's credentials stay
-// here, and the mesh headers say who it is for: this hub's ID, the kind,
-// the agent's ID and the name.
+// here, and the mesh headers say who it is for: the kind, the agent's ID
+// and the name. Which hub it comes from is not said: the hub at the other
+// end knows it from the key of the link or the tunnel it arrives on.
 //
 // It fails before any I/O, with an *Error: forbidden for benchhub
 // itself, for the person on a loopback GDB port (auth.LocalName), who did
@@ -170,12 +191,11 @@ func (n *Node) Transport(p auth.Principal, hub string) (http.RoundTripper, error
 	if _, _, err := n.table.lookup(hub); err != nil {
 		return nil, err
 	}
-	self := n.selfPeer()
 	agent := ""
 	if p.Kind == target.KindAgent {
 		agent = p.ID
 	}
-	return &hopTransport{n: n, hub: hub, self: self.Name, selfID: self.ID, kind: string(p.Kind), agent: agent, display: p.Name}, nil
+	return &hopTransport{n: n, hub: hub, kind: string(p.Kind), agent: agent, display: p.Name}, nil
 }
 
 // RoundTrip sends a copy of req to the hub.
@@ -193,61 +213,60 @@ func (t *hopTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	for _, k := range credentialHeaders {
 		out.Header.Del(k)
 	}
-	for _, k := range meshHeaders {
-		out.Header.Del(k)
+	for k := range out.Header {
+		if strings.HasPrefix(http.CanonicalHeaderKey(k), meshHeaderPrefix) {
+			out.Header.Del(k)
+		}
 	}
-	out.Header.Set(HeaderTo, t.hub)
-	out.Header.Set(HeaderOrigin, t.selfID)
-	out.Header.Set(HeaderOriginName, t.self)
 	out.Header.Set(HeaderKind, t.kind)
 	if t.agent != "" {
 		out.Header.Set(HeaderAgent, t.agent)
 	}
 	out.Header.Set(HeaderName, t.display)
-	out.Header.Set(HeaderVia, t.self)
 	return t.n.http.RoundTrip(out)
 }
 
-// dispatch handles every request a neighbour sends over a link. In
-// order: the link must be live and the request for someone its path can
-// vouch for (checkClaim); the request must not have passed this hub, nor
-// MaxPath hubs; a request for another hub goes on to it (transit); a
-// request for this hub reaches the inbound handler with the caller's
-// principal in its context.
+// dispatch handles every request that arrives over a link or a tunnel.
+// A CONNECT over a link asks for a tunnel (relay); over a tunnel it is
+// refused, as a tunnel carries no tunnels. Any other request is from the
+// hub at the other end of the link or the tunnel, whose key the
+// handshake proved: the link or the tunnel must still be the live one,
+// and the request reaches the inbound handler with the principal of
+// that hub's owner or agent (auth.Remote) in its context. The headers
+// say only who of that hub it is for, never which hub.
 func (n *Node) dispatch(w http.ResponseWriter, r *http.Request) {
-	s := sessionOf(r.Context())
-	if s == nil {
+	var id, name string
+	switch s, t := sessionOf(r.Context()), tunnelOf(r.Context()); {
+	case s != nil:
+		if !n.liveSession(s) {
+			writeMeshErr(w, "", forbidden("", fmt.Sprintf("%s does not take requests from %s now", n.Self(), s.hub)))
+			return
+		}
+		if r.Method == http.MethodConnect {
+			n.relay(w, r, s)
+			return
+		}
+		id, name = s.id, s.hub
+	case t != nil:
+		if !n.liveTunnel(t) {
+			writeMeshErr(w, "", forbidden("", fmt.Sprintf("%s does not take requests from %s now", n.Self(), t.hub)))
+			return
+		}
+		if r.Method == http.MethodConnect {
+			writeMeshErr(w, "", forbidden("", "a tunnel does not carry tunnels"))
+			return
+		}
+		id, name = t.id, t.hub
+	default:
 		writeMeshErr(w, "", forbidden("", auth.ErrBadClaim.Error()))
 		return
 	}
-	neighbour := s.hub
-	origin := r.Header.Get(HeaderOrigin)
-	via := splitVia(strings.Join(r.Header.Values(HeaderVia), ","))
-	if refusal, ok := n.checkClaim(s, origin, via); !ok {
-		if more, log := n.refusals.note(neighbour, origin); log {
-			detail := refusal
-			if more > 0 {
-				detail += fmt.Sprintf(" (%d more refused since the last entry)", more)
-			}
-			n.emit("claim_refused", neighbour, detail)
-		}
-		writeMeshErr(w, "", forbidden("", refusal))
-		return
-	}
 	self := n.Self()
-	if slices.Contains(via, self) || len(via) >= MaxPath {
-		writeMeshErr(w, self, loop(self))
-		return
-	}
-	if to := r.Header.Get(HeaderTo); to != self {
-		n.transit(w, r, to, append(via, self))
-		return
-	}
 	if n.opts.Auth == nil {
 		writeMeshErr(w, self, forbidden(self, auth.ErrBadClaim.Error()))
 		return
 	}
-	p, err := n.opts.Auth.Remote(r.Header.Get(HeaderKind), r.Header.Get(HeaderAgent), r.Header.Get(HeaderName), origin, r.Header.Get(HeaderOriginName))
+	p, err := n.opts.Auth.Remote(r.Header.Get(HeaderKind), r.Header.Get(HeaderAgent), r.Header.Get(HeaderName), id, name)
 	if err != nil {
 		writeMeshErr(w, self, forbidden(self, err.Error()))
 		return
@@ -255,27 +274,12 @@ func (n *Node) dispatch(w http.ResponseWriter, r *http.Request) {
 	n.ownerHandler().ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), p)))
 }
 
-// transit sends a request on to the hub to, unchanged apart from Via,
-// which gets this hub, and the URL's host. Streamed replies and
-// upgraded connections pass as they come.
-func (n *Node) transit(w http.ResponseWriter, r *http.Request, to string, via []string) {
-	if config.CheckHubName(to) != nil {
-		writeMeshErr(w, "", unreachable(printable(to, 64)))
-		return
-	}
-	rp := &httputil.ReverseProxy{
-		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.Out.URL.Scheme = "http"
-			pr.Out.URL.Host = to + meshSuffix
-			pr.Out.Header.Set(HeaderVia, strings.Join(via, ","))
-		},
-		Transport:     n.http,
-		FlushInterval: -1,
-		BufferPool:    transitBuffers,
-		ErrorLog:      slog.NewLogLogger(n.log.Handler(), slog.LevelDebug),
-		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
-			writeMeshErr(w, to, err)
-		},
-	}
-	rp.ServeHTTP(w, r)
+// liveSession reports whether s is the live session of its link, and the
+// link is on. A session that lost to a duplicate, or was detached and is
+// still closing, speaks for nobody.
+func (n *Node) liveSession(s *session) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	ls := n.links[s.id]
+	return ls != nil && ls.sess == s && !ls.cfg.Off
 }

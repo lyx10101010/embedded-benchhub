@@ -272,28 +272,36 @@ func (t *table) originRoute() Route {
 	return r
 }
 
-// routesFor reports whether neighbour from has a route to the hub with
-// ID id that is as short as any route to it here. A request from that hub
-// takes a shortest path, so it may come from any neighbour on one; it
-// cannot come from a neighbour whose route is longer, or that has none.
-func (t *table) routesFor(from, id string) bool {
+// lookupID finds the neighbour a tunnel to the hub with ID id goes to,
+// and the route it follows: the shortest route to that ID, ties to the
+// neighbour whose name sorts first, whatever name the hub has. A name in
+// conflict does not matter here: the ID says which hub is meant, and the
+// tunnel's handshake proves it. It fails with mesh_unreachable when no
+// route has that ID, or when id is this hub's.
+func (t *table) lookupID(id string) (next string, r Route, err error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	mine, shortest := 0, 0
-	for nb, routes := range t.rib {
-		for k, r := range routes {
+	var found *best
+	if id != t.selfID {
+		for k, b := range t.bests() {
 			if k.id != id {
 				continue
 			}
-			if shortest == 0 || len(r.Path) < shortest {
-				shortest = len(r.Path)
-			}
-			if nb == from && (mine == 0 || len(r.Path) < mine) {
-				mine = len(r.Path)
+			if found == nil || len(b.r.Path) < len(found.r.Path) || (len(b.r.Path) == len(found.r.Path) && b.via < found.via) {
+				found = &b
 			}
 		}
 	}
-	return mine != 0 && mine == shortest
+	if found == nil {
+		return "", Route{}, unreachable("ID " + config.ShortHubID(id))
+	}
+	return found.via, copyRoute(found.r), nil
+}
+
+// hasID reports whether a route to the hub with ID id is known.
+func (t *table) hasID(id string) bool {
+	_, _, err := t.lookupID(id)
+	return err == nil
 }
 
 // lookup finds the neighbour a request for hub goes to, and the route it
