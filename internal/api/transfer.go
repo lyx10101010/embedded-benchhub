@@ -11,7 +11,7 @@ import (
 )
 
 // operatesAnyConsole reports whether a may operate at least one of t's
-// consoles. A grant for the whole board covers every console.
+// consoles.
 func operatesAnyConsole(t *target.Target, a target.Actor) bool {
 	for _, c := range t.Consoles() {
 		if t.Level(a, c.Name()) >= target.LevelOperate {

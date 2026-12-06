@@ -428,7 +428,7 @@ func (s *Server) attach(ctx context.Context, ch ssh.Channel, device string, p au
 				if !ok {
 					err = s.whyGone(p)
 				} else {
-					// A grant may have changed with the users.
+					// The level may have changed with the owner or the agents.
 					err = t.MayRead(now, console.Name())
 				}
 				if err != nil {

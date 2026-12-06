@@ -12,7 +12,7 @@ import (
 )
 
 // Hub is another hub this one can reach over the mesh, as listed for
-// users. It mirrors internal/mesh's Hub: api does not import mesh.
+// the page and agents. It mirrors internal/mesh's Hub: api does not import mesh.
 type Hub struct {
 	// Name is the hub's name.
 	Name string `json:"name"`
@@ -72,8 +72,8 @@ func stripMeshHeaders(next http.Handler) http.Handler {
 	})
 }
 
-// servedKey marks a request served for another hub's user, with this
-// hub's name.
+// servedKey marks a request served for another hub's owner or agent,
+// with this hub's name.
 type servedKey struct{}
 
 // servedHub is this hub's name when r came over the mesh, else "".
@@ -82,7 +82,7 @@ func servedHub(ctx context.Context) string {
 	return s
 }
 
-// qualify is name as a user of another hub addresses it: hub/name.
+// qualify is name as a caller of another hub addresses it: hub/name.
 func qualify(ctx context.Context, name string) string {
 	if hub := servedHub(ctx); hub != "" && name != "" {
 		return hub + "/" + name
@@ -135,9 +135,9 @@ func (s *Server) MeshHandler() http.Handler {
 	}))
 }
 
-// meshConsole is the console WebSocket for a user of another hub: the
-// principal is the one the dispatcher put in the context, as this hub's
-// users are configured now.
+// meshConsole is the console WebSocket for a caller of another hub: the
+// principal is the one the dispatcher put in the context, as this hub
+// knows it now.
 func (s *Server) meshConsole(w http.ResponseWriter, r *http.Request) {
 	usersCh := s.Auth.Changed()
 	p, ok := s.Auth.Current(principal(r))
@@ -159,7 +159,7 @@ func (s *Server) statusFor(r *http.Request, t *target.Target) target.Status {
 	return st
 }
 
-// withoutGDBPort is ps without the GDB port, for a user of another hub:
+// withoutGDBPort is ps without the GDB port, for a caller of another hub:
 // the port is on this hub's PC, and localhost:<port> on theirs may be
 // one of their own boards.
 func withoutGDBPort(ps *target.ProbeStatus) *target.ProbeStatus {
@@ -171,7 +171,7 @@ func withoutGDBPort(ps *target.ProbeStatus) *target.ProbeStatus {
 	return &q
 }
 
-// unknownTarget is a board a user of another hub asked for that does not
+// unknownTarget is a board a caller of another hub asked for that does not
 // exist here or is hidden from them. Unlike the local error it lists no
 // other boards.
 type unknownTarget struct{ name string }

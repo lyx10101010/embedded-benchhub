@@ -217,8 +217,8 @@ func (s *Server) serveConsole(w http.ResponseWriter, r *http.Request, p auth.Pri
 				gone()
 				return
 			}
-			// A grant may have changed with the users; a console the
-			// user may no longer watch stops streaming.
+			// The caller's level may have changed with the owner or the
+			// agents; a console it may no longer watch stops streaming.
 			if err := t.MayRead(now.Actor, console.Name()); err != nil {
 				_ = send(wsMessage{Type: "error", Error: err.Error(), Code: "forbidden"})
 				_ = conn.Close(websocket.StatusPolicyViolation, "forbidden")
@@ -268,9 +268,9 @@ func (s *Server) endUserGone(p auth.Principal, send func(wsMessage) error, conn 
 	_ = conn.Close(websocket.StatusPolicyViolation, "signed out")
 }
 
-// wsReader acts on the browser's messages as p's user is configured at
-// that moment, not as when the stream opened: rights lost meanwhile are
-// gone, and a removed user's stream ends.
+// wsReader acts on the browser's messages as p is configured at that
+// moment, not as when the stream opened: rights lost meanwhile are gone,
+// and the stream of a removed agent or an ended login ends.
 func (s *Server) wsReader(ctx context.Context, cancel context.CancelFunc, conn *websocket.Conn, t *target.Target, console string, p auth.Principal, send func(wsMessage) error, gone func()) {
 	defer cancel()
 	for {

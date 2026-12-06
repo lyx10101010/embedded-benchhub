@@ -12,31 +12,31 @@ import (
 const (
 	// maxComparing is how many password comparisons run at once.
 	maxComparing = 4
-	// firstDelay is how long the next attempt from an address, or for a
-	// user name, waits after one failure; it doubles with each further
+	// firstDelay is how long the next attempt from an address, or for
+	// the owner's password, waits after one failure; it doubles with each further
 	// failure up to maxDelay.
 	firstDelay = 250 * time.Millisecond
 	maxDelay   = 5 * time.Second
-	// maxTracked bounds the addresses, and separately the user names,
-	// remembered, so a flood from many addresses or with many names
-	// cannot grow memory without end.
+	// maxTracked bounds the addresses, and separately the account keys,
+	// remembered, so a flood from many addresses cannot grow memory
+	// without end.
 	maxTracked = 4096
 	// maxWait is the longest an attempt waits for its turn. Attempts that
 	// arrive together queue up, and an attacker sending many at once for
-	// one name would otherwise hold connections, and that name's turns,
+	// one account would otherwise hold connections, and its turns,
 	// for as long as they like; an attempt whose turn is further away is
 	// refused at once, without a comparison and without taking a turn.
 	maxWait = 30 * time.Second
-	// forgetAfter is how long an address or name is remembered after it
-	// was last tried.
+	// forgetAfter is how long an address or account is remembered after
+	// it was last tried.
 	forgetAfter = 15 * time.Minute
 )
 
 // throttle bounds concurrent password comparisons and slows down
-// guessing. Failures are counted per address and per user name: the
-// address slows down one guesser, and the name slows down guessing one
-// account from many addresses. An unknown name gets a counter like a
-// known one, so the delays do not tell them apart.
+// guessing. Failures are counted per address and per account: the
+// address slows down one guesser, and the account slows down guessing
+// its password from many addresses. The hub has one account with a
+// password, the owner's (ownerKey).
 type throttle struct {
 	slots chan struct{}
 
@@ -50,11 +50,11 @@ type throttle struct {
 	sleep func(time.Duration)
 }
 
-// backoff is the failed logins of each address, or each user name, since
-// its last success.
+// backoff is the failed logins of each address, or of the account,
+// since its last success.
 type backoff map[string]failures
 
-// failures is the failed logins of one address or name.
+// failures is the failed logins of one address or account.
 type failures struct {
 	n int
 	// pending is the attempts that have taken a turn and not finished. A
@@ -81,9 +81,8 @@ func newThrottle() *throttle {
 	}
 }
 
-// nameKey is the key of a user name's failures: a fixed-size digest, so a
-// name as long as a request body takes no more memory than a short one.
-// Names of users and unknown names are kept alike.
+// nameKey is the key of an account's failures: a fixed-size digest, so a
+// key of any length takes the same memory.
 func nameKey(name string) string {
 	sum := sha256.Sum256([]byte(name))
 	return string(sum[:])

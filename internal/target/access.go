@@ -6,7 +6,7 @@ import (
 	"slices"
 )
 
-// Level is how much a user may do on a board or on one of its consoles.
+// Level is how much a caller may do on a board or on one of its consoles.
 // Each level includes the ones below it.
 type Level int
 
