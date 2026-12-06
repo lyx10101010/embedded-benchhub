@@ -75,6 +75,12 @@ type Config struct {
 	// Mesh links this hub to other hubs. LoadOrCreate always makes it, with
 	// the hub's key and name.
 	Mesh *Mesh `yaml:"mesh,omitempty"`
+	// GrantsByHub records that the grants name the hub of a user of
+	// another hub (name@hub, or name@* for any linked hub), and a plain
+	// name means a user of this hub only. A file from before has it unset:
+	// reading it rewrites its grants to users who are not users of this
+	// hub to name@*, once, so they keep meaning what they meant.
+	GrantsByHub bool `yaml:"grants_by_hub,omitempty" json:"-"`
 
 	// OldTokens and OldSSHKeys are read only to refuse a file from before
 	// users, with a message saying what to write instead.
@@ -417,7 +423,7 @@ func LoadOrCreate(path string) (cfg *Config, created bool, err error) {
 
 // Default returns a configuration with no users and no devices.
 func Default() *Config {
-	return &Config{Listen: DefaultListen, LogDir: "logs"}
+	return &Config{Listen: DefaultListen, LogDir: "logs", GrantsByHub: true}
 }
 
 // normalize fills in defaults and validates. It reports whether defaults
@@ -451,6 +457,7 @@ func (c *Config) normalize() (bool, error) {
 		return false, err
 	}
 	changed := false
+	var moved []string
 	names := map[string]bool{}
 	for i := range c.Targets {
 		if t := &c.Targets[i]; t.OldBLE != nil {
@@ -461,6 +468,9 @@ func (c *Config) normalize() (bool, error) {
 		if err := NormalizeTarget(&c.Targets[i]); err != nil {
 			return false, fmt.Errorf("targets[%d]: %w", i, err)
 		}
+		if !c.GrantsByHub {
+			moved = append(moved, c.grantsToAnyHub(&c.Targets[i])...)
+		}
 		if err := c.CheckAccess(&c.Targets[i]); err != nil {
 			return false, fmt.Errorf("targets[%d]: %w", i, err)
 		}
@@ -468,6 +478,13 @@ func (c *Config) normalize() (bool, error) {
 			return false, fmt.Errorf("duplicate target name %q", c.Targets[i].Name)
 		}
 		names[c.Targets[i].Name] = true
+	}
+	if !c.GrantsByHub {
+		c.GrantsByHub = true
+		changed = true
+		if len(moved) > 0 {
+			c.Notes = append(c.Notes, "grants now name the hub of a user of another hub; these grants to names that are not users of this hub now mean that name on any linked hub: "+strings.Join(moved, ", "))
+		}
 	}
 	return changed, nil
 }

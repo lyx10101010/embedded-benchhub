@@ -278,6 +278,10 @@ type Status struct {
 	// YourLevel is the caller's highest level on the board or one of its
 	// consoles; StatusFor fills it in.
 	YourLevel string `json:"your_level,omitempty"`
+	// OperateBoard tells whether the caller may operate the whole board,
+	// as connecting, power and flashing need; StatusFor fills it in. It is
+	// always sent, so a page can tell false from a hub that predates it.
+	OperateBoard bool `json:"operate_board"`
 }
 
 // StatusFor is Status as seen by a: it adds a's access level on the board
@@ -289,6 +293,7 @@ func (t *Target) StatusFor(a Actor) Status {
 	st := t.Status()
 	st.Control = t.ControlFor(a)
 	st.YourLevel = t.maxLevel(a).String()
+	st.OperateBoard = t.mayOperateAll(a) == nil
 	if t.MayRead(a, "") != nil {
 		st.Probe, st.Power = nil, nil
 	}

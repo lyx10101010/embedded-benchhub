@@ -27,6 +27,7 @@ var (
 // everyone else watches.
 var ctlAccess = Access{Default: LevelView, Grants: []Grant{
 	{User: "alice", Level: LevelOperate},
+	{User: "alice@lab-a", Level: LevelOperate},
 	{User: "x", Level: LevelOperate},
 	{User: "carol", Level: LevelManage, Consoles: []string{"uart"}},
 }}

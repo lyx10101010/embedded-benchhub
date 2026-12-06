@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // Level is how much a user may do on a board or on one of its consoles.
@@ -62,6 +63,8 @@ func (l *Level) UnmarshalText(b []byte) error {
 // board; otherwise the level applies to those consoles only, and the rest
 // of the board stays at the default.
 type Grant struct {
+	// User is a user of this hub by name alone, a user of another hub as
+	// name@hub, or that name on any linked hub as name@*.
 	User     string
 	Level    Level
 	Consoles []string
@@ -138,10 +141,35 @@ func (t *Target) lost(a Actor, hs map[string]*holder) map[string]*holder {
 	return out
 }
 
+// grantOf returns a's grant in acc, or nil. A user of this hub matches a
+// grant to the plain name only. A user of another hub (Origin set, the hub
+// the user signed in to) matches name@<that hub>, or else name@*: the
+// same name on two hubs is two users.
+func grantOf(acc Access, a Actor) *Grant {
+	if a.Origin == "" {
+		for i, g := range acc.Grants {
+			if g.User == a.Name {
+				return &acc.Grants[i]
+			}
+		}
+		return nil
+	}
+	var anyHub *Grant
+	for i, g := range acc.Grants {
+		switch g.User {
+		case a.Name + "@" + a.Origin:
+			return &acc.Grants[i]
+		case a.Name + "@*":
+			anyHub = &acc.Grants[i]
+		}
+	}
+	return anyHub
+}
+
 // Level returns a's level on console, or on the whole board when console
 // is empty. A grant overrides the default, so a none grant hides a board
 // from one user. A user of another hub (Origin set) starts from the mesh
-// level instead of the default; grants by name apply to them alike.
+// level instead of the default; see grantOf for the grants that apply.
 // Agents never manage: taking control from a person is a person's
 // decision. That holds for an agent with the admin flag too, which
 // configurations refuse but a bug elsewhere could still set, and the
@@ -158,14 +186,8 @@ func (t *Target) Level(a Actor, console string) Level {
 	if a.Origin != "" {
 		l = acc.Mesh
 	}
-	for _, g := range acc.Grants {
-		if g.User != a.Name {
-			continue
-		}
-		if len(g.Consoles) == 0 || (console != "" && slices.Contains(g.Consoles, console)) {
-			l = g.Level
-		}
-		break
+	if g := grantOf(acc, a); g != nil && (len(g.Consoles) == 0 || (console != "" && slices.Contains(g.Consoles, console))) {
+		l = g.Level
 	}
 	if a.Kind == KindAgent && l > LevelOperate {
 		l = LevelOperate
@@ -262,12 +284,28 @@ func (t *Target) mayOperate(a Actor, console string) error {
 	return nil
 }
 
+// consoleGrant returns the consoles of a's grant when it is limited to
+// some consoles and lets a operate them, or nil.
+func (t *Target) consoleGrant(a Actor) []string {
+	t.mu.Lock()
+	acc := t.access
+	t.mu.Unlock()
+	if g := grantOf(acc, a); g != nil && len(g.Consoles) > 0 && g.Level >= LevelOperate {
+		return slices.Clone(g.Consoles)
+	}
+	return nil
+}
+
 // mayOperateAll fails unless a may operate the whole board: the board and
 // every console. Power or flashing would cut off the users of a console
-// a may not operate.
+// a may not operate. A grant limited to some consoles is the usual reason
+// for a user who may type on a console: the error says so.
 func (t *Target) mayOperateAll(a Actor) error {
-	if err := t.mayOperate(a, ""); err != nil {
-		return err
+	if t.Level(a, "") < LevelOperate {
+		if cs := t.consoleGrant(a); cs != nil {
+			return fmt.Errorf("%w: your grant covers only the consoles %s; connecting, power and flashing need the whole board", ErrForbidden, strings.Join(cs, ", "))
+		}
+		return forbidden("")
 	}
 	for _, n := range t.order {
 		if t.Level(a, n) < LevelOperate {

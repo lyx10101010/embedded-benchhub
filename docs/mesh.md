@@ -148,7 +148,7 @@ The page lists this hub's boards first, then one group per hub it reaches ("lab-
 
 ## Who may do what
 
-### `access.mesh` and grants by name
+### `access.mesh` and grants that name the hub
 
 Linking two hubs shows nobody's boards to the other hub until the boards' owner opens them. A board's `default` level is for its own hub's users only; users of other hubs get the board's `mesh` level, which is `none` unless set:
 
@@ -159,14 +159,26 @@ targets:
       default: view     # this hub's own signed-in users
       mesh: view        # users of other hubs without a grant; default none
       grants:
-        - {user: bob, level: operate}   # bob, wherever he signs in
+        - {user: yancy, level: manage}          # yancy of this hub only
+        - {user: yancy@lab-b, level: operate}   # lab-b's yancy
+        - {user: bob@*, level: view}            # bob, whichever linked hub he signs in to
 ```
 
-In the page this is **Users of other hubs** on the device's **Access** tab. A grant names a user, and applies to that user whichever linked hub they sign in to; the name does not have to be a user of this hub. The levels and their rules are the same as for local users (`none` hides the board, which then reads as not found; `forbidden` for what the level does not allow).
+In the page this is **Users of other hubs** on the device's **Access** tab. A grant is for one user, and its name says which hub's:
+
+- `name` is a user of this hub. It never matches a user of another hub of the same name: the same name on two hubs is two users. If no user of that name exists here, the page warns that the grant matches nobody until one is added.
+- `name@hub` is that hub's user: the hub they sign in to, also when their requests reach this hub through a hub in the middle. A grant to `name@<this hub>` is refused: write the name alone.
+- `name@*` is that name on any linked hub. A `name@<hub>` grant wins over it for that hub's user.
+
+On the **Access** tab, type a plain name for this hub's users (the field suggests them) and `name@hub` for a user of another hub. The note under each grant says which it is. The levels and their rules are the same as for local users (`none` hides the board, which then reads as not found; `forbidden` for what the level does not allow). Connecting, disconnecting, power and flashing need `operate` on the whole board: a grant limited to some consoles shows the board but does not allow them, and the page disables **Connect** and says why.
+
+**Upgrading.** Before this, a grant to `bob` applied to every hub's `bob`. The first start of a newer version rewrites each grant whose name is not a user of this hub to `name@*`, so it keeps working for the users of other hubs it was meant for, and records that in `benchhub.yaml` (`grants_by_hub: true`) so it happens once; the run log lists the grants it rewrote. A grant whose name is a user of this hub stays as it is and from then on means that user only: give a user of another hub of the same name a `name@hub` grant of their own.
+
+**Renaming a hub** to a name that grants on it give to another hub (`x@<new name>`) is refused: remove those grants first. Grants on other hubs that name this hub's users as `x@<old name>` must be changed there.
 
 On a user's page (the **Users** tab) the table of boards lists this hub's boards only, with a note under it: "Boards of other hubs are granted on those hubs: lab-b, lab-c." Each owner grants access to their own boards.
 
-User names are meant to be unique across the team. A grant to `bob` is a grant to whoever a linked hub says is `bob`, which is why each link has a list of the users it may speak for (below). A link's `users`, and grants to users of other hubs, hold the names of the other hub's users: when a user is renamed on their own hub, change the name in the links and grants of every hub that lists them too.
+A grant to `bob@lab-b` is a grant to whoever `lab-b` says is `bob`, which is why each link has a list of the users it may speak for (below). Those lists hold plain names: each belongs to one link, so it is clear which hub's users it means. When a user is renamed on their own hub, change the name in the links and the `name@hub` grants of every hub that lists them too.
 
 ### Who a user of another hub is
 

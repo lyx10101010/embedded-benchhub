@@ -91,6 +91,11 @@ func newMeshBenches(t *testing.T, links [][2]string, setup map[string]func(*conf
 		t.Cleanup(func() { _ = dev.Close() })
 		h.dev = dev
 		access := harnessAccess()
+		// alice and claude of every other hub get what the harness
+		// users get here.
+		access.Grants = append(access.Grants,
+			config.Grant{User: "alice@*", Level: "manage"},
+			config.Grant{User: "claude@*", Level: "operate"})
 		if k == "lab-c" {
 			access.Mesh = "none"
 		}

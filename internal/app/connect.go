@@ -74,6 +74,11 @@ func (a *App) connect(name string, actor target.Actor, takeOver bool) error {
 				continue
 			}
 			if err := other.Yield(actor, c.resource); err != nil {
+				// The refusal is about the other device, not this one,
+				// which the caller may well operate.
+				if errors.Is(err, target.ErrForbidden) {
+					return fmt.Errorf("%w: %s is in use by %s, which you may not operate; ask someone who may to disconnect it", target.ErrForbidden, c.resource, target.DeviceName(a.nameFor(actor, c.device)))
+				}
 				return fmt.Errorf("%s is in use by %s: %w", c.resource, target.DeviceName(a.nameFor(actor, c.device)), err)
 			}
 			// The timeline says "another device"; the bench's own log

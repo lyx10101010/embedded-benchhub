@@ -165,16 +165,110 @@ targets:
 }
 
 func TestUnknownGrantUserAllowed(t *testing.T) {
-	c, err := load(t, `targets:
+	c, err := load(t, `grants_by_hub: true
+targets:
   - name: b1
     consoles: [{name: shell, port: x}]
-    access: {default: view, grants: [{user: someone-elsewhere, level: manage}]}
+    access: {default: view, grants: [{user: someone-new, level: manage}]}
 `)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if g := c.GrantsOf("someone-elsewhere"); len(g) != 1 || g[0].Level != "manage" {
+	// A plain name is a user of this hub, also one not added yet: it is
+	// not taken for a user of another hub.
+	if g := c.GrantsOf("someone-new"); len(g) != 1 || g[0].Level != "manage" {
 		t.Fatalf("grants %+v", g)
+	}
+}
+
+func TestGrantUserForms(t *testing.T) {
+	for user, ok := range map[string]bool{
+		"yancy":            true,
+		"yancy@hub-b":      true,
+		"yancy@*":          true,
+		"yancy@":           false,
+		"@hub-b":           false,
+		"yancy@Hub B":      false,
+		"yancy@hub.b":      false,
+		"yancy@hub-b@more": false,
+		"Yancy@hub-b":      false,
+		"local@hub-b":      false,
+	} {
+		if err := CheckGrantUser(user); (err == nil) != ok {
+			t.Errorf("CheckGrantUser(%q): %v", user, err)
+		}
+		body := "grants_by_hub: true\ntargets: [{name: b1, consoles: [{name: shell, port: x}], access: {grants: [{user: \"" + user + "\", level: view}]}}]\n"
+		if _, err := load(t, body); (err == nil) != ok {
+			t.Errorf("loading a grant to %q: %v", user, err)
+		}
+	}
+	// The same name of two hubs is two users, each with a grant.
+	if _, err := load(t, `grants_by_hub: true
+targets: [{name: b1, consoles: [{name: shell, port: x}], access: {grants: [{user: yancy, level: view}, {user: yancy@hub-b, level: manage}, {user: yancy@*, level: view}]}}]
+`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGrantToThisHubByItsNameRefused(t *testing.T) {
+	_, err := load(t, `grants_by_hub: true
+mesh: {name: hub-a}
+targets: [{name: b1, consoles: [{name: shell, port: x}], access: {grants: [{user: yancy@hub-a, level: view}]}}]
+`)
+	if err == nil || !strings.Contains(err.Error(), `"yancy@hub-a" is a user of this hub; grant it as "yancy"`) {
+		t.Fatalf("grant to name@<this hub>: %v", err)
+	}
+	c, err := load(t, `grants_by_hub: true
+mesh: {name: hub-a}
+targets: [{name: b1, consoles: [{name: shell, port: x}], access: {grants: [{user: yancy@hub-b, level: view}]}}]
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.CheckOwnHubGrants(); err != nil {
+		t.Fatal(err)
+	}
+	c.Mesh.Name = "hub-b"
+	if err := c.CheckOwnHubGrants(); err == nil || !strings.Contains(err.Error(), "yancy@hub-b") {
+		t.Fatalf("renaming this hub to the hub of a grant: %v", err)
+	}
+}
+
+func TestOldGrantsMigrateToAnyHub(t *testing.T) {
+	const old = `users: [{name: yancy, kind: human, token: yancy-token-0123456789}]
+targets:
+  - name: b1
+    consoles: [{name: shell, port: x}]
+    access: {grants: [{user: yancy, level: manage}, {user: remote-bob, level: operate}]}
+`
+	path := filepath.Join(t.TempDir(), "c.yaml")
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, _, err := LoadOrCreate(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := c.Targets[0].Access.Grants
+	if len(got) != 2 || got[0].User != "yancy" || got[1].User != "remote-bob@*" || got[1].Level != "operate" {
+		t.Fatalf("migrated grants: %+v", got)
+	}
+	if !c.GrantsByHub || len(c.Notes) != 1 || !strings.Contains(c.Notes[0], `remote-bob@* on "b1"`) {
+		t.Fatalf("migration: %v %q", c.GrantsByHub, c.Notes)
+	}
+	// The migration is saved and runs once: a plain name that is no user
+	// here, granted after it, stays a plain name.
+	again, err := Load(path)
+	if err != nil || again.Targets[0].Access.Grants[1].User != "remote-bob@*" || len(again.Notes) != 0 {
+		t.Fatalf("reloaded: %v %+v %q", err, again, again.Notes)
+	}
+	again.Targets[0].Access.Grants = append(again.Targets[0].Access.Grants, Grant{User: "newcomer", Level: "view"})
+	if err := again.Save(); err != nil {
+		t.Fatal(err)
+	}
+	third, err := Load(path)
+	if err != nil || third.Targets[0].Access.Grants[2].User != "newcomer" {
+		t.Fatalf("a plain grant after the migration: %v %+v", err, third.Targets[0].Access)
 	}
 }
 
@@ -378,7 +472,7 @@ func TestRenameUserRefused(t *testing.T) {
 		"reserved local":         {"agent-x", "local", "reserved"},
 		"reserved benchhub":      {"agent-x", "benchhub", "reserved"},
 		"taken":                  {"agent-x", "alice", "taken"},
-		"grant of another hub":   {"agent-x", "remote-bob", "another hub"},
+		"grant of nobody here":   {"agent-x", "remote-bob", "no user of this hub"},
 		"user a link speaks for": {"agent-x", "carol", "speaks for"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -398,5 +492,24 @@ func TestRenameUserRefused(t *testing.T) {
 				t.Fatalf("a refused rename changed the configuration: %+v", cfg.Users)
 			}
 		})
+	}
+}
+
+// A grant to a user of another hub never clashes with a name here, and a
+// rename leaves it alone.
+func TestRenameUserKeepsOtherHubsGrants(t *testing.T) {
+	c, err := load(t, twoBoards)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Targets[0].Access = &Access{Grants: []Grant{{User: "bob@hub-b", Level: "view"}, {User: "agent-x@*", Level: "operate"}}}
+	if err := c.RenameUser("agent-x", "bob"); err != nil {
+		t.Fatal(err)
+	}
+	if g := c.Targets[0].Access.Grants; g[0].User != "bob@hub-b" || g[1].User != "agent-x@*" {
+		t.Fatalf("grants of other hubs changed: %+v", g)
+	}
+	if g := c.GrantsOf("bob"); len(g) != 1 || g[0].Target != "b2" {
+		t.Fatalf("bob's grants: %+v", g)
 	}
 }

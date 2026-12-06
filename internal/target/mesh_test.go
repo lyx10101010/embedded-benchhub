@@ -3,13 +3,14 @@ package target
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
 
 func TestRemoteActorGetsMeshLevel(t *testing.T) {
 	tg := consolesTarget(t, Access{Default: LevelOperate, Mesh: LevelNone, Grants: []Grant{
-		{User: "bob", Level: LevelOperate},
+		{User: "bob@lab-a", Level: LevelOperate},
 	}}, "uart", "shell")
 	reg := NewRegistry(tg)
 
@@ -47,6 +48,80 @@ func TestRemoteActorGetsMeshLevel(t *testing.T) {
 	}
 }
 
+// A grant names the hub of its user: a plain name is this hub's user
+// only, name@hub that hub's user, and name@* the name on any hub. The same
+// name on two hubs is two users.
+func TestGrantMatchesTheUsersHub(t *testing.T) {
+	tg := consolesTarget(t, Access{Default: LevelView, Mesh: LevelNone, Grants: []Grant{
+		{User: "yancy", Level: LevelManage},
+		{User: "bob@hub-b", Level: LevelOperate},
+		{User: "bob@*", Level: LevelView},
+		{User: "carol@*", Level: LevelOperate},
+		{User: "dave@hub-c", Level: LevelManage},
+	}}, "uart")
+	for _, c := range []struct {
+		who  Actor
+		want Level
+	}{
+		{Actor{Kind: KindHuman, Name: "yancy"}, LevelManage},
+		// The owner's case: hub-b's yancy is not this hub's yancy.
+		{Actor{Kind: KindHuman, Name: "yancy", Origin: "hub-b"}, LevelNone},
+		// The hub's own grant wins over the one for any hub.
+		{Actor{Kind: KindHuman, Name: "bob", Origin: "hub-b"}, LevelOperate},
+		{Actor{Kind: KindHuman, Name: "bob", Origin: "hub-c"}, LevelView},
+		// A plain-name user here does not get grants meant for other hubs.
+		{Actor{Kind: KindHuman, Name: "bob"}, LevelView},
+		{Actor{Kind: KindHuman, Name: "carol", Origin: "hub-z"}, LevelOperate},
+		{Actor{Kind: KindHuman, Name: "carol"}, LevelView},
+		// Another hub's dave gets nothing from hub-c's grant.
+		{Actor{Kind: KindHuman, Name: "dave", Origin: "hub-b"}, LevelNone},
+		{Actor{Kind: KindHuman, Name: "dave", Origin: "hub-c"}, LevelManage},
+		// Agents still operate at most.
+		{Actor{Kind: KindAgent, Name: "dave", Origin: "hub-c"}, LevelOperate},
+	} {
+		if got := tg.Level(c.who, ""); got != c.want {
+			t.Errorf("%s: %v, want %v", c.who, got, c.want)
+		}
+		if got := tg.Visible(c.who); got != (c.want >= LevelView) {
+			t.Errorf("%s visible: %v", c.who, got)
+		}
+	}
+}
+
+// Connecting a board needs operate on the whole board; the refusal says
+// why: a grant limited to consoles, or only view.
+func TestConnectRefusalSaysWhy(t *testing.T) {
+	tg := consolesTarget(t, Access{Default: LevelView, Grants: []Grant{
+		{User: "yancy@hub-b", Level: LevelManage, Consoles: []string{"uart", "shell"}},
+	}}, "uart", "shell")
+	yancy := Actor{Kind: KindHuman, Name: "yancy", Origin: "hub-b"}
+	if !tg.Visible(yancy) {
+		t.Fatal("yancy@hub-b does not see the board")
+	}
+	err := tg.Connect(context.Background(), yancy, false)
+	if !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), "your grant covers only the consoles uart, shell; connecting, power and flashing need the whole board") {
+		t.Fatalf("console-limited grant connects: %v", err)
+	}
+	if err := tg.Disconnect(context.Background(), yancy); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("console-limited grant disconnects: %v", err)
+	}
+	if st := tg.StatusFor(yancy); st.OperateBoard || st.YourLevel != "manage" {
+		t.Fatalf("console-limited grant: operate_board %v, your_level %s", st.OperateBoard, st.YourLevel)
+	}
+	watcher := Actor{Kind: KindHuman, Name: "watcher"}
+	err = tg.Connect(context.Background(), watcher, false)
+	if !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), "you may only view this device; connecting needs operate on the whole board") {
+		t.Fatalf("viewer connects: %v", err)
+	}
+	tg.SetAccess(Access{Default: LevelView, Grants: []Grant{{User: "yancy@hub-b", Level: LevelManage}}})
+	if err := tg.Connect(context.Background(), yancy, false); err != nil {
+		t.Fatalf("whole-board grant connects: %v", err)
+	}
+	if !tg.StatusFor(yancy).OperateBoard {
+		t.Fatal("whole-board grant: no operate_board")
+	}
+}
+
 func TestActorStringShowsOrigin(t *testing.T) {
 	alice := Actor{Kind: KindHuman, Name: "alice", Origin: "lab-a"}
 	if got := alice.String(); got != "human:alice@lab-a" {
@@ -65,7 +140,7 @@ func TestActorStringShowsOrigin(t *testing.T) {
 
 func TestReleaseWhere(t *testing.T) {
 	acc := Access{Default: LevelView, Mesh: LevelView, Grants: []Grant{
-		{User: "alice", Level: LevelOperate},
+		{User: "alice@lab-a", Level: LevelOperate},
 		{User: "bob", Level: LevelOperate},
 	}}
 	tg := consolesTarget(t, acc, "uart", "shell")

@@ -58,6 +58,8 @@ type Access struct {
 
 // Grant gives one user a level on a board, or on some of its consoles.
 type Grant struct {
+	// User is who the grant is for: a plain name is a user of this hub,
+	// name@hub that hub's user, and name@* that name on any linked hub.
 	User  string `yaml:"user" json:"user"`
 	Level string `yaml:"level" json:"level"`
 	// Consoles limits the grant to these consoles; empty means the whole
@@ -97,14 +99,42 @@ var (
 )
 
 // CheckUserName checks a user name against the rule for names. Grants use
-// it too, also for users of other benches, so that every name a grant
-// holds could log in.
+// it too, for the name part of a user of another hub (CheckGrantUser), so
+// that every name a grant holds could log in.
 func CheckUserName(name string) error {
 	if !userName.MatchString(name) {
 		return fmt.Errorf("user name %q: use 1-32 lower-case letters, digits, '.', '_' or '-', starting with a letter or digit", name)
 	}
 	if slices.Contains(reservedNames, name) {
 		return fmt.Errorf("the user name %q is reserved", name)
+	}
+	return nil
+}
+
+// AnyHub is the hub part of a grant to a name on any linked hub,
+// name@*. It keeps the grants of a file from before grants named the hub
+// meaning what they meant.
+const AnyHub = "*"
+
+// SplitGrantUser splits a grant's user into the user's name and hub: the
+// hub is empty for a user of this hub, and AnyHub for any linked hub.
+func SplitGrantUser(user string) (name, hub string) {
+	name, hub, _ = strings.Cut(user, "@")
+	return name, hub
+}
+
+// CheckGrantUser checks a grant's user: name, name@hub or name@*, where
+// name follows the rule for user names and hub the rule for hub names.
+func CheckGrantUser(user string) error {
+	name, hub, qualified := strings.Cut(user, "@")
+	if err := CheckUserName(name); err != nil {
+		return err
+	}
+	if !qualified || hub == AnyHub {
+		return nil
+	}
+	if err := CheckHubName(hub); err != nil {
+		return fmt.Errorf("user %q: %w", user, err)
 	}
 	return nil
 }
@@ -257,7 +287,7 @@ func normalizeAccess(t *Target) error {
 		if g.User == "" {
 			return fmt.Errorf("access: grant %d has no user", i+1)
 		}
-		if err := CheckUserName(g.User); err != nil {
+		if err := CheckGrantUser(g.User); err != nil {
 			return fmt.Errorf("access: grant %d: %w", i+1, err)
 		}
 		if seen[g.User] {
@@ -273,18 +303,80 @@ func normalizeAccess(t *Target) error {
 
 // CheckAccess checks t's grants against the users: an agent may not be
 // granted manage, since taking control from a person is a person's
-// decision. Grants to users who do not exist here are allowed, for users
-// of other benches. t must have been normalized.
+// decision. A grant to a user of this hub names the user alone, not
+// name@<this hub>. A plain name that is no user here is allowed: it
+// matches nobody until a user of that name is added. t must have been
+// normalized.
 func (c *Config) CheckAccess(t *Target) error {
 	if t.Access == nil {
 		return nil
 	}
+	self := ""
+	if c.Mesh != nil {
+		self = c.Mesh.Name
+	}
 	for _, g := range t.Access.Grants {
+		if name, hub := SplitGrantUser(g.User); self != "" && hub == self {
+			return fmt.Errorf("access: %q is a user of this hub; grant it as %q", g.User, name)
+		}
 		if err := c.checkAgentLevel(g.User, g.Level); err != nil {
 			return fmt.Errorf("access: %w", err)
 		}
 	}
 	return nil
+}
+
+// CheckOwnHubGrants fails when a grant names a user of a hub called as
+// this hub is, name@<this hub>. Renaming this hub to the name of the hub
+// such a grant was for would leave the grant matching nobody.
+func (c *Config) CheckOwnHubGrants() error {
+	if c.Mesh == nil || c.Mesh.Name == "" {
+		return nil
+	}
+	for _, t := range c.Targets {
+		if t.Access == nil {
+			continue
+		}
+		for _, g := range t.Access.Grants {
+			if _, hub := SplitGrantUser(g.User); hub == c.Mesh.Name {
+				return fmt.Errorf("device %q has a grant for %q, a user of a hub called %s; remove it or give this hub another name", t.Name, g.User, hub)
+			}
+		}
+	}
+	return nil
+}
+
+// grantsToAnyHub rewrites t's grants to plain names that are not users of
+// this hub to name@*, as they were meant for users of other hubs, and
+// returns what it rewrote. A grant that would then be a second grant of
+// that user is left as it is: it matches nobody.
+func (c *Config) grantsToAnyHub(t *Target) []string {
+	if t.Access == nil {
+		return nil
+	}
+	var moved []string
+	var a *Access
+	for i, g := range t.Access.Grants {
+		if _, hub := SplitGrantUser(g.User); hub != "" {
+			continue
+		}
+		if _, ok := c.User(g.User); ok {
+			continue
+		}
+		to := g.User + "@" + AnyHub
+		if slices.ContainsFunc(t.Access.Grants, func(o Grant) bool { return o.User == to }) {
+			continue
+		}
+		if a == nil {
+			a = t.Access.Clone()
+		}
+		a.Grants[i].User = to
+		moved = append(moved, fmt.Sprintf("%s on %q", to, t.Name))
+	}
+	if a != nil {
+		t.Access = a
+	}
+	return moved
 }
 
 func (c *Config) checkAgentLevel(user, level string) error {
@@ -381,9 +473,10 @@ func (c *Config) RemoveUser(name string) error {
 // RenameUser renames the user called from to to, and moves the user's
 // grants on every board to the new name. Token, password and SSH keys
 // stay. to is trimmed and must follow the rule for names, must not be
-// reserved and must not be another user's. It must not hold grants
-// either: those are for a user of another hub of that name, and the
-// renamed user would get them. Renaming a user to the name they have
+// reserved and must not be another user's. No plain grant may name it
+// either: whoever added that grant meant someone else, and the renamed
+// user would get it. Grants to name@hub are users of other hubs and
+// never clash. Renaming a user to the name they have
 // changes nothing. Nothing changes when the rename is refused.
 func (c *Config) RenameUser(from, to string) error {
 	i := slices.IndexFunc(c.Users, func(u User) bool { return u.Name == from })
@@ -405,7 +498,7 @@ func (c *Config) RenameUser(from, to string) error {
 			continue
 		}
 		if slices.ContainsFunc(t.Access.Grants, func(g Grant) bool { return g.User == to }) {
-			return fmt.Errorf("device %q has a grant for %q, a user of another hub; remove it or choose another name", t.Name, to)
+			return fmt.Errorf("device %q has a grant for %q, which is no user of this hub; remove it or choose another name", t.Name, to)
 		}
 	}
 	// A link's users are users of the other hub; one of this hub of the

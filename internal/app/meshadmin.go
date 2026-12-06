@@ -412,6 +412,9 @@ func (a *App) applyMesh(change func(*config.Config) error) (*config.Mesh, error)
 	if err := next.CheckMesh(); err != nil {
 		return nil, errConfig{err}
 	}
+	if err := next.CheckOwnHubGrants(); err != nil {
+		return nil, errConfig{err}
+	}
 	if err := next.Save(); err != nil {
 		return nil, fmt.Errorf("saving configuration: %w", err)
 	}
