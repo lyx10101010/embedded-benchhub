@@ -4485,6 +4485,7 @@
     });
     term.attachCustomKeyEventHandler((e) => {
       if (e.key === "Control") ctrlAtTerm = e.type === "keydown";
+      if (browserKey(e)) return false;
       if (e.key === "Backspace" && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
         if (e.type === "keydown") typeKey("\x17");
         e.preventDefault();
@@ -4941,6 +4942,18 @@
   function actorName(a) {
     if (!a.origin) return a.name;
     return a.kind === "human" && a.name === a.origin ? a.origin : `${a.name}@${a.origin}`;
+  }
+
+  // browserKey says whether a key belongs to the browser rather than the
+  // board: reloading the page (F5 with any modifier, Ctrl+Shift+R, Cmd+R),
+  // full screen (F11) and the developer tools (F12). xterm.js would send
+  // them to the console as escape sequences instead, and typing takes
+  // control of a free board. Ctrl+R alone stays with the console: shells
+  // search their history with it.
+  function browserKey(e) {
+    if (e.key === "F5" || e.key === "F11" || e.key === "F12") return true;
+    const r = e.key === "r" || e.key === "R";
+    return r && !!(e.metaKey || (e.ctrlKey && e.shiftKey));
   }
 
   function typeKey(data) {
