@@ -63,7 +63,7 @@ Control is held per console. A tool that writes to a console needs that console.
 | `console_config` | its console | Change the baud rate. |
 | `console_send_file` | its console | Send a file to a bootloader over the serial line. `protocol` is `kermit` (U-Boot `loadb`) or `ymodem` (U-Boot `loady`); `command` is typed first to start the receiver. The file is `file_id` from an upload to `POST /api/v1/targets/<target>/files?name=…`, or `content_base64` with `file_name`. The call lasts as long as the transfer. See [file-transfer.md](file-transfer.md). |
 | `serial_flash` (Serial flash group) | the whole board | Program a chip through its serial console with the console's flashing tool (esptool for ESP32), then reset it. `files` lists up to 16 files, each with `file_id` (or `content_base64` and `file_name`) and its flash offset `address`; `erase_all` wipes the flash first, or with no files only erases. The console is closed while the tool runs. The result says where the new firmware's output starts. See [esp32.md](esp32.md). |
-| `get_log` | no | The session log of a day: output, keys sent and by whom, control changes. |
+| `get_log` | no | The session log of a day: output, keys sent and by whom, control changes. The reply holds at most `max_bytes` (16384 by default), newest kept, and says how many earlier entries it left out: one output entry can hold minutes of output. `skip_output` leaves the output out, to see only keys, control changes and port events. |
 
 Waits default to 10 s and are capped at 120 s per call. A read returns at most 256 KiB, 16 KiB by default.
 

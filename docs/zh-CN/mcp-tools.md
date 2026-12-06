@@ -63,7 +63,7 @@ agent 拿到的每个工具都占它的上下文，用不用都一样。41 个�
 | `console_config` | 该控制台 | 修改波特率。 |
 | `console_send_file` | 该控制台 | 通过串口把文件发给 bootloader。`protocol` 是 `kermit`（U-Boot `loadb`）或 `ymodem`（U-Boot `loady`）；先输入 `command` 启动接收端。文件用上传到 `POST /api/v1/targets/<target>/files?name=…` 得到的 `file_id`，或者用 `content_base64` 加 `file_name`。传输多久，调用就持续多久。见 [file-transfer.md](file-transfer.md)。 |
 | `serial_flash`（串口烧录组） | 整块板 | 用控制台配置的烧录工具（ESP32 用 esptool）通过串口烧录芯片，然后复位。`files` 最多 16 个文件，每个带 `file_id`（或 `content_base64` 和 `file_name`）和 flash 偏移 `address`；`erase_all` 先擦除整个 flash，不给文件时只擦除。工具运行期间控制台关闭。结果里给出新固件输出的起始位置。见 [esp32.md](esp32.md)。 |
-| `get_log` | 否 | 某一天的会话日志：输出、谁发了哪些按键、控制权变化。 |
+| `get_log` | 否 | 某一天的会话日志：输出、谁发了哪些按键、控制权变化。回复最多 `max_bytes` 字节（默认 16384），保留最新的，并说明前面省略了多少条：一条输出记录可能包含好几分钟的输出。`skip_output` 不要输出，只看按键、控制权变化和串口事件。 |
 
 等待默认 10 秒，每次调用最多 120 秒。一次读取最多返回 256 KiB，默认 16 KiB。
 

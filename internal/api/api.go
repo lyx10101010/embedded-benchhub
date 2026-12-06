@@ -745,15 +745,17 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 // ReadLog reads a's view of t's session log l: the entries of the
 // consoles a may watch and, when a may watch the whole board, the board's
 // own events, less those naming the holder of a console a may not watch
-// (target.MaySee). Asking for a console a may not watch is forbidden.
+// (target.MaySee). A q.Allow of the caller narrows that further. Asking
+// for a console a may not watch is forbidden.
 func ReadLog(l *audit.Log, t *target.Target, a target.Actor, q audit.Query) ([]audit.Entry, error) {
 	if q.Console != "" {
 		if err := t.MayRead(a, q.Console); err != nil {
 			return nil, err
 		}
 	}
+	also := q.Allow
 	q.Allow = func(e audit.Entry) bool {
-		return t.MayRead(a, e.Console) == nil &&
+		return (also == nil || also(e)) && t.MayRead(a, e.Console) == nil &&
 			t.MaySee(a, target.Event{Kind: e.Kind, Console: e.Console, Resources: e.Resources})
 	}
 	return l.Read(q)

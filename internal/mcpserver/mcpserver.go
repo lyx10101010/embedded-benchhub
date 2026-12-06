@@ -836,8 +836,46 @@ func (t *tools) config(ctx context.Context, req *mcp.CallToolRequest, in configI
 
 type logIn struct {
 	where
-	Day   string `json:"day,omitempty" jsonschema:"YYYY-MM-DD; defaults to today"`
-	Limit int    `json:"limit,omitempty" jsonschema:"return only the last N entries (default 200)"`
+	Day        string `json:"day,omitempty" jsonschema:"YYYY-MM-DD; defaults to today"`
+	Limit      int    `json:"limit,omitempty" jsonschema:"return only the last N entries (default 200)"`
+	MaxBytes   int    `json:"max_bytes,omitempty" jsonschema:"maximum bytes to return, newest kept (default 16384, max 262144)"`
+	SkipOutput bool   `json:"skip_output,omitempty" jsonschema:"leave out received output, to see keys sent, control changes and port events"`
+}
+
+// logText formats session log entries, newest last, in at most max bytes:
+// one received entry can hold minutes of output, so the number of entries
+// does not bound the reply. What does not fit is the oldest, and the reply
+// says so.
+func logText(entries []audit.Entry, max int) string {
+	lines := make([]string, len(entries))
+	for i, e := range entries {
+		data := e.Data
+		if e.Kind == "rx" {
+			data = stream.StripANSI([]byte(data))
+		} else if e.Kind == "tx" {
+			data = target.Printable([]byte(data), 200)
+		}
+		lines[i] = fmt.Sprintf("%s %-11s %-14s %s\n", e.Time.Format("15:04:05.000"), e.Kind, e.Actor, strings.TrimRight(data, "\n"))
+	}
+	size, first := 0, len(lines)
+	for first > 0 && size+len(lines[first-1]) <= max {
+		first--
+		size += len(lines[first])
+	}
+	body := strings.Join(lines[first:], "")
+	if first == 0 {
+		return body
+	}
+	if first == len(lines) {
+		// The newest entry alone is too long: keep its end.
+		last := lines[len(lines)-1]
+		body = last[len(last)-max:]
+		if i := strings.IndexByte(body, '\n'); i >= 0 && i < len(body)-1 {
+			body = body[i+1:]
+		}
+		return fmt.Sprintf("(%d earlier entries and the start of this one left out; pass skip_output, a smaller limit or a larger max_bytes)\n%s", first-1, body)
+	}
+	return fmt.Sprintf("(%d earlier entries left out; pass skip_output, a smaller limit or a larger max_bytes)\n%s", first, body)
 }
 
 func (t *tools) getLog(_ context.Context, req *mcp.CallToolRequest, in logIn) (*mcp.CallToolResult, any, error) {
@@ -857,22 +895,23 @@ func (t *tools) getLog(_ context.Context, req *mcp.CallToolRequest, in logIn) (*
 	if l == nil {
 		return text("no session log for this target"), nil, nil
 	}
-	entries, err := api.ReadLog(l, tg, a, audit.Query{Day: in.Day, Console: in.Console, Limit: in.Limit})
+	q := audit.Query{Day: in.Day, Console: in.Console, Limit: in.Limit}
+	if in.SkipOutput {
+		q.Allow = func(e audit.Entry) bool { return e.Kind != "rx" }
+	}
+	entries, err := api.ReadLog(l, tg, a, q)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	var b strings.Builder
-	for _, e := range entries {
-		data := e.Data
-		if e.Kind == "rx" {
-			data = stream.StripANSI([]byte(data))
-		} else if e.Kind == "tx" {
-			data = target.Printable([]byte(data), 200)
-		}
-		fmt.Fprintf(&b, "%s %-11s %-14s %s\n", e.Time.Format("15:04:05.000"), e.Kind, e.Actor, strings.TrimRight(data, "\n"))
-	}
-	if b.Len() == 0 {
+	if len(entries) == 0 {
 		return text("no entries"), nil, nil
 	}
-	return text(b.String()), nil, nil
+	max := in.MaxBytes
+	if max <= 0 {
+		max = 16384
+	}
+	if max > 262144 {
+		max = 262144
+	}
+	return text(logText(entries, max)), nil, nil
 }
