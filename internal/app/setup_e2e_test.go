@@ -266,8 +266,11 @@ func TestSetupCreatesAdminAndSignsIn(t *testing.T) {
 	}
 }
 
-// A person without a password may become the first administrator; their
-// account keeps its token.
+// A person without a password may become the first administrator. Their
+// token is replaced: whoever holds it (a script, a colleague it was
+// handed to) knows no setup code and must not become an administrator
+// with it. A passwordless administrator keeps the token, which had those
+// rights already.
 func TestSetupNameOfPasswordlessPerson(t *testing.T) {
 	b := newSetupBench(t, harnessUsers())
 	status, body, raw := b.setup(b.app.SetupCode(), "alice", "alice-password")
@@ -276,8 +279,23 @@ func TestSetupNameOfPasswordlessPerson(t *testing.T) {
 	}
 	saved, _ := config.Load(b.path)
 	u, _ := saved.User("alice")
-	if !u.Admin || u.PasswordHash == "" || u.Token != humanSecret || len(saved.Users) != len(harnessUsers()) {
-		t.Fatalf("alice after setup: %+v, %d users", u, len(saved.Users))
+	if !u.Admin || u.PasswordHash == "" || u.Token == humanSecret || u.Token == "" || len(saved.Users) != len(harnessUsers()) {
+		t.Fatalf("alice after setup: admin %v, password %v, old token kept %v, %d users", u.Admin, u.PasswordHash != "", u.Token == humanSecret, len(saved.Users))
+	}
+	if _, ok := b.app.Auth.Lookup(humanSecret); ok {
+		t.Fatal("alice's old token still works, now as an administrator")
+	}
+}
+
+func TestSetupNameOfPasswordlessAdminKeepsToken(t *testing.T) {
+	b := newSetupBench(t, []config.User{
+		{Name: "boss", Kind: config.KindHuman, Admin: true, Token: "boss-token-0123456789"},
+	})
+	if status, _, raw := b.setup(b.app.SetupCode(), "boss", "boss-password"); status != http.StatusOK {
+		t.Fatalf("setup as boss: %d %s", status, raw)
+	}
+	if p, ok := b.app.Auth.Lookup("boss-token-0123456789"); !ok || !p.Admin {
+		t.Fatalf("boss's token after setup: %+v %v", p, ok)
 	}
 }
 

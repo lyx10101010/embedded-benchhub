@@ -179,6 +179,12 @@ func (a *App) CompleteSetup(from, code, name, password string) (string, auth.Pri
 			if u.Kind != config.KindHuman || u.PasswordHash != "" {
 				return errConfig{fmt.Errorf("the user name %q is taken; choose another", name)}
 			}
+			// Whoever holds the person's token knows no setup code; it
+			// must not become an administrator's. An administrator's
+			// token had those rights already.
+			if !u.Admin {
+				u.Token = config.NewToken()
+			}
 			u.PasswordHash, u.Admin = hash, true
 			return nil
 		}
