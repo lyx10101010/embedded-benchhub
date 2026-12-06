@@ -152,7 +152,7 @@ When the bench's hub is linked to other hubs ([mesh.md](mesh.md)), the agent use
 |---|---|---|
 | `not_holder` | You do not hold what the call needs. The message says what: `call acquire_control with consoles ["shell"] (or for the whole board)` for a console tool, `this needs the whole board: call acquire_control without consoles` for `connect`, `disconnect`, power, probe and `serial_flash`. | Acquire that, then retry. |
 | `held` | Someone else holds a console, or part of the board, that you need. The message names the console and the holder. | Do not take it; ask the human. Another console may still be free. |
-| `revoked` | A human took the console (or the whole board) while your call was waiting. You keep the consoles that were not taken. | Stop, read the console, ask before acquiring again. |
+| `revoked` | A human took the console (or the whole board) while your call was waiting. You keep the consoles that were not taken. A flash or erase is not stopped this way: it runs to completion and returns its result, and the chip is reset after a serial flash. | Stop, read the console, ask before acquiring again. |
 | `forbidden` | Your access to this device, or to this console, does not allow the operation: for example you may only view the board, your grant covers only some consoles, or your user has no Bluetooth permission. HTTP 403. | Do not retry. Ask the board's owner for access. |
 | `timeout` | The pattern or prompt did not appear in time. The message includes the output seen so far. | Read it; adjust the pattern or the timeout. After an `exec` timeout the command may still be running: send `\x03` and expect the prompt from the offset `console_write` returned. |
 | `disconnected` | The board is disconnected: its ports are closed. | `acquire_control`, then `connect`. |
@@ -166,7 +166,7 @@ When the bench's hub is linked to other hubs ([mesh.md](mesh.md)), the agent use
 | `no_probe` | The board has no debug probe. | — |
 | `tool_off` | REST: the owner has not turned on flashing or Bluetooth LE for agents; over MCP such tools are not offered at all. For a board of another hub, over MCP too: the group is off on this hub, or the board's hub does not offer it to agents; the message names the hub. | Ask that hub's owner to turn it on under **Settings → AI tools**. |
 | `no_flasher` | `serial_flash`: the console has no flashing tool. | Use a console that `list_targets` shows with `flasher`, or ask the human to set one. |
-| `flash_running` | `serial_flash`, `probe_flash` or `probe_erase` while the chip is being flashed already, or another probe tool while esptool has the chip. One chip takes one flash at a time, whichever port or probe it comes through. | Wait for the other flash to end. |
+| `flash_running` | `serial_flash`, `probe_flash` or `probe_erase` while the chip is being flashed already, or another probe tool while esptool has the chip; also `disconnect`, or `connect` with `take_over` on a device that shares the port, while esptool has it. One chip takes one flash at a time, whichever port or probe it comes through. | Wait for the other flash to end. |
 | `transfer_running` | A file is being sent on this console; nothing else can be typed until it ends. | Wait for it. |
 | `no_receiver` | `console_send_file`: the device never answered. | Stop in the bootloader and pass its receive command as `command`. |
 | `transfer_failed` | `console_send_file`: too many retries, or the device cancelled. | Read the console; try a lower baud rate. |

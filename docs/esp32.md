@@ -58,9 +58,11 @@ What happens:
 2. esptool puts the chip into its bootloader, writes and verifies the files, and leaves the chip there.
 3. benchhub opens the port again and resets the chip itself with a pulse on RTS. Doing the reset after reopening means the boot log is in the console from its first line.
 
-If the tool fails, its own output is shown, and the port comes back all the same. Taking any part of the board while it runs stops it; the chip may then hold half an image and has to be flashed again.
+If the tool fails, its own output is shown, and the port comes back all the same.
 
-One chip takes one flash at a time. While esptool runs, a flash or erase through the debug probe, or through the board's other serial port, is refused (`flash_running`), and so are the probe's other operations: esptool has reset the chip into its loader, and a halt or reset would break the flash. The same holds the other way round while the probe flashes. A flash that has started runs to completion even when a person takes control or the agent's connection drops, because stopping esptool halfway would leave the chip half-written; it is given up after 30 minutes.
+One chip takes one flash at a time. While esptool runs, a flash or erase through the debug probe, or through the board's other serial port, is refused (`flash_running`), and so are the probe's other operations: esptool has reset the chip into its loader, and a halt or reset would break the flash. The same holds the other way round while the probe flashes. A flash that has started runs to completion even when a person takes control or the agent's connection drops, because stopping esptool halfway would leave the chip half-written; it is given up after 30 minutes. The chip is reset when it finishes, also under a person who took control meanwhile.
+
+While esptool runs, nothing else may have its port: disconnecting the board, connecting another device on the same port with take over, and editing or removing the device are refused (`flash_running`) until it is done, and so is installing an update. Stopping benchhub (Ctrl+C, the tray's Quit, the service stopping) does stop esptool, and the timeline says the chip may be half-written: flash it again after the restart.
 
 From a script:
 

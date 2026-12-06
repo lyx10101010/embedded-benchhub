@@ -44,7 +44,9 @@ How to work:
 3. Before any tool that writes to a board, call acquire_control. Pass consoles: ["shell"] to take only the consoles you use, so a human can keep working on the others; leave consoles out for power, the probe, serial_flash, connect and disconnect, which need the whole board. You only get what nobody else holds.
 4. A human can take control back at any moment. Your pending call then fails
    with code "revoked". Stop, read the console, and ask the human before
-   acquiring control again.
+   acquiring control again. Flashing and erasing a chip are the exception:
+   they run to completion, because stopping them would leave the chip
+   half-written, and return their result.
 5. Prefer console_exec for shell commands: it sends the line, waits for the
    prompt and returns clean output.
 6. Bootloaders often give only a second or two to interrupt autoboot.

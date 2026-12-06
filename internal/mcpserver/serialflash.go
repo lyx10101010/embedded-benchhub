@@ -30,6 +30,10 @@ the console; Espressif chips with esptool):
   "not_connected". Afterwards the chip is reset and the result names the
   offset to read the new firmware's boot log from. If it says the chip
   could not be reset, ask the human to press the board's reset button.
+- A flash runs to completion even when a human takes control meanwhile,
+  and the chip is reset after it; you get its result, but you no longer
+  hold the board. Disconnecting the board, or connecting another device
+  on its port, waits until it is done ("flash_running").
 - A failed flash returns the tool's own output: read it before trying
   again. "erase_all" wipes everything on the chip, settings included.`
 
