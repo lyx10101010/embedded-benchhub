@@ -386,23 +386,41 @@ func TestTwoLinksOneNameDoesNotFlood(t *testing.T) {
 		}
 		return n
 	}
-	eventually(t, "b refuses the second lab-a", func() bool { return refusals() > 0 })
-	ups := len(a2.eventsOf("link_up"))
-	time.Sleep(4 * time.Second)
-
+	// Each attempt of the second lab-a comes up on its side and is
+	// refused at once by lab-b. The times between its link_up events are
+	// measured, not counted in a fixed window: lab-b's refusal can be
+	// seen before the second lab-a records its first link_up, and a busy
+	// machine only makes the gaps longer. Each link_up comes before the
+	// session ends and the backoff starts, so a gap is at least the
+	// backoff's shortest wait.
+	var ups []time.Time
+	deadline := time.Now().Add(20 * time.Second)
+	for len(ups) < 3 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the second lab-a came up %d times in 20s, want 3", len(ups))
+		}
+		time.Sleep(10 * time.Millisecond)
+		ups = ups[:0]
+		for _, e := range a2.eventsOf("link_up") {
+			ups = append(ups, e.Time)
+		}
+	}
+	// lab-a backs off as after any failure: 1 s, then 2 s, less 20%
+	// jitter; not every second.
+	for i, least := range []time.Duration{800 * time.Millisecond, 1600 * time.Millisecond} {
+		if gap := ups[i+1].Sub(ups[i]); gap < least {
+			t.Errorf("attempt %d of the second lab-a came %v after the one before, want at least %v", i+2, gap, least)
+		}
+	}
 	// lab-b says it once, not on every attempt.
 	if n := refusals(); n != 1 {
 		t.Errorf("lab-b logged the refusal %d times", n)
 	}
-	// lab-a backs off as after any failure: attempts at about 1 s and 3 s,
-	// not every second.
-	if n := len(a2.eventsOf("link_up")) - ups; n > 2 {
-		t.Errorf("the second lab-a came up %d more times in 4s", n)
-	}
 	// And it is told why.
-	if l := an2.Links()[0]; l.State != "refused" || l.Error != "lab-b refused the link: "+want {
-		t.Errorf("the second lab-a's link: %+v", l)
-	}
+	eventually(t, "the second lab-a is told why", func() bool {
+		l := an2.Links()[0]
+		return l.State == "refused" && l.Error == "lab-b refused the link: "+want
+	})
 }
 
 func TestFailedHandshakesThrottled(t *testing.T) {
