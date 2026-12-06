@@ -49,9 +49,12 @@ type fakeFlasher struct {
 	fail    error
 	wait    time.Duration
 	hadPort bool
+	missing error
 }
 
 func (f *fakeFlasher) Tool() string { return "faketool" }
+
+func (f *fakeFlasher) Ready() error { return f.missing }
 
 func (f *fakeFlasher) Flash(ctx context.Context, parts []FlashPart, eraseAll bool) (string, error) {
 	f.mu.Lock()
@@ -206,6 +209,37 @@ func TestSerialFlashLendsThePortAndResets(t *testing.T) {
 	}
 	if len(seen) != 2 || !strings.Contains(seen[0], "app.bin at 0x10000") || !strings.Contains(seen[1], "done") {
 		t.Fatalf("timeline: %q", seen)
+	}
+}
+
+// A tool that is not installed is found out before the port is given up:
+// closing and reopening a USB serial port can reset the chip, which must
+// not happen for a flash that never starts.
+func TestSerialFlashWithoutTheToolLeavesThePort(t *testing.T) {
+	tg, f, lines := flashTarget(t, false)
+	f.missing = errors.New("faketool not found")
+	if _, err := tg.Acquire(claude, nil); err != nil {
+		t.Fatal(err)
+	}
+	_, err := tg.SerialFlash(context.Background(), claude, "uart0", app, false)
+	var missing *ToolMissingError
+	if !errors.As(err, &missing) || err.Error() != "faketool not found" {
+		t.Fatalf("err = %v", err)
+	}
+	if f.did() != "" || lines() != "" {
+		t.Fatalf("tool ran %q, lines %q", f.did(), lines())
+	}
+	if st := tg.Status().Consoles[0]; !st.Connected || st.Transfer != nil {
+		t.Fatalf("console afterwards: %+v", st)
+	}
+	evs, _ := tg.Events().Since(0)
+	for _, e := range evs {
+		if e.Kind == "flash" {
+			t.Fatalf("timeline has a flash: %+v", e)
+		}
+	}
+	if what, _ := tg.Flashing(); what != "" {
+		t.Fatalf("board still marked as flashing: %s", what)
 	}
 }
 

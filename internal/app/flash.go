@@ -19,6 +19,13 @@ type espFlasher struct {
 // Tool implements target.Flasher.
 func (f *espFlasher) Tool() string { return config.FlashEsptool }
 
+// Ready implements target.Flasher: esptool must be found before the
+// port is closed for it.
+func (f *espFlasher) Ready() error {
+	_, err := esptool.Find(f.cfg.Program)
+	return err
+}
+
 // Flash implements target.Flasher. The port is looked up now: an adapter
 // that is found by its USB serial number may have moved.
 func (f *espFlasher) Flash(ctx context.Context, parts []target.FlashPart, eraseAll bool) (string, error) {

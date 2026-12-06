@@ -30,6 +30,7 @@ const I18N_SERVER = {"zh-CN": {
     "mesh_loop": "互联路由出现环路",
     "mesh_unreachable": "连不上对方 hub",
     "no_flasher": "这个控制台没有配置烧录工具",
+    "tool_missing": "这个 hub 上找不到烧录工具，串口和芯片都没有动",
     "no_power": "这个设备没有电源控制",
     "no_probe": "这个设备没有调试探针",
     "no_receiver": "对方没有开始接收",

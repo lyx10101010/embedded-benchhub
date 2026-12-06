@@ -175,6 +175,10 @@ type FlashPart struct {
 type Flasher interface {
 	// Tool names the program, for messages and the timeline.
 	Tool() string
+	// Ready fails when the tool cannot run, for example when it is not
+	// installed. It is asked before the port is given up, since closing
+	// and reopening a USB serial port can reset the chip.
+	Ready() error
 	// Flash writes the parts, after erasing the whole flash when
 	// eraseAll is set; without parts it only erases. It returns the
 	// tool's output and leaves the chip waiting for Reset.
@@ -183,6 +187,13 @@ type Flasher interface {
 	// reopened port.
 	Reset(set func(dtr, rts *bool) error) error
 }
+
+// ToolMissingError means the flashing tool cannot run on this hub; the
+// port and the chip were left alone.
+type ToolMissingError struct{ Err error }
+
+func (e *ToolMissingError) Error() string { return e.Err.Error() }
+func (e *ToolMissingError) Unwrap() error { return e.Err }
 
 // SerialFlashResult says how a serial flash went.
 type SerialFlashResult struct {
@@ -222,6 +233,9 @@ func (t *Target) SerialFlash(ctx context.Context, a Actor, console string, parts
 	}
 	if len(parts) > MaxFlashParts {
 		return SerialFlashResult{}, fmt.Errorf("more than %d files", MaxFlashParts)
+	}
+	if err := spec.Flasher.Ready(); err != nil {
+		return SerialFlashResult{}, &ToolMissingError{Err: err}
 	}
 	sctx, done, err := t.Session(ctx, a, "", a.Kind == KindHuman)
 	if err != nil {
