@@ -40,6 +40,10 @@ func (t *Target) beginFlash(what string, serial bool) (end func(), err error) {
 	}, nil
 }
 
+// SerialFlashLimit bounds a serial flash, which nobody stops otherwise:
+// 16 MiB written at 115200 baud takes about 25 minutes.
+const SerialFlashLimit = 30 * time.Minute
+
 // MaxFlashParts caps the files of one serial flash.
 const MaxFlashParts = 16
 
@@ -86,8 +90,10 @@ var reopenWait = 10 * time.Second
 // console's flashing tool. The caller needs control. The console's port
 // is closed while the tool runs, and nothing can be typed; afterwards the
 // port is opened again and the chip is reset, so the new firmware's
-// output is read from the console like any other. Taking control back
-// stops the tool.
+// output is read from the console like any other. Like a flash through
+// the probe, the tool runs to completion when control is taken back or
+// the caller goes away (a dropped request or mesh link): stopping it
+// halfway would leave the chip half-written. SerialFlashLimit bounds it.
 func (t *Target) SerialFlash(ctx context.Context, a Actor, console string, parts []FlashPart, eraseAll bool) (SerialFlashResult, error) {
 	spec, err := t.liveSpec(console)
 	if err != nil {
@@ -150,15 +156,17 @@ func (t *Target) SerialFlash(ctx context.Context, a Actor, console string, parts
 		}
 	}()
 	start := time.Now()
-	log, ferr := spec.Flasher.Flash(sctx, parts, eraseAll)
+	fctx, stopTool := context.WithTimeout(context.WithoutCancel(sctx), SerialFlashLimit)
+	log, ferr := spec.Flasher.Flash(fctx, parts, eraseAll)
+	stopTool()
 	close(stop)
 	resume()
 	res := SerialFlashResult{Log: log}
 
-	// The port comes back whether the tool worked or not. Wait with the
-	// caller's context: losing control must not leave this half done.
+	// The port comes back whether the tool worked or not, also when the
+	// caller is gone: nothing may be left half done.
 	deadline := time.Now().Add(reopenWait)
-	for !spec.Console.Status().Connected && time.Now().Before(deadline) && ctx.Err() == nil {
+	for !spec.Console.Status().Connected && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	_, res.Next = spec.Console.Ring().Bounds()

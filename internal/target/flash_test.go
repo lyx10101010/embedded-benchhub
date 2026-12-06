@@ -209,8 +209,7 @@ func TestSerialFlashLendsThePortAndResets(t *testing.T) {
 	}
 }
 
-// A failed flash must give the port back, and so must a person taking
-// control halfway.
+// A failed flash must give the port back.
 func TestSerialFlashGivesThePortBack(t *testing.T) {
 	tg, f, lines := flashTarget(t, false)
 	f.fail = errors.New("exit status 2")
@@ -227,34 +226,57 @@ func TestSerialFlashGivesThePortBack(t *testing.T) {
 	if lines() != "" {
 		t.Fatalf("a chip that was not flashed was reset: %s", lines())
 	}
+}
 
-	f.fail, f.wait = nil, 5*time.Second
-	done := make(chan error, 1)
-	go func() {
-		_, err := tg.SerialFlash(context.Background(), claude, "uart0", app, false)
-		done <- err
-	}()
-	deadline := time.Now().Add(time.Second)
-	for !strings.Contains(f.did(), "|") && time.Now().Before(deadline) {
-		time.Sleep(2 * time.Millisecond)
-	}
-	if _, err := tg.Acquire(alice, nil); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case err := <-done:
-		if !errors.Is(err, ErrRevoked) {
-			t.Fatalf("flash returned %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the flash did not stop when control was taken back")
-	}
-	deadline = time.Now().Add(time.Second)
-	for !tg.Status().Consoles[0].Connected && time.Now().Before(deadline) {
-		time.Sleep(2 * time.Millisecond)
-	}
-	if st := tg.Status().Consoles[0]; !st.Connected || st.Transfer != nil {
-		t.Fatalf("console after control was taken back: %+v", st)
+// A flash runs to completion when a person takes control halfway, or when
+// the caller goes away (a dropped HTTP request or mesh link): stopping the
+// tool would leave the chip half-written. The port comes back and the
+// chip is reset afterwards.
+func TestSerialFlashFinishesWhenControlOrCallerGoes(t *testing.T) {
+	for _, how := range []string{"take over", "caller gone"} {
+		t.Run(how, func(t *testing.T) {
+			tg, f, lines := flashTarget(t, false)
+			if _, err := tg.Acquire(claude, nil); err != nil {
+				t.Fatal(err)
+			}
+			f.wait = 300 * time.Millisecond
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			type result struct {
+				res SerialFlashResult
+				err error
+			}
+			done := make(chan result, 1)
+			go func() {
+				res, err := tg.SerialFlash(ctx, claude, "uart0", app, false)
+				done <- result{res, err}
+			}()
+			deadline := time.Now().Add(time.Second)
+			for f.did() == "" && time.Now().Before(deadline) {
+				time.Sleep(2 * time.Millisecond)
+			}
+			if how == "take over" {
+				if _, err := tg.Acquire(alice, nil); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				cancel()
+			}
+			select {
+			case r := <-done:
+				if r.err != nil || r.res.Log != "Hash of data verified." {
+					t.Fatalf("flash: %+v, %v", r.res, r.err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("the flash did not finish")
+			}
+			if st := tg.Status().Consoles[0]; !st.Connected || st.Transfer != nil {
+				t.Fatalf("console after the flash: %+v", st)
+			}
+			if lines() == "" {
+				t.Fatal("the flashed chip was not reset")
+			}
+		})
 	}
 }
 
