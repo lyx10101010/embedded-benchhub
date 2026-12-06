@@ -55,10 +55,6 @@ const (
 	SystemID = "system"
 )
 
-// ownerKey is what failed password logins are counted under besides the
-// address: the hub has one account with a password.
-const ownerKey = "owner"
-
 // Owner is the hub's owner, as far as authentication needs it.
 type Owner struct {
 	// Name is shown in timelines; it is never used to sign in.

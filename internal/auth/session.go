@@ -82,7 +82,8 @@ func (a *Auth) stillCurrentLocked(o Owner) (Owner, bool) {
 
 // Login checks the owner's password and starts a browser session. from is
 // the address the login comes from: failures slow down the next attempts
-// from it, and the next attempts from anywhere a little. It fails with
+// from it, and count toward a hub-wide limit that only guessing from many
+// addresses reaches (throttle.go). It fails with
 // ErrBadLogin, or with a *TooManyAttemptsError when the attempt's turn is
 // too far away.
 func (a *Auth) Login(from, password string) (string, Principal, error) {
@@ -90,7 +91,7 @@ func (a *Auth) Login(from, password string) (string, Principal, error) {
 		return "", Principal{}, err
 	}
 	ok := false
-	defer func() { a.throttle.record(from, ownerKey, ok) }()
+	defer func() { a.throttle.record(from, ok) }()
 	checked, found := a.checkPassword(password)
 	if !found {
 		return "", Principal{}, ErrBadLogin
@@ -171,7 +172,7 @@ func (a *Auth) Password(from, password string) (Principal, error) {
 		return Principal{}, err
 	}
 	ok := false
-	defer func() { a.throttle.record(from, ownerKey, ok) }()
+	defer func() { a.throttle.record(from, ok) }()
 	checked, found := a.checkPassword(password)
 	if !found {
 		return Principal{}, ErrBadLogin
@@ -196,7 +197,7 @@ var ErrTooManyAttempts = errors.New("too many failed logins")
 
 // TooManyAttemptsError refuses a password login at once, without
 // checking the password, because failed logins from the same address, or
-// from anywhere, have pushed its turn too far away.
+// from many addresses together, have pushed its turn too far away.
 type TooManyAttemptsError struct {
 	// RetryAfter is when an attempt has a turn again.
 	RetryAfter time.Duration
@@ -217,11 +218,11 @@ func retrySeconds(d time.Duration) int {
 	return max(1, int((d+time.Second-1)/time.Second))
 }
 
-// turn waits for the attempt's turn, counted by the address and for the
-// owner's password. When the turn is too far away it logs a warning, so
+// turn waits for the attempt's turn, counted by the address and against
+// the hub-wide limit. When the turn is too far away it logs a warning, so
 // the owner can see an attack in the log, and refuses the attempt.
 func (a *Auth) turn(from, via string) error {
-	retry, ok := a.throttle.wait(from, ownerKey)
+	retry, ok := a.throttle.wait(from)
 	if ok {
 		return nil
 	}

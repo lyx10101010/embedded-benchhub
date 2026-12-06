@@ -1,7 +1,6 @@
 package auth
 
 import (
-	"crypto/sha256"
 	"sync"
 	"time"
 )
@@ -12,31 +11,48 @@ import (
 const (
 	// maxComparing is how many password comparisons run at once.
 	maxComparing = 4
-	// firstDelay is how long the next attempt from an address, or for
-	// the owner's password, waits after one failure; it doubles with each further
-	// failure up to maxDelay.
+	// firstDelay is how long the next attempt from an address waits
+	// after one failure; it doubles with each further failure up to
+	// maxDelay.
 	firstDelay = 250 * time.Millisecond
 	maxDelay   = 5 * time.Second
-	// maxTracked bounds the addresses, and separately the account keys,
-	// remembered, so a flood from many addresses cannot grow memory
-	// without end.
+	// hubEvery and hubBurst are the hub-wide limit on owner's password
+	// attempts, which only a guesser using many addresses reaches: the
+	// attempts that failed or are in progress, from all addresses
+	// together, drain at one per hubEvery, and up to hubBurst of them may
+	// be outstanding before an attempt from anywhere waits for its turn.
+	//
+	// One address alone never reaches it, so a guesser cannot slow the
+	// owner's sign-in from another address: its own backoff (above) lets
+	// it fail at most 7 times in its first 13 s (at 0, 0.25, 0.75, 1.75,
+	// 3.75, 7.75 and 12.75 s) and then once per 5 s, less than half the
+	// drain of one per 2 s. Attempts it sends together take its turns one
+	// after another and are refused past maxWait, so at most 10 of its
+	// attempts are ever outstanding, a third of the 30. Reaching the
+	// limit takes more than 2 addresses at full speed for long, or a
+	// burst from about 5 fresh ones; from then on the hub as a whole
+	// gets one guess per 2 s.
+	hubEvery = 2 * time.Second
+	hubBurst = 30
+	// maxTracked bounds the addresses remembered, so a flood from many
+	// addresses cannot grow memory without end.
 	maxTracked = 4096
 	// maxWait is the longest an attempt waits for its turn. Attempts that
-	// arrive together queue up, and an attacker sending many at once for
-	// one account would otherwise hold connections, and its turns,
-	// for as long as they like; an attempt whose turn is further away is
-	// refused at once, without a comparison and without taking a turn.
+	// arrive together queue up, and an attacker sending many at once
+	// would otherwise hold connections, and its turns, for as long as
+	// they like; an attempt whose turn is further away is refused at
+	// once, without a comparison and without taking a turn.
 	maxWait = 30 * time.Second
-	// forgetAfter is how long an address or account is remembered after
-	// it was last tried.
+	// forgetAfter is how long an address is remembered after it was last
+	// tried.
 	forgetAfter = 15 * time.Minute
 )
 
 // throttle bounds concurrent password comparisons and slows down
-// guessing. Failures are counted per address and per account: the
-// address slows down one guesser, and the account slows down guessing
-// its password from many addresses. The hub has one account with a
-// password, the owner's (ownerKey).
+// guessing. Failures are counted per address, which slows down one
+// guesser without slowing anyone else, and, for the owner's password,
+// hub-wide with a limit only a guesser using many addresses reaches
+// (hubEvery, hubBurst).
 type throttle struct {
 	slots chan struct{}
 
@@ -44,17 +60,23 @@ type throttle struct {
 	first time.Duration
 	max   time.Duration
 	addrs backoff
-	names backoff
+	// hubEvery and hubBurst are the hub-wide limit; hubEvery 0 turns it
+	// off. hubNext is when the attempts counted against it will have
+	// drained (a generic cell rate algorithm): each one moves it hubEvery
+	// later, and an attempt may start once it is at most
+	// hubBurst-1 drains away.
+	hubEvery time.Duration
+	hubBurst int
+	hubNext  time.Time
 	// now and sleep are the clock; tests replace them.
 	now   func() time.Time
 	sleep func(time.Duration)
 }
 
-// backoff is the failed logins of each address, or of the account,
-// since its last success.
+// backoff is the failed logins of each address since its last success.
 type backoff map[string]failures
 
-// failures is the failed logins of one address or account.
+// failures is the failed logins of one address.
 type failures struct {
 	n int
 	// pending is the attempts that have taken a turn and not finished. A
@@ -65,7 +87,7 @@ type failures struct {
 	// turn from it before it starts, so attempts that arrive together
 	// run one after another instead of all at once.
 	next time.Time
-	// last is when the address or name was last tried, to forget it.
+	// last is when the address was last tried, to forget it.
 	last time.Time
 }
 
@@ -75,17 +97,12 @@ func newThrottle() *throttle {
 		first: firstDelay,
 		max:   maxDelay,
 		addrs: make(backoff),
-		names: make(backoff),
 		now:   time.Now,
 		sleep: time.Sleep,
-	}
-}
 
-// nameKey is the key of an account's failures: a fixed-size digest, so a
-// key of any length takes the same memory.
-func nameKey(name string) string {
-	sum := sha256.Sum256([]byte(name))
-	return string(sum[:])
+		hubEvery: hubEvery,
+		hubBurst: hubBurst,
+	}
 }
 
 // delayLocked is the delay that n failures earn.
@@ -142,41 +159,40 @@ func (b backoff) makeRoomLocked(now time.Time) {
 	}
 }
 
-// wait holds an attempt for name from the address from until its turn.
-// The turn is taken under the lock and the wait happens outside it: the
-// next attempt from the same address, or for the same name, comes a delay
-// later, however many arrive together. When the turn is more than maxWait
-// away it returns at once with ok false and how long until an attempt
-// would have a turn again; the attempt then fails without taking one.
-func (th *throttle) wait(from, name string) (retry time.Duration, ok bool) {
-	return th.turn(from, name, true)
+// wait holds a password attempt from the address from until its turn,
+// counted by the address and against the hub-wide limit. The turn is
+// taken under the lock and the wait happens outside it: the next attempt
+// from the same address comes a delay later, however many arrive
+// together. When the turn is more than maxWait away it returns at once
+// with ok false and how long until an attempt would have a turn again;
+// the attempt then fails without taking one.
+func (th *throttle) wait(from string) (retry time.Duration, ok bool) {
+	return th.turn(from, true)
 }
 
 // waitAddr is wait for an attempt counted by its address only.
 func (th *throttle) waitAddr(from string) (retry time.Duration, ok bool) {
-	return th.turn(from, "", false)
+	return th.turn(from, false)
 }
 
-// turn is wait, by the address and, with byName, by the name.
-func (th *throttle) turn(from, name string, byName bool) (retry time.Duration, ok bool) {
+// turn is wait, by the address and, with hub, against the hub-wide limit.
+func (th *throttle) turn(from string, hub bool) (retry time.Duration, ok bool) {
 	th.mu.Lock()
 	if th.first <= 0 {
 		th.mu.Unlock()
 		return 0, true
 	}
+	hub = hub && th.hubEvery > 0
 	now := th.now()
-	key := nameKey(name)
 	fa := th.addrs.currentLocked(from, now)
-	var fn failures
-	if byName {
-		fn = th.names.currentLocked(key, now)
-	}
 	slot := now
 	if fa.next.After(slot) {
 		slot = fa.next
 	}
-	if fn.next.After(slot) {
-		slot = fn.next
+	if hub {
+		if h := th.hubNext.Add(-time.Duration(th.hubBurst-1) * th.hubEvery); h.After(slot) {
+			slot = h
+		}
 	}
 	if d := slot.Sub(now); d > maxWait {
 		th.mu.Unlock()
@@ -184,14 +200,12 @@ func (th *throttle) turn(from, name string, byName bool) (retry time.Duration, o
 	}
 	// The attempts in flight, and this one, may fail: the next turn is as
 	// far away as if they had.
-	for _, f := range []*failures{&fa, &fn} {
-		f.next = slot.Add(th.delayLocked(f.n + f.pending + 1))
-		f.pending++
-		f.last = now
-	}
+	fa.next = slot.Add(th.delayLocked(fa.n + fa.pending + 1))
+	fa.pending++
+	fa.last = now
 	th.addrs.putLocked(from, fa, now)
-	if byName {
-		th.names.putLocked(key, fn, now)
+	if hub {
+		th.hubNext = later(th.hubNext, slot).Add(th.hubEvery)
 	}
 	th.mu.Unlock()
 	if d := slot.Sub(now); d > 0 {
@@ -200,17 +214,28 @@ func (th *throttle) turn(from, name string, byName bool) (retry time.Duration, o
 	return 0, true
 }
 
-// record notes the outcome of an attempt for name from the address from,
-// which took a turn with wait. A success forgets the failures of that
-// address and that name only: signing in to one's own account does not
-// reset another's. Turns other attempts in flight took stay as they are.
-func (th *throttle) record(from, name string, ok bool) {
-	th.recordKeys(from, name, true, ok)
+// later is the later of a and b.
+func later(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
 }
 
-// recordAddr is record for an attempt that took its turn with waitAddr.
-func (th *throttle) recordAddr(from string, ok bool) {
-	th.recordKeys(from, "", false, ok)
+// record notes the outcome of an attempt from the address from, which
+// took a turn with wait. A success forgets the failures of that address
+// only, and gives back its share of the hub-wide limit; a failure keeps
+// it. Turns other attempts in flight took stay as they are.
+func (th *throttle) record(from string, ok bool) {
+	th.recordAddr(from, ok)
+	if !ok {
+		return
+	}
+	th.mu.Lock()
+	defer th.mu.Unlock()
+	if th.hubEvery > 0 {
+		th.hubNext = th.hubNext.Add(-th.hubEvery)
+	}
 }
 
 // skipAddr ends an attempt that took its turn with waitAddr without
@@ -230,38 +255,29 @@ func (th *throttle) skipAddr(from string) {
 	th.addrs.putLocked(from, f, now)
 }
 
-// recordKeys is record, by the address and, with byName, by the name.
-func (th *throttle) recordKeys(from, name string, byName, ok bool) {
+// recordAddr notes the outcome of an attempt from the address from, which
+// took its turn with waitAddr: a success forgets that address's failures.
+func (th *throttle) recordAddr(from string, ok bool) {
 	th.mu.Lock()
 	defer th.mu.Unlock()
 	now := th.now()
-	type entry struct {
-		b   backoff
-		key string
-	}
-	entries := []entry{{th.addrs, from}}
-	if byName {
-		entries = append(entries, entry{th.names, nameKey(name)})
-	}
-	for _, e := range entries {
-		f := e.b.currentLocked(e.key, now)
-		f.pending = max(0, f.pending-1)
-		if ok {
-			f.n = 0
-			f.next = time.Time{}
-			if f.pending > 0 {
-				// The next turn still comes after the attempts in flight.
-				f.next = now.Add(th.delayLocked(f.pending))
-			}
-		} else {
-			f.n++
-			f.last = now
-			if next := now.Add(th.delayLocked(f.n)); next.After(f.next) {
-				f.next = next
-			}
+	f := th.addrs.currentLocked(from, now)
+	f.pending = max(0, f.pending-1)
+	if ok {
+		f.n = 0
+		f.next = time.Time{}
+		if f.pending > 0 {
+			// The next turn still comes after the attempts in flight.
+			f.next = now.Add(th.delayLocked(f.pending))
 		}
-		e.b.putLocked(e.key, f, now)
+	} else {
+		f.n++
+		f.last = now
+		if next := now.Add(th.delayLocked(f.n)); next.After(f.next) {
+			f.next = next
+		}
 	}
+	th.addrs.putLocked(from, f, now)
 }
 
 // compare runs one password comparison when a slot is free.
@@ -273,8 +289,8 @@ func (th *throttle) compare(hash, password []byte) error {
 
 // SetLoginBackoff changes the delay after failed password logins: first
 // after one failure, doubling with each further one up to max. 0 turns
-// the delay off. The defaults are 250 ms and 5 s; tests that fail many
-// logins on purpose use shorter ones.
+// the delay, and the hub-wide limit, off. The defaults are 250 ms and
+// 5 s; tests that fail many logins on purpose use shorter ones.
 func (a *Auth) SetLoginBackoff(first, max time.Duration) {
 	a.throttle.mu.Lock()
 	defer a.throttle.mu.Unlock()

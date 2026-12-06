@@ -89,23 +89,101 @@ func TestFailedLoginsSlowDown(t *testing.T) {
 	}
 }
 
-// The hub has one password: failures slow down the next attempts from
-// any address, so guessing from many addresses gains nothing. The owner's
-// right password waits its turn too, then starts over.
-func TestFailedLoginsSlowDownFromAnywhere(t *testing.T) {
+// Guessing from one address never slows the owner's sign-in from
+// another: not after hundreds of failures one after another, nor while it
+// has many attempts in flight at once.
+func TestFailuresFromOneAddressDoNotSlowAnother(t *testing.T) {
 	a := testAuth(t)
 	_, attempt := fakeClock(a)
-	want := []time.Duration{0, 250 * time.Millisecond, 500 * time.Millisecond, time.Second}
-	for i, w := range want {
-		if d, ok := attempt(fmt.Sprintf("198.51.100.%d", i), "", "wrong-password", i%2 == 0); ok || d != w {
-			t.Fatalf("attempt %d from a new address: waited %v, ok %v; want %v", i+1, d, ok, w)
+	const attacker, owner = "198.51.100.7", "192.0.2.7"
+	for i := range 300 {
+		if _, ok := attempt(attacker, "", "wrong-password", i%2 == 0); ok {
+			t.Fatal("a wrong password was accepted")
+		}
+		if i%25 != 0 {
+			continue
+		}
+		if d, ok := attempt(owner, "", "alice-password", i%50 == 0); !ok || d != 0 {
+			t.Fatalf("after %d failures from another address the owner waited %v, ok %v", i+1, d, ok)
 		}
 	}
-	if d, ok := attempt("192.0.2.21", "", "alice-password", false); !ok || d != 2*time.Second {
-		t.Fatalf("the right password: waited %v, ok %v", d, ok)
+	// A wrong password from the owner's address is that address's own
+	// failure: it waits nothing either.
+	if d, ok := attempt(owner, "", "wrong-password", false); ok || d != 0 {
+		t.Fatalf("the owner's typo waited %v, ok %v", d, ok)
 	}
-	if d, _ := attempt("192.0.2.22", "", "wrong-password", false); d != 0 {
-		t.Fatalf("a failure after the success waited %v", d)
+
+	// Many attempts at once from one fresh address: they take its turns
+	// one after another, and those past maxWait are refused, so they
+	// stay well under the hub-wide limit.
+	th := a.throttle
+	th.sleep = func(time.Duration) {}
+	const burst = "203.0.113.7"
+	took := 0
+	for range 100 {
+		if _, ok := th.wait(burst); ok {
+			took++
+		}
+	}
+	if took == 0 || took > 10 {
+		t.Fatalf("%d of 100 attempts at once took a turn", took)
+	}
+	th.sleep = func(d time.Duration) { t.Fatalf("another address waited %v", d) }
+	if _, ok := th.wait("192.0.2.8"); !ok {
+		t.Fatal("another address was refused")
+	}
+	th.record("192.0.2.8", true)
+}
+
+// Guessing from many addresses together reaches the hub-wide limit: past
+// hubBurst outstanding failures, an attempt from anywhere, even with the
+// right password from a fresh address, waits its turn, one per hubEvery,
+// and is refused when the turn is more than maxWait away.
+func TestBroadAttackHitsTheHubWideLimit(t *testing.T) {
+	a := testAuth(t)
+	clock, attempt := fakeClock(a)
+	start := *clock
+	// Each address fails once: its own backoff never delays it.
+	for i := range hubBurst {
+		if d, ok := attempt(fmt.Sprintf("198.51.100.%d", i), "", "wrong-password", i%2 == 0); ok || d != 0 {
+			t.Fatalf("failure %d from a fresh address: waited %v, ok %v", i+1, d, ok)
+		}
+	}
+	if !clock.Equal(start) {
+		t.Fatalf("the clock moved by %v", clock.Sub(start))
+	}
+	if d, ok := attempt("192.0.2.70", "", "alice-password", false); !ok || d != hubEvery {
+		t.Fatalf("the right password at the limit: waited %v, ok %v; want %v", d, ok, hubEvery)
+	}
+	// The success gave its share back: the next attempt waits only for
+	// the drain since.
+	if d, _ := attempt("192.0.2.71", "", "wrong-password", true); d != 0 {
+		t.Fatalf("after the success: waited %v", d)
+	}
+	if d, _ := attempt("192.0.2.72", "", "wrong-password", false); d != hubEvery {
+		t.Fatalf("the next failure: waited %v, want %v", d, hubEvery)
+	}
+
+	// Attempts that arrive together queue for hub-wide turns, and those
+	// past maxWait are refused at once, whatever their address.
+	a.throttle.sleep = func(time.Duration) {}
+	refused := false
+	for i := range 100 {
+		if _, ok := a.throttle.wait(fmt.Sprintf("203.0.113.%d", i)); !ok {
+			refused = true
+			break
+		}
+	}
+	if !refused {
+		t.Fatal("no attempt was refused at the hub-wide limit")
+	}
+	_, _, err := a.Login("192.0.2.73", "alice-password")
+	if !errors.Is(err, ErrTooManyAttempts) {
+		t.Fatalf("the right password past the hub-wide limit: %v", err)
+	}
+	// Mesh handshakes and setup codes count by address only.
+	if _, ok := a.throttle.waitAddr("192.0.2.74"); !ok {
+		t.Fatal("a handshake was refused by the hub-wide limit")
 	}
 }
 
@@ -172,8 +250,8 @@ func TestTooManyAttemptsIsReportedAndLogged(t *testing.T) {
 	if _, _, err := a.Login("192.0.2.60", "wrong-password"); !errors.Is(err, ErrBadLogin) {
 		t.Fatalf("first failure: %v", err)
 	}
-	// From another address, so only the owner's turn is too far away.
-	const other = "198.51.100.60"
+	// From the same address, whose turn is now too far away.
+	const other = "192.0.2.60"
 	_, err := a.Password(other, "alice-password")
 	var many *TooManyAttemptsError
 	if !errors.As(err, &many) || !errors.Is(err, ErrTooManyAttempts) || errors.Is(err, ErrBadLogin) ||
@@ -217,7 +295,7 @@ func TestLoginTurnsDoNotQueueWithoutEnd(t *testing.T) {
 		t.Fatalf("%d of 20 attempts compared a password", compared)
 	}
 	before := compared
-	if _, ok := password(a, "192.0.2.41", "bob", "bob-password"); ok || compared != before {
+	if _, ok := password(a, "192.0.2.40", "bob", "alice-password"); ok || compared != before {
 		t.Fatalf("an attempt past maxWait: ok %v, compared %d", ok, compared-before)
 	}
 }
@@ -229,16 +307,18 @@ func TestFailedLoginsMemoryIsBounded(t *testing.T) {
 	compare := compareHash
 	t.Cleanup(func() { compareHash = compare })
 	compareHash = func([]byte, []byte) error { return errors.New("mismatch") }
-	// The delay is off in quick; the bound must hold with it on too.
+	// The delay is off in quick; the bound must hold with it on too. The
+	// hub-wide limit would make the flood wait for real.
 	a.SetLoginBackoff(time.Nanosecond, time.Nanosecond)
+	a.throttle.hubEvery = 0
 	for i := range maxTracked + 100 {
 		password(a, fmt.Sprintf("198.51.%d.%d", i/256, i%256), fmt.Sprintf("nobody%d", i), "x")
 	}
 	a.throttle.mu.Lock()
-	addrs, names := len(a.throttle.addrs), len(a.throttle.names)
+	addrs := len(a.throttle.addrs)
 	a.throttle.mu.Unlock()
-	if addrs > maxTracked || names > maxTracked {
-		t.Fatalf("%d addresses and %d names remembered, at most %d each allowed", addrs, names, maxTracked)
+	if addrs > maxTracked {
+		t.Fatalf("%d addresses remembered, at most %d allowed", addrs, maxTracked)
 	}
 }
 
