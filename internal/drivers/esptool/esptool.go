@@ -10,7 +10,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/proc"
@@ -33,6 +36,47 @@ type Config struct {
 	Chip string
 	// Baud is the speed while writing (default DefaultBaud).
 	Baud int
+
+	// major is the installed esptool's major version, 0 when unknown.
+	major int
+}
+
+// versions remembers the major version of each esptool command line, so
+// that it is asked once and not before every flash.
+var versions sync.Map
+
+var versionRE = regexp.MustCompile(`(?m)^esptool(?:\.py)? v(\d+)\.`)
+
+// majorVersion reads the major version from what "esptool version"
+// prints, or 0.
+func majorVersion(out string) int {
+	m := versionRE.FindStringSubmatch(out)
+	if m == nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(m[1])
+	return n
+}
+
+// majorOf asks esptool for its version. A failure means 0, and the old
+// names, which esptool 5 still takes.
+func majorOf(ctx context.Context, argv []string) int {
+	key := strings.Join(argv, "\x00")
+	if v, ok := versions.Load(key); ok {
+		return v.(int)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, argv[0], append(argv[1:len(argv):len(argv)], "version")...)
+	proc.HideWindow(cmd)
+	out := &proc.Tail{Max: 4 << 10}
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := proc.Run(cmd); err != nil {
+		return 0
+	}
+	n := majorVersion(out.String())
+	versions.Store(key, n)
+	return n
 }
 
 // Part is one file and the flash offset it goes to.
@@ -105,12 +149,18 @@ func (c Config) Args(parts []Part, eraseAll bool) ([]string, error) {
 	if chip == "" {
 		chip = "auto"
 	}
-	args := []string{"--chip", chip, "--port", c.Port, "--baud", fmt.Sprint(baud),
-		"--before", "default_reset", "--after", "no_reset"}
-	if len(parts) == 0 {
-		return append(args, "erase_flash"), nil
+	// esptool 5 spells its commands and choices with hyphens, and warns
+	// about the old names on every run.
+	sep := "_"
+	if c.major >= 5 {
+		sep = "-"
 	}
-	args = append(args, "write_flash")
+	args := []string{"--chip", chip, "--port", c.Port, "--baud", fmt.Sprint(baud),
+		"--before", "default" + sep + "reset", "--after", "no" + sep + "reset"}
+	if len(parts) == 0 {
+		return append(args, "erase"+sep+"flash"), nil
+	}
+	args = append(args, "write"+sep+"flash")
 	if eraseAll {
 		args = append(args, "--erase-all")
 	}
@@ -126,11 +176,15 @@ func (c Config) Args(parts []Part, eraseAll bool) ([]string, error) {
 // Flash runs esptool and returns what it printed. The serial port must
 // be closed by everyone else while it runs.
 func (c Config) Flash(ctx context.Context, parts []Part, eraseAll bool) (string, error) {
-	args, err := c.Args(parts, eraseAll)
-	if err != nil {
+	if _, err := c.Args(parts, eraseAll); err != nil {
 		return "", err
 	}
 	argv, err := Find(c.Program)
+	if err != nil {
+		return "", err
+	}
+	c.major = majorOf(ctx, argv)
+	args, err := c.Args(parts, eraseAll)
 	if err != nil {
 		return "", err
 	}

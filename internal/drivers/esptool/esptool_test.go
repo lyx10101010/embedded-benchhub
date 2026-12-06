@@ -125,3 +125,32 @@ func TestReset(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// esptool 5 renamed its commands and choices and warns about the old
+// names on every run; a later version may drop them.
+func TestArgsUseTheNamesOfEsptool5(t *testing.T) {
+	c := Config{Port: "COM13", Chip: "esp32s3", major: 5}
+	got, err := c.Args([]Part{{File: "app.bin", Address: 0x20000}}, true)
+	want := "--chip esp32s3 --port COM13 --baud 460800 --before default-reset --after no-reset write-flash --erase-all 0x20000 app.bin"
+	if err != nil || strings.Join(got, " ") != want {
+		t.Fatalf("got %s (%v)", strings.Join(got, " "), err)
+	}
+	got, _ = c.Args(nil, true)
+	if s := strings.Join(got, " "); !strings.HasSuffix(s, "--after no-reset erase-flash") {
+		t.Fatalf("erase: %s", s)
+	}
+}
+
+func TestMajorVersion(t *testing.T) {
+	for out, want := range map[string]int{
+		"esptool v5.7.0\n5.7.0\n":    5,
+		"esptool.py v4.8.1\n4.8.1\n": 4,
+		"esptool v10.0.0":            10,
+		"something else":             0,
+		"":                           0,
+	} {
+		if got := majorVersion(out); got != want {
+			t.Errorf("%q: got %d, want %d", out, got, want)
+		}
+	}
+}
