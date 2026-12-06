@@ -71,6 +71,10 @@ func serverSource(t *testing.T) string {
 	return b.String()
 }
 
+// patternVerbs are the format verbs app.js's serverPatterns turns into
+// groups; TestServerPatternsKnowTheirVerbs keeps the two in step.
+const patternVerbs = "sqdvwxtc"
+
 var (
 	goVerb      = regexp.MustCompile(`%[-+# 0-9.]*[a-zA-Z]`)
 	placeholder = regexp.MustCompile(`\{(\d+)\}`)
@@ -91,7 +95,13 @@ func TestServerMessagesAreTheServers(t *testing.T) {
 		if !strings.Contains(src, strconv.Quote(en)) && !strings.Contains(src, "`"+en+"`") {
 			t.Errorf("server-i18n.js translates %q, which the server no longer writes", en)
 		}
-		verbs := len(goVerb.FindAllString(strings.ReplaceAll(en, "%%", ""), -1))
+		found := goVerb.FindAllString(strings.ReplaceAll(en, "%%", ""), -1)
+		for _, v := range found {
+			if !strings.ContainsRune(patternVerbs, rune(v[len(v)-1])) {
+				t.Errorf("%q: app.js's serverPatterns does not know the verb %s, so the template never matches", en, v)
+			}
+		}
+		verbs := len(found)
 		seen := map[int]bool{}
 		for _, m := range placeholder.FindAllStringSubmatch(tr, -1) {
 			n, _ := strconv.Atoi(m[1])
@@ -107,6 +117,20 @@ func TestServerMessagesAreTheServers(t *testing.T) {
 	for code := range zh.Codes {
 		if !strings.Contains(src, strconv.Quote(code)) {
 			t.Errorf("server-i18n.js explains the code %q, which the server no longer sends", code)
+		}
+	}
+}
+
+// The verbs the test above accepts are the ones app.js handles.
+func TestServerPatternsKnowTheirVerbs(t *testing.T) {
+	js := string(mustRead(t, "static/app.js"))
+	want := "%[-+# 0-9.]*[" + patternVerbs + "]"
+	if n := strings.Count(js, want); n != 2 {
+		t.Errorf("app.js matches the verbs with %s %d times, want 2 (the test and the split in serverPatterns)", want, n)
+	}
+	for _, guard := range []string{"msg.length > serverPatternMax", "const serverPatternMax = 2048;", `"([0-9a-fA-F]+)"`} {
+		if !strings.Contains(js, guard) {
+			t.Errorf("app.js lacks %s", guard)
 		}
 	}
 }

@@ -341,12 +341,19 @@
     return lead ? `${lead}（${msg}）` : msg;
   }
 
+  // serverPatternMax is the longest message matched against the
+  // templates. A lazy group backtracks a long way on a long message that
+  // almost matches, and error text from another hub is shown here too: a
+  // hostile or broken peer must not freeze the page. Real errors are far
+  // shorter.
+  const serverPatternMax = 2048;
+
   // translateServer is tServer without the fallback; depth bounds the
   // recursion into wrapped errors.
   function translateServer(msg, table, depth) {
     if (depth > 6) return msg;
     if (Object.hasOwn(table.messages, msg)) return table.messages[msg];
-    for (const p of serverPatterns(table)) {
+    for (const p of msg.length > serverPatternMax ? [] : serverPatterns(table)) {
       const m = p.re.exec(msg);
       if (!m) continue;
       return p.zh.replace(/\{(\d+)\}/g, (all, i) => {
@@ -367,16 +374,18 @@
   // serverPatterns turns the templates of table that hold format verbs
   // into regular expressions, the longest first so the most specific wins.
   // %w and %v are errors as often as not, and are translated in turn.
+  // The verbs here are the ones serverPatterns knows; serveri18n_test.go
+  // rejects a template with any other.
   const serverPatternCache = new Map();
   function serverPatterns(table) {
     let list = serverPatternCache.get(table);
     if (list) return list;
     list = [];
     for (const [en, zh] of Object.entries(table.messages)) {
-      if (!/%[-+# 0-9.]*[sqdvwxt]/.test(en)) continue;
+      if (!/%[-+# 0-9.]*[sqdvwxtc]/.test(en)) continue;
       const wrapped = [];
       let literal = 0;
-      const src = en.split(/(%[-+# 0-9.]*[sqdvwxt]|%%)/).map((part, k) => {
+      const src = en.split(/(%[-+# 0-9.]*[sqdvwxtc]|%%)/).map((part, k) => {
         if (k % 2 === 0) {
           literal += part.length;
           return part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -386,6 +395,8 @@
         wrapped.push(verb === "w" || verb === "v");
         if (verb === "q") return '(".*?")';
         if (verb === "d") return "(-?\\d+)";
+        if (verb === "x") return part.includes("#") ? "(0x[0-9a-fA-F]+)" : "([0-9a-fA-F]+)";
+        if (verb === "c") return "(.)";
         return "(.+?)";
       }).join("");
       // A template that is all verbs would match anything.

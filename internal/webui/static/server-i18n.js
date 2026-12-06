@@ -1,6 +1,6 @@
 // Translations of the server's error messages, for tServer in app.js.
 // "messages" is keyed by the exact Go format string of an error in the
-// server's code (errors.New, fmt.Errorf); its %s, %q, %d, %v and %w are
+// server's code (errors.New, fmt.Errorf); its %s, %q, %d, %x, %c, %t, %v and %w are
 // the values, filled into the translation's {1}, {2}, … in order. "codes"
 // says in a line what an error's code means, for a message no template
 // covers. The file holds only this table, as JSON after
