@@ -24,6 +24,9 @@ type Manager interface {
 	// control the user holds. An administrator may not remove themselves
 	// (target.ErrForbidden).
 	RemoveUser(by auth.Principal, name string) error
+	// RenameUser renames the user old to name on behalf of by. Grants and
+	// sessions follow; control the user holds is released.
+	RenameUser(by auth.Principal, old, name string) (UserInfo, error)
 	// RotateUserToken gives a user a new token; the old one stops working.
 	RotateUserToken(name string) (UserInfo, error)
 	// UserGrants returns a user's grants on every device.
@@ -206,6 +209,11 @@ type UserUpdate struct {
 	SSHKeys *[]string `json:"ssh_keys,omitempty"`
 }
 
+// UserRename is the body of a user's rename: the new name.
+type UserRename struct {
+	Name string `json:"name"`
+}
+
 // SettingsUpdate is a partial settings change.
 type SettingsUpdate struct {
 	// IdleRelease is a Go duration, or a number of minutes; "0" is never.
@@ -346,6 +354,15 @@ func (s *Server) userRoutes(admin func(string, http.HandlerFunc)) {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	})
+	admin("POST /api/v1/admin/users/{name}/rename", func(w http.ResponseWriter, r *http.Request) {
+		var u UserRename
+		if err := decode(r, &u); err != nil {
+			writeErr(w, err)
+			return
+		}
+		out, err := s.Manager.RenameUser(principal(r), r.PathValue("name"), u.Name)
+		reply(w, http.StatusOK, out, err)
 	})
 	admin("POST /api/v1/admin/users/{name}/token", func(w http.ResponseWriter, r *http.Request) {
 		out, err := s.Manager.RotateUserToken(r.PathValue("name"))

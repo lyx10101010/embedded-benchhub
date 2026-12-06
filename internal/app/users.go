@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/api"
 	"github.com/lyx10101010/embedded-benchhub/internal/auth"
@@ -122,6 +123,39 @@ func (a *App) RemoveUser(by auth.Principal, name string) error {
 	return nil
 }
 
+// RenameUser renames the user old to name. Grants and browser sessions
+// follow the user to the new name; token, password and SSH keys stay.
+// Control the user holds on any board is released, since it is held under
+// the old name. Connections that authenticated under the old name, such
+// as open console streams and SSH sessions, end and are opened again
+// under the new one.
+func (a *App) RenameUser(by auth.Principal, old, name string) (api.UserInfo, error) {
+	name = strings.TrimSpace(name)
+	var gone target.Actor
+	next, err := a.changeUsersRenaming(old, name, func(c *config.Config) error {
+		u, ok := c.User(old)
+		if !ok {
+			return noUser(old)
+		}
+		gone = target.Actor{Kind: target.Kind(u.Kind), Name: u.Name}
+		if err := c.RenameUser(old, name); err != nil {
+			return errConfig{err}
+		}
+		return nil
+	})
+	if err != nil {
+		return api.UserInfo{}, err
+	}
+	saved, _ := next.User(name)
+	if old != name {
+		for _, t := range a.Registry.All() {
+			t.Release(gone, nil)
+		}
+		a.logger.Info("user renamed", "old", old, "new", name, "by", by.Actor.String())
+	}
+	return userInfo(*saved), nil
+}
+
 // RotateUserToken gives a user a new token; the old one stops working at
 // once.
 func (a *App) RotateUserToken(name string) (api.UserInfo, error) {
@@ -223,6 +257,14 @@ func applyUserUpdate(u *config.User, up api.UserUpdate, hash *string) {
 // to work: tokens, sessions, SSH keys and access levels. It returns the
 // configuration now in use, which nobody changes any more.
 func (a *App) changeUsers(change func(*config.Config) error) (*config.Config, error) {
+	return a.changeUsersRenaming("", "", change)
+}
+
+// changeUsersRenaming is changeUsers for a change that renames the user
+// from to to: the user's sessions follow to the new name in the same step
+// as the users change, so they do not end with the old name. Empty names
+// rename nobody.
+func (a *App) changeUsersRenaming(from, to string, change func(*config.Config) error) (*config.Config, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	next := a.cfg.Clone()
@@ -247,7 +289,7 @@ func (a *App) changeUsers(change func(*config.Config) error) (*config.Config, er
 	// browser streams and SSH sessions check what their user may still
 	// watch as soon as the users change.
 	a.applyAccessLocked()
-	a.Auth.SetUsers(usersOf(next))
+	a.Auth.SetUsersRenaming(usersOf(next), from, to)
 	// The last administrator who could sign in may be gone, or the first
 	// one here.
 	a.syncSetupLocked(true)

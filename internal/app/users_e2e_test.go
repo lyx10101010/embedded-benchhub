@@ -432,6 +432,107 @@ func TestAdminCannotRemoveSelf(t *testing.T) {
 	}
 }
 
+// Renaming a user keeps the token, the password, the grants and the
+// browser sessions under the new name; control held under the old name is
+// released. Only administrators may rename, and only to a free, valid
+// name.
+func TestRenameUser(t *testing.T) {
+	b := newDisconnectedBench(t, withPassword(t, "alice", "alice-password"))
+	code, in := b.login("alice", "alice-password")
+	session, _ := in["token"].(string)
+	if code != 200 || session == "" {
+		t.Fatalf("login: %d %v", code, in)
+	}
+	if code, body := b.rest("POST", "/api/v1/targets/board-01/control/acquire", session, nil); code != 200 {
+		t.Fatalf("alice acquires: %d %v", code, body)
+	}
+
+	// Refused: not an administrator, unknown user, bad, reserved or taken
+	// name, a bad body. Nothing changes.
+	if code, body := b.rest("POST", "/api/v1/admin/users/alice/rename", humanSecret, map[string]any{"name": "alicia"}); code != http.StatusForbidden || body["code"] != "admin_only" {
+		t.Fatalf("alice renames herself without admin: %d %v", code, body)
+	}
+	if code, body := b.rest("POST", "/api/v1/admin/users/claude/rename", agentSecret, map[string]any{"name": "claudia"}); code != http.StatusForbidden {
+		t.Fatalf("an agent renames itself: %d %v", code, body)
+	}
+	if code, body := b.admin("POST", "/api/v1/admin/users/nobody/rename", map[string]any{"name": "somebody"}); code != http.StatusNotFound || body["code"] != "not_found" {
+		t.Fatalf("rename an unknown user: %d %v", code, body)
+	}
+	for why, body := range map[string]map[string]any{
+		"bad name":       {"name": "Alice Smith"},
+		"empty name":     {"name": ""},
+		"slash":          {"name": "a/b"},
+		"reserved local": {"name": "local"},
+		"reserved self":  {"name": "benchhub"},
+		"taken":          {"name": "watcher"},
+		"unknown field":  {"name": "alicia", "kind": "agent"},
+		"not a string":   {"name": 7},
+	} {
+		if code, out := b.admin("POST", "/api/v1/admin/users/alice/rename", body); code != http.StatusBadRequest {
+			t.Errorf("%s: %d %v", why, code, out)
+		}
+	}
+	if code, me := b.rest("GET", "/api/v1/whoami", session, nil); code != 200 || me["actor"].(map[string]any)["name"] != "alice" {
+		t.Fatalf("alice after refused renames: %d %v", code, me)
+	}
+	tg, _ := b.app.Registry.Get("board-01")
+	if c := tg.Control(); c.State == "free" {
+		t.Fatalf("a refused rename released control: %+v", c)
+	}
+
+	code, out := b.admin("POST", "/api/v1/admin/users/alice/rename", map[string]any{"name": "alicia"})
+	if code != 200 || out["name"] != "alicia" || out["token"] != humanSecret || out["has_password"] != true || out["kind"] != "human" {
+		t.Fatalf("rename alice: %d %v", code, out)
+	}
+	for what, secret := range map[string]string{"token": humanSecret, "session": session} {
+		if code, me := b.rest("GET", "/api/v1/whoami", secret, nil); code != 200 || me["actor"].(map[string]any)["name"] != "alicia" {
+			t.Fatalf("alice's %s after the rename: %d %v", what, code, me)
+		}
+	}
+	if code, _ := b.login("alice", "alice-password"); code != http.StatusUnauthorized {
+		t.Fatalf("the old name logs in: %d", code)
+	}
+	if code, _ := b.login("alicia", "alice-password"); code != 200 {
+		t.Fatalf("the new name does not log in: %d", code)
+	}
+	if c := tg.Control(); c.State != "free" {
+		t.Fatalf("control held under the old name: %+v", c)
+	}
+	// The grant moved: alicia still manages board-01.
+	if code, body := b.rest("GET", "/api/v1/targets/board-01", session, nil); code != 200 || body["your_level"] != "manage" {
+		t.Fatalf("alicia's level on board-01: %d %v", code, body)
+	}
+	saved, err := config.Load(b.app.Settings().ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := saved.User("alice"); ok {
+		t.Fatal("the saved users still have alice")
+	}
+	if u, ok := saved.User("alicia"); !ok || u.Token != humanSecret || u.PasswordHash == "" {
+		t.Fatalf("saved alicia: %+v %v", u, ok)
+	}
+	if g := saved.GrantsOf("alicia"); len(g) != 1 || g[0].Target != "board-01" || g[0].Level != "manage" {
+		t.Fatalf("alicia's saved grants: %+v", g)
+	}
+	if g := saved.GrantsOf("alice"); len(g) != 0 {
+		t.Fatalf("grants left under the old name: %+v", g)
+	}
+
+	// An administrator may rename themselves and keeps the session.
+	code, in = b.login(adminName, adminPassword)
+	adaSession, _ := in["token"].(string)
+	if code != 200 {
+		t.Fatalf("ada logs in: %d %v", code, in)
+	}
+	if code, out := b.rest("POST", "/api/v1/admin/users/"+adminName+"/rename", adaSession, map[string]any{"name": "ada2"}); code != 200 || out["name"] != "ada2" || out["admin"] != true {
+		t.Fatalf("ada renames herself: %d %v", code, out)
+	}
+	if code, me := b.rest("GET", "/api/v1/whoami", adaSession, nil); code != 200 || me["actor"].(map[string]any)["name"] != "ada2" || me["admin"] != true {
+		t.Fatalf("ada's session after renaming herself: %d %v", code, me)
+	}
+}
+
 // Renaming a device keeps its grants, whether the edit sends them back or
 // leaves them out.
 func TestRenameKeepsGrants(t *testing.T) {
