@@ -313,3 +313,17 @@ func TestAccessRevision(t *testing.T) {
 		seen[r] = true
 	}
 }
+
+// The names of the person at a loopback GDB port and of benchhub itself
+// can never be a user's, so nobody signs in as them and no grant names
+// them.
+func TestReservedNames(t *testing.T) {
+	for _, name := range []string{"local", "benchhub"} {
+		if err := CheckUserName(name); err == nil || !strings.Contains(err.Error(), "reserved") {
+			t.Errorf("CheckUserName(%q) = %v, want reserved", name, err)
+		}
+	}
+	if err := CheckUserName("locally"); err != nil {
+		t.Errorf("a name that only starts with local: %v", err)
+	}
+}

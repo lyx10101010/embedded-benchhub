@@ -96,6 +96,39 @@ func TestLocalHeaderGrantsNothing(t *testing.T) {
 	}
 }
 
+// IsLocal accepts only a request from this machine, addressed to it by a
+// loopback name, and not started by a page of another origin: DNS
+// rebinding (a hostile name resolving to 127.0.0.1) and cross-site
+// requests from the bench browser fail.
+func TestIsLocal(t *testing.T) {
+	for _, c := range []struct {
+		name, remote, host, origin string
+		want                       bool
+	}{
+		{"loopback, no origin", "127.0.0.1:4000", "localhost:7300", "", true},
+		{"same origin", "127.0.0.1:4000", "127.0.0.1:7300", "http://127.0.0.1:7300", true},
+		{"IPv6 loopback", "[::1]:4000", "[::1]:7300", "http://[::1]:7300", true},
+		{"upper-case localhost", "127.0.0.1:4000", "LOCALHOST:7300", "", true},
+		{"another machine", "192.0.2.7:4000", "localhost:7300", "", false},
+		{"DNS rebinding", "127.0.0.1:4000", "evil.example:7300", "http://evil.example:7300", false},
+		{"rebinding without origin", "127.0.0.1:4000", "evil.example:7300", "", false},
+		{"cross-site page", "127.0.0.1:4000", "localhost:7300", "https://evil.example", false},
+		{"another port", "127.0.0.1:4000", "localhost:7300", "http://localhost:8080", false},
+		{"another loopback name", "127.0.0.1:4000", "localhost:7300", "http://127.0.0.1:7300", false},
+		{"null origin", "127.0.0.1:4000", "localhost:7300", "null", false},
+		{"no port in the peer", "127.0.0.1", "localhost:7300", "", false},
+	} {
+		req := httptest.NewRequest("GET", "/", nil)
+		req.RemoteAddr, req.Host = c.remote, c.host
+		if c.origin != "" {
+			req.Header.Set("Origin", c.origin)
+		}
+		if got := IsLocal(req); got != c.want {
+			t.Errorf("%s: IsLocal = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
 func TestRequireAdmin(t *testing.T) {
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
 	h := RequireAdmin(ok)

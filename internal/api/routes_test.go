@@ -41,6 +41,12 @@ var wildcard = regexp.MustCompile(`\{[^}]*\}`)
 // machine, addressed to localhost: there is no administrator without a
 // login any more. The routes are walked as registered, so a route added
 // later is covered without being listed here.
+//
+// The walk sees what Server.routes registers, on the API mux and the root
+// mux, with every optional part turned on. It does not see the "/api/"
+// catch-all that handler adds around the API mux (it goes through the
+// same middleware), nor handlers served outside api.Server: internal/app
+// adds none today, and one it adds needs its own test.
 func TestEveryAPIRouteNeedsCredential(t *testing.T) {
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
 	s := &Server{
@@ -69,7 +75,8 @@ func TestEveryAPIRouteNeedsCredential(t *testing.T) {
 		if !found {
 			method, path = "GET", p
 		}
-		path = strings.ReplaceAll(wildcard.ReplaceAllString(path, "x"), "{$}", "")
+		// {$} first: the wildcard pattern would turn it into "x".
+		path = wildcard.ReplaceAllString(strings.ReplaceAll(path, "{$}", ""), "x")
 		req := httptest.NewRequest(method, "http://localhost:7300"+path, strings.NewReader("{}"))
 		req.RemoteAddr = "127.0.0.1:50000"
 		req.Header.Set(auth.LocalHeader, "1")
