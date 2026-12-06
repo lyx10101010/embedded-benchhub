@@ -653,5 +653,5 @@ func (s *Server) meshHubs(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, []HubState{})
 		return
 	}
-	writeJSON(w, http.StatusOK, s.Fanout.States(principal(r).Admin))
+	writeJSON(w, http.StatusOK, s.Fanout.States(principal(r).IsOwner()))
 }

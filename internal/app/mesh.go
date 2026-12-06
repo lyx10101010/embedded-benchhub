@@ -70,14 +70,11 @@ func (a *App) newMesh(cfg *config.Config) (*mesh.Node, error) {
 		m = *cfg.Mesh.Clone()
 	}
 	events := a.meshEvents
-	a.meshUsersChanged = make(chan struct{}, 1)
 	return mesh.New(m, mesh.Options{
-		Version:     a.version,
-		Auth:        a.Auth,
-		Logger:      a.logger,
-		Groups:      a.localGroups,
-		Directory:   a.meshDirectory,
-		OnDirectory: a.wakeFollow,
+		Version: a.version,
+		Auth:    a.Auth,
+		Logger:  a.logger,
+		Groups:  a.localGroups,
 		OnEvent: func(e mesh.Event) {
 			events.Add(target.Event{Kind: "mesh", Time: e.Time, Detail: e.Detail})
 		},
@@ -108,9 +105,80 @@ func (a *App) learnLinkName(id, name string) {
 	case !errors.Is(err, errNoChange):
 		a.logger.Warn("the name of a mesh link is not saved", "id", id, "name", name, "error", err)
 	}
+	a.relabelShares()
 }
 
-// holderGrace is how long control held by users of a hub is kept after
+// labelEvery is how often labelLoop looks at the names of the hubs this
+// one reaches.
+const labelEvery = 2 * time.Second
+
+// labelLoop keeps the labels of the boards' shares up to date with the
+// names of the hubs they are shared with, until ctx ends.
+func (a *App) labelLoop(ctx context.Context) {
+	tick := time.NewTicker(labelEvery)
+	defer tick.Stop()
+	for {
+		a.relabelShares()
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// relabelShares gives every share of a hub this one reaches the name that
+// hub has now, and saves the configuration when a label changed. A share
+// follows its hub by ID; the label is only what people see. Hubs in
+// conflict are left out: their name says nothing about one ID.
+func (a *App) relabelShares() {
+	names := map[string]string{}
+	for _, h := range a.node.Hubs() {
+		if !h.Conflict {
+			names[h.ID] = h.Name
+		}
+	}
+	for _, l := range a.node.Links() {
+		if _, ok := names[l.ID]; !ok && l.Name != "" {
+			names[l.ID] = l.Name
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !shareLabelsDiffer(a.cfg, names) {
+		return
+	}
+	next := a.cfg.Clone()
+	for id, name := range names {
+		next.RelabelShares(id, name)
+	}
+	if err := next.Save(); err != nil {
+		a.logger.Warn("the new names of hubs that boards are shared with are not saved", "error", err)
+		return
+	}
+	a.cfg = next
+}
+
+// shareLabelsDiffer reports whether a share of c labels a hub of names
+// otherwise.
+func shareLabelsDiffer(c *config.Config, names map[string]string) bool {
+	for _, t := range c.Targets {
+		if t.Share == nil {
+			continue
+		}
+		for _, h := range t.Share.Hubs {
+			if name, ok := names[h.Hub]; ok && name != h.Name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// holderGrace is how long control held by callers of a hub is kept after
 // that hub became unreachable.
 func (a *App) holderGrace() time.Duration {
 	a.mu.Lock()
@@ -128,7 +196,7 @@ func graceTick(grace time.Duration) time.Duration {
 	return min(10*time.Second, max(grace/2, 100*time.Millisecond))
 }
 
-// graceLoop releases what users of hubs this one has not reached for
+// graceLoop releases what callers of hubs this one has not reached for
 // longer than the holder grace hold, until ctx ends. The grace is read
 // again every time, so a change of the setting applies at once.
 func (a *App) graceLoop(ctx context.Context) {
@@ -143,15 +211,16 @@ func (a *App) graceLoop(ctx context.Context) {
 	}
 }
 
-// releaseLost releases, on every board, what users of each hub lost for
+// releaseLost releases, on every board, what callers of each hub lost for
 // longer than grace hold, and records each board where it released
-// something in the mesh activity log.
+// something in the mesh activity log. Holders are matched by their hub's
+// ID: a hub renamed meanwhile is still the one they came from.
 func (a *App) releaseLost(grace time.Duration) {
 	for _, hub := range a.node.Lost(grace) {
-		why := "control released: " + hub + " unreachable for " + graceText(grace)
+		why := "control released: " + hub.Name + " unreachable for " + graceText(grace)
 		for _, t := range a.Registry.All() {
-			if t.ReleaseWhere(func(actor target.Actor) bool { return actor.Origin == hub }, why) {
-				a.meshEvents.Add(target.Event{Kind: "mesh", Detail: "released holders of " + hub + " on " + t.Name})
+			if t.ReleaseWhere(func(actor target.Actor) bool { return actor.OriginID == hub.ID }, why) {
+				a.meshEvents.Add(target.Event{Kind: "mesh", Detail: "released holders of " + hub.Name + " on " + t.Name})
 			}
 		}
 	}

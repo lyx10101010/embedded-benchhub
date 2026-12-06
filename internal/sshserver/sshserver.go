@@ -1,12 +1,11 @@
 // Package sshserver lets people use their own terminal (OpenSSH, PuTTY) on
-// benchhub's consoles: "ssh -p 7322 <user>+<device>@<bench-pc>" attaches to the
+// benchhub's consoles: "ssh -p 7322 <device>@<bench-pc>" attaches to the
 // device's console with the same control rules as the browser.
 //
-// The login name is "<user>+<device>" or "<user>+<device>/<console>". The
-// password is the user's password or personal token, and then a user may do
-// the same as over HTTP: what the device's access grants them. A user's
-// public keys may log in instead of a password. A login without a user
-// ("<device>") works with a personal token alone, which names its owner.
+// The login name is "<device>" or "<device>/<console>". The hub's owner
+// logs in with the password or one of the owner's public keys; the owner
+// or an agent may also use a token as the password. Then they may do the
+// same as over HTTP.
 // Ctrl-] opens a small menu: then t takes this console, w the whole board,
 // r releases, b sends a break, q quits.
 package sshserver
@@ -52,19 +51,10 @@ type Server struct {
 	HostKey  ssh.Signer
 	Logger   *slog.Logger
 	Version  string
-	// PublicKey, when set, lets people log in with a public key instead of
-	// a password. It returns who the key belongs to.
+	// PublicKey, when set, lets the owner log in with a public key instead
+	// of a password. It returns the owner when the key is one of the
+	// owner's.
 	PublicKey func(ssh.PublicKey) (auth.Principal, bool)
-}
-
-// splitLogin splits the SSH login name "user+device/console" into the user
-// and the device part. A login without "+" names no user. User names cannot
-// contain "+", so the first one is the separator.
-func splitLogin(login string) (user, device string) {
-	if user, device, ok := strings.Cut(login, "+"); ok {
-		return user, device
-	}
-	return "", login
 }
 
 // LoadOrCreateHostKey reads an ed25519 host key from path, creating it with
@@ -92,36 +82,30 @@ func LoadOrCreateHostKey(path string) (ssh.Signer, error) {
 	return ssh.NewSignerFromKey(key)
 }
 
-// errWrongLogin is the one answer to a refused password, whether the user
-// does not exist, has no password or typed it wrong.
-var errWrongLogin = errors.New("wrong user name or password")
+// errWrongLogin is the one answer to a refused password or token.
+var errWrongLogin = errors.New("wrong password or token")
 
 func (s *Server) config() *ssh.ServerConfig {
-	// The principal travels whole: rebuilt from its name and flags, it
-	// would lose what tells this user from a later one of the same name
-	// and which token the session was opened with (auth.Auth.Current).
+	// The principal travels whole: rebuilt from its name, it would lose
+	// which agent and which token the session was opened with
+	// (auth.Auth.Current).
 	perms := func(p auth.Principal) *ssh.Permissions {
 		return &ssh.Permissions{ExtraData: map[any]any{principalKey{}: p}}
 	}
 	cfg := &ssh.ServerConfig{
 		PasswordCallback: func(c ssh.ConnMetadata, pw []byte) (*ssh.Permissions, error) {
-			user, _ := splitLogin(c.User())
 			secret := string(pw)
 			// A browser session is not a password: it would let anyone who
 			// saw one in a log or a URL use it for a shell on the hardware.
 			// Token never accepts one.
-			if p, ok := s.Auth.Token(secret); ok && (user == "" || p.Name == user) {
+			if p, ok := s.Auth.Token(secret); ok {
 				return perms(p), nil
 			}
-			// Without a user part there is nobody whose password to check.
-			if user != "" {
-				from, _, _ := net.SplitHostPort(c.RemoteAddr().String())
-				// A refusal for too many failures is logged by Auth and
-				// fails like a wrong password: an SSH client shows no
-				// reason anyway.
-				if p, err := s.Auth.Password(from, user, secret); err == nil {
-					return perms(p), nil
-				}
+			from, _, _ := net.SplitHostPort(c.RemoteAddr().String())
+			// A refusal for too many failures is logged by Auth and fails
+			// like a wrong password: an SSH client shows no reason anyway.
+			if p, err := s.Auth.Password(from, secret); err == nil {
+				return perms(p), nil
 			}
 			return nil, errWrongLogin
 		},
@@ -132,9 +116,6 @@ func (s *Server) config() *ssh.ServerConfig {
 			p, ok := s.PublicKey(key)
 			if !ok {
 				return nil, errors.New("unknown public key")
-			}
-			if user, _ := splitLogin(c.User()); user != "" && user != p.Name {
-				return nil, errors.New("this public key belongs to another user")
 			}
 			return perms(p), nil
 		}
@@ -178,7 +159,7 @@ func (s *Server) handleConn(ctx context.Context, c net.Conn, cfg *ssh.ServerConf
 	if !ok {
 		return
 	}
-	_, device := splitLogin(conn.User())
+	device := conn.User()
 	if s.Logger != nil {
 		// The login name holds no secret; the password never reaches here.
 		s.Logger.Info("ssh session", "login", conn.User(), "actor", principal.Actor.String(), "from", c.RemoteAddr().String())
@@ -204,8 +185,8 @@ func (s *Server) handleConn(ctx context.Context, c net.Conn, cfg *ssh.ServerConf
 // ssh.Permissions.ExtraData.
 type principalKey struct{}
 
-// errUserGone ends the session of a user who was removed.
-var errUserGone = errors.New("your user was removed from this bench")
+// errUserGone ends the session of an agent that was removed.
+var errUserGone = errors.New("this agent was removed from the hub")
 
 // errTokenReplaced ends a session opened with a token that was replaced.
 var errTokenReplaced = errors.New("the token you logged in with was replaced; log in again")
@@ -218,8 +199,8 @@ func (s *Server) whyGone(p auth.Principal) error {
 	return errUserGone
 }
 
-// current returns who p's user is now. A session lives for hours; rights
-// the user lost meanwhile must not live on in it.
+// current returns who p is now. A session lives for hours; rights lost
+// meanwhile must not live on in it.
 func (s *Server) current(p auth.Principal) (target.Actor, bool) {
 	now, ok := s.Auth.Current(p)
 	return now.Actor, ok
@@ -246,13 +227,13 @@ func (s *Server) forward(ctx context.Context, nc ssh.NewChannel, device string, 
 		OriginPort uint32
 	}
 	if err := ssh.Unmarshal(nc.ExtraData(), &dest); err != nil || dest.Host != GDBHost {
-		_ = nc.Reject(ssh.Prohibited, "benchhub forwards only to a device's debugger: use -L <port>:gdb:1 and log in as <user>+<device>")
+		_ = nc.Reject(ssh.Prohibited, "benchhub forwards only to a device's debugger: use -L <port>:gdb:1 and log in as <device>")
 		return
 	}
 	name, _, _ := strings.Cut(device, "/")
 	t, err := s.Registry.GetFor(actor, name)
 	if err != nil || name == "" {
-		_ = nc.Reject(ssh.ConnectionFailed, fmt.Sprintf("unknown device %q: log in as <user>+<device>", name))
+		_ = nc.Reject(ssh.ConnectionFailed, fmt.Sprintf("unknown device %q: log in as <device>", name))
 		return
 	}
 	// Refuse before accepting, so the client's debugger sees a failed
@@ -366,7 +347,7 @@ func (s *Server) attach(ctx context.Context, ch ssh.Channel, device string, p au
 	}
 	t, console, err := s.lookup(device, actor)
 	if err != nil {
-		_, _ = fmt.Fprintf(ch, "benchhub: %v\r\nConnect with: ssh -p <port> <user>+<device>@<bench-pc>\r\n", err)
+		_, _ = fmt.Fprintf(ch, "benchhub: %v\r\nConnect with: ssh -p <port> <device>@<bench-pc>\r\n", err)
 		return 1
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -410,7 +391,7 @@ func (s *Server) attach(ctx context.Context, ch ssh.Channel, device string, p au
 				lastSeq = e.Seq
 				if e.Kind == "control" && e.Actor != nil && !e.Actor.Same(me) && tookFrom(e.Detail, me, console.Name()) {
 					wmu.Lock()
-					s.notice(ch, "%s took control", e.Actor.Name)
+					s.notice(ch, "%s took control", displayName(*e.Actor))
 					wmu.Unlock()
 				}
 			}
@@ -605,4 +586,13 @@ func tookFrom(detail string, me target.Actor, console string) bool {
 		return false
 	}
 	return what == "the whole board" || slices.Contains(strings.Split(what, ", "), console)
+}
+
+// displayName is a's name as a notice shows it: with the hub of a caller
+// of another hub.
+func displayName(a target.Actor) string {
+	if a.Origin != "" {
+		return a.Name + "@" + a.Origin
+	}
+	return a.Name
 }

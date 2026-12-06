@@ -14,9 +14,23 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/stream"
 )
 
+// Hub IDs of other hubs.
+const (
+	hubB = "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"
+	hubC = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
+)
+
 var (
-	agentX  = Actor{Kind: KindAgent, Name: "agent-x"}
-	manager = Actor{Kind: KindHuman, Name: "manager"}
+	// owner is this hub's owner, agentX one of its agents.
+	owner  = Actor{Kind: KindHuman, Name: "ada"}
+	agentX = Actor{Kind: KindAgent, ID: "11111111111111111111111111111111", Name: "agent-x"}
+	// ownerB and agentB are lab-b's owner and an agent; ownerC is
+	// lab-c's owner.
+	ownerB = Actor{Kind: KindHuman, Name: "bea", OriginID: hubB, Origin: "lab-b"}
+	agentB = Actor{Kind: KindAgent, ID: "22222222222222222222222222222222", Name: "agent-x", OriginID: hubB, Origin: "lab-b"}
+	ownerC = Actor{Kind: KindHuman, Name: "cy", OriginID: hubC, Origin: "lab-c"}
+	// manager is lab-b's owner on a board shared with lab-b at manage.
+	manager = ownerB
 )
 
 // twoConsoleTarget is a board with the consoles shell and uart, both open.
@@ -59,77 +73,99 @@ func TestParseLevel(t *testing.T) {
 	}
 }
 
-func TestLevelGrantOverridesDefault(t *testing.T) {
-	tg := twoConsoleTarget(t, Access{Default: LevelView, Grants: []Grant{
-		{User: "agent-x", Level: LevelOperate, Consoles: []string{"shell"}},
-		{User: "bob", Level: LevelNone},
-	}})
-	if got := tg.Level(agentX, "shell"); got != LevelOperate {
-		t.Errorf("shell: %v", got)
+func TestLevelOfOwnerAgentsAndHubs(t *testing.T) {
+	tg := twoConsoleTarget(t, Access{Agents: LevelView, Hubs: map[string]Level{hubB: LevelManage}})
+	for _, c := range []struct {
+		who  Actor
+		want Level
+	}{
+		{owner, LevelManage},
+		{agentX, LevelView},
+		{ownerB, LevelManage},
+		// Another hub's agent operates at most.
+		{agentB, LevelOperate},
+		// A hub the board is not shared with does not see it.
+		{ownerC, LevelNone},
+		{Actor{Kind: KindAgent, ID: "x", OriginID: hubC}, LevelNone},
+		// Nobody without a kind.
+		{Actor{Name: "ghost"}, LevelNone},
+		{Actor{Kind: "root", Name: "root"}, LevelNone},
+	} {
+		if got := tg.Level(c.who, ""); got != c.want {
+			t.Errorf("%s: %v, want %v", c.who, got, c.want)
+		}
+		if got := tg.Level(c.who, "shell"); got != c.want {
+			t.Errorf("%s on shell: %v, want %v", c.who, got, c.want)
+		}
 	}
-	if got := tg.Level(agentX, "uart"); got != LevelView {
-		t.Errorf("uart: %v", got)
+	if tg.Visible(ownerC) {
+		t.Error("an unshared hub sees the board")
 	}
-	if got := tg.Level(agentX, ""); got != LevelView {
-		t.Errorf("board: %v", got)
-	}
-	if !tg.Visible(agentX) {
-		t.Error("agent-x cannot see the board")
-	}
-	if tg.Visible(bob) {
-		t.Error("a none grant did not hide the board")
-	}
-	if !tg.Visible(alice) {
-		t.Error("the default view does not show the board")
-	}
-	// The status shows the best level a has anywhere on the board.
-	if got := tg.StatusFor(agentX).YourLevel; got != "operate" {
+	if got := tg.StatusFor(agentX).YourLevel; got != "view" {
 		t.Errorf("agent-x your_level %q", got)
 	}
-	if got := tg.StatusFor(alice).YourLevel; got != "view" {
-		t.Errorf("alice your_level %q", got)
-	}
-}
 
-func TestAgentCappedAtOperate(t *testing.T) {
-	tg := twoConsoleTarget(t, Access{Default: LevelView, Grants: []Grant{{User: "agent-x", Level: LevelManage}}})
+	// Others applies to every hub not listed; agents still operate at
+	// most, and this hub's agents follow the board's agent level only.
+	tg.SetAccess(Access{Agents: LevelNone, Hubs: map[string]Level{hubB: LevelView}, Others: LevelManage})
+	for who, want := range map[Actor]Level{agentX: LevelNone, ownerB: LevelView, agentB: LevelView, ownerC: LevelManage} {
+		if got := tg.Level(who, ""); got != want {
+			t.Errorf("with others manage, %s: %v, want %v", who, got, want)
+		}
+	}
+	// Even a bug that set the agent level to manage leaves agents at
+	// operate.
+	tg.SetAccess(Access{Agents: LevelManage})
 	if got := tg.Level(agentX, ""); got != LevelOperate {
-		t.Fatalf("agent level %v, want operate", got)
+		t.Errorf("agent at manage: %v", got)
 	}
 }
 
-func TestAdminIsManage(t *testing.T) {
-	tg := twoConsoleTarget(t, Access{Default: LevelNone})
-	if got := tg.Level(Actor{Kind: KindHuman, Name: "root", Admin: true}, ""); got != LevelManage {
-		t.Fatalf("admin level %v", got)
+// The same name on two hubs, or two agents of one name, are two callers;
+// a renamed agent or hub is still the same one.
+func TestSameComparesIDs(t *testing.T) {
+	if agentX.Same(agentB) {
+		t.Error("two agents called agent-x on two hubs are one caller")
 	}
-	if got := tg.Level(alice, ""); got != LevelNone {
-		t.Fatalf("plain user level %v", got)
+	renamed := agentB
+	renamed.Name, renamed.Origin = "renamed", "lab-b2"
+	if !agentB.Same(renamed) {
+		t.Error("a renamed agent of a renamed hub is someone else")
+	}
+	if owner.Same(ownerB) || ownerB.Same(ownerC) || owner.Same(agentX) {
+		t.Error("owners of different hubs, or an owner and an agent, are one caller")
+	}
+	if !owner.Same(Actor{Kind: KindHuman, Name: "local"}) {
+		t.Error("the person at this machine is not the owner")
+	}
+	if agentX.Same(Actor{Kind: KindAgent, ID: "33333333333333333333333333333333", Name: "agent-x"}) {
+		t.Error("two agents of one name on this hub are one caller")
 	}
 }
 
 func TestOperateCannotTakeOver(t *testing.T) {
-	tg := twoConsoleTarget(t, Access{Default: LevelView, Grants: []Grant{
-		{User: "alice", Level: LevelOperate},
-		{User: "bob", Level: LevelOperate},
-	}})
-	if _, err := tg.Acquire(alice, nil); err != nil {
+	tg := twoConsoleTarget(t, Access{Agents: LevelOperate, Hubs: map[string]Level{hubB: LevelOperate, hubC: LevelOperate}})
+	if _, err := tg.Acquire(ownerB, nil); err != nil {
 		t.Fatal(err)
 	}
 	var held *HeldError
-	if _, err := tg.Acquire(bob, nil); !errors.As(err, &held) || !held.Holder.Same(alice) || held.Resource != "shell" {
-		t.Fatalf("bob acquire err = %v", err)
+	if _, err := tg.Acquire(ownerC, nil); !errors.As(err, &held) || !held.Holder.Same(ownerB) || held.Resource != "shell" {
+		t.Fatalf("lab-c's owner acquire err = %v", err)
 	}
-	if c := tg.Control(); c.Holder == nil || !c.Holder.Same(alice) {
+	if _, err := tg.Acquire(agentX, nil); !errors.As(err, &held) {
+		t.Fatalf("an agent acquire err = %v", err)
+	}
+	if c := tg.Control(); c.Holder == nil || !c.Holder.Same(ownerB) {
 		t.Fatalf("control = %+v", c)
+	}
+	// This hub's owner manages: it takes over.
+	if _, err := tg.Acquire(owner, nil); err != nil {
+		t.Fatalf("the owner takes over: %v", err)
 	}
 }
 
 func TestManageTakesOver(t *testing.T) {
-	tg := twoConsoleTarget(t, Access{Default: LevelView, Grants: []Grant{
-		{User: "agent-x", Level: LevelOperate},
-		{User: "manager", Level: LevelManage},
-	}})
+	tg := twoConsoleTarget(t, Access{Agents: LevelOperate, Hubs: map[string]Level{hubB: LevelManage}})
 	if _, err := tg.Acquire(agentX, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -152,113 +188,91 @@ func TestManageTakesOver(t *testing.T) {
 	}
 }
 
-func TestViewCannotAcquireOrWrite(t *testing.T) {
-	tg := twoConsoleTarget(t, Access{Default: LevelView})
+// People take free control by typing; agents must acquire first, and
+// never take anything from anyone.
+func TestHumansFirst(t *testing.T) {
+	tg := twoConsoleTarget(t, Access{Agents: LevelOperate, Hubs: map[string]Level{hubB: LevelOperate}})
 	ctx := context.Background()
-	if _, err := tg.Acquire(alice, nil); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("acquire: %v", err)
+	if err := tg.Write(ctx, agentX, "shell", []byte("x"), WriteOptions{AutoAcquire: false}); !errors.Is(err, ErrNotHolder) {
+		t.Fatalf("an agent writes without control: %v", err)
 	}
-	if err := tg.Write(ctx, alice, "shell", []byte("x"), WriteOptions{AutoAcquire: true}); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("write: %v", err)
+	if err := tg.Write(ctx, ownerB, "shell", []byte("x"), WriteOptions{AutoAcquire: true, Quiet: true}); err != nil {
+		t.Fatalf("another hub's owner types: %v", err)
 	}
-	if err := tg.Connect(ctx, alice, false); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("connect: %v", err)
+	if !tg.Holds(ownerB, "shell") {
+		t.Fatal("typing did not take the console")
+	}
+	var held *HeldError
+	if _, err := tg.Acquire(agentX, []string{"shell"}); !errors.As(err, &held) {
+		t.Fatalf("an agent took a console from a person: %v", err)
+	}
+	if _, err := tg.Acquire(agentB, []string{"shell"}); !errors.As(err, &held) {
+		t.Fatalf("another hub's agent took a console from its own owner: %v", err)
+	}
+	if err := tg.Connect(ctx, agentX, false); !errors.Is(err, ErrNotHolder) && !errors.As(err, &held) {
+		t.Fatalf("an agent connects without the board: %v", err)
+	}
+}
+
+func TestViewCannotAcquireOrWrite(t *testing.T) {
+	tg := twoConsoleTarget(t, Access{Agents: LevelView, Hubs: map[string]Level{hubB: LevelView}})
+	ctx := context.Background()
+	for _, a := range []Actor{ownerB, agentX, agentB} {
+		if _, err := tg.Acquire(a, nil); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("%s acquire: %v", a, err)
+		}
+		if err := tg.Write(ctx, a, "shell", []byte("x"), WriteOptions{AutoAcquire: true}); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("%s write: %v", a, err)
+		}
+		if err := tg.Connect(ctx, a, false); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("%s connect: %v", a, err)
+		}
 	}
 	if c := tg.Control(); c.State != "free" {
 		t.Fatalf("control = %+v", c)
 	}
 }
 
-func TestConsoleGrantLimitsWrites(t *testing.T) {
-	tg := twoConsoleTarget(t, Access{Default: LevelView, Grants: []Grant{
-		{User: "agent-x", Level: LevelOperate, Consoles: []string{"shell"}},
-	}})
+// Someone who may not see a board reads nothing of it.
+func TestReadsNeedView(t *testing.T) {
+	tg := twoConsoleTarget(t, Access{Agents: LevelNone})
 	tg.SetPower(&fakePower{}, 0)
 	tg.SetProbe(newSlowProbe())
 	ctx := context.Background()
-	// A grant limited to some consoles does not give the whole board.
-	if _, err := tg.Acquire(agentX, nil); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("whole board: %v", err)
-	}
-	if _, err := tg.Acquire(agentX, []string{"shell"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := tg.Write(ctx, agentX, "shell", []byte("ls\r"), WriteOptions{}); err != nil {
-		t.Fatalf("write shell: %v", err)
-	}
-	if err := tg.Write(ctx, agentX, "uart", []byte("ls\r"), WriteOptions{}); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("write uart: %v", err)
-	}
-	if err := tg.PowerSet(ctx, agentX, false); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("power: %v", err)
-	}
-	if err := tg.ProbeReset(ctx, agentX, false); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("probe reset: %v", err)
-	}
-	if err := tg.Connect(ctx, agentX, false); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("connect: %v", err)
-	}
-}
-
-// Seeing a board is not seeing all of it: a user granted one console of a
-// hidden-by-default board reads that console only, and nothing of the
-// board as a whole.
-func TestReadsNeedViewOfWhatIsRead(t *testing.T) {
-	tg := twoConsoleTarget(t, Access{Default: LevelNone, Grants: []Grant{
-		{User: "agent-x", Level: LevelOperate, Consoles: []string{"shell"}},
-	}})
-	tg.SetPower(&fakePower{}, 0)
-	tg.SetProbe(newSlowProbe())
-	ctx := context.Background()
-	if !tg.Visible(agentX) {
-		t.Fatal("agent-x does not see the board")
-	}
-	if _, err := tg.Read(ctx, agentX, "shell", nil, 0, 0, false); err != nil {
-		t.Fatalf("read shell: %v", err)
-	}
-	if err := tg.MayRead(agentX, "shell"); err != nil {
-		t.Fatalf("may read shell: %v", err)
-	}
-	for what, err := range map[string]error{
-		"read uart": func() error { _, err := tg.Read(ctx, agentX, "uart", nil, 0, 0, false); return err }(),
-		"expect uart": func() error {
-			_, err := tg.Expect(ctx, agentX, "uart", 0, regexp.MustCompile("x"), time.Millisecond)
-			return err
-		}(),
-		"may read uart":  tg.MayRead(agentX, "uart"),
-		"may read board": tg.MayRead(agentX, ""),
-		"memory":         func() error { _, err := tg.ProbeReadMemory(ctx, agentX, 0x20000000, 4); return err }(),
-		"registers":      func() error { _, err := tg.ProbeRegisters(ctx, agentX); return err }(),
-		"probe log":      func() error { _, err := tg.ProbeLog(agentX); return err }(),
-	} {
-		if !errors.Is(err, ErrForbidden) {
-			t.Errorf("%s: %v, want forbidden", what, err)
+	for _, a := range []Actor{agentX, ownerB} {
+		if tg.Visible(a) {
+			t.Fatalf("%s sees the board", a)
+		}
+		for what, err := range map[string]error{
+			"read": func() error { _, err := tg.Read(ctx, a, "shell", nil, 0, 0, false); return err }(),
+			"expect": func() error {
+				_, err := tg.Expect(ctx, a, "uart", 0, regexp.MustCompile("x"), time.Millisecond)
+				return err
+			}(),
+			"may read":  tg.MayRead(a, "uart"),
+			"memory":    func() error { _, err := tg.ProbeReadMemory(ctx, a, 0x20000000, 4); return err }(),
+			"registers": func() error { _, err := tg.ProbeRegisters(ctx, a); return err }(),
+			"probe log": func() error { _, err := tg.ProbeLog(a); return err }(),
+		} {
+			if !errors.Is(err, ErrForbidden) {
+				t.Errorf("%s %s: %v, want forbidden", a, what, err)
+			}
+		}
+		if st := tg.StatusFor(a); st.Probe != nil || st.Power != nil {
+			t.Errorf("status for %s: %+v", a, st)
 		}
 	}
-	// The status still lists the consoles, but not the probe and power
-	// switch, which belong to the board as a whole.
-	if st := tg.StatusFor(agentX); len(st.Consoles) != 2 || st.Probe != nil || st.Power != nil {
-		t.Errorf("status for agent-x: %+v", st)
-	}
-	if st := tg.StatusFor(manager); st.Probe != nil {
-		t.Errorf("status for someone who sees nothing: %+v", st)
-	}
-	root := Actor{Kind: KindHuman, Name: "root", Admin: true}
-	if st := tg.StatusFor(root); st.Probe == nil || st.Power == nil {
-		t.Errorf("status for an administrator: %+v", st)
+	if st := tg.StatusFor(owner); st.Probe == nil || st.Power == nil {
+		t.Errorf("status for the owner: %+v", st)
 	}
 }
 
 func TestAttachDebuggerNeedsAPersonWhoOperates(t *testing.T) {
-	tg := twoConsoleTarget(t, Access{Default: LevelView, Grants: []Grant{
-		{User: "agent-x", Level: LevelManage},
-		{User: "carol", Level: LevelOperate, Consoles: []string{"shell"}},
-	}})
+	tg := twoConsoleTarget(t, Access{Agents: LevelOperate, Hubs: map[string]Level{hubB: LevelManage, hubC: LevelView}})
 	p := newSlowProbe()
 	tg.SetProbe(p)
 	ctx := context.Background()
-	carol := Actor{Kind: KindHuman, Name: "carol"}
-	for _, a := range []Actor{agentX, alice, carol} {
+	for _, a := range []Actor{agentX, agentB, ownerC} {
 		if _, _, _, err := tg.AttachDebugger(ctx, a); !errors.Is(err, ErrForbidden) {
 			t.Errorf("%s: %v", a, err)
 		}
@@ -272,13 +286,10 @@ func TestAttachDebuggerNeedsAPersonWhoOperates(t *testing.T) {
 }
 
 func TestYieldNeedsOperate(t *testing.T) {
-	tg := twoConsoleTarget(t, Access{Default: LevelView, Grants: []Grant{
-		{User: "agent-x", Level: LevelOperate, Consoles: []string{"shell"}},
-		{User: "manager", Level: LevelManage},
-	}})
+	tg := twoConsoleTarget(t, Access{Agents: LevelView, Hubs: map[string]Level{hubB: LevelManage}})
 	c := &fakeConnector{connected: true}
 	tg.SetConnector(c)
-	for _, a := range []Actor{alice, agentX} {
+	for _, a := range []Actor{ownerC, agentX} {
 		if err := tg.Yield(a, "COM5"); !errors.Is(err, ErrForbidden) {
 			t.Errorf("%s: %v", a, err)
 		}
@@ -320,7 +331,7 @@ func (c *fakeConnector) Connected() bool {
 // exec or a flash, is activity: its holder is not released during it,
 // and the idle time counts from its end.
 func TestReleaseIdleSparesAnOperationInFlight(t *testing.T) {
-	tg := twoConsoleTarget(t, Access{Default: LevelView, Grants: []Grant{{User: "agent-x", Level: LevelOperate}}})
+	tg := twoConsoleTarget(t, Access{Agents: LevelOperate})
 	if _, err := tg.Acquire(agentX, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +355,7 @@ func TestReleaseIdleSparesAnOperationInFlight(t *testing.T) {
 }
 
 func TestReleaseIdleAgents(t *testing.T) {
-	tg := twoConsoleTarget(t, Access{Default: LevelView, Grants: []Grant{{User: "agent-x", Level: LevelOperate}}})
+	tg := twoConsoleTarget(t, Access{Agents: LevelOperate})
 	if _, err := tg.Acquire(agentX, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -359,11 +370,11 @@ func TestReleaseIdleAgents(t *testing.T) {
 
 func TestRegistryGetForHidesBoards(t *testing.T) {
 	a := New("a", "", nil, nil)
-	a.SetAccess(Access{Default: LevelNone})
+	a.SetAccess(Access{Agents: LevelOperate})
 	b := New("b", "", nil, nil)
-	b.SetAccess(Access{Default: LevelView})
+	b.SetAccess(Access{Agents: LevelOperate, Hubs: map[string]Level{hubB: LevelView}})
 	r := NewRegistry(a, b)
-	u := Actor{Kind: KindHuman, Name: "u"}
+	u := ownerB
 
 	_, hidden := r.GetFor(u, "a")
 	_, missing := r.GetFor(u, "nope")
@@ -384,82 +395,60 @@ func TestRegistryGetForHidesBoards(t *testing.T) {
 	}
 }
 
-// An agent never manages, even with the admin flag that only a bug could
-// give it: it cannot take control from a person.
-func TestAgentAdminIsCappedAtOperate(t *testing.T) {
-	tg := twoConsoleTarget(t, Access{Default: LevelView, Grants: []Grant{
-		{User: "manager", Level: LevelManage},
-		{User: "agent-x", Level: LevelOperate},
-	}})
-	bot := Actor{Kind: KindAgent, Name: "agent-x", Admin: true}
-	if got := tg.Level(bot, ""); got > LevelOperate {
-		t.Fatalf("admin agent level %v, want at most operate", got)
-	}
-	if _, err := tg.Acquire(manager, nil); err != nil {
-		t.Fatal(err)
-	}
-	var held *HeldError
-	if _, err := tg.Acquire(bot, nil); !errors.As(err, &held) {
-		t.Fatalf("an admin agent took control from a person: %v", err)
-	}
-}
-
-// Whoever holds control loses what their access no longer lets them
-// operate, and everything when it drops below operate everywhere on the
-// board, as removing them would.
+// Whoever holds control loses it when their level drops below operate,
+// and so does an agent that was removed.
 func TestLoweredHolderLosesControl(t *testing.T) {
-	tg := twoConsoleTarget(t, Access{Default: LevelView, Grants: []Grant{{User: "agent-x", Level: LevelOperate}}})
+	tg := twoConsoleTarget(t, Access{Agents: LevelOperate})
 	if _, err := tg.Acquire(agentX, nil); err != nil {
 		t.Fatal(err)
 	}
-	// Operate on one console keeps that console, and only that one.
-	tg.SetAccess(Access{Default: LevelView, Grants: []Grant{{User: "agent-x", Level: LevelOperate, Consoles: []string{"shell"}}}})
-	if !tg.Holds(agentX, "shell") || tg.Holds(agentX, "uart") || tg.Holds(agentX, "") {
-		t.Fatalf("control after narrowing the grant: %+v", tg.Control())
-	}
-	tg.SetAccess(Access{Default: LevelView})
+	tg.SetAccess(Access{Agents: LevelView})
 	if c := tg.Control(); c.State != "free" {
-		t.Fatalf("control after taking the grant away: %+v", c)
+		t.Fatalf("control after lowering the agents: %+v", c)
 	}
 	evs, _ := tg.Events().Since(0)
 	if last := evs[len(evs)-1]; last.Kind != "control" || last.Detail != "control released: access changed" || last.Actor == nil || !last.Actor.Same(agentX) {
 		t.Fatalf("last event %+v", last)
 	}
 
-	// A demoted administrator is no longer one.
-	root := Actor{Kind: KindHuman, Name: "root", Admin: true}
-	if _, err := tg.Acquire(root, nil); err != nil {
+	// A removed agent keeps nothing; the owner, still there, keeps the
+	// board.
+	tg.SetAccess(Access{Agents: LevelOperate})
+	if _, err := tg.Acquire(agentX, []string{"shell"}); err != nil {
 		t.Fatal(err)
 	}
-	tg.RefreshHolder(func(a Actor) (Actor, bool) { a.Admin = false; return a, true })
-	if c := tg.Control(); c.State != "free" {
-		t.Fatalf("control of a demoted administrator: %+v", c)
-	}
-	// Nor does a removed user keep control.
-	tg.SetAccess(Access{Default: LevelOperate})
-	if _, err := tg.Acquire(manager, nil); err != nil {
+	if _, err := tg.Acquire(owner, []string{"uart"}); err != nil {
 		t.Fatal(err)
 	}
-	tg.RefreshHolder(func(a Actor) (Actor, bool) { return a, a.Name != "manager" })
-	if c := tg.Control(); c.State != "free" {
-		t.Fatalf("control of a removed user: %+v", c)
+	tg.RefreshHolder(func(a Actor) bool { return !a.Same(agentX) })
+	if tg.Holds(agentX, "shell") || !tg.Holds(owner, "uart") {
+		t.Fatalf("control after removing the agent: %+v", tg.Control())
 	}
+	if e := evs2(tg); e.Detail != "control released: agent removed" {
+		t.Fatalf("last event %+v", e)
+	}
+	// A hub whose share is taken away loses what it holds.
+	tg.SetAccess(Access{Agents: LevelOperate, Hubs: map[string]Level{hubB: LevelOperate}})
+	if _, err := tg.Acquire(ownerB, []string{"shell"}); err != nil {
+		t.Fatal(err)
+	}
+	tg.SetAccess(Access{Agents: LevelOperate})
+	if tg.Holds(ownerB, "shell") {
+		t.Fatalf("an unshared hub keeps control: %+v", tg.Control())
+	}
+}
+
+// evs2 is the latest event of tg.
+func evs2(tg *Target) Event {
+	evs, _ := tg.Events().Since(0)
+	return evs[len(evs)-1]
 }
 
 // The status says, for each console, what the caller may do there, and
 // shows nothing but the name and state of a console the caller may not
-// watch: a page then opens a console it may watch, not one it would be
-// refused.
+// watch.
 func TestStatusGivesEachConsolesLevel(t *testing.T) {
-	tg := twoConsoleTarget(t, Access{Default: LevelNone, Grants: []Grant{
-		{User: "agent-x", Level: LevelOperate, Consoles: []string{"uart"}},
-		{User: "carol", Level: LevelView},
-	}})
-	tg.mu.Lock()
-	tg.consoles["shell"].transfer = &TransferStatus{Name: "secret.bin", Protocol: "ymodem", Total: 4096}
-	tg.consoles["shell"].Port = "/dev/ttyUSB7"
-	tg.mu.Unlock()
-	tg.consoles["shell"].Console.Ring().Write([]byte("secret output"))
+	tg := twoConsoleTarget(t, Access{Agents: LevelOperate, Hubs: map[string]Level{hubB: LevelView}})
 	levels := func(a Actor) map[string]string {
 		out := map[string]string{}
 		for _, c := range tg.StatusFor(a).Consoles {
@@ -467,31 +456,27 @@ func TestStatusGivesEachConsolesLevel(t *testing.T) {
 		}
 		return out
 	}
-	carol := Actor{Kind: KindHuman, Name: "carol"}
-	root := Actor{Kind: KindHuman, Name: "root", Admin: true}
 	for who, want := range map[Actor]map[string]string{
-		agentX: {"shell": "none", "uart": "operate"},
-		carol:  {"shell": "view", "uart": "view"},
-		root:   {"shell": "manage", "uart": "manage"},
+		agentX: {"shell": "operate", "uart": "operate"},
+		ownerB: {"shell": "view", "uart": "view"},
+		ownerC: {"shell": "none", "uart": "none"},
+		owner:  {"shell": "manage", "uart": "manage"},
 	} {
 		if got := levels(who); !maps.Equal(got, want) {
 			t.Errorf("levels for %s: %v, want %v", who.Name, got, want)
 		}
 	}
-	shell := tg.StatusFor(agentX).Consoles[0]
-	if shell.Name != "shell" || shell.Transfer != nil || shell.Port != "" || shell.End != 0 {
-		t.Errorf("a console agent-x may not watch shows %+v", shell)
-	}
-	if shell := tg.StatusFor(carol).Consoles[0]; shell.Transfer == nil || shell.Port != "/dev/ttyUSB7" {
-		t.Errorf("a console carol may watch shows %+v", shell)
+	tg.consoles["shell"].Console.Ring().Write([]byte("secret output"))
+	if shell := tg.StatusFor(ownerC).Consoles[0]; shell.Name != "shell" || shell.End != 0 {
+		t.Errorf("a console lab-c may not watch shows %+v", shell)
 	}
 }
 
 // Bringing the holder's rights up to date while the holder works is safe:
 // run with -race.
 func TestRefreshHolderWhileTheHolderWorks(t *testing.T) {
-	tg := twoConsoleTarget(t, Access{Default: LevelOperate})
-	root := Actor{Kind: KindHuman, Name: "root", Admin: true}
+	tg := twoConsoleTarget(t, Access{Agents: LevelOperate})
+	root := owner
 	if _, err := tg.Acquire(root, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -511,12 +496,8 @@ func TestRefreshHolderWhileTheHolderWorks(t *testing.T) {
 			}
 		}()
 	}
-	admin := false
-	loop(func() {
-		admin = !admin
-		tg.RefreshHolder(func(a Actor) (Actor, bool) { a.Admin = admin; return a, true })
-	})
-	loop(func() { tg.SetAccess(Access{Default: LevelOperate}) })
+	loop(func() { tg.RefreshHolder(func(Actor) bool { return true }) })
+	loop(func() { tg.SetAccess(Access{Agents: LevelOperate}) })
 	for i := range 2000 {
 		_, done, err := tg.Session(context.Background(), root, "", false)
 		if err != nil {

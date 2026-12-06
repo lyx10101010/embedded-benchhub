@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/auth"
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
@@ -52,24 +53,20 @@ type Remote interface {
 	Transport(p auth.Principal, hub string) (http.RoundTripper, error)
 }
 
-// meshHeaders are the headers between hubs (internal/mesh's HeaderTo and
-// the others, by name). The public port deletes them from every request:
-// only the mesh dispatcher may say who a request is for.
-// Benchhub-Mesh-Hub, the handshake's, is not among them.
-var meshHeaders = []string{
-	"Benchhub-Mesh-To",
-	"Benchhub-Mesh-User",
-	"Benchhub-Mesh-Kind",
-	"Benchhub-Mesh-Origin",
-	"Benchhub-Mesh-Via",
-}
+// meshHeaderPrefix starts every header between hubs (internal/mesh's
+// HeaderTo and the others). The public port deletes them from every
+// request: only the mesh dispatcher may say who a request is for.
+const meshHeaderPrefix = "Benchhub-Mesh-"
 
 // stripMeshHeaders deletes the mesh headers from a request on the public
-// port, before anything else sees it.
+// port, before anything else sees it: all of them, so a header added to
+// the mesh later is covered too.
 func stripMeshHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		for _, k := range meshHeaders {
-			r.Header.Del(k)
+		for k := range r.Header {
+			if strings.HasPrefix(k, meshHeaderPrefix) {
+				r.Header.Del(k)
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -96,14 +93,16 @@ func qualify(ctx context.Context, name string) string {
 // errNoMesh answers a mesh request on a hub that is in no mesh.
 var errNoMesh = errors.New("this hub is not in a mesh")
 
-// MeshHandler serves the requests users of other hubs send to this hub's
-// boards, which the mesh dispatcher passes on with the user's principal
-// in the context. It is an allow list: the target routes (the same
+// MeshHandler serves the requests the owners and agents of other hubs
+// send to this hub's boards, which the mesh dispatcher passes on with the
+// caller's principal in the context. It is an allow list: the target routes (the same
 // handlers as on the public port), the list of this hub's boards, the
 // console WebSocket and /mcp. Login, tickets, administration, settings,
 // update, ports, relays and Bluetooth are not on it, and it never looks
 // at credentials. A request without a principal is refused, and so is a
-// principal of this hub's own (one without Origin). Replies name boards
+// principal of this hub's own (one without OriginID). Rights on this hub
+// never come from another one: such a principal is never the owner here
+// and has no Bluetooth (Principal.IsOwner, MayUseBLE). Replies name boards
 // as this-hub/board.
 func (s *Server) MeshHandler() http.Handler {
 	mux := http.NewServeMux()
@@ -117,10 +116,10 @@ func (s *Server) MeshHandler() http.Handler {
 		p, ok := auth.From(r.Context())
 		switch {
 		case !ok:
-			writeJSON(w, http.StatusUnauthorized, ErrorBody{Error: "no user for this request", Code: "unauthorized"})
+			writeJSON(w, http.StatusUnauthorized, ErrorBody{Error: "nobody signed in for this request", Code: "unauthorized"})
 			return
-		case p.Origin == "":
-			writeJSON(w, http.StatusForbidden, ErrorBody{Error: "only users of other hubs come this way", Code: "forbidden"})
+		case p.OriginID == "":
+			writeJSON(w, http.StatusForbidden, ErrorBody{Error: "only callers of other hubs come this way", Code: "forbidden"})
 			return
 		}
 		hub := ""
@@ -131,8 +130,6 @@ func (s *Server) MeshHandler() http.Handler {
 			writeErr(w, notFound{errNoMesh})
 			return
 		}
-		// Rights on this hub never come from another one.
-		p.Admin, p.BLE = false, false
 		ctx := auth.WithPrincipal(context.WithValue(r.Context(), servedKey{}, hub), p)
 		mux.ServeHTTP(w, r.WithContext(ctx))
 	}))

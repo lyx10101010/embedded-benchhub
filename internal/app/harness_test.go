@@ -8,20 +8,27 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
 )
 
-// The tokens of the harness users.
+// The tokens of the harness: the owner alice's, and those of the agents
+// claude and watcher.
 const (
 	humanSecret  = "human-secret-0123456789"
 	agentSecret  = "agent-secret-0123456789"
 	viewerSecret = "viewer-secret-0123456789"
-	adminSecret  = "admin-secret-0123456789"
+	// adminSecret is the owner's token too: the owner manages the hub.
+	adminSecret = humanSecret
 )
 
-// The bench's administrator: a person with a password, who signs in like
-// anyone else. The benches send adminSecret where a test acts as the
-// administrator.
+// The agents' IDs.
 const (
-	adminName     = "ada"
-	adminPassword = "ada-password"
+	claudeID  = "c1a0dec1a0dec1a0dec1a0dec1a0dec1"
+	watcherID = "3a7c43a7c43a7c43a7c43a7c43a7c43a"
+)
+
+// The bench's owner: a person with a password, who signs in like the page
+// does.
+const (
+	adminName     = "alice"
+	adminPassword = "alice-password"
 )
 
 // adminHash is adminPassword hashed once at the lowest bcrypt cost: every
@@ -34,37 +41,30 @@ var adminHash = sync.OnceValue(func() string {
 	return string(h)
 })
 
-// benchUsers are harnessUsers and the administrator ada, the users of
-// every bench that is already set up.
-func benchUsers() []config.User {
-	return append(harnessUsers(), config.User{
-		Name: adminName, Kind: config.KindHuman, Admin: true, PasswordHash: adminHash(), Token: adminSecret,
-	})
+// benchOwner is the owner of every bench that is already set up.
+func benchOwner() config.Owner {
+	return config.Owner{Name: adminName, PasswordHash: adminHash(), Token: humanSecret}
 }
 
-// harnessUsers are the users of every test bench: alice, a person who is
-// not an administrator; claude, an agent; and watcher, a person without a
-// grant, who only watches.
-func harnessUsers() []config.User {
-	return []config.User{
-		{Name: "alice", Kind: config.KindHuman, Token: humanSecret},
-		{Name: "claude", Kind: config.KindAgent, Token: agentSecret},
-		{Name: "watcher", Kind: config.KindHuman, Token: viewerSecret},
+// benchAgents are the agents of every test bench: claude and watcher.
+// What they may do is the board's: watcher only watches on a board whose
+// agents may only view (watchOnly).
+func benchAgents() []config.Agent {
+	return []config.Agent{
+		{ID: claudeID, Name: "claude", Token: agentSecret},
+		{ID: watcherID, Name: "watcher", Token: viewerSecret},
 	}
 }
 
-// harnessAccess is the access of the harness's boards: alice manages
-// them, claude operates them, watcher and everyone else watch.
-func harnessAccess() *config.Access {
-	return &config.Access{Default: "view", Grants: []config.Grant{
-		{User: "alice", Level: "manage"},
-		{User: "claude", Level: "operate"},
-	}}
+// withPeople gives cfg the harness's owner and agents.
+func withPeople(cfg *config.Config) {
+	cfg.Owner = benchOwner()
+	cfg.Agents = benchAgents()
 }
 
-// benchAccess is harnessAccess as the admin API takes it, for devices
-// added through it.
-var benchAccess = map[string]any{"default": "view", "grants": []map[string]any{
-	{"user": "alice", "level": "manage"},
-	{"user": "claude", "level": "operate"},
-}}
+// watchOnly lets the agents of the bench only watch its boards.
+func watchOnly(cfg *config.Config) {
+	for i := range cfg.Targets {
+		cfg.Targets[i].Agents = "view"
+	}
+}

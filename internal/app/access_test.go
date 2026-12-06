@@ -7,19 +7,24 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
 
-func TestAccessOfMapsMeshLevel(t *testing.T) {
+func TestAccessOfMapsAgentsAndShare(t *testing.T) {
+	const hubB = "00000000000000000000000000000002"
 	cases := []struct {
-		access *config.Access
-		want   target.Level
+		tc     config.Target
+		agents target.Level
+		others target.Level
+		hubB   target.Level
 	}{
-		{nil, target.LevelNone},
-		{&config.Access{Default: "operate"}, target.LevelNone},
-		{&config.Access{Mesh: "view"}, target.LevelView},
-		{&config.Access{Default: "none", Mesh: "operate"}, target.LevelOperate},
+		// Agents operate by default; other hubs get nothing.
+		{config.Target{}, target.LevelOperate, target.LevelNone, target.LevelNone},
+		{config.Target{Agents: "none"}, target.LevelNone, target.LevelNone, target.LevelNone},
+		{config.Target{Agents: "view", Share: &config.Share{Others: "view"}}, target.LevelView, target.LevelView, target.LevelNone},
+		{config.Target{Share: &config.Share{Hubs: []config.HubShare{{Hub: hubB, Name: "lab-b", Level: "manage"}}}}, target.LevelOperate, target.LevelNone, target.LevelManage},
 	}
 	for _, c := range cases {
-		if got := accessOf(config.Target{Access: c.access}).Mesh; got != c.want {
-			t.Errorf("access %+v: mesh level %v, want %v", c.access, got, c.want)
+		acc := accessOf(c.tc)
+		if acc.Agents != c.agents || acc.Others != c.others || acc.Hubs[hubB] != c.hubB {
+			t.Errorf("%+v: %+v", c.tc, acc)
 		}
 	}
 }

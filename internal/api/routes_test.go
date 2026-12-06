@@ -51,7 +51,7 @@ func TestEveryAPIRouteNeedsCredential(t *testing.T) {
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
 	s := &Server{
 		Registry:  target.NewRegistry(),
-		Auth:      auth.New([]auth.User{{Name: "ada", Kind: target.KindHuman, Admin: true, Token: "admin-secret-0123456789"}}),
+		Auth:      auth.New(auth.Owner{Name: "ada", Token: "admin-secret-0123456789"}, nil),
 		Manager:   routeManager{},
 		Updater:   routeUpdater{},
 		MeshAdmin: routeMeshAdmin{},
@@ -62,7 +62,7 @@ func TestEveryAPIRouteNeedsCredential(t *testing.T) {
 	}
 	var patterns []string
 	h := s.handler(func(p string) { patterns = append(patterns, p) })
-	for _, want := range []string{"GET /api/v1/admin/users", "PUT /api/v1/admin/mesh", "GET /api/v1/admin/update", "GET /ws/targets/{target}/consoles/{console}"} {
+	for _, want := range []string{"GET /api/v1/admin/agents", "PUT /api/v1/admin/mesh", "GET /api/v1/admin/update", "GET /ws/targets/{target}/consoles/{console}"} {
 		if !slices.Contains(patterns, want) {
 			t.Fatalf("the walk misses %q; it found %d routes", want, len(patterns))
 		}

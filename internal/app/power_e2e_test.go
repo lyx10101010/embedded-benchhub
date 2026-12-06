@@ -109,10 +109,14 @@ func TestPowerIsRefusedWithoutControl(t *testing.T) {
 	if code, body := b.rest("GET", p, viewerSecret, nil); code != http.StatusOK || body["state"] != "unknown" {
 		t.Fatalf("a viewer reads the state: %d %v", code, body)
 	}
+	b.agentsAt("view")
 	for _, op := range []string{"/off", "/on", "/cycle"} {
 		if code, body := b.rest("POST", p+op, viewerSecret, nil); code != http.StatusForbidden || body["code"] != "forbidden" {
 			t.Fatalf("viewer %s: %d %v", op, code, body)
 		}
+	}
+	b.agentsAt("")
+	for _, op := range []string{"/off", "/on", "/cycle"} {
 		if code, body := b.rest("POST", p+op, agentSecret, nil); code != http.StatusConflict || body["code"] != "not_holder" {
 			t.Fatalf("agent without control %s: %d %v", op, code, body)
 		}

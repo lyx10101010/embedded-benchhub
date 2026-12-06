@@ -16,14 +16,12 @@ import (
 const meshUsage = `usage:
   benchhub mesh
   benchhub mesh name NAME
-  benchhub mesh forget NAME|HUB-ID
-mesh prints this hub's name and ID, which other hubs link to. forget
-forgets a hub whose renames this hub follows, so that a hub set up again
-under its name is followed instead. Every command takes -config FILE.
+mesh prints this hub's name and ID, which other hubs link to. Every
+command takes -config FILE.
 `
 
 const linkUsage = `usage:
-  benchhub link add HUB-ID [--address host:port] [--users a,b]
+  benchhub link add HUB-ID [--address host:port]
   benchhub link list
   benchhub link rm NAME|HUB-ID
 Every command takes -config FILE.
@@ -36,15 +34,13 @@ var errNoName = errors.New("set this hub's name first: benchhub mesh name <name>
 // ID, and sets its name in the mesh, in the configuration file. It
 // returns the exit code.
 func runMesh(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	c := &linkCmd{userCmd{stdin: stdin, stdout: stdout, stderr: stderr, running: runningMesh}, "mesh", meshUsage}
+	c := &linkCmd{fileCmd{stdin: stdin, stdout: stdout, stderr: stderr, running: runningMesh, usage: meshUsage}, "mesh"}
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") && args[0] != "-h" && args[0] != "--help" {
 		return c.show(args)
 	}
 	switch sub := args[0]; sub {
 	case "name":
 		return c.name(args[1:])
-	case "forget":
-		return c.forget(args[1:])
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, meshUsage)
 		return exitOK
@@ -57,7 +53,7 @@ func runMesh(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 // runLink is the "benchhub link" command: it edits this hub's links to
 // other hubs in the configuration file. It returns the exit code.
 func runLink(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	c := &linkCmd{userCmd{stdin: stdin, stdout: stdout, stderr: stderr, running: runningMesh}, "link", linkUsage}
+	c := &linkCmd{fileCmd{stdin: stdin, stdout: stdout, stderr: stderr, running: runningMesh, usage: linkUsage}, "link"}
 	if len(args) == 0 {
 		fmt.Fprint(stderr, linkUsage)
 		return exitUsage
@@ -78,12 +74,11 @@ func runLink(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 }
 
-// linkCmd runs the mesh and link commands. Like the user commands, those
+// linkCmd runs the mesh and link commands. Like the agent commands, those
 // that change the file refuse while benchhub is serving it.
 type linkCmd struct {
-	userCmd
-	cmd   string // mesh or link
-	usage string
+	fileCmd
+	cmd string // mesh or link
 }
 
 // parse reads the flags of one subcommand, which takes one argument (a
@@ -157,17 +152,11 @@ func takesValue(fs *flag.FlagSet, s string) bool {
 	return !ok || !b.IsBoolFlag()
 }
 
-// saveMesh gives this hub a key if it has none, checks the mesh and that
-// no grant names a user of a hub called as this one, and writes the
-// file. Its errors never show the key.
+// saveMesh gives this hub a key if it has none, checks the mesh and
+// writes the file. Its errors never show the key.
 func (c *linkCmd) saveMesh(cfg *config.Config) error {
 	cfg.EnsureMeshIdentity()
 	if err := cfg.CheckMesh(); err != nil {
-		return err
-	}
-	// As when benchhub renames itself: a grant to name@<new name> was for
-	// a user of another hub of that name, and the file would not load.
-	if err := cfg.CheckOwnHubGrants(); err != nil {
 		return err
 	}
 	return cfg.Save()
@@ -256,37 +245,10 @@ func (c *linkCmd) name(args []string) int {
 	return exitOK
 }
 
-// forget forgets a known hub, named by its name or ID: grants to its
-// users stay, and the next hub reached under its name is followed.
-func (c *linkCmd) forget(args []string) int {
-	fs := flag.NewFlagSet("forget", flag.ContinueOnError)
-	path := fs.String("config", defaultConfigPath(), "configuration file")
-	arg, code, ok := c.parse(fs, args, true)
-	if !ok {
-		return code
-	}
-	cfg, err := c.named(*path)
-	if err != nil {
-		return c.fail(err)
-	}
-	ids, err := cfg.ForgetHub(arg)
-	if err != nil {
-		return c.fail(err)
-	}
-	if err := c.saveMesh(cfg); err != nil {
-		return c.fail(err)
-	}
-	for _, id := range ids {
-		fmt.Fprintf(c.stdout, "hub %s forgotten\n", config.FormatHubID(id))
-	}
-	return exitOK
-}
-
 func (c *linkCmd) add(args []string) int {
 	fs := flag.NewFlagSet("add", flag.ContinueOnError)
 	path := fs.String("config", defaultConfigPath(), "configuration file")
 	address := fs.String("address", "", "the other hub's host:port; without it this hub waits for the other to dial")
-	users := fs.String("users", "", "comma-separated users the other hub may speak for here (default: all)")
 	arg, code, ok := c.parse(fs, args, true)
 	if !ok {
 		return code
@@ -303,11 +265,6 @@ func (c *linkCmd) add(args []string) int {
 		return c.fail(fmt.Errorf("there is already a link to hub %s", config.FormatHubID(id)))
 	}
 	l := config.Link{ID: id, Address: *address}
-	for _, u := range strings.Split(*users, ",") {
-		if u = strings.TrimSpace(u); u != "" && !slices.Contains(l.Users, u) {
-			l.Users = append(l.Users, u)
-		}
-	}
 	cfg.Mesh.Links = append(cfg.Mesh.Links, l)
 	// Adding a hub by hand lifts an earlier "ignore", as the page does.
 	cfg.Mesh.Unignore(id)
@@ -334,19 +291,16 @@ func (c *linkCmd) list(args []string) int {
 		links = cfg.Mesh.Links
 	}
 	tw := tabwriter.NewWriter(c.stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tNAME\tADDRESS\tUSERS\tOFF")
+	fmt.Fprintln(tw, "ID\tNAME\tADDRESS\tOFF")
 	for _, l := range links {
-		name, address, users := l.Name, l.Address, strings.Join(l.Users, ",")
+		name, address := l.Name, l.Address
 		if name == "" {
 			name = "-"
 		}
 		if address == "" {
 			address = "dynamic"
 		}
-		if users == "" {
-			users = "everyone"
-		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", config.FormatHubID(l.ID), name, address, users, yesNo(l.Off))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", config.FormatHubID(l.ID), name, address, yesNo(l.Off))
 	}
 	if err := tw.Flush(); err != nil {
 		return c.fail(err)

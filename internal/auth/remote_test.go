@@ -11,106 +11,80 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
 
-// meshUsers are this hub's users in the mesh tests: an agent and an
-// administrator who may use Bluetooth.
-func meshUsers() []User {
-	return []User{
-		{Name: "claude", Kind: target.KindAgent, Token: "claude-token-0123456789"},
-		{Name: "boss", Kind: target.KindHuman, Admin: true, BLE: true, Token: "boss-token-0123456789"},
-	}
-}
+// Hub IDs of the mesh tests.
+const (
+	hubA = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+	hubB = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+)
 
 func TestRemotePrincipal(t *testing.T) {
-	a := New(meshUsers())
-	refused := []struct{ name, kind, origin string }{
-		{LocalName, "human", "lab-a"},
-		{SystemName, "human", "lab-a"},
-		{"Bad Name", "human", "lab-a"},
-		{"", "human", "lab-a"},
-		{"local@lab-x", "human", "lab-a"},
-		{"local@", "human", "lab-a"},
-		{"alice@lab-a", "human", "lab-a"},
-		{"alice", "human", "LAB"},
-		{"alice", "human", ""},
-		{"alice", "robot", "lab-a"},
-		{"alice", "", "lab-a"},
-		{"claude", "Agent", "lab-a"},
+	a := testAuth(t)
+	refused := []struct{ kind, id, name, originID, origin string }{
+		{"human", "", LocalName, hubA, "lab-a"},
+		{"human", "", SystemName, hubA, "lab-a"},
+		{"human", "", "", hubA, "lab-a"},
+		{"human", "", " alice", hubA, "lab-a"},
+		{"human", botID, "alice", hubA, "lab-a"},
+		{"agent", "", "claude", hubA, "lab-a"},
+		{"agent", "not-an-id", "claude", hubA, "lab-a"},
+		{"agent", botID, "Claude", hubA, "lab-a"},
+		{"agent", botID, LocalName, hubA, "lab-a"},
+		{"human", "", "alice", "", "lab-a"},
+		{"human", "", "alice", "lab-a", "lab-a"},
+		{"human", "", "alice", strings.ToUpper(hubA), "lab-a"},
+		{"human", "", "alice", hubA, "LAB"},
+		{"human", "", "alice", hubA, ""},
+		{"robot", "", "alice", hubA, "lab-a"},
+		{"", "", "alice", hubA, "lab-a"},
+		{"Agent", botID, "claude", hubA, "lab-a"},
 	}
 	for _, c := range refused {
-		if p, err := a.Remote(c.name, c.kind, c.origin); !errors.Is(err, ErrBadClaim) {
-			t.Errorf("Remote(%q, %q, %q) = %+v, %v; want ErrBadClaim", c.name, c.kind, c.origin, p, err)
+		if p, err := a.Remote(c.kind, c.id, c.name, c.originID, c.origin); !errors.Is(err, ErrBadClaim) {
+			t.Errorf("Remote(%+v) = %+v, %v; want ErrBadClaim", c, p, err)
 		}
 	}
-
-	p, err := a.Remote("claude", "human", "lab-a")
-	if err != nil || p.Kind != target.KindAgent || p.Name != "claude" || p.Origin != "lab-a" {
-		t.Errorf("claude claimed human: %+v, %v; want this hub's agent", p, err)
+	p, err := a.Remote("human", "", "Bea B.", hubA, "lab-a")
+	if err != nil || p.IsOwner() || p.MayUseBLE() || p.OriginID != hubA || p.Origin != "lab-a" || p.Kind != target.KindHuman {
+		t.Fatalf("lab-a's owner: %+v, %v", p, err)
 	}
-	p, err = a.Remote("boss", "human", "lab-a")
-	if err != nil || p.Admin || p.BLE || p.Origin != "lab-a" || p.Kind != target.KindHuman {
-		t.Errorf("boss: %+v, %v; want a plain human from lab-a", p, err)
+	// An agent of another hub with the ID of one of ours is still theirs.
+	q, err := a.Remote("agent", botID, "bot", hubA, "lab-a")
+	if err != nil || q.ID != botID || q.Kind != target.KindAgent || q.MayUseBLE() {
+		t.Fatalf("lab-a's agent: %+v, %v", q, err)
 	}
-	p, err = a.Remote("dora", "agent", "lab-a")
-	if err != nil || p.Kind != target.KindAgent || p.Name != "dora" || p.Origin != "lab-a" {
-		t.Errorf("dora: %+v, %v", p, err)
+	ours, _ := a.Lookup("bot-token-0123456789")
+	if q.Same(ours.Actor) {
+		t.Fatal("lab-a's agent is the same caller as ours")
 	}
-	p, err = a.Remote("erin", "human", "lab-a")
-	if err != nil || p.Kind != target.KindHuman || p.Admin || p.BLE {
-		t.Errorf("erin: %+v, %v", p, err)
+	r, _ := a.Remote("agent", botID, "bot", hubB, "lab-b")
+	if q.Same(r.Actor) {
+		t.Fatal("agents of one ID on two hubs are one caller")
 	}
 }
 
-// The person at another hub's bench machine is no longer anyone special:
-// local@<hub> is refused like any other name that is no user name, also
-// from the hub it names.
-func TestRemoteRefusesLocalAtHub(t *testing.T) {
-	a := New(meshUsers())
-	for _, origin := range []string{"lab-a", "lab-b"} {
-		if p, err := a.Remote("local@lab-a", "human", origin); !errors.Is(err, ErrBadClaim) {
-			t.Errorf("Remote(local@lab-a) from %s = %+v, %v; want ErrBadClaim", origin, p, err)
-		}
-	}
-}
-
+// The owner and agents of other hubs are as their hub says: Current keeps
+// them, and never makes one of them this hub's owner.
 func TestCurrentKeepsRemotePrincipals(t *testing.T) {
-	a := New(meshUsers())
-	boss, err := a.Remote("boss", "human", "lab-a")
+	a := testAuth(t)
+	bea, err := a.Remote("human", "", "bea", hubA, "lab-a")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A principal that claims more than Remote gives is cut back too.
-	boss.Admin, boss.BLE = true, true
-	if now, ok := a.Current(boss); !ok || now.Admin || now.BLE || now.Origin != "lab-a" || now.Name != "boss" {
-		t.Fatalf("Current of remote boss = %+v, %v", now, ok)
+	a.SetPeople(testOwner(t), nil)
+	if now, ok := a.Current(bea); !ok || now.IsOwner() || now.OriginID != hubA || now.Name != "bea" {
+		t.Fatalf("Current of lab-a's owner = %+v, %v", now, ok)
 	}
-
-	claude, err := a.Remote("claude", "agent", "lab-a")
-	if err != nil {
-		t.Fatal(err)
+	bot, _ := a.Remote("agent", botID, "bot", hubA, "lab-a")
+	if now, ok := a.Current(bot); !ok || now.OriginID != hubA {
+		t.Fatalf("Current of lab-a's agent after ours were removed = %+v, %v", now, ok)
 	}
-	users := meshUsers()
-	users[0].Kind = target.KindHuman
-	a.SetUsers(users)
-	if now, ok := a.Current(claude); !ok || now.Kind != target.KindHuman || now.Origin != "lab-a" {
-		t.Fatalf("Current of remote claude after it became a human = %+v, %v", now, ok)
-	}
-
-	dora, err := a.Remote("dora", "agent", "lab-a")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if now, ok := a.Current(dora); !ok || now.Name != "dora" || now.Kind != target.KindAgent || now.Origin != "lab-a" {
-		t.Fatalf("Current of remote dora = %+v, %v", now, ok)
-	}
-
-	forged := Principal{Actor: target.Actor{Kind: target.KindHuman, Name: LocalName, Admin: true, Origin: "lab-a"}, BLE: true}
-	if now, ok := a.Current(forged); ok {
-		t.Fatalf("Current of a remote %q = %+v, still there", LocalName, now)
+	if a.TokenReplaced(bot) {
+		t.Fatal("TokenReplaced of a remote agent")
 	}
 }
 
 func TestLinkTurnThrottles(t *testing.T) {
-	a := New(nil)
+	a := New(Owner{}, nil)
 	a.SetLoginBackoff(50*time.Millisecond, 50*time.Millisecond)
 	done, err := a.LinkTurn("192.0.2.7", "lab-b")
 	if err != nil {
@@ -132,7 +106,7 @@ func TestLinkTurnThrottles(t *testing.T) {
 // while its request is recorded, neither slows down the address nor
 // makes it forget its earlier failures.
 func TestLinkTurnUncounted(t *testing.T) {
-	a := New(nil)
+	a := New(Owner{}, nil)
 	a.SetLoginBackoff(time.Second, 8*time.Second)
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 	var slept time.Duration
@@ -176,7 +150,7 @@ func TestLinkTurnUncounted(t *testing.T) {
 }
 
 func TestLinkTurnCountsByAddressOnly(t *testing.T) {
-	a := New(nil)
+	a := New(Owner{}, nil)
 	a.SetLoginBackoff(time.Minute, time.Minute)
 	// Failures from one address claiming lab-b...
 	for range 2 {
@@ -203,7 +177,7 @@ func TestLinkTurnCountsByAddressOnly(t *testing.T) {
 }
 
 func TestLinkTurnRefusalIsLogged(t *testing.T) {
-	a := New(nil)
+	a := New(Owner{}, nil)
 	var buf bytes.Buffer
 	a.SetLogger(slog.New(slog.NewTextHandler(&buf, nil)))
 	a.SetLoginBackoff(time.Minute, time.Minute)
@@ -224,28 +198,3 @@ func TestLinkTurnRefusalIsLogged(t *testing.T) {
 // A neighbour's claim is kept with the principal: when the local user of
 // that name, who decided the kind, goes away, the kind falls back to what
 // was claimed, not to what the local user was.
-func TestCurrentFallsBackToTheClaimedKind(t *testing.T) {
-	users := []User{{Name: "carl", Kind: target.KindHuman, Token: "carl-token-0123456789"}}
-	a := New(users)
-	p, err := a.Remote("carl", "agent", "lab-a")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p.Kind != target.KindHuman {
-		t.Fatalf("carl claimed agent while a human carl is here: %+v", p)
-	}
-	now, ok := a.Current(p)
-	if !ok || now.Kind != target.KindHuman {
-		t.Fatalf("Current while human carl is here = %+v, %v", now, ok)
-	}
-	a.SetUsers(nil)
-	now, ok = a.Current(now)
-	if !ok || now.Kind != target.KindAgent || now.Name != "carl" || now.Origin != "lab-a" {
-		t.Fatalf("Current after human carl was removed = %+v, %v; want the claimed agent", now, ok)
-	}
-	// And back: a local human of that name decides again.
-	a.SetUsers(users)
-	if now, ok = a.Current(now); !ok || now.Kind != target.KindHuman {
-		t.Fatalf("Current after human carl came back = %+v, %v", now, ok)
-	}
-}

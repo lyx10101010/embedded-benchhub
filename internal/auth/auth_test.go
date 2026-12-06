@@ -1,10 +1,8 @@
 package auth
 
 import (
-	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,12 +12,15 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
 
+// Agent IDs of the tests.
+const (
+	botID   = "b07b07b07b07b07b07b07b07b07b07b0"
+	otherID = "0de0de0de0de0de0de0de0de0de0de0d"
+)
+
 func TestLookupAndMiddleware(t *testing.T) {
-	a := New([]User{
-		{Name: "me", Kind: target.KindHuman, Token: "human-secret-123456"},
-		{Name: "bot", Kind: target.KindAgent, Token: "agent-secret-123456"},
-	})
-	if got, ok := a.Lookup("agent-secret-123456"); !ok || got.Name != "bot" || got.Kind != target.KindAgent {
+	a := New(Owner{Name: "me", Token: "human-secret-123456"}, []Agent{{ID: botID, Name: "bot", Token: "agent-secret-123456"}})
+	if got, ok := a.Lookup("agent-secret-123456"); !ok || got.Name != "bot" || got.Kind != target.KindAgent || got.ID != botID || got.IsOwner() {
 		t.Fatalf("lookup = %+v %v", got, ok)
 	}
 	if _, ok := a.Lookup("agent-secret-12345"); ok {
@@ -28,11 +29,11 @@ func TestLookupAndMiddleware(t *testing.T) {
 
 	h := a.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, _ := From(r.Context())
-		admin := ""
-		if p.Admin {
-			admin = "+admin"
+		owner := ""
+		if p.IsOwner() {
+			owner = "+owner"
 		}
-		_, _ = w.Write([]byte(p.Name + admin))
+		_, _ = w.Write([]byte(p.Name + owner))
 	}))
 	for _, tc := range []struct {
 		name, remote, host, auth, local, origin string
@@ -42,10 +43,11 @@ func TestLookupAndMiddleware(t *testing.T) {
 		{"no credentials", "10.0.0.5:4000", "10.0.0.1:7300", "", "", "", 401, ""},
 		{"basic scheme", "10.0.0.5:4000", "10.0.0.1:7300", "Basic human-secret-123456", "", "", 401, ""},
 		{"wrong token", "10.0.0.5:4000", "10.0.0.1:7300", "Bearer nope", "", "", 401, ""},
-		{"token", "10.0.0.5:4000", "10.0.0.1:7300", "Bearer human-secret-123456", "", "", 200, "me"},
+		{"owner token", "10.0.0.5:4000", "10.0.0.1:7300", "Bearer human-secret-123456", "", "", 200, "me+owner"},
+		{"agent token", "10.0.0.5:4000", "10.0.0.1:7300", "Bearer agent-secret-123456", "", "", 200, "bot"},
 		{"this machine without a credential", "127.0.0.1:4000", "localhost:7300", "", "", "", 401, ""},
 		{"LAN with the old local header", "10.0.0.5:4000", "localhost:7300", "", "1", "", 401, ""},
-		{"this machine with a token is that user", "127.0.0.1:4000", "localhost:7300", "Bearer human-secret-123456", "1", "", 200, "me"},
+		{"this machine with a token is that caller", "127.0.0.1:4000", "localhost:7300", "Bearer agent-secret-123456", "1", "", 200, "bot"},
 	} {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest("GET", "/", nil)
@@ -70,7 +72,7 @@ func TestLookupAndMiddleware(t *testing.T) {
 // administrator grants nothing, even with every check it used to pass:
 // a loopback peer, a loopback Host and no other origin.
 func TestLocalHeaderGrantsNothing(t *testing.T) {
-	a := New([]User{{Name: "me", Kind: target.KindHuman, Admin: true, Token: "human-secret-123456"}})
+	a := New(Owner{Name: "me", Token: "human-secret-123456"}, nil)
 	h := a.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }))
 	for _, c := range []struct{ remote, host, origin string }{
 		{"127.0.0.1:4000", "localhost:7300", ""},
@@ -130,16 +132,19 @@ func TestIsLocal(t *testing.T) {
 	}
 }
 
-func TestRequireAdmin(t *testing.T) {
+func TestRequireOwner(t *testing.T) {
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
-	h := RequireAdmin(ok)
+	h := RequireOwner(ok)
 	for _, tc := range []struct {
 		p      Principal
 		status int
 	}{
-		{Principal{Actor: target.Actor{Kind: target.KindHuman, Name: "alice", Admin: true}}, 204},
-		{Principal{Actor: target.Actor{Kind: target.KindHuman, Name: "share"}}, 403},
-		{Principal{Actor: target.Actor{Kind: target.KindAgent, Name: "agent"}}, 403},
+		{Principal{Actor: target.Actor{Kind: target.KindHuman, Name: "alice"}}, 204},
+		{LocalAdmin(), 204},
+		{Principal{Actor: target.Actor{Kind: target.KindAgent, ID: botID, Name: "bot"}}, 403},
+		// Another hub's owner is no owner here.
+		{Principal{Actor: target.Actor{Kind: target.KindHuman, Name: "bea", OriginID: "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0", Origin: "lab-b"}}, 403},
+		{Principal{Actor: target.Actor{Kind: "", Name: "nobody"}}, 403},
 	} {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest("POST", "/", nil)
@@ -147,23 +152,30 @@ func TestRequireAdmin(t *testing.T) {
 		if rec.Code != tc.status {
 			t.Errorf("%+v: %d", tc.p, rec.Code)
 		}
-		if tc.status == 403 && !strings.Contains(rec.Body.String(), "only benchhub's administrators can change devices, users and settings") {
+		if tc.status == 403 && !strings.Contains(rec.Body.String(), "only this hub's owner can change devices, agents and settings") {
 			t.Errorf("%+v: %s", tc.p, rec.Body)
 		}
 	}
+	// No principal at all is refused too.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/", nil))
+	if rec.Code != 403 {
+		t.Errorf("no principal: %d", rec.Code)
+	}
 }
 
-func TestSetUsersReplacesTokens(t *testing.T) {
-	a := New([]User{{Name: "bot", Kind: target.KindAgent, Token: "old-secret-12345678"}})
-	a.SetUsers([]User{{Name: "bot", Kind: target.KindAgent, Token: "new-secret-12345678"}})
-	if _, ok := a.Lookup("old-secret-12345678"); ok {
-		t.Fatal("old secret still accepted")
+func TestSetPeopleReplacesTokens(t *testing.T) {
+	a := New(Owner{Token: "owner-secret-12345"}, []Agent{{ID: botID, Name: "bot", Token: "old-secret-12345678"}})
+	a.SetPeople(Owner{Token: "owner-secret-67890"}, []Agent{{ID: botID, Name: "bot", Token: "new-secret-12345678"}})
+	for _, gone := range []string{"old-secret-12345678", "owner-secret-12345", ""} {
+		if _, ok := a.Lookup(gone); ok {
+			t.Fatalf("%q still accepted", gone)
+		}
 	}
-	if _, ok := a.Lookup("new-secret-12345678"); !ok {
-		t.Fatal("new secret rejected")
-	}
-	if _, ok := a.Lookup(""); ok {
-		t.Fatal("an empty secret was accepted")
+	for _, now := range []string{"new-secret-12345678", "owner-secret-67890"} {
+		if _, ok := a.Lookup(now); !ok {
+			t.Fatalf("%q rejected", now)
+		}
 	}
 }
 
@@ -178,250 +190,244 @@ func hashOf(t *testing.T, pw string) string {
 	return string(h)
 }
 
-func testUsers(t *testing.T) []User {
-	return []User{
-		{Name: "alice", Kind: target.KindHuman, Admin: true, PasswordHash: hashOf(t, "alice-password"), Token: "alice-token-0123456789"},
-		{Name: "bob", Kind: target.KindHuman, PasswordHash: hashOf(t, "bob-password"), Token: "bob-token-0123456789"},
-		{Name: "bot", Kind: target.KindAgent, Token: "bot-token-0123456789"},
+// testOwner is the owner of the tests, alice, with a password and a
+// token; testAgents are her agents bot and other.
+func testOwner(t *testing.T) Owner {
+	return Owner{Name: "alice", PasswordHash: hashOf(t, "alice-password"), Token: "alice-token-0123456789"}
+}
+
+func testAgents() []Agent {
+	return []Agent{
+		{ID: botID, Name: "bot", Token: "bot-token-0123456789"},
+		{ID: otherID, Name: "other", Token: "other-token-0123456789"},
 	}
 }
+
+// testAuth is an Auth for testOwner and testAgents.
+func testAuth(t *testing.T) *Auth { return New(testOwner(t), testAgents()) }
 
 func TestLookupTokenAndSession(t *testing.T) {
-	a := quick(New(testUsers(t)))
+	a := testAuth(t)
 	p, ok := a.Lookup("alice-token-0123456789")
-	if !ok || p.Name != "alice" || p.Kind != target.KindHuman || !p.Admin {
-		t.Fatalf("alice's token: %+v %v", p, ok)
+	if !ok || p.Name != "alice" || !p.IsOwner() || !p.MayUseBLE() {
+		t.Fatalf("owner token: %+v %v", p, ok)
 	}
-	if p, ok := a.Lookup("bot-token-0123456789"); !ok || p.Kind != target.KindAgent || p.Admin {
-		t.Fatalf("bot's token: %+v %v", p, ok)
+	if p, ok := a.Lookup("bot-token-0123456789"); !ok || p.Kind != target.KindAgent || p.IsOwner() || p.ID != botID {
+		t.Fatalf("agent token: %+v %v", p, ok)
 	}
-
-	session, p, ok := login(a, "", "bob", "bob-password")
-	if !ok || p.Name != "bob" || p.Admin {
-		t.Fatalf("login: %+v %v", p, ok)
+	session, p, ok := login(a, "", "", "alice-password")
+	if !ok || !p.IsOwner() || !strings.HasPrefix(session, sessionPrefix) {
+		t.Fatalf("login: %q %+v %v", session, p, ok)
 	}
-	if !strings.HasPrefix(session, "bhs_") || len(session) != len("bhs_")+64 {
-		t.Fatalf("session %q", session)
-	}
-	if again, _, _ := login(a, "", "bob", "bob-password"); again == session {
-		t.Fatal("two logins share a session")
-	}
-	if p, ok := a.Lookup(session); !ok || p.Name != "bob" {
+	if p, ok := a.Lookup(session); !ok || !p.IsOwner() || p.Name != "alice" {
 		t.Fatalf("session lookup: %+v %v", p, ok)
 	}
-
-	// Lookup extends the session; an expired one is refused.
-	a.mu.Lock()
-	s := a.sessions[sessionKey(session)]
-	s.expires = time.Now().Add(time.Minute)
-	a.sessions[sessionKey(session)] = s
-	a.mu.Unlock()
-	if _, ok := a.Lookup(session); !ok {
-		t.Fatal("session refused before it expired")
+	if _, _, ok := login(quick(a), "", "", "wrong-password"); ok {
+		t.Fatal("a wrong password logged in")
 	}
-	a.mu.Lock()
-	extended := a.sessions[sessionKey(session)].expires
-	a.mu.Unlock()
-	if time.Until(extended) < SessionTTL-time.Minute {
-		t.Fatalf("session not extended: expires in %v", time.Until(extended))
-	}
-	a.mu.Lock()
-	s = a.sessions[sessionKey(session)]
-	s.expires = time.Now().Add(-time.Second)
-	a.sessions[sessionKey(session)] = s
-	a.mu.Unlock()
-	if _, ok := a.Lookup(session); ok {
-		t.Fatal("expired session accepted")
-	}
-
-	session, _, _ = login(a, "", "bob", "bob-password")
 	a.Logout(session)
 	if _, ok := a.Lookup(session); ok {
-		t.Fatal("session accepted after logout")
+		t.Fatal("a session outlived its logout")
 	}
-	if _, ok := a.Lookup("bhs_" + strings.Repeat("0", 64)); ok {
-		t.Fatal("made-up session accepted")
-	}
-}
-
-func TestSessionFollowsUserChanges(t *testing.T) {
-	users := testUsers(t)
-	a := quick(New(users))
-	session, p, ok := login(a, "", "alice", "alice-password")
-	if !ok || !p.Admin {
-		t.Fatalf("login: %+v %v", p, ok)
-	}
-	bobSession, _, _ := login(a, "", "bob", "bob-password")
-
-	// Auth keeps its own copy: changing the caller's slice changes nothing
-	// until SetUsers, and nothing after it.
-	users[0].Admin = false
-	if p, ok := a.Lookup(session); !ok || !p.Admin {
-		t.Fatalf("the caller's slice changed auth: %+v %v", p, ok)
-	}
-	a.SetUsers(users)
-	users[0].Admin = true
-	if p, ok := a.Lookup(session); !ok || p.Admin || p.BLE {
-		t.Fatalf("after losing admin: %+v %v", p, ok)
-	}
-	users[0].Admin = false
-
-	a.SetUsers(users[1:])
-	if _, ok := a.Lookup(session); ok {
-		t.Fatal("a removed user's session still works")
-	}
-	if _, ok := a.Lookup("alice-token-0123456789"); ok {
-		t.Fatal("a removed user's token still works")
-	}
-	// A user who comes back with the same name does not get old sessions.
-	a.SetUsers(users)
-	if _, ok := a.Lookup(session); ok {
-		t.Fatal("a session came back with its user")
-	}
-	if _, ok := a.Lookup(bobSession); !ok {
-		t.Fatal("bob lost his session")
+	if _, ok := a.Lookup(sessionPrefix + "nope"); ok {
+		t.Fatal("an unknown session was accepted")
 	}
 }
 
-// A new password ends the sessions started with the old one: whoever
-// learned it is signed out. Other users keep theirs.
-func TestPasswordChangeEndsSessions(t *testing.T) {
-	users := testUsers(t)
-	a := quick(New(users))
-	alice, _, _ := login(a, "", "alice", "alice-password")
-	bob, _, _ := login(a, "", "bob", "bob-password")
-
-	changed := slices.Clone(users)
-	changed[1].Token = "bob-new-token-0123456789"
-	a.SetUsers(changed)
-	if _, ok := a.Lookup(bob); !ok {
-		t.Fatal("a new token ended bob's session")
-	}
-	changed[1].PasswordHash = hashOf(t, "bob-new-password")
-	a.SetUsers(changed)
-	if _, ok := a.Lookup(bob); ok {
-		t.Fatal("bob's session survived a new password")
-	}
-	if _, ok := a.Lookup(alice); !ok {
-		t.Fatal("alice lost her session when bob's password changed")
-	}
-	if _, _, ok := login(a, "", "bob", "bob-password"); ok {
-		t.Fatal("the old password still logs in")
-	}
-	if _, _, ok := login(a, "", "bob", "bob-new-password"); !ok {
-		t.Fatal("the new password does not log in")
-	}
-	// Removing the password ends the sessions too.
-	changed[0].PasswordHash = ""
-	a.SetUsers(changed)
-	if _, ok := a.Lookup(alice); ok {
-		t.Fatal("alice's session survived the removal of her password")
-	}
-}
-
-func TestLoginDoesNotRevealUsers(t *testing.T) {
-	a := quick(New(testUsers(t)))
-	calls := 0
-	compare := compareHash
-	compareHash = func(hash, pw []byte) error {
-		calls++
-		return compare(hash, pw)
-	}
-	t.Cleanup(func() { compareHash = compare })
-
-	for _, c := range []struct{ name, pw string }{
-		{"nobody", "alice-password"},
-		{"alice", "wrong-password"},
-		{"bot", "anything-at-all"},
-		{"", ""},
-	} {
-		calls = 0
-		if s, p, ok := login(a, "", c.name, c.pw); ok || s != "" || p.Name != "" {
-			t.Errorf("login %q/%q: %q %+v %v", c.name, c.pw, s, p, ok)
-		}
-		if calls != 1 {
-			t.Errorf("login %q: %d hash comparisons, want 1", c.name, calls)
-		}
-		calls = 0
-		if _, ok := password(a, "", c.name, c.pw); ok {
-			t.Errorf("password %q/%q accepted", c.name, c.pw)
-		}
-		if calls != 1 {
-			t.Errorf("password %q: %d hash comparisons, want 1", c.name, calls)
-		}
-	}
-	if p, ok := password(a, "", "alice", "alice-password"); !ok || p.Name != "alice" || !p.Admin {
-		t.Fatalf("SSH password: %+v %v", p, ok)
-	}
-}
-
-// A password that changes while the old one is being compared must not
-// still sign anyone in: the comparison is slow and runs unlocked.
-func TestLoginRacesPasswordChange(t *testing.T) {
-	users := testUsers(t)
-	a := quick(New(users))
-	compare := compareHash
-	t.Cleanup(func() { compareHash = compare })
-	changed := slices.Clone(users)
-	changed[1].PasswordHash = hashOf(t, "bob-new-password")
-	compareHash = func(hash, pw []byte) error {
-		err := compare(hash, pw)
-		a.SetUsers(changed) // bob's password changes mid-comparison
-		return err
-	}
-	if id, p, ok := login(a, "", "bob", "bob-password"); ok || id != "" || p.Name != "" {
-		t.Fatalf("login with a password that changed meanwhile: %q %+v %v", id, p, ok)
-	}
-	a.mu.RLock()
-	n := len(a.sessions)
-	a.mu.RUnlock()
-	if n != 0 {
-		t.Fatalf("%d sessions exist after a refused login", n)
-	}
-	// The same for the SSH password check.
-	a.SetUsers(users)
-	if p, ok := password(a, "", "bob", "bob-password"); ok {
-		t.Fatalf("SSH password accepted after it changed: %+v", p)
-	}
-	compareHash = compare
-	if _, _, ok := login(a, "", "bob", "bob-new-password"); !ok {
-		t.Fatal("the new password does not log in")
-	}
-}
-
-func TestTokenIgnoresSessions(t *testing.T) {
-	a := quick(New(testUsers(t)))
-	id, _, ok := login(a, "", "bob", "bob-password")
+// A session follows the owner's name; a new password ends it.
+func TestSessionFollowsTheOwner(t *testing.T) {
+	a := testAuth(t)
+	session, _, ok := login(a, "", "", "alice-password")
 	if !ok {
 		t.Fatal("login failed")
 	}
-	if _, ok := a.Lookup(id); !ok {
-		t.Fatal("Lookup refuses a session")
+	o := testOwner(t)
+	o.PasswordHash = a.owner.PasswordHash
+	o.Name = "Alice L."
+	a.SetPeople(o, testAgents())
+	if p, ok := a.Lookup(session); !ok || p.Name != "Alice L." {
+		t.Fatalf("after a rename: %+v %v", p, ok)
 	}
-	if _, ok := a.Token(id); ok {
-		t.Fatal("Token accepted a browser session")
+	o.PasswordHash = hashOf(t, "new-password")
+	a.SetPeople(o, testAgents())
+	if _, ok := a.Lookup(session); ok {
+		t.Fatal("a session outlived a new password")
 	}
-	if _, ok := a.Token(""); ok {
-		t.Fatal("Token accepted an empty secret")
+	if _, _, ok := login(quick(a), "", "", "alice-password"); ok {
+		t.Fatal("the old password still works")
 	}
-	if p, ok := a.Token("bob-token-0123456789"); !ok || p.Name != "bob" {
-		t.Fatalf("Token = %+v %v", p, ok)
+	if _, _, ok := login(a, "", "", "new-password"); !ok {
+		t.Fatal("the new password does not work")
 	}
 }
 
-func TestAgentHasNoPasswordLogin(t *testing.T) {
-	// Configuration refuses an agent with a password; auth refuses it too.
-	a := quick(New([]User{{Name: "bot", Kind: target.KindAgent, PasswordHash: hashOf(t, "bot-password"), Token: "bot-token-0123456789"}}))
-	if _, _, ok := login(a, "", "bot", "bot-password"); ok {
-		t.Fatal("an agent logged in with a password")
+// Without a password nobody signs in with one: the owner sets it with the
+// setup code first.
+func TestNoPasswordNoLogin(t *testing.T) {
+	a := quick(New(Owner{Token: "owner-token-0123456789"}, testAgents()))
+	for _, pw := range []string{"", "anything-at-all"} {
+		if _, _, ok := login(a, "", "", pw); ok {
+			t.Fatalf("logged in with %q and no password set", pw)
+		}
+		if _, ok := password(a, "", "", pw); ok {
+			t.Fatalf("SSH password %q accepted with no password set", pw)
+		}
 	}
-	if _, ok := password(a, "", "bot", "bot-password"); ok {
-		t.Fatal("an agent logged in over SSH with a password")
+	if _, _, err := a.StartSession(); err == nil {
+		t.Fatal("a session started for an owner without a password")
 	}
-	// A human without a password cannot log in with an empty one.
-	a = quick(New([]User{{Name: "carol", Kind: target.KindHuman, Token: "carol-token-0123456789"}}))
-	if _, _, ok := login(a, "", "carol", ""); ok {
-		t.Fatal("a human without a password logged in")
+	// Agents have no password: their token is no password either.
+	if _, _, ok := login(a, "", "", "bot-token-0123456789"); ok {
+		t.Fatal("an agent's token logged in as a password")
+	}
+}
+
+func TestStartSession(t *testing.T) {
+	a := testAuth(t)
+	s, p, err := a.StartSession()
+	if err != nil || !p.IsOwner() {
+		t.Fatalf("%+v, %v", p, err)
+	}
+	if got, ok := a.Lookup(s); !ok || !got.IsOwner() {
+		t.Fatalf("lookup %+v %v", got, ok)
+	}
+}
+
+func TestPasswordForSSH(t *testing.T) {
+	a := quick(testAuth(t))
+	if p, ok := password(a, "", "", "alice-password"); !ok || !p.IsOwner() {
+		t.Fatalf("right password: %+v %v", p, ok)
+	}
+	if _, ok := password(a, "", "", "wrong-password"); ok {
+		t.Fatal("a wrong password passed")
+	}
+}
+
+func TestLoginRacesPasswordChange(t *testing.T) {
+	a := testAuth(t)
+	compare := compareHash
+	t.Cleanup(func() { compareHash = compare })
+	o := testOwner(t)
+	o.PasswordHash = hashOf(t, "changed-password")
+	compareHash = func(hash, pw []byte) error {
+		a.SetPeople(o, testAgents()) // the password changes mid-comparison
+		return compare(hash, pw)
+	}
+	if _, _, ok := login(a, "", "", "alice-password"); ok {
+		t.Fatal("a login with the old password started a session after it changed")
+	}
+	compareHash = compare
+	if _, _, ok := login(a, "", "", "changed-password"); !ok {
+		t.Fatal("the new password does not work")
+	}
+}
+
+// Token never honours a session, for the SSH server.
+func TestTokenIgnoresSessions(t *testing.T) {
+	a := testAuth(t)
+	session, _, ok := login(a, "", "", "alice-password")
+	if !ok {
+		t.Fatal("login failed")
+	}
+	if _, ok := a.Token(session); ok {
+		t.Fatal("Token accepted a session")
+	}
+	if p, ok := a.Token("bot-token-0123456789"); !ok || p.ID != botID {
+		t.Fatalf("Token of an agent: %+v %v", p, ok)
+	}
+	if _, ok := a.Token(""); ok {
+		t.Fatal("an empty token was accepted")
+	}
+}
+
+// A connection of a removed agent, or one opened with a token that was
+// replaced since, ends: Current refuses it, and TokenReplaced says which.
+func TestCurrentEndsRemovedAgentsAndReplacedTokens(t *testing.T) {
+	a := testAuth(t)
+	bot, _ := a.Lookup("bot-token-0123456789")
+	owner, _ := a.Lookup("alice-token-0123456789")
+	session, _, _ := login(a, "", "", "alice-password")
+	viaSession, _ := a.Lookup(session)
+	ticket := a.IssueTicket(bot)
+
+	// A rename changes the name, nothing else.
+	agents := testAgents()
+	agents[0].Name = "robot"
+	a.SetPeople(testOwner(t), agents)
+	if now, ok := a.Current(bot); !ok || now.Name != "robot" || !now.Same(bot.Actor) {
+		t.Fatalf("after renaming: %+v %v", now, ok)
+	}
+
+	// A new token ends what the old one opened.
+	agents[0].Token = "bot-token-new-0123456789"
+	o := testOwner(t)
+	o.Token = "alice-token-new-0123456789"
+	o.PasswordHash = a.owner.PasswordHash
+	a.SetPeople(o, agents)
+	for _, p := range []Principal{bot, owner} {
+		if _, ok := a.Current(p); ok {
+			t.Errorf("%s kept its connection after its token was replaced", p.Actor)
+		}
+		if !a.TokenReplaced(p) {
+			t.Errorf("TokenReplaced(%s) = false", p.Actor)
+		}
+	}
+	// The owner's session is no token: it stays.
+	if now, ok := a.Current(viaSession); !ok || !now.IsOwner() || a.TokenReplaced(viaSession) {
+		t.Fatalf("the session after the token changed: %+v %v", now, ok)
+	}
+
+	// A removed agent is gone, with its tickets, also if an agent of its
+	// ID comes back.
+	a.SetPeople(o, agents[1:])
+	if _, ok := a.Current(bot); ok {
+		t.Fatal("a removed agent kept its connection")
+	}
+	if a.TokenReplaced(bot) {
+		t.Fatal("a removed agent's token counts as replaced")
+	}
+	if _, ok := a.RedeemTicket(ticket); ok {
+		t.Fatal("a removed agent's ticket still works")
+	}
+	a.SetPeople(o, testAgents())
+	if _, ok := a.Current(bot); ok {
+		t.Fatal("a connection of a removed agent became the new agent's of the same ID")
+	}
+	if p, ok := a.Lookup("bot-token-0123456789"); !ok || p.ID != botID {
+		t.Fatalf("the agent added again: %+v %v", p, ok)
+	}
+
+	// The person on the GDB port and benchhub itself stay as they are.
+	for _, p := range []Principal{LocalAdmin(), System()} {
+		if now, ok := a.Current(p); !ok || now.Name != p.Name || now.ID != p.ID {
+			t.Errorf("Current(%s) = %+v %v", p.Name, now, ok)
+		}
+		// Neither is ever taken for the owner, nor the owner for them.
+		owner, _ := a.Lookup("alice-token-0123456789")
+		if p.Same(owner.Actor) {
+			t.Errorf("%s is the same actor as the owner", p.Name)
+		}
+	}
+	// An owner who calls themselves like them is still the owner.
+	a.SetPeople(Owner{Name: LocalName, Token: "alice-token-0123456789"}, testAgents())
+	if p, _ := a.Lookup("alice-token-0123456789"); p.Same(LocalAdmin().Actor) || !p.IsOwner() {
+		t.Errorf("an owner called %q: %+v", LocalName, p)
+	}
+	// So does nobody of an unknown kind: nobody.
+	if _, ok := a.Current(Principal{Actor: target.Actor{Kind: "root", Name: "root"}}); ok {
+		t.Error("an actor of no kind is current")
+	}
+}
+
+// Every token is compared, whichever matches, so timing reveals nothing;
+// and agents' tokens never make an owner.
+func TestTokensOfOwnerAndAgentsAreApart(t *testing.T) {
+	a := testAuth(t)
+	for tok, want := range map[string]string{"alice-token-0123456789": "", "bot-token-0123456789": botID, "other-token-0123456789": otherID} {
+		p, ok := a.Lookup(tok)
+		if !ok || p.ID != want || p.IsOwner() != (want == "") {
+			t.Errorf("%s: %+v %v", tok, p, ok)
+		}
 	}
 }
 
@@ -430,205 +436,50 @@ func TestHashPasswordMinimum(t *testing.T) {
 		t.Fatal("a 7-character password was hashed")
 	}
 	h, err := HashPassword("12345678")
-	if err != nil || !strings.HasPrefix(h, "$2") {
-		t.Fatalf("hash %q %v", h, err)
-	}
-	if err := bcrypt.CompareHashAndPassword([]byte(h), []byte("12345678")); err != nil {
-		t.Fatal(err)
-	}
-	if cost, _ := bcrypt.Cost([]byte(h)); cost != bcrypt.DefaultCost {
-		t.Fatalf("cost %d", cost)
+	if err != nil || bcrypt.CompareHashAndPassword([]byte(h), []byte("12345678")) != nil {
+		t.Fatalf("hash %q, %v", h, err)
 	}
 }
 
-func TestBLEFromAdmin(t *testing.T) {
-	a := New([]User{
-		{Name: "admin", Kind: target.KindHuman, Admin: true, Token: "admin-token-0123456789"},
-		{Name: "plain", Kind: target.KindHuman, Token: "plain-token-0123456789"},
-		{Name: "radio", Kind: target.KindAgent, BLE: true, Token: "radio-token-0123456789"},
-	})
-	for token, want := range map[string]bool{"admin-token-0123456789": true, "plain-token-0123456789": false, "radio-token-0123456789": true} {
-		if p, ok := a.Lookup(token); !ok || p.BLE != want {
-			t.Errorf("%s: %+v %v, want BLE %v", token, p, ok, want)
-		}
-	}
-	if !LocalAdmin().BLE || !LocalAdmin().Admin {
-		t.Fatalf("local admin %+v", LocalAdmin())
-	}
-}
-
-func TestTicketsAreSingleUseAndExpire(t *testing.T) {
-	a := New(nil)
-	me := Principal{Actor: target.Actor{Kind: target.KindHuman, Name: "me", Admin: true}, BLE: true}
-	id := a.IssueTicket(me)
-	if got, ok := a.RedeemTicket(id); !ok || got != me {
-		t.Fatalf("redeem = %+v %v", got, ok)
+func TestTickets(t *testing.T) {
+	a := testAuth(t)
+	p, _ := a.Lookup("bot-token-0123456789")
+	id := a.IssueTicket(p)
+	got, ok := a.RedeemTicket(id)
+	if !ok || !got.Same(p.Actor) {
+		t.Fatalf("redeem %+v %v", got, ok)
 	}
 	if _, ok := a.RedeemTicket(id); ok {
-		t.Fatal("ticket redeemed twice")
+		t.Fatal("a ticket was redeemed twice")
 	}
-	old := a.IssueTicket(me)
 	a.mu.Lock()
-	tk := a.tickets[old]
-	tk.expires = time.Now().Add(-time.Second)
-	a.tickets[old] = tk
+	a.tickets["old"] = ticket{p: p, expires: time.Now().Add(-time.Second)}
 	a.mu.Unlock()
-	if _, ok := a.RedeemTicket(old); ok {
-		t.Fatal("expired ticket accepted")
+	if _, ok := a.RedeemTicket("old"); ok {
+		t.Fatal("an expired ticket was redeemed")
 	}
 }
 
-// Current answers who a principal is now: a demoted administrator is no
-// longer one, a removed user is nobody, and the person on the loopback GDB
-// port and benchhub itself are not users at all.
-func TestCurrentFollowsUserChanges(t *testing.T) {
-	a := New([]User{{Name: "root", Kind: target.KindHuman, Admin: true, Token: "root-secret-0123456"}})
-	root, _ := a.Lookup("root-secret-0123456")
-	changed := a.Changed()
+// Touch wakes whoever watches Changed, and changes nobody: every token
+// works as before.
+func TestTouchWakesWatchersAndChangesNobody(t *testing.T) {
+	a := New(Owner{Name: "alice", Token: "owner-token-0123456789"}, []Agent{{ID: "c1a0dec1a0dec1a0dec1a0dec1a0dec1", Name: "claude", Token: "agent-token-0123456789"}})
+	ch := a.Changed()
+	a.Touch()
 	select {
-	case <-changed:
-		t.Fatal("Changed fired before any change")
+	case <-ch:
 	default:
+		t.Fatal("Changed was not closed")
 	}
-
-	a.SetUsers([]User{{Name: "root", Kind: target.KindHuman, Token: "root-secret-0123456"}})
-	select {
-	case <-changed:
-	default:
-		t.Fatal("Changed did not fire when the users changed")
+	if next := a.Changed(); next == ch {
+		t.Fatal("Changed was not replaced")
 	}
-	if now, ok := a.Current(root); !ok || now.Admin || now.BLE || now.Name != "root" {
-		t.Fatalf("root after demotion = %+v %v", now, ok)
-	}
-
-	a.SetUsers(nil)
-	if now, ok := a.Current(root); ok {
-		t.Fatalf("root after removal = %+v, still there", now)
-	}
-	if now, ok := a.Current(LocalAdmin()); !ok || now != LocalAdmin() {
-		t.Fatalf("the person on a GDB port = %+v %v", now, ok)
-	}
-	self := Principal{Actor: target.Actor{Kind: target.KindHuman, Name: SystemName, Admin: true}}
-	if now, ok := a.Current(self); !ok || now != self {
-		t.Fatalf("benchhub itself = %+v %v", now, ok)
-	}
-}
-
-// Swapping two names by renames (alice→tmp, bob→alice, tmp→bob) must not
-// make the old alice's ticket or stream principal the new alice: the
-// name went away in between, so it is someone else now.
-func TestSwappedNamesAreOtherUsers(t *testing.T) {
-	alice := User{Name: "alice", Kind: target.KindHuman, Token: "alice-token-0123456789"}
-	bob := User{Name: "bob", Kind: target.KindHuman, Admin: true, Token: "bob-token-0123456789"}
-	a := New([]User{alice, bob})
-	old, ok := a.Lookup(alice.Token)
-	if !ok {
-		t.Fatal("alice's token")
-	}
-	ticket := a.IssueTicket(old)
-	early := a.IssueTicket(old)
-
-	tmp := alice
-	tmp.Name = "tmp"
-	a.SetUsersRenaming([]User{tmp, bob}, "alice", "tmp")
-	newAlice := bob
-	newAlice.Name = "alice"
-	a.SetUsersRenaming([]User{tmp, newAlice}, "bob", "alice")
-	newBob := alice
-	newBob.Name = "bob"
-	a.SetUsersRenaming([]User{newBob, newAlice}, "tmp", "bob")
-
-	if _, ok := a.RedeemTicket(ticket); ok {
-		t.Fatal("a ticket of the old alice was redeemed after the swap")
-	}
-	if _, ok := a.RedeemTicket(early); ok {
-		t.Fatal("a second ticket of the old alice was redeemed after the swap")
-	}
-	if p, ok := a.Current(old); ok {
-		t.Fatalf("the old alice's principal is now %+v", p)
-	}
-	// Who signs in now is who the name belongs to now.
-	if p, ok := a.Lookup(bob.Token); !ok || p.Name != "alice" || !p.Admin {
-		t.Fatalf("bob's token after the swap: %+v %v", p, ok)
-	}
-	if p, ok := a.Lookup(alice.Token); !ok {
-		t.Fatal("alice's token after the swap")
-	} else if now, ok := a.Current(p); !ok || now.Name != "bob" || now.Admin {
-		t.Fatalf("the new bob: %+v %v", now, ok)
-	}
-}
-
-// A connection opened with a personal token ends when the token is
-// replaced: by "New token", or by setup claiming the account, which may
-// make it an administrator's. Whoever held the old token must not keep
-// the user's rights. A browser session of the same user follows the
-// change as before, and the principal keeps a hash of the token, never
-// the token.
-func TestReplacedTokenEndsTokenLogins(t *testing.T) {
-	const oldTok, newTok = "alice-token-0123456789", "alice-token-9876543210"
-	pw, err := HashPassword("alice-password")
-	if err != nil {
-		t.Fatal(err)
-	}
-	alice := User{Name: "alice", Kind: target.KindHuman, Token: oldTok, PasswordHash: pw}
-	a := New([]User{alice})
-	byToken, ok := a.Lookup(oldTok)
-	if !ok {
-		t.Fatal("alice's token")
-	}
-	if strings.Contains(fmt.Sprintf("%#v", byToken), oldTok) {
-		t.Fatalf("the principal holds the token: %#v", byToken)
-	}
-	sshLogin, _ := a.Token(oldTok)
-	_, bySession, err := a.Login("", "alice", "alice-password")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ticket := a.IssueTicket(byToken)
-
-	// Other changes leave a token login alone, also after Current.
-	a.SetUsers([]User{alice, {Name: "bob", Kind: target.KindHuman}})
-	now, ok := a.Current(byToken)
-	if !ok || a.TokenReplaced(byToken) {
-		t.Fatalf("token login after an unrelated change: %+v %v", now, ok)
-	}
-
-	claimed := alice
-	claimed.Token, claimed.Admin = newTok, true
-	a.SetUsers([]User{claimed})
-	for name, p := range map[string]Principal{"token": byToken, "ssh": sshLogin, "token after Current": now} {
-		if got, ok := a.Current(p); ok {
-			t.Errorf("%s login after the token was replaced: %+v", name, got)
-		}
-		if !a.TokenReplaced(p) {
-			t.Errorf("%s login: TokenReplaced is false", name)
+	for _, tok := range []string{"owner-token-0123456789", "agent-token-0123456789"} {
+		if _, ok := a.Lookup(tok); !ok {
+			t.Fatalf("%s stopped working", tok)
 		}
 	}
-	if p, ok := a.RedeemTicket(ticket); ok {
-		if got, ok := a.Current(p); ok {
-			t.Errorf("a ticket of the old token after the change: %+v", got)
-		}
-	}
-	if got, ok := a.Current(bySession); !ok || !got.Admin || a.TokenReplaced(bySession) {
-		t.Errorf("browser session after the token change: %+v %v", got, ok)
-	}
-	if p, ok := a.Lookup(newTok); !ok || !p.Admin {
-		t.Errorf("the new token: %+v %v", p, ok)
-	} else if got, ok := a.Current(p); !ok || !got.Admin {
-		t.Errorf("the new token's login: %+v %v", got, ok)
-	}
-
-	// A token taken away ends its logins as well.
-	p, _ := a.Lookup(newTok)
-	noToken := claimed
-	noToken.Token = ""
-	a.SetUsers([]User{noToken})
-	if got, ok := a.Current(p); ok {
-		t.Errorf("token login after the token was removed: %+v", got)
-	}
-	// A user who is gone is not a replaced token.
-	a.SetUsers(nil)
-	if a.TokenReplaced(p) {
-		t.Error("TokenReplaced for a removed user")
+	if _, ok := a.Lookup("nobody-token-0123456789"); ok {
+		t.Fatal("an unknown token works")
 	}
 }

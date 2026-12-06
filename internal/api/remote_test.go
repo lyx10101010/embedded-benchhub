@@ -3,6 +3,8 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -80,12 +82,22 @@ func (f *fakeRemote) ownerSide(hub string, h http.Handler) http.Handler {
 		f.mu.Lock()
 		f.got[hub] = append(f.got[hub], ownerRequest{line: r.Method + " " + r.URL.RequestURI(), header: r.Header.Clone()})
 		f.mu.Unlock()
-		kind := target.Kind(r.Header.Get("Benchhub-Mesh-Kind"))
 		p := auth.Principal{Actor: target.Actor{
-			Kind: kind, Name: r.Header.Get("Benchhub-Mesh-User"), Origin: r.Header.Get("Benchhub-Mesh-Origin"), Claimed: kind,
+			Kind: target.Kind(r.Header.Get("Benchhub-Mesh-Kind")), ID: r.Header.Get("Benchhub-Mesh-Agent"),
+			Name: r.Header.Get("Benchhub-Mesh-Name"), OriginID: r.Header.Get("Benchhub-Mesh-Origin"),
+			Origin: r.Header.Get("Benchhub-Mesh-Origin-Name"),
 		}}
 		h.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), p)))
 	})
+}
+
+// fakeHubID is the ID of the hub name in these tests.
+func fakeHubID(name string) string {
+	if name == "lab-a" {
+		return hubA
+	}
+	sum := sha256.Sum256([]byte(name))
+	return hex.EncodeToString(sum[:16])
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -97,16 +109,12 @@ func (f *fakeRemote) Transport(p auth.Principal, hub string) (http.RoundTripper,
 	if err := f.errs[hub]; err != nil {
 		return nil, err
 	}
-	if p.Name == auth.SystemName || p.Name == "" || p.Origin != "" {
+	if p.Name == auth.SystemName || p.Name == auth.LocalName || p.Name == "" || p.OriginID != "" {
 		return nil, testMeshErr{"forbidden", "not sent on"}
 	}
 	srv, ok := f.servers[hub]
 	if !ok {
 		return nil, testMeshErr{"mesh_unreachable", fmt.Sprintf("hub %q is unreachable", hub)}
-	}
-	user := p.Name
-	if user == auth.LocalName {
-		user += "@" + f.self
 	}
 	addr := srv.Listener.Addr().String()
 	tr := &http.Transport{Proxy: nil, DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -120,9 +128,13 @@ func (f *fakeRemote) Transport(p auth.Principal, hub string) (http.RoundTripper,
 	}}
 	return roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		out := r.Clone(r.Context())
-		out.Header.Set("Benchhub-Mesh-User", user)
+		out.Header.Set("Benchhub-Mesh-Name", p.Name)
 		out.Header.Set("Benchhub-Mesh-Kind", string(p.Kind))
-		out.Header.Set("Benchhub-Mesh-Origin", f.self)
+		if p.Kind == target.KindAgent {
+			out.Header.Set("Benchhub-Mesh-Agent", p.ID)
+		}
+		out.Header.Set("Benchhub-Mesh-Origin", fakeHubID(f.self))
+		out.Header.Set("Benchhub-Mesh-Origin-Name", f.self)
 		return tr.RoundTrip(out)
 	}), nil
 }
@@ -209,28 +221,30 @@ func ownerServer(t *testing.T) (*Server, *capturePort) {
 		time.Sleep(2 * time.Millisecond)
 	}
 	board := target.New("board", "", []target.ConsoleSpec{{Console: c}}, target.NewEventLog(0))
-	board.SetAccess(target.Access{Default: target.LevelView, Mesh: target.LevelOperate})
+	board.SetAccess(target.Access{Agents: target.LevelOperate, Others: target.LevelOperate})
 	return &Server{
 		Registry: target.NewRegistry(board),
-		Auth:     auth.New(nil),
+		Auth:     auth.New(auth.Owner{}, nil),
 		Remote:   &fakeRemote{self: "lab-c"},
 		Version:  "owner-version",
 	}, port
 }
 
 const (
-	aliceToken     = "alice-token-0123456789"
-	agentToken     = "agent-token-0123456789"
-	edgeAdminToken = "edge-admin-token-0123456789"
+	aliceToken = "alice-token-0123456789"
+	agentToken = "agent-token-0123456789"
+	// claudeID is the ID of the agent claude.
+	claudeID = "c1a0dec1a0dec1a0dec1a0dec1a0dec1"
 )
 
-// edgeUsers are the users of the edge lab-a; ada is its administrator.
-var edgeUsers = []auth.User{
-	{Name: "alice", Kind: target.KindHuman, Token: aliceToken},
-	{Name: "watcher", Kind: target.KindHuman, Token: watcherToken},
-	{Name: "claude", Kind: target.KindAgent, Token: agentToken},
-	{Name: "ada", Kind: target.KindHuman, Admin: true, BLE: true, Token: edgeAdminToken},
-}
+// edgeOwner is the owner of the edge lab-a; edgeAgents are its agents.
+var (
+	edgeOwner  = auth.Owner{Name: "alice", Token: aliceToken}
+	edgeAgents = []auth.Agent{
+		{ID: watcherID, Name: "watcher", Token: watcherToken},
+		{ID: claudeID, Name: "claude", Token: agentToken},
+	}
+)
 
 // edgeManager answers the admin route of one device.
 type edgeManager struct{ fakeManager }
@@ -259,12 +273,12 @@ func newEdge(t *testing.T, owners map[string]http.Handler, hubs ...Hub) *edge {
 		hubs = []Hub{labC}
 	}
 	board := target.New("board-01", "", []target.ConsoleSpec{{Console: stream.NewConsole(stream.ConsoleOptions{Name: "uart"})}}, target.NewEventLog(0))
-	board.SetAccess(target.Access{Default: target.LevelView})
+	board.SetAccess(target.Access{Agents: target.LevelOperate})
 	e := &edge{t: t, remote: newFakeRemote(t, "lab-a", hubs, owners)}
 	e.agentsMayFlash.Store(true)
 	e.s = &Server{
 		Registry: target.NewRegistry(board),
-		Auth:     auth.New(edgeUsers),
+		Auth:     auth.New(edgeOwner, edgeAgents),
 		Remote:   e.remote,
 		Manager:  edgeManager{},
 		Version:  "edge-version",
@@ -436,7 +450,7 @@ func TestForwardREST(t *testing.T) {
 func TestAdminIsNeverForwarded(t *testing.T) {
 	owner, _ := ownerServer(t)
 	e := newEdge(t, map[string]http.Handler{"lab-c": owner.MeshHandler()})
-	resp, b := e.do("GET", "/api/v1/admin/targets/lab-c%2Fboard", edgeAdminToken, "")
+	resp, b := e.do("GET", "/api/v1/admin/targets/lab-c%2Fboard", aliceToken, "")
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("admin path with a hub prefix: %d %s", resp.StatusCode, b)
 	}
@@ -652,38 +666,40 @@ func TestForwardWebSocketPassesOwnerClose(t *testing.T) {
 	// The board's access changes so that users of other hubs may no
 	// longer see it: the owner ends the stream and says why.
 	board, _ := owner.Registry.Get("board")
-	board.SetAccess(target.Access{Default: target.LevelView, Mesh: target.LevelNone})
-	owner.Auth.SetUsers(nil)
+	board.SetAccess(target.Access{Agents: target.LevelOperate})
+	owner.Auth.SetPeople(auth.Owner{}, nil)
 	code, reason := closeOf(ctx, t, c)
 	if code != websocket.StatusPolicyViolation || reason != "forbidden" {
 		t.Fatalf("close: %d %q", code, reason)
 	}
 }
 
-func TestRemoteStreamEndsWhenUserRemoved(t *testing.T) {
+// The stream of an agent that is removed meanwhile ends, and says why;
+// another agent's removal keeps it.
+func TestRemoteStreamEndsWhenAgentRemoved(t *testing.T) {
 	owner, _ := ownerServer(t)
 	e := newEdge(t, map[string]http.Handler{"lab-c": owner.MeshHandler()})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	c, _, err := e.dial(ctx, aliceToken, "lab-c%2Fboard/consoles/uart", nil)
+	c, _, err := e.dial(ctx, agentToken, "lab-c%2Fboard/consoles/uart", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c.CloseNow()
 	next(ctx, t, c, isType("live"))
-	// Another user changing keeps the stream.
-	e.s.Auth.SetUsers(edgeUsers[:2])
+	// Another agent's removal keeps the stream.
+	e.s.Auth.SetPeople(edgeOwner, edgeAgents[1:])
 	ping, _ := json.Marshal(map[string]string{"type": "ping"})
 	if err := c.Write(ctx, websocket.MessageText, ping); err != nil {
 		t.Fatal(err)
 	}
-	e.s.Auth.SetUsers(edgeUsers[1:])
+	e.s.Auth.SetPeople(edgeOwner, nil)
 	m := next(ctx, t, c, isType("error"))
 	if m.Code != "unauthorized" || m.Error != errUserGone.Error() {
 		t.Fatalf("error: %+v", m)
 	}
 	code, reason := closeOf(ctx, t, c)
-	if code != websocket.StatusPolicyViolation || reason != "user removed" {
+	if code != websocket.StatusPolicyViolation || reason != "signed out" {
 		t.Fatalf("close: %d %q", code, reason)
 	}
 }
@@ -870,13 +886,13 @@ func TestMeshHubsHidesIDs(t *testing.T) {
 	}
 	e := newEdge(t, map[string]http.Handler{"lab-c": owner.MeshHandler()}, conflict, labC)
 
-	resp, b := e.do("GET", "/api/v1/mesh/hubs", aliceToken, "")
+	resp, b := e.do("GET", "/api/v1/mesh/hubs", watcherToken, "")
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("hubs: %d %s", resp.StatusCode, b)
 	}
 	for _, secret := range []string{`"id"`, `"claims"`, "aaaa1111", "bbbb2222", "c0ffee00"} {
 		if bytes.Contains(b, []byte(secret)) {
-			t.Errorf("alice sees %s: %s", secret, b)
+			t.Errorf("the agent watcher sees %s: %s", secret, b)
 		}
 	}
 	var hubs []HubState
@@ -884,16 +900,16 @@ func TestMeshHubsHidesIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(hubs) != 2 || hubs[0].Name != "lab-x" || hubs[0].State != "conflict" || hubs[0].Error == "" || hubs[1].State != "ok" {
-		t.Fatalf("hubs for alice: %s", b)
+		t.Fatalf("hubs for watcher: %s", b)
 	}
 
-	resp, b = e.do("GET", "/api/v1/mesh/hubs", edgeAdminToken, "")
+	resp, b = e.do("GET", "/api/v1/mesh/hubs", aliceToken, "")
 	if err := json.Unmarshal(b, &hubs); err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("hubs for the admin: %d %s", resp.StatusCode, b)
+		t.Fatalf("hubs for the owner: %d %s", resp.StatusCode, b)
 	}
 	if hubs[1].ID != labC.ID || hubs[0].State != "conflict" ||
 		!strings.Contains(hubs[0].Error, "aaaa1111 via lab-b") || !strings.Contains(hubs[0].Error, "bbbb2222 via lab-d") {
-		t.Fatalf("hubs for the admin: %s", b)
+		t.Fatalf("hubs for the owner: %s", b)
 	}
 	// A hub in conflict is not asked for boards.
 	e.listOf(aliceToken)
@@ -988,32 +1004,5 @@ func TestWhoamiHub(t *testing.T) {
 	who.Hub = nil
 	if err := json.Unmarshal(w.Body.Bytes(), &who); err != nil || who.Hub == nil || *who.Hub != "" {
 		t.Fatalf("whoami without a mesh: %s", w.Body)
-	}
-}
-
-// A renamed user's stream ends, as it was opened under the old name, but
-// the page is told the new name and that it may reconnect, not that the
-// user is gone.
-func TestRemoteStreamOfRenamedUserSaysSo(t *testing.T) {
-	owner, _ := ownerServer(t)
-	e := newEdge(t, map[string]http.Handler{"lab-c": owner.MeshHandler()})
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	c, _, err := e.dial(ctx, aliceToken, "lab-c%2Fboard/consoles/uart", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.CloseNow()
-	next(ctx, t, c, isType("live"))
-	renamed := slices.Clone(edgeUsers)
-	renamed[0].Name = "alicia"
-	e.s.Auth.SetUsersRenaming(renamed, "alice", "alicia")
-	m := next(ctx, t, c, isType("error"))
-	if m.Code != "renamed" || !strings.Contains(m.Error, "alicia") {
-		t.Fatalf("error: %+v", m)
-	}
-	code, reason := closeOf(ctx, t, c)
-	if code != websocket.StatusNormalClosure || reason != "user renamed" {
-		t.Fatalf("close: %d %q", code, reason)
 	}
 }

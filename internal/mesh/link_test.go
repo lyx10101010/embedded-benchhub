@@ -106,7 +106,7 @@ func (h *testHub) config(links ...config.Link) config.Mesh {
 // start builds the node and runs it until the test ends.
 func (h *testHub) start(t *testing.T, links ...config.Link) *Node {
 	t.Helper()
-	a := auth.New(nil)
+	a := auth.New(auth.Owner{}, nil)
 	a.SetLoginBackoff(50*time.Millisecond, 50*time.Millisecond)
 	groups := h.groups
 	opts := Options{
@@ -544,7 +544,7 @@ func TestRoutesAcrossThree(t *testing.T) {
 	}
 	cn.Close()
 	eventually(t, "lab-c unreachable", func() bool { return !an.Reachable("lab-c") })
-	if lost := an.Lost(0); !slices.Equal(lost, []string{"lab-c"}) {
+	if lost := an.Lost(0); !slices.Equal(lost, []LostHub{{ID: c.id, Name: "lab-c"}}) {
 		t.Fatalf("Lost(0) = %v", lost)
 	}
 	if lost := an.Lost(time.Hour); len(lost) != 0 {
@@ -573,10 +573,12 @@ func TestFullTableResent(t *testing.T) {
 	}
 }
 
-// meshHeadersFromA are the header lines of a request from alice on lab-a
-// for lab-b, as lab-a sends it.
-const meshHeadersFromA = "Benchhub-Mesh-To: lab-b\r\nBenchhub-Mesh-User: alice\r\nBenchhub-Mesh-Kind: human\r\n" +
-	"Benchhub-Mesh-Origin: lab-a\r\nBenchhub-Mesh-Via: lab-a\r\n"
+// meshHeadersFrom are the header lines of a request from the owner of
+// lab-a, whose ID is id, for lab-b, as lab-a sends it.
+func meshHeadersFrom(id string) string {
+	return "Benchhub-Mesh-To: lab-b\r\nBenchhub-Mesh-Name: alice\r\nBenchhub-Mesh-Kind: human\r\n" +
+		"Benchhub-Mesh-Origin: " + id + "\r\nBenchhub-Mesh-Origin-Name: lab-a\r\nBenchhub-Mesh-Via: lab-a\r\n"
+}
 
 // upLinks connects a to b, a dialing, and waits for both sides.
 func upLinks(t *testing.T) (*testHub, *testHub, *Node, *Node) {
@@ -636,7 +638,7 @@ func TestStreamBackpressure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.WriteString(conn, "GET /flood HTTP/1.1\r\nHost: lab-b.mesh\r\n"+meshHeadersFromA+"\r\n"); err != nil {
+	if _, err := io.WriteString(conn, "GET /flood HTTP/1.1\r\nHost: lab-b.mesh\r\n"+meshHeadersFrom(an.ID())+"\r\n"); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(500 * time.Millisecond)
@@ -707,7 +709,7 @@ func TestAcceptedStreamsPastTheLimitAreClosed(t *testing.T) {
 		<-release
 	}))
 	get := func(c io.ReadWriter) error {
-		if _, err := io.WriteString(c, "GET / HTTP/1.1\r\nHost: lab-b.mesh\r\n"+meshHeadersFromA+"\r\n"); err != nil {
+		if _, err := io.WriteString(c, "GET / HTTP/1.1\r\nHost: lab-b.mesh\r\n"+meshHeadersFrom(an.ID())+"\r\n"); err != nil {
 			return err
 		}
 		_, err := http.ReadResponse(bufio.NewReader(c), nil)
@@ -753,23 +755,6 @@ func TestSetConfigClosesChangedLink(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if l := an.Links()[0]; l.State != "connected" || !l.Since.Equal(since) || len(a.eventsOf("link_down")) != 0 {
 		t.Fatalf("a learned name restarted the link: %+v", l)
-	}
-
-	// The users it may speak for are read per request: changing them
-	// leaves the link up too.
-	cfg.Links[0].Users = []string{"alice"}
-	if err := an.SetConfig(cfg); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(200 * time.Millisecond)
-	if l := an.Links()[0]; l.State != "connected" || !l.Since.Equal(since) || len(a.eventsOf("link_down")) != 0 {
-		t.Fatalf("a users edit restarted the link: %+v", l)
-	}
-	an.mu.Lock()
-	users := an.links[b.id].cfg.Users
-	an.mu.Unlock()
-	if !slices.Equal(users, []string{"alice"}) {
-		t.Errorf("users %v", users)
 	}
 
 	cfg.Links[0].Off = true

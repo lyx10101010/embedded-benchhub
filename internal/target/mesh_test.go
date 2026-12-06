@@ -3,149 +3,75 @@ package target
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 )
 
-func TestRemoteActorGetsMeshLevel(t *testing.T) {
-	tg := consolesTarget(t, Access{Default: LevelOperate, Mesh: LevelNone, Grants: []Grant{
-		{User: "bob@lab-a", Level: LevelOperate},
-	}}, "uart", "shell")
+// hubA is the ID of lab-a in the mesh tests.
+const hubA = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+
+func TestUnsharedHubSeesNothing(t *testing.T) {
+	tg := consolesTarget(t, Access{Agents: LevelOperate, Hubs: map[string]Level{hubB: LevelOperate}}, "uart", "shell")
 	reg := NewRegistry(tg)
 
-	remoteCarol := Actor{Kind: KindHuman, Name: "carol", Origin: "lab-a"}
-	if tg.Visible(remoteCarol) {
-		t.Error("a remote user without a grant sees a board whose mesh level is none")
+	carol := Actor{Kind: KindHuman, Name: "carol", OriginID: hubA, Origin: "lab-a"}
+	if tg.Visible(carol) {
+		t.Error("the owner of a hub the board is not shared with sees it")
 	}
-	if _, err := reg.GetFor(remoteCarol, "board"); !errors.Is(err, ErrUnknown) {
-		t.Errorf("GetFor remote carol: %v, want ErrUnknown", err)
+	if _, err := reg.GetFor(carol, "board"); !errors.Is(err, ErrUnknown) {
+		t.Errorf("GetFor lab-a's owner: %v, want ErrUnknown", err)
 	}
-	if _, err := tg.Acquire(remoteCarol, nil); !errors.Is(err, ErrForbidden) {
-		t.Errorf("remote carol acquires: %v, want ErrForbidden", err)
+	if _, err := tg.Acquire(carol, nil); !errors.Is(err, ErrForbidden) {
+		t.Errorf("lab-a's owner acquires: %v, want ErrForbidden", err)
 	}
-	if got := tg.Level(Actor{Kind: KindHuman, Name: "carol"}, ""); got != LevelOperate {
-		t.Errorf("local carol: %v, want operate", got)
+	// A rename of lab-b changes nothing: the share is by hub ID.
+	if got := tg.Level(Actor{Kind: KindHuman, Name: "bob", OriginID: hubB, Origin: "lab-b-renamed"}, ""); got != LevelOperate {
+		t.Errorf("renamed lab-b's owner: %v, want operate", got)
 	}
-	if got := tg.Level(Actor{Kind: KindHuman, Name: "bob", Origin: "lab-a"}, ""); got != LevelOperate {
-		t.Errorf("remote bob with a grant: %v, want operate", got)
-	}
-	// Admin never arrives from another hub; if a bug set it, the board
-	// still gives the mesh level.
-	if got := tg.Level(Actor{Kind: KindHuman, Name: "carol", Admin: true, Origin: "lab-a"}, ""); got != LevelNone {
-		t.Errorf("remote carol flagged admin: %v, want none", got)
+	// A hub that calls itself lab-b but has another ID is not lab-b.
+	if got := tg.Level(Actor{Kind: KindHuman, Name: "bob", OriginID: hubA, Origin: "lab-b"}, ""); got != LevelNone {
+		t.Errorf("an impostor of lab-b: %v, want none", got)
 	}
 
-	tg.SetAccess(Access{Default: LevelNone, Mesh: LevelManage})
-	if got := tg.Level(Actor{Kind: KindAgent, Name: "x", Origin: "lab-a"}, "uart"); got != LevelOperate {
-		t.Errorf("remote agent with mesh manage: %v, want operate (the cap)", got)
+	tg.SetAccess(Access{Agents: LevelNone, Others: LevelManage})
+	if got := tg.Level(Actor{Kind: KindAgent, ID: "x", Name: "x", OriginID: hubA}, "uart"); got != LevelOperate {
+		t.Errorf("another hub's agent with others manage: %v, want operate (the cap)", got)
 	}
-	if got := tg.Level(remoteCarol, "uart"); got != LevelManage {
-		t.Errorf("remote carol with mesh manage: %v, want manage", got)
+	if got := tg.Level(carol, "uart"); got != LevelManage {
+		t.Errorf("lab-a's owner with others manage: %v, want manage", got)
 	}
-	if got := tg.Level(Actor{Kind: KindHuman, Name: "carol"}, "uart"); got != LevelNone {
-		t.Errorf("local carol with default none: %v, want none", got)
-	}
-}
-
-// A grant names the hub of its user: a plain name is this hub's user
-// only, name@hub that hub's user, and name@* the name on any hub. The same
-// name on two hubs is two users.
-func TestGrantMatchesTheUsersHub(t *testing.T) {
-	tg := consolesTarget(t, Access{Default: LevelView, Mesh: LevelNone, Grants: []Grant{
-		{User: "yancy", Level: LevelManage},
-		{User: "bob@hub-b", Level: LevelOperate},
-		{User: "bob@*", Level: LevelView},
-		{User: "carol@*", Level: LevelOperate},
-		{User: "dave@hub-c", Level: LevelManage},
-	}}, "uart")
-	for _, c := range []struct {
-		who  Actor
-		want Level
-	}{
-		{Actor{Kind: KindHuman, Name: "yancy"}, LevelManage},
-		// The owner's case: hub-b's yancy is not this hub's yancy.
-		{Actor{Kind: KindHuman, Name: "yancy", Origin: "hub-b"}, LevelNone},
-		// The hub's own grant wins over the one for any hub.
-		{Actor{Kind: KindHuman, Name: "bob", Origin: "hub-b"}, LevelOperate},
-		{Actor{Kind: KindHuman, Name: "bob", Origin: "hub-c"}, LevelView},
-		// A plain-name user here does not get grants meant for other hubs.
-		{Actor{Kind: KindHuman, Name: "bob"}, LevelView},
-		{Actor{Kind: KindHuman, Name: "carol", Origin: "hub-z"}, LevelOperate},
-		{Actor{Kind: KindHuman, Name: "carol"}, LevelView},
-		// Another hub's dave gets nothing from hub-c's grant.
-		{Actor{Kind: KindHuman, Name: "dave", Origin: "hub-b"}, LevelNone},
-		{Actor{Kind: KindHuman, Name: "dave", Origin: "hub-c"}, LevelManage},
-		// Agents still operate at most.
-		{Actor{Kind: KindAgent, Name: "dave", Origin: "hub-c"}, LevelOperate},
-	} {
-		if got := tg.Level(c.who, ""); got != c.want {
-			t.Errorf("%s: %v, want %v", c.who, got, c.want)
-		}
-		if got := tg.Visible(c.who); got != (c.want >= LevelView) {
-			t.Errorf("%s visible: %v", c.who, got)
-		}
-	}
-}
-
-// Connecting a board needs operate on the whole board; the refusal says
-// why: a grant limited to consoles, or only view.
-func TestConnectRefusalSaysWhy(t *testing.T) {
-	tg := consolesTarget(t, Access{Default: LevelView, Grants: []Grant{
-		{User: "yancy@hub-b", Level: LevelManage, Consoles: []string{"uart", "shell"}},
-	}}, "uart", "shell")
-	yancy := Actor{Kind: KindHuman, Name: "yancy", Origin: "hub-b"}
-	if !tg.Visible(yancy) {
-		t.Fatal("yancy@hub-b does not see the board")
-	}
-	err := tg.Connect(context.Background(), yancy, false)
-	if !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), "your grant covers only the consoles uart, shell; connecting, power and flashing need the whole board") {
-		t.Fatalf("console-limited grant connects: %v", err)
-	}
-	if err := tg.Disconnect(context.Background(), yancy); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("console-limited grant disconnects: %v", err)
-	}
-	if st := tg.StatusFor(yancy); st.OperateBoard || st.YourLevel != "manage" {
-		t.Fatalf("console-limited grant: operate_board %v, your_level %s", st.OperateBoard, st.YourLevel)
-	}
-	watcher := Actor{Kind: KindHuman, Name: "watcher"}
-	err = tg.Connect(context.Background(), watcher, false)
-	if !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), "you may only view this device; connecting needs operate on the whole board") {
-		t.Fatalf("viewer connects: %v", err)
-	}
-	tg.SetAccess(Access{Default: LevelView, Grants: []Grant{{User: "yancy@hub-b", Level: LevelManage}}})
-	if err := tg.Connect(context.Background(), yancy, false); err != nil {
-		t.Fatalf("whole-board grant connects: %v", err)
-	}
-	if !tg.StatusFor(yancy).OperateBoard {
-		t.Fatal("whole-board grant: no operate_board")
+	if got := tg.Level(Actor{Kind: KindAgent, ID: "y", Name: "y"}, "uart"); got != LevelNone {
+		t.Errorf("this hub's agent with agents none: %v, want none", got)
 	}
 }
 
 func TestActorStringShowsOrigin(t *testing.T) {
-	alice := Actor{Kind: KindHuman, Name: "alice", Origin: "lab-a"}
+	alice := Actor{Kind: KindHuman, Name: "alice", OriginID: hubA, Origin: "lab-a"}
 	if got := alice.String(); got != "human:alice@lab-a" {
 		t.Errorf("String %q", got)
 	}
 	if got := (Actor{Kind: KindHuman, Name: "alice"}).String(); got != "human:alice" {
 		t.Errorf("String %q", got)
 	}
-	if !alice.Same(Actor{Kind: KindHuman, Name: "alice"}) || !alice.Same(Actor{Kind: KindHuman, Name: "alice", Origin: "lab-b"}) {
-		t.Error("Same compares the origin")
+	if got := (Actor{Kind: KindAgent, Name: "x", OriginID: hubA}).String(); got != "agent:x@a1a1a1a1" {
+		t.Errorf("String without the hub name %q", got)
 	}
-	if alice.Same(Actor{Kind: KindAgent, Name: "alice", Origin: "lab-a"}) {
+	if alice.Same(Actor{Kind: KindHuman, Name: "alice"}) {
+		t.Error("the owner of lab-a is this hub's owner")
+	}
+	if !alice.Same(Actor{Kind: KindHuman, Name: "alicia", OriginID: hubA, Origin: "lab-a2"}) {
+		t.Error("a rename made lab-a's owner someone else")
+	}
+	if alice.Same(Actor{Kind: KindAgent, Name: "alice", OriginID: hubA, Origin: "lab-a"}) {
 		t.Error("Same ignores the kind")
 	}
 }
 
 func TestReleaseWhere(t *testing.T) {
-	acc := Access{Default: LevelView, Mesh: LevelView, Grants: []Grant{
-		{User: "alice@lab-a", Level: LevelOperate},
-		{User: "bob", Level: LevelOperate},
-	}}
+	acc := Access{Agents: LevelOperate, Hubs: map[string]Level{hubA: LevelOperate}}
 	tg := consolesTarget(t, acc, "uart", "shell")
-	alice := Actor{Kind: KindHuman, Name: "alice", Origin: "lab-a"}
-	bob := Actor{Kind: KindHuman, Name: "bob"}
+	alice := Actor{Kind: KindHuman, Name: "alice", OriginID: hubA, Origin: "lab-a"}
+	bob := Actor{Kind: KindAgent, ID: "b0b", Name: "bob"}
 	mustAcquire(t, tg, alice, "uart")
 	mustAcquire(t, tg, bob, "shell")
 	ctx, done, err := tg.Session(context.Background(), alice, "uart", false)
@@ -154,7 +80,7 @@ func TestReleaseWhere(t *testing.T) {
 	}
 	defer done()
 
-	fromLabA := func(a Actor) bool { return a.Origin == "lab-a" }
+	fromLabA := func(a Actor) bool { return a.OriginID == hubA }
 	const why = "control released: lab-a unreachable for 2m"
 	if !tg.ReleaseWhere(fromLabA, why) {
 		t.Fatal("ReleaseWhere released nothing")
@@ -191,32 +117,6 @@ func TestReleaseWhere(t *testing.T) {
 	}
 }
 
-// A holder whose kind changed is nobody's any more: it loses everything.
-func TestRefreshHolderDropsAHolderOfAnotherKind(t *testing.T) {
-	tg := consolesTarget(t, Access{Default: LevelNone, Mesh: LevelManage}, "uart", "shell")
-	carl := Actor{Kind: KindHuman, Name: "carl", Origin: "lab-a", Claimed: KindAgent}
-	mustAcquire(t, tg, carl)
-	var asked Actor
-	tg.RefreshHolder(func(a Actor) (Actor, bool) {
-		asked = a
-		a.Kind = a.Claimed
-		return a, true
-	})
-	if asked.Claimed != KindAgent {
-		t.Errorf("RefreshHolder asked about %+v, without the claimed kind", asked)
-	}
-	if c := tg.Control(); c.State != "free" {
-		t.Fatalf("control after carl became an agent: %+v", c)
-	}
-	evs, _ := tg.Events().Since(0)
-	if e := evs[len(evs)-1]; e.Detail != "control released: user changed" {
-		t.Errorf("last event %+v", e)
-	}
-	if !carl.Same(Actor{Kind: KindHuman, Name: "carl"}) {
-		t.Error("Same compares the claimed kind")
-	}
-}
-
 // holderOf is who holds resource n, or nil.
 func holderOf(tg *Target, n string) *Actor {
 	tg.mu.Lock()
@@ -228,68 +128,47 @@ func holderOf(tg *Target, n string) *Actor {
 	return nil
 }
 
-// mixedCarls is a board where a local agent carl holds uart and an agent
-// carl of lab-a holds shell. Same calls them one caller, but each holder
-// is released for what is true of its own actor.
-func mixedCarls(t *testing.T) (tg *Target, local, remote Actor) {
+// twoCarls is a board where an agent carl of this hub holds uart and an
+// agent carl of lab-a holds shell: two callers of one name.
+func twoCarls(t *testing.T) (tg *Target, local, remote Actor) {
 	t.Helper()
-	tg = consolesTarget(t, Access{Default: LevelOperate, Mesh: LevelOperate}, "uart", "shell")
-	local = Actor{Kind: KindAgent, Name: "carl"}
-	remote = Actor{Kind: KindAgent, Name: "carl", Origin: "lab-a", Claimed: KindAgent}
+	tg = consolesTarget(t, Access{Agents: LevelOperate, Hubs: map[string]Level{hubA: LevelOperate}}, "uart", "shell")
+	local = Actor{Kind: KindAgent, ID: "c0", Name: "carl"}
+	remote = Actor{Kind: KindAgent, ID: "c0", Name: "carl", OriginID: hubA, Origin: "lab-a"}
 	mustAcquire(t, tg, local, "uart")
+	var held *HeldError
+	if _, err := tg.Acquire(remote, []string{"uart"}); !errors.As(err, &held) {
+		t.Fatalf("lab-a's carl acquires the local carl's uart: %v", err)
+	}
 	mustAcquire(t, tg, remote, "shell")
-	if h := holderOf(tg, "uart"); h == nil || h.Origin != "" {
+	if h := holderOf(tg, "uart"); h == nil || h.OriginID != "" {
 		t.Fatalf("uart holder %+v", h)
 	}
-	if h := holderOf(tg, "shell"); h == nil || h.Origin != "lab-a" {
+	if h := holderOf(tg, "shell"); h == nil || h.OriginID != hubA {
 		t.Fatalf("shell holder %+v", h)
 	}
 	return tg, local, remote
 }
 
 func TestReleaseWhereMatchesEachHolder(t *testing.T) {
-	tg, _, _ := mixedCarls(t)
-	if !tg.ReleaseWhere(func(a Actor) bool { return a.Origin == "lab-a" }, "control released: lab-a unreachable for 2m") {
+	tg, _, _ := twoCarls(t)
+	if !tg.ReleaseWhere(func(a Actor) bool { return a.OriginID == hubA }, "control released: lab-a unreachable for 2m") {
 		t.Fatal("lab-a's carl was not released")
 	}
 	if holderOf(tg, "shell") != nil {
 		t.Fatal("lab-a's carl still holds shell")
 	}
-	if h := holderOf(tg, "uart"); h == nil || h.Origin != "" {
+	if h := holderOf(tg, "uart"); h == nil || h.OriginID != "" {
 		t.Fatalf("the local carl lost uart: %+v", h)
-	}
-
-	tg, _, _ = mixedCarls(t)
-	if !tg.ReleaseWhere(func(a Actor) bool { return a.Origin == "" }, "local") {
-		t.Fatal("the local carl was not released")
-	}
-	if holderOf(tg, "uart") != nil {
-		t.Fatal("the local carl still holds uart")
-	}
-	if h := holderOf(tg, "shell"); h == nil || h.Origin != "lab-a" {
-		t.Fatalf("lab-a's carl lost shell: %+v", h)
-	}
-	evs, _ := tg.Events().Since(0)
-	if e := evs[len(evs)-1]; e.Detail != "local" || e.Actor == nil || e.Actor.Origin != "" {
-		t.Fatalf("event of the release: %+v", e)
 	}
 }
 
 func TestRefreshHolderMatchesEachHolder(t *testing.T) {
-	tg, _, _ := mixedCarls(t)
-	// lab-a's carl is gone; the local carl stays.
-	tg.RefreshHolder(func(a Actor) (Actor, bool) { return a, a.Origin == "" })
-	if holderOf(tg, "shell") != nil {
-		t.Fatal("lab-a's carl still holds shell")
-	}
-	if holderOf(tg, "uart") == nil {
-		t.Fatal("the local carl lost uart")
-	}
-
-	tg, _, _ = mixedCarls(t)
-	tg.RefreshHolder(func(a Actor) (Actor, bool) { return a, a.Origin != "" })
+	tg, local, _ := twoCarls(t)
+	// The local carl was removed; lab-a's stays.
+	tg.RefreshHolder(func(a Actor) bool { return !a.Same(local) })
 	if holderOf(tg, "uart") != nil {
-		t.Fatal("the local carl still holds uart")
+		t.Fatal("the removed carl still holds uart")
 	}
 	if holderOf(tg, "shell") == nil {
 		t.Fatal("lab-a's carl lost shell")
@@ -297,9 +176,9 @@ func TestRefreshHolderMatchesEachHolder(t *testing.T) {
 }
 
 func TestSetAccessMatchesEachHolder(t *testing.T) {
-	tg, _, _ := mixedCarls(t)
-	// Users of other hubs may now only watch.
-	tg.SetAccess(Access{Default: LevelOperate, Mesh: LevelView})
+	tg, _, _ := twoCarls(t)
+	// lab-a may now only watch.
+	tg.SetAccess(Access{Agents: LevelOperate, Hubs: map[string]Level{hubA: LevelView}})
 	if holderOf(tg, "shell") != nil {
 		t.Fatal("lab-a's carl still holds shell")
 	}
@@ -307,8 +186,8 @@ func TestSetAccessMatchesEachHolder(t *testing.T) {
 		t.Fatal("the local carl lost uart")
 	}
 
-	tg, _, _ = mixedCarls(t)
-	tg.SetAccess(Access{Default: LevelView, Mesh: LevelOperate})
+	tg, _, _ = twoCarls(t)
+	tg.SetAccess(Access{Agents: LevelView, Hubs: map[string]Level{hubA: LevelOperate}})
 	if holderOf(tg, "uart") != nil {
 		t.Fatal("the local carl still holds uart")
 	}

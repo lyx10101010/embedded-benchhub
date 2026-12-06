@@ -98,14 +98,14 @@ func TestUpdateToTheLatestRelease(t *testing.T) {
 	}
 }
 
-// TestUpdateIsRefused covers the denial paths: only administrators may
+// TestUpdateIsRefused covers the denial paths: only the owner may
 // check or install, a
 // development build and a release that fails its checksum are not
 // installed, and nothing restarts then.
 func TestUpdateIsRefused(t *testing.T) {
 	b := newUpdateBench(t, "v0.1.0")
-	// None of the harness users is an administrator.
-	for role, secret := range map[string]string{"agent": agentSecret, "human": humanSecret, "viewer": viewerSecret} {
+	// The agents may not.
+	for role, secret := range map[string]string{"agent": agentSecret, "viewer": viewerSecret} {
 		for _, ep := range []struct{ method, path string }{
 			{"GET", "/api/v1/admin/update"}, {"POST", "/api/v1/admin/update/check"}, {"POST", "/api/v1/admin/update/install"},
 		} {

@@ -242,7 +242,7 @@ func TestRefusedHandshakesRateLimited(t *testing.T) {
 
 func TestRequestFloodThrottled(t *testing.T) {
 	b := newHub(t, "lab-b", 2)
-	a := auth.New(nil)
+	a := auth.New(auth.Owner{}, nil)
 	a.SetLoginBackoff(200*time.Millisecond, 2*time.Second)
 	b.tweak = func(o *Options) { o.Auth = a }
 	bn := b.start(t)

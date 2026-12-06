@@ -109,8 +109,9 @@ func (f *fakeRemote) ownerSide(hub string, h http.Handler) http.Handler {
 		body, _ := io.ReadAll(r.Body)
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		p := auth.Principal{Actor: target.Actor{
-			Kind: target.Kind(r.Header.Get("Benchhub-Mesh-Kind")), Name: r.Header.Get("Benchhub-Mesh-User"),
-			Origin: r.Header.Get("Benchhub-Mesh-Origin"),
+			Kind: target.Kind(r.Header.Get("Benchhub-Mesh-Kind")), ID: r.Header.Get("Benchhub-Mesh-Agent"),
+			Name: r.Header.Get("Benchhub-Mesh-Name"), OriginID: r.Header.Get("Benchhub-Mesh-Origin"),
+			Origin: r.Header.Get("Benchhub-Mesh-Origin-Name"),
 		}}
 		tw := &teeWriter{ResponseWriter: w}
 		h.ServeHTTP(tw, r.WithContext(auth.WithPrincipal(r.Context(), p)))
@@ -125,7 +126,7 @@ func (f *fakeRemote) Transport(p auth.Principal, hub string) (http.RoundTripper,
 	if err := f.errs[hub]; err != nil {
 		return nil, err
 	}
-	if p.Name == "" || p.Origin != "" {
+	if p.Name == "" || p.OriginID != "" {
 		return nil, testMeshErr{"forbidden", "not sent on"}
 	}
 	srv, ok := f.servers[hub]
@@ -136,9 +137,11 @@ func (f *fakeRemote) Transport(p auth.Principal, hub string) (http.RoundTripper,
 		out := r.Clone(r.Context())
 		out.URL.Scheme = "http"
 		out.URL.Host = srv.Listener.Addr().String()
-		out.Header.Set("Benchhub-Mesh-User", p.Name)
+		out.Header.Set("Benchhub-Mesh-Name", p.Name)
 		out.Header.Set("Benchhub-Mesh-Kind", string(p.Kind))
-		out.Header.Set("Benchhub-Mesh-Origin", f.self)
+		out.Header.Set("Benchhub-Mesh-Agent", p.ID)
+		out.Header.Set("Benchhub-Mesh-Origin", hubA)
+		out.Header.Set("Benchhub-Mesh-Origin-Name", f.self)
 		return http.DefaultTransport.RoundTrip(out)
 	}), nil
 }
@@ -149,15 +152,20 @@ func newBoard(name, out string) *target.Target {
 	c := stream.NewConsole(stream.ConsoleOptions{Name: "uart"})
 	c.Ring().Write([]byte(out))
 	tg := target.New(name, "", []target.ConsoleSpec{{Console: c}}, target.NewEventLog(0))
-	tg.SetAccess(target.Access{Default: target.LevelOperate, Mesh: target.LevelOperate})
+	tg.SetAccess(target.Access{Agents: target.LevelOperate, Others: target.LevelOperate})
 	return tg
 }
 
+// hubA is the ID of the edge lab-a; claudeID is its agent claude's.
+const (
+	hubA     = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+	claudeID = "c1a0dec1a0dec1a0dec1a0dec1a0dec1"
+)
+
+// testUsers is a hub owned by alice, with the agent claude.
 func testUsers() *auth.Auth {
-	return auth.New([]auth.User{
-		{Name: "alice", Kind: target.KindHuman, Token: aliceToken},
-		{Name: "claude", Kind: target.KindAgent, Token: claudeToken},
-	})
+	return auth.New(auth.Owner{Name: "alice", Token: aliceToken},
+		[]auth.Agent{{ID: claudeID, Name: "claude", Token: claudeToken}})
 }
 
 // ownerOptions are the options of lab-c's mesh MCP handler, with the
@@ -282,7 +290,7 @@ func withPrincipal(h http.Handler, p *auth.Principal) http.Handler {
 }
 
 func remoteClaude() *auth.Principal {
-	return &auth.Principal{Actor: target.Actor{Kind: target.KindAgent, Name: "claude", Origin: "lab-a", Claimed: target.KindAgent}}
+	return &auth.Principal{Actor: target.Actor{Kind: target.KindAgent, ID: claudeID, Name: "claude", OriginID: hubA, Origin: "lab-a"}}
 }
 
 // The spec's decision 7: the owner's stateless handler answers one
@@ -719,12 +727,13 @@ func TestForwardOnlyKnownBoardTools(t *testing.T) {
 }
 
 // The owner's handler fails closed if it is ever reached with a
-// principal that did not come over the mesh, or with rights on this hub.
+// principal that did not come over the mesh: one of this hub's own.
 func TestFromContextRefusesLocalPrincipals(t *testing.T) {
 	list := map[string]any{"name": "list_targets", "arguments": map[string]any{}}
 	for name, p := range map[string]*auth.Principal{
-		"no origin": {Actor: target.Actor{Kind: target.KindAgent, Name: "claude"}},
-		"admin":     {Actor: target.Actor{Kind: target.KindHuman, Name: "alice", Origin: "lab-a", Admin: true}},
+		"agent":            {Actor: target.Actor{Kind: target.KindAgent, ID: claudeID, Name: "claude"}},
+		"owner":            {Actor: target.Actor{Kind: target.KindHuman, Name: "alice"}},
+		"origin name only": {Actor: target.Actor{Kind: target.KindHuman, Name: "alice", Origin: "lab-a"}},
 	} {
 		srv := httptest.NewServer(withPrincipal(Handler(ownerOptions()), p))
 		if code, reply := rpc(t, srv.URL, "", ForwardProtocol, "tools/call", list); code != http.StatusUnauthorized {

@@ -103,7 +103,7 @@ func toolNames(t *testing.T, reply map[string]any) []string {
 func TestProtocolVersions(t *testing.T) {
 	srv := httptest.NewServer(Handler(Options{
 		Registry: target.NewRegistry(),
-		Auth:     auth.New([]auth.User{{Name: "agent", Kind: target.KindAgent, Token: "s3cret"}}),
+		Auth:     auth.New(auth.Owner{}, []auth.Agent{{ID: "a9e47a9e47a9e47a9e47a9e47a9e47a9", Name: "agent", Token: "s3cret"}}),
 		Version:  "test",
 	}))
 	t.Cleanup(srv.Close)

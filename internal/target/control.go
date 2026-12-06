@@ -84,11 +84,7 @@ type ConsoleControl struct {
 type holder struct {
 	// actor is who holds the resource. It never changes, so it may be read
 	// without the target's mutex.
-	actor Actor
-	// admin is the holder's administrator flag as it is now: it starts as
-	// actor.Admin and RefreshHolder keeps it up to date. Guarded by the
-	// target's mutex.
-	admin      bool
+	actor      Actor
 	since      time.Time
 	lastActive time.Time
 	// sessions counts the holder's operations in flight on this resource
@@ -97,13 +93,6 @@ type holder struct {
 	sessions int
 	ctx      context.Context
 	cancel   context.CancelCauseFunc
-}
-
-// now is the holder's actor with the current administrator flag.
-func (h *holder) now() Actor {
-	a := h.actor
-	a.Admin = h.admin
-	return a
 }
 
 // resources returns every resource of the board in board order: the
@@ -146,7 +135,7 @@ func (t *Target) controlLocked() Control {
 	for _, n := range t.order {
 		cc := ConsoleControl{Name: n, State: "free"}
 		if h := t.holders[n]; h != nil {
-			a := h.now()
+			a := h.actor
 			cc.State, cc.Holder, cc.Since = string(a.Kind), &a, h.since
 		}
 		c.Consoles = append(c.Consoles, cc)
@@ -155,7 +144,7 @@ func (t *Target) controlLocked() Control {
 		return c
 	}
 	if b := t.holders[ResourceBoard]; b != nil && t.holdsLocked(b.actor, t.resources()) {
-		a := b.now()
+		a := b.actor
 		c.State, c.Holder, c.Since = string(a.Kind), &a, b.since
 		return c
 	}
@@ -305,7 +294,7 @@ func (t *Target) acquire(a Actor, consoles []string, takeover bool) (Control, er
 			}
 		}
 		ctx, cancel := context.WithCancelCause(context.Background())
-		t.holders[n] = &holder{actor: a, admin: a.Admin, since: now, lastActive: now, ctx: ctx, cancel: cancel}
+		t.holders[n] = &holder{actor: a, since: now, lastActive: now, ctx: ctx, cancel: cancel}
 		added = true
 	}
 	c := t.controlLocked()
@@ -410,40 +399,29 @@ func resourcesOf(hs map[string]*holder) []string {
 // holding is what one actor holds on the board.
 type holding struct {
 	actor Actor
-	// admin is the actor's administrator flag as it is now, which
-	// RefreshHolder keeps the same on all of the actor's holders.
-	admin bool
 	hs    map[string]*holder
 }
 
-// holdings returns what each holder's own actor holds (sameHolder), in
-// board order of their first resource.
+// holdings returns what each actor holds, in board order of their first
+// resource.
 func (t *Target) holdings() []holding {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.holdingsLocked(sameHolder)
+	return t.holdingsLocked()
 }
 
-// sameHolder reports whether two holders are of the same actor, origin
-// and claimed kind included. Same calls a user of another hub and this
-// hub's user of that name one caller, but what is true of one, such as
-// its hub being unreachable or its access, is not true of the other:
-// releasing for a reason looks at each holder's own actor.
-func sameHolder(a, b Actor) bool {
-	return a.Same(b) && a.Origin == b.Origin && a.Claimed == b.Claimed
-}
-
-// holdingsLocked groups the holders by actor, as same compares them.
-func (t *Target) holdingsLocked(same func(a, b Actor) bool) []holding {
+// holdingsLocked groups the holders by actor, as Actor.Same compares
+// them.
+func (t *Target) holdingsLocked() []holding {
 	var out []holding
 	for _, n := range t.resources() {
 		h := t.holders[n]
 		if h == nil {
 			continue
 		}
-		i := slices.IndexFunc(out, func(x holding) bool { return same(x.actor, h.actor) })
+		i := slices.IndexFunc(out, func(x holding) bool { return x.actor.Same(h.actor) })
 		if i < 0 {
-			out = append(out, holding{actor: h.actor, admin: h.admin, hs: map[string]*holder{}})
+			out = append(out, holding{actor: h.actor, hs: map[string]*holder{}})
 			i = len(out) - 1
 		}
 		out[i].hs[n] = h
@@ -478,7 +456,7 @@ func (t *Target) ReleaseIdle(human, agent time.Duration) bool {
 	var released []idle
 	t.mu.Lock()
 	// Activity on any resource counts for every resource of the caller.
-	for _, hd := range t.holdingsLocked(Actor.Same) {
+	for _, hd := range t.holdingsLocked() {
 		limit := human
 		if hd.actor.Kind == KindAgent {
 			limit = agent
@@ -512,10 +490,8 @@ func (t *Target) ReleaseIdle(human, agent time.Duration) bool {
 
 // ReleaseWhere releases everything held by each actor match accepts,
 // cancels their calls with why and records why as one event per actor.
-// match is asked about each holder's own actor: a user of another hub
-// and this hub's user of the same name are matched apart.
-// The mesh uses it to free what users of a hub it can no longer reach
-// hold; target knows nothing about hubs. It reports whether anything was
+// The mesh uses it to free what the owner and agents of a hub it can no
+// longer reach hold. It reports whether anything was
 // released.
 func (t *Target) ReleaseWhere(match func(Actor) bool, why string) bool {
 	type matched struct {
@@ -524,7 +500,7 @@ func (t *Target) ReleaseWhere(match func(Actor) bool, why string) bool {
 	}
 	var released []matched
 	t.mu.Lock()
-	for _, hd := range t.holdingsLocked(sameHolder) {
+	for _, hd := range t.holdingsLocked() {
 		if !match(hd.actor) {
 			continue
 		}

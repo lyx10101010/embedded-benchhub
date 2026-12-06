@@ -20,7 +20,7 @@ func TestLoginAtATerminalDoesNotEchoThePassword(t *testing.T) {
 	t.Cleanup(func() { _ = master.Close(); _ = slave.Close() })
 	b, cred := newLoginBench(t)
 	var out, errOut syncBuffer
-	typeAtPrompts(t, master, &errOut, ": ", "alice", alicePassword)
+	typeAtPrompts(t, master, &errOut, ": ", alicePassword)
 	c := &cli{stdin: slave, stdout: &out, stderr: &errOut, credFile: cred, getenv: func(k string) string {
 		if k == "BENCHHUB_URL" {
 			return b.url

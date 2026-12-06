@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -55,13 +54,13 @@ func TestLinkCommands(t *testing.T) {
 	key := m.Key
 
 	grouped := config.FormatHubID(idB)
-	code, out, errOut = link("", "add", strings.ToUpper(grouped), "--address", "192.0.2.20:7300", "--users", "alice,claude", "-config", path)
+	code, out, errOut = link("", "add", strings.ToUpper(grouped), "--address", "192.0.2.20:7300", "-config", path)
 	if code != exitOK || out != "link to hub "+grouped+" added\n" {
 		t.Fatalf("add: exit %d, %q, %q", code, out, errOut)
 	}
 	m = load(t, path).Mesh
 	l, ok := m.LinkByID(idB)
-	if !ok || l.ID != idB || l.Address != "192.0.2.20:7300" || strings.Join(l.Users, ",") != "alice,claude" || m.Key != key {
+	if !ok || l.ID != idB || l.Address != "192.0.2.20:7300" || m.Key != key {
 		t.Fatalf("saved: %+v", m)
 	}
 	if code, out, errOut := link("", "add", idC, "-config", path); code != exitOK || out != "link to hub "+config.FormatHubID(idC)+" added\n" {
@@ -72,7 +71,7 @@ func TestLinkCommands(t *testing.T) {
 	if code != exitOK || strings.Contains(out+errOut, key) {
 		t.Fatalf("list: exit %d, %q, %q", code, out, errOut)
 	}
-	for _, want := range []string{"ID", "NAME", "ADDRESS", "USERS", "OFF", grouped, "192.0.2.20:7300", "alice,claude", "everyone", "dynamic"} {
+	for _, want := range []string{"ID", "NAME", "ADDRESS", "OFF", grouped, "192.0.2.20:7300", "dynamic"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("list lacks %q: %q", want, out)
 		}
@@ -108,9 +107,9 @@ func TestLinkCommands(t *testing.T) {
 	if code, _, errOut := link("", "rm", idB, "-config", path); code != exitError || !strings.Contains(errOut, idB) {
 		t.Fatalf("rm twice: exit %d, %q", code, errOut)
 	}
-	// The users are untouched by all of this.
-	if c := load(t, path); len(c.Users) != 2 || c.Users[0].Token != oldToken {
-		t.Fatalf("users changed: %+v", c.Users)
+	// The owner and the agents are untouched by all of this.
+	if c := load(t, path); len(c.Agents) != 1 || c.Owner.Token != oldToken {
+		t.Fatalf("people changed: %+v %+v", c.Owner, c.Agents)
 	}
 }
 
@@ -134,7 +133,7 @@ func TestMeshNameRefusals(t *testing.T) {
 			t.Errorf("link %q: exit %d, want %d", args, code, exitUsage)
 		}
 	}
-	// A missing file is created by mesh name, as by user add.
+	// A missing file is created by mesh name, as by agent add.
 	missing := filepath.Join(t.TempDir(), "new", "benchhub.yaml")
 	if code, _, errOut := meshCmd("", "name", "lab-a", "-config", missing); code != exitOK {
 		t.Fatalf("mesh name on a new file: exit %d, %q", code, errOut)
@@ -157,7 +156,6 @@ func TestLinkRefusesWhileTheServerRuns(t *testing.T) {
 	if err := c.Save(); err != nil {
 		t.Fatal(err)
 	}
-	// Links are changed in Settings, Mesh, not in Settings, Users.
 	const wantRunning = "benchhub is running with this configuration; stop it first (systemctl --user stop benchhub) or change the mesh in Settings, Mesh"
 	for _, args := range [][]string{
 		{"add", idC},
@@ -170,9 +168,6 @@ func TestLinkRefusesWhileTheServerRuns(t *testing.T) {
 	}
 	if code, _, errOut := meshCmd("", "name", "lab-z", "-config", path); code != exitError || !strings.Contains(errOut, wantRunning) {
 		t.Errorf("mesh name while running: exit %d, %q", code, errOut)
-	}
-	if code, _, errOut := meshCmd("", "forget", "lab-b", "-config", path); code != exitError || !strings.Contains(errOut, wantRunning) {
-		t.Errorf("mesh forget while running: exit %d, %q", code, errOut)
 	}
 	if m := load(t, path).Mesh; m.Name != "lab-a" || len(m.Links) != 1 {
 		t.Fatalf("changed while running: %+v", m)
@@ -270,19 +265,19 @@ func TestLinkAddByID(t *testing.T) {
 	}
 	// The ID as shown by the other hub, in capitals and with spaces.
 	spelled := strings.ToUpper(strings.ReplaceAll(config.FormatHubID(idB), "-", " "))
-	code, out, errOut := link("", "add", spelled, "--users", "alice, claude,alice,", "--address", "192.0.2.20:7300", "-config", path)
+	code, out, errOut := link("", "add", spelled, "--address", "192.0.2.20:7300", "-config", path)
 	if code != exitOK || out != "link to hub "+config.FormatHubID(idB)+" added\n" {
 		t.Fatalf("add: exit %d, %q, %q", code, out, errOut)
 	}
 	l, ok := load(t, path).Mesh.LinkByID(idB)
-	if !ok || l.ID != idB || l.Name != "" || l.Address != "192.0.2.20:7300" || strings.Join(l.Users, ",") != "alice,claude" {
+	if !ok || l.ID != idB || l.Name != "" || l.Address != "192.0.2.20:7300" {
 		t.Fatalf("saved: %+v", l)
 	}
 	// The ID may come after the flags, and the link needs nothing else.
 	if code, _, errOut := link("", "add", "-config", path, idC); code != exitOK {
 		t.Fatalf("add with the ID last: exit %d, %q", code, errOut)
 	}
-	if l, _ := load(t, path).Mesh.LinkByID(idC); l == nil || l.Address != "" || len(l.Users) != 0 {
+	if l, _ := load(t, path).Mesh.LinkByID(idC); l == nil || l.Address != "" {
 		t.Fatalf("a link with only an ID: %+v", l)
 	}
 	// Refusals: not an ID, a duplicate, and this hub's own ID.
@@ -370,81 +365,4 @@ func TestLinkAddLiftsIgnore(t *testing.T) {
 	if _, ok := m.LinkByID(idB); !ok || len(m.Ignored) != 1 || m.Ignored[0] != idC {
 		t.Fatalf("saved: links %+v, ignored %v", m.Links, m.Ignored)
 	}
-}
-
-func TestMeshNameRefusesANameAGrantNames(t *testing.T) {
-	path := userConfig(t, "")
-	cfg := load(t, path)
-	cfg.Targets[0].Access.Grants = append(cfg.Targets[0].Access.Grants, config.Grant{User: "carol@lab-b", Level: "view"})
-	if err := cfg.Save(); err != nil {
-		t.Fatal(err)
-	}
-	// lab-b is the hub carol@lab-b is for: as this hub's name, the grant
-	// would match nobody, and the file would not load.
-	code, _, errOut := meshCmd("", "name", "lab-b", "-config", path)
-	if code != exitError || !strings.Contains(errOut, "give this hub another name") {
-		t.Fatalf("mesh name lab-b: exit %d, %q", code, errOut)
-	}
-	if m := load(t, path).Mesh; m != nil && m.Name == "lab-b" {
-		t.Fatal("the refused name was saved")
-	}
-	if code, _, errOut := meshCmd("", "name", "lab-a", "-config", path); code != exitOK {
-		t.Fatalf("mesh name lab-a: exit %d, %q", code, errOut)
-	}
-	if _, err := config.Load(path); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestMeshForget(t *testing.T) {
-	path := userConfig(t, "")
-	if code, _, errOut := meshCmd("", "forget", "lab-b", "-config", path); code != exitError || !strings.Contains(errOut, "set this hub's name first") {
-		t.Fatalf("forget before a name: exit %d, %q", code, errOut)
-	}
-	if code, _, errOut := meshCmd("", "name", "lab-a", "-config", path); code != exitOK {
-		t.Fatalf("mesh name: %q", errOut)
-	}
-	cfg := load(t, path)
-	cfg.Targets[0].Access.Grants = append(cfg.Targets[0].Access.Grants,
-		config.Grant{User: "carol@lab-b", Level: "view"}, config.Grant{User: "dan@lab-c", Level: "view"})
-	cfg.Mesh.KnownHubs = map[string]string{idB: "lab-b", idC: "lab-c"}
-	cfg.Mesh.Applied = map[string]int64{idB: 4, idC: 1}
-	if err := cfg.Save(); err != nil {
-		t.Fatal(err)
-	}
-	for _, args := range [][]string{{"forget"}, {"forget", "lab-x"}, {"forget", "lab-b", "lab-c"}} {
-		if code, out, _ := meshCmd("", append(args, "-config", path)...); code == exitOK || out != "" {
-			t.Errorf("mesh %v: exit %d, %q", args, code, out)
-		}
-	}
-	if m := load(t, path).Mesh; len(m.KnownHubs) != 2 {
-		t.Fatalf("a refused forget changed the file: %+v", m)
-	}
-	code, out, errOut := meshCmd("", "forget", "lab-b", "-config", path)
-	if code != exitOK || out != "hub "+config.FormatHubID(idB)+" forgotten\n" {
-		t.Fatalf("forget lab-b: exit %d, %q, %q", code, out, errOut)
-	}
-	if code, _, errOut := meshCmd("", "forget", config.FormatHubID(idC), "-config", path); code != exitOK {
-		t.Fatalf("forget by ID: exit %d, %q", code, errOut)
-	}
-	m := load(t, path).Mesh
-	if len(m.KnownHubs) != 0 || len(m.Applied) != 0 {
-		t.Fatalf("not forgotten: %+v", m)
-	}
-	if !slices.Contains(grantUsersOf(load(t, path)), "carol@lab-b") {
-		t.Fatal("a grant went with the hub")
-	}
-}
-
-// grantUsersOf lists the users of every grant in c.
-func grantUsersOf(c *config.Config) []string {
-	var out []string
-	for _, tg := range c.Targets {
-		if tg.Access != nil {
-			for _, g := range tg.Access.Grants {
-				out = append(out, g.User)
-			}
-		}
-	}
-	return out
 }

@@ -2,7 +2,6 @@ package mesh
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -14,46 +13,61 @@ import (
 const (
 	// HeaderTo names the hub the request is for.
 	HeaderTo = "Benchhub-Mesh-To"
-	// HeaderUser names the user the request is for: a user name.
-	HeaderUser = "Benchhub-Mesh-User"
-	// HeaderKind is the user's kind as the edge knows it: human or agent.
-	HeaderKind = "Benchhub-Mesh-Kind"
-	// HeaderOrigin names the edge: the hub the user signed in to.
+	// HeaderOrigin is the ID of the edge: the hub whose owner or agent
+	// the request is for. It says who the caller belongs to; the hubs
+	// check it hop by hop (Node.dispatch).
 	HeaderOrigin = "Benchhub-Mesh-Origin"
+	// HeaderOriginName is the edge's name, shown only.
+	HeaderOriginName = "Benchhub-Mesh-Origin-Name"
+	// HeaderKind is who the request is for: human for the edge's owner,
+	// agent for one of its agents.
+	HeaderKind = "Benchhub-Mesh-Kind"
+	// HeaderAgent is the agent's ID on the edge; absent for the owner.
+	HeaderAgent = "Benchhub-Mesh-Agent"
+	// HeaderName is the owner's or the agent's name, shown only.
+	HeaderName = "Benchhub-Mesh-Name"
 	// HeaderVia lists the hubs the request passed so far, edge first,
 	// separated by commas.
 	HeaderVia = "Benchhub-Mesh-Via"
 )
 
-// maxUserText bounds a claimed user name in messages and logs.
+// maxUserText bounds a claimed name or ID in messages and logs.
 const maxUserText = 64
 
-// checkClaim reports whether the link s came over lets its hub speak for
-// user here: the link's users list holds user, or is empty. Only the
-// link's live session speaks for anyone: one whose link is gone or off,
-// or one that lost to a duplicate or was detached and is still closing,
-// speaks for nobody. When refused, refusal is
-// the text for the caller and the activity log.
-func (n *Node) checkClaim(s *session, user string) (refusal string, ok bool) {
+// checkClaim reports whether the link s came over may send requests here,
+// and that the request is for someone its path can vouch for. Only the
+// link's live session sends anything: one whose link is gone or off, or
+// one that lost to a duplicate or was detached and is still closing,
+// sends nothing. A request that comes straight from its edge (its Via
+// names one hub) must be for that hub's own owner or agents: origin is
+// then the neighbour's ID, which its handshake proved. A request that
+// passed other hubs is for whom the neighbour, which forwards it, says.
+// Nothing ever arrives here for this hub itself. When refused, refusal
+// is the text for the caller and the activity log.
+func (n *Node) checkClaim(s *session, origin string, via []string) (refusal string, ok bool) {
 	n.mu.Lock()
-	self := n.self.Name
+	self, selfID := n.self.Name, n.self.ID
 	ls := n.links[s.id]
-	ok = ls != nil && ls.sess == s && !ls.cfg.Off && (len(ls.cfg.Users) == 0 || slices.Contains(ls.cfg.Users, user))
+	live := ls != nil && ls.sess == s && !ls.cfg.Off
 	n.mu.Unlock()
-	if ok {
-		return "", true
+	switch {
+	case !live:
+		return fmt.Sprintf("%s does not take requests from %s now", self, s.hub), false
+	case origin == selfID:
+		return fmt.Sprintf("%s does not take requests for its own owner or agents from another hub", self), false
+	case len(via) == 1 && origin != s.id:
+		return fmt.Sprintf("%s sent a request for hub %s as its own", s.hub, printable(origin, maxUserText)), false
 	}
-	return fmt.Sprintf("%s does not let %s speak for %s here", self, s.hub, printable(user, maxUserText)), false
+	return "", true
 }
 
-// claimWindow is how often the activity log gets a refused claim of one
-// neighbour for one user. A browser page or an agent polling boards it
-// may not see is refused every few seconds; one entry per window keeps
-// the log for link events.
+// claimWindow is how often the activity log gets a refused request of
+// one neighbour for one origin. A page or an agent polling is refused
+// every few seconds; one entry per window keeps the log for link events.
 const claimWindow = 10 * time.Minute
 
-// maxRefusalKeys bounds the (neighbour, user) pairs remembered. Past it,
-// the refusals of a neighbour's further users share one entry.
+// maxRefusalKeys bounds the (neighbour, origin) pairs remembered. Past
+// it, the refusals of a neighbour's further origins share one entry.
 const maxRefusalKeys = 1024
 
 // refusalLog decides which refused claims, or refused handshakes, reach

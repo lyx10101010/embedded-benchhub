@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -68,7 +69,7 @@ type App struct {
 	ble      *bluetooth.Hub
 	bleLog   *audit.Log
 
-	// setupCode is the code that creates the first administrator while
+	// setupCode is the code that sets the owner's first password while
 	// setup is needed, else "" (setup.go). announce is where a new one is
 	// printed, besides the log: stdout once AnnounceSetup was called.
 	setupCode string
@@ -83,12 +84,6 @@ type App struct {
 	// holders released by the grace. meshLog writes it to disk.
 	meshEvents *target.EventLog
 	meshLog    *audit.Log
-	// meshUsersChanged wakes followLoop: the users or renames other hubs
-	// list may have changed.
-	meshUsersChanged chan struct{}
-	// followSkipped are the hub renames followHubs skipped last time,
-	// so each is logged once; followLoop's own.
-	followSkipped map[string]bool
 }
 
 // runner stops the consoles of one target and waits for them to let go of
@@ -159,7 +154,7 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 			return nil, err
 		}
 	}
-	a.Auth = auth.New(usersOf(cfg))
+	a.Auth = auth.New(peopleOf(cfg))
 	a.Auth.SetLogger(logger)
 	a.mu.Lock()
 	if path := a.besideConfigLocked(sessionsFile); path != "" {
@@ -192,7 +187,7 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 			Registry: a.Registry, Auth: a.Auth, LogFor: a.LogFor, Uploads: a.uploads, Version: version,
 			Groups: a.mcpGroups, Bluetooth: a.ble, Remote: remote, Fanout: fanout,
 		}),
-		// The MCP server of users of other hubs, which the mesh
+		// The MCP server of callers of other hubs, which the mesh
 		// dispatcher reaches through MeshHandler only. It offers what
 		// this hub's own hardware offers, and sends nothing on.
 		MeshMCP: mcpserver.Handler(mcpserver.Options{
@@ -210,61 +205,50 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 	return a, nil
 }
 
-// usersOf returns the configured users for authentication.
-func usersOf(cfg *config.Config) []auth.User {
-	out := make([]auth.User, 0, len(cfg.Users))
-	for _, u := range cfg.Users {
-		out = append(out, auth.User{
-			Name: u.Name, Kind: target.Kind(u.Kind), Admin: u.Admin, BLE: u.BLE,
-			PasswordHash: u.PasswordHash, Token: u.Token,
-		})
+// peopleOf returns the configured owner and agents for authentication.
+func peopleOf(cfg *config.Config) (auth.Owner, []auth.Agent) {
+	owner := auth.Owner{Name: cfg.OwnerName(), PasswordHash: cfg.Owner.PasswordHash, Token: cfg.Owner.Token}
+	agents := make([]auth.Agent, 0, len(cfg.Agents))
+	for _, ag := range cfg.Agents {
+		agents = append(agents, auth.Agent{ID: ag.ID, Name: ag.Name, Token: ag.Token})
 	}
-	return out
+	return owner, agents
 }
 
-// accessOf returns who may do what on a configured board. The levels were
-// validated when the configuration was loaded or the device saved; a board
-// without access lets this hub's users watch and hides it from users of
-// other hubs.
+// accessOf returns who may do what on a configured board: this hub's
+// agents at its agent level, and the hubs it is shared with at theirs.
+// The levels were validated when the configuration was loaded or the
+// device saved.
 func accessOf(tc config.Target) target.Access {
-	acc := target.Access{Default: target.LevelView}
-	if tc.Access == nil {
+	acc := target.Access{Agents: target.LevelOperate}
+	if l, err := target.ParseLevel(tc.AgentLevel()); err == nil {
+		acc.Agents = l
+	}
+	s := tc.Share
+	if s == nil {
 		return acc
 	}
-	if l, err := target.ParseLevel(tc.Access.Default); err == nil {
-		acc.Default = l
+	// An empty level for the other hubs leaves them at LevelNone.
+	if l, err := target.ParseLevel(s.Others); err == nil {
+		acc.Others = l
 	}
-	// An empty mesh level leaves users of other hubs at LevelNone.
-	if l, err := target.ParseLevel(tc.Access.Mesh); err == nil {
-		acc.Mesh = l
-	}
-	for _, g := range tc.Access.Grants {
-		l, err := target.ParseLevel(g.Level)
-		if err != nil {
-			continue
+	for _, h := range s.Hubs {
+		if l, err := target.ParseLevel(h.Level); err == nil {
+			if acc.Hubs == nil {
+				acc.Hubs = map[string]target.Level{}
+			}
+			acc.Hubs[h.Hub] = l
 		}
-		acc.Grants = append(acc.Grants, target.Grant{User: g.User, Level: l, Consoles: slices.Clone(g.Consoles)})
 	}
 	return acc
 }
 
-// applyAccessLocked gives every board the access a.cfg says it has, after
-// users or grants changed. a.mu must be held.
-func (a *App) applyAccessLocked() {
-	for _, tc := range a.cfg.Targets {
-		if t, err := a.Registry.Get(tc.Name); err == nil {
-			t.SetAccess(accessOf(tc))
-		}
-	}
-}
-
-// refreshHolders takes control from holders who are gone or lost the
-// right to it with a change of the users, such as a demoted
-// administrator. It needs the users in a.Auth to be current.
+// refreshHolders takes control from holders who are gone, such as a
+// removed agent. It needs the agents in a.Auth to be current.
 func (a *App) refreshHolders() {
-	current := func(actor target.Actor) (target.Actor, bool) {
-		p, ok := a.Auth.Current(auth.Principal{Actor: actor})
-		return p.Actor, ok
+	current := func(actor target.Actor) bool {
+		_, ok := a.Auth.Current(auth.Principal{Actor: actor})
+		return ok
 	}
 	for _, t := range a.Registry.All() {
 		t.RefreshHolder(current)
@@ -447,7 +431,7 @@ func (a *App) Start(ctx context.Context) {
 	go a.updateLoop(ctx)
 	go a.node.Run(ctx)
 	go a.graceLoop(ctx)
-	go a.followLoop(ctx)
+	go a.labelLoop(ctx)
 }
 
 // startTargetLocked runs the consoles and probe of a target if the app has
@@ -620,10 +604,10 @@ func (a *App) TargetConfig(name string) (config.Target, error) {
 }
 
 // savedTarget is tc as an editor gets it back after a save: masked, with
-// the revision of its access for the next save.
+// the revision of its sharing for the next save.
 func savedTarget(tc config.Target) config.Target {
 	out := masked(tc)
-	out.AccessRevision = tc.Access.Revision()
+	out.ShareRevision = tc.Revision()
 	return out
 }
 
@@ -677,28 +661,29 @@ func (a *App) keepPasswords(name string, tc *config.Target, was map[string]strin
 	}
 }
 
-// keepAccess gives an edited device that was sent without access the
-// access it has, so an editor that does not know about grants keeps them.
-// Access that is sent, even empty, replaces it. It returns the revision
-// the save must find unchanged: the one sent with the access, or the one
-// of the access kept. Access sent without its revision is refused.
-func (a *App) keepAccess(name string, tc *config.Target) (string, error) {
-	rev := tc.AccessRevision
-	tc.AccessRevision = ""
-	if tc.Access != nil {
-		if rev == "" {
-			return "", api.ErrAccessRevisionMissing
-		}
+// keepShare gives an edited device that was sent without share_revision
+// the agent level and share it has, so an editor that does not know
+// about sharing keeps them. With share_revision, the agents and share
+// sent replace them, an absent share removing it. It returns the
+// revision the save must find unchanged: the one sent, or the one of the
+// sharing kept. Sharing sent without its revision is refused.
+func (a *App) keepShare(name string, tc *config.Target) (string, error) {
+	rev := tc.ShareRevision
+	tc.ShareRevision = ""
+	if rev != "" {
 		return rev, nil
+	}
+	if tc.Share != nil || tc.Agents != "" {
+		return "", api.ErrShareRevisionMissing
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, old := range a.cfg.Targets {
 		if old.Name == name {
-			tc.Access = old.Access.Clone()
+			tc.Agents, tc.Share = old.Agents, old.Share.Clone()
 		}
 	}
-	return tc.Access.Revision(), nil
+	return tc.Revision(), nil
 }
 
 // consoleOrigins tells for each console of an edited device which console
@@ -816,11 +801,11 @@ func (a *App) movePort(targetName, consoleName, port string) {
 
 // AddTarget creates, saves and starts a device.
 func (a *App) AddTarget(tc config.Target) (config.Target, error) {
-	tc.AccessRevision = ""
+	tc.ShareRevision = ""
 	if err := config.NormalizeTarget(&tc); err != nil {
 		return config.Target{}, errConfig{err}
 	}
-	if err := a.checkAccess(&tc); err != nil {
+	if err := a.checkShare(&tc); err != nil {
 		return config.Target{}, errConfig{err}
 	}
 	if _, err := a.Registry.Get(tc.Name); err == nil {
@@ -852,11 +837,11 @@ func (a *App) AddTarget(tc config.Target) (config.Target, error) {
 	return savedTarget(tc), nil
 }
 
-// checkAccess checks a device's grants against the users.
-func (a *App) checkAccess(tc *config.Target) error {
+// checkShare checks that a device is not shared with this hub itself.
+func (a *App) checkShare(tc *config.Target) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.cfg.CheckAccess(tc)
+	return a.cfg.CheckShare(tc)
 }
 
 // dropBuilt forgets a target that was built but never started.
@@ -898,14 +883,14 @@ func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error)
 		return config.Target{}, errConfig{err}
 	}
 	a.keepPasswords(name, &tc, was)
-	rev, err := a.keepAccess(name, &tc)
+	rev, err := a.keepShare(name, &tc)
 	if err != nil {
 		return config.Target{}, err
 	}
 	if err := config.NormalizeTarget(&tc); err != nil {
 		return config.Target{}, errConfig{err}
 	}
-	if err := a.checkAccess(&tc); err != nil {
+	if err := a.checkShare(&tc); err != nil {
 		return config.Target{}, errConfig{err}
 	}
 	if tc.Name != name {
@@ -920,13 +905,17 @@ func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error)
 			idx = i
 		}
 	}
-	// Grants may have changed since the editor loaded the device, from
-	// the user's side; saving the old ones would bring back what was
-	// revoked. The check and the save are under one lock.
-	if idx >= 0 && a.cfg.Targets[idx].Access.Revision() != rev {
+	// The sharing may have changed since the editor loaded the device;
+	// saving the old one would bring back what was taken away. The check
+	// and the save are under one lock.
+	if idx >= 0 && a.cfg.Targets[idx].Revision() != rev {
 		a.mu.Unlock()
-		return config.Target{}, api.ErrAccessChanged
+		return config.Target{}, api.ErrShareChanged
 	}
+	// A change of who may use the board only, which the editor's
+	// sharing section makes, keeps the device running: its ports stay
+	// open and its streams go on, each as its caller may now.
+	shareOnly := idx >= 0 && sameButShare(a.cfg.Targets[idx], tc)
 	next := a.cfg.Clone()
 	if idx >= 0 {
 		next.Targets[idx] = tc
@@ -939,6 +928,13 @@ func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error)
 	a.mu.Unlock()
 	if err != nil {
 		return config.Target{}, fmt.Errorf("saving configuration: %w", err)
+	}
+	if shareOnly {
+		old.SetAccess(accessOf(tc))
+		// Open streams check what their callers may do now.
+		a.Auth.Touch()
+		a.logger.Info("device sharing changed", "device", tc.Name)
+		return savedTarget(tc), nil
 	}
 	saved = true
 
@@ -974,13 +970,6 @@ func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error)
 	if _, err := a.Registry.Replace(name, t); err != nil {
 		return config.Target{}, err
 	}
-	// build gave the board the access of tc. A change of the users or
-	// grants that was saved since then went to the old board, or to no
-	// board while the new one was not yet in the registry: apply the
-	// saved access again now that the new board is.
-	a.mu.Lock()
-	a.applyAccessLocked()
-	a.mu.Unlock()
 	if tc.Name != name {
 		a.mu.Lock()
 		delete(a.logs, name)
@@ -1000,6 +989,14 @@ func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error)
 	}
 	a.logger.Info("device updated", "device", tc.Name)
 	return savedTarget(tc), nil
+}
+
+// sameButShare reports whether a and b differ in who may use the board
+// only: the agents' level and the share.
+func sameButShare(a, b config.Target) bool {
+	a.Agents, a.Share, a.ShareRevision = "", nil, ""
+	b.Agents, b.Share, b.ShareRevision = "", nil, ""
+	return reflect.DeepEqual(a, b)
 }
 
 // RemoveTarget stops and deletes a device. Its session logs stay on disk.
@@ -1243,18 +1240,17 @@ func minutes(v string) string {
 	return v
 }
 
-// setSSHKeys installs the public keys that may log in over SSH: each logs
-// in as the user it belongs to, with that user's grants.
+// setSSHKeys installs the public keys that may log in over SSH: the
+// owner's, each logging in as the owner.
 func (a *App) setSSHKeys(cfg *config.Config) error {
-	keys, err := cfg.UserKeys()
+	keys, err := cfg.OwnerKeys()
 	if err != nil {
 		return err
 	}
+	owner, _ := peopleOf(cfg)
 	m := map[string]auth.Principal{}
-	for _, u := range usersOf(cfg) {
-		for _, k := range keys[u.Name] {
-			m[string(k.Key.Marshal())] = u.Principal()
-		}
+	for _, k := range keys {
+		m[string(k.Key.Marshal())] = owner.Principal()
 	}
 	a.sshKeys.Store(&m)
 	return nil

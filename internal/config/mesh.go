@@ -3,7 +3,6 @@ package config
 import (
 	"errors"
 	"fmt"
-	"maps"
 	"net"
 	"regexp"
 	"slices"
@@ -29,33 +28,20 @@ type Mesh struct {
 	// Ignored are IDs of hubs whose link requests are not shown. Never an
 	// ID that is linked.
 	Ignored []string `yaml:"ignored,omitempty" json:"ignored,omitempty"`
-	// HolderGrace is how long control held by a user of another hub is
-	// kept after that hub becomes unreachable, for example "2m"; empty
-	// means DefaultHolderGrace.
+	// HolderGrace is how long control held by the owner or an agent of
+	// another hub is kept after that hub becomes unreachable, for example
+	// "2m"; empty means DefaultHolderGrace.
 	HolderGrace string `yaml:"holder_grace,omitempty" json:"holder_grace,omitempty"`
 	// Links are the hubs this hub talks to directly.
 	Links []Link `yaml:"links,omitempty" json:"links"`
-	// Renames are this hub's last MaxRenames user renames, oldest first.
-	// Its route carries them, so that other hubs move their grants to
-	// the new names.
-	Renames []UserRename `yaml:"renames,omitempty" json:"-"`
-	// Applied is, by hub ID, the seq of the last rename of that hub
-	// whose grants this hub moved.
-	Applied map[string]int64 `yaml:"applied,omitempty" json:"-"`
-	// KnownHubs is, by hub ID, the name that hub had when this hub last
-	// reached it, so that grants follow when it is renamed. Only hubs
-	// that a grant names are kept, here and in Applied.
-	KnownHubs map[string]string `yaml:"known_hubs,omitempty" json:"-"`
-	// SeenVersions is, by hub ID, the version of that hub's signed
-	// directory when this hub last moved grants for it, so that an older
-	// directory a neighbour sends again moves nothing back. Kept for the
-	// hubs in KnownHubs.
-	SeenVersions map[string]int64 `yaml:"seen_versions,omitempty" json:"-"`
-	// DirectoryVersion numbers what this hub announces about itself, its
-	// name, users and renames, which it signs: every save makes it larger
-	// (see Save), so other hubs can tell a newer directory from an older
-	// one sent again.
-	DirectoryVersion int64 `yaml:"directory_version,omitempty" json:"-"`
+	// OldRenames, OldApplied, OldKnownHubs, OldSeenVersions and
+	// OldDirectoryVersion followed renames of users and hubs. They are
+	// read only to drop them (convertLegacy).
+	OldRenames          any `yaml:"renames,omitempty" json:"-"`
+	OldApplied          any `yaml:"applied,omitempty" json:"-"`
+	OldKnownHubs        any `yaml:"known_hubs,omitempty" json:"-"`
+	OldSeenVersions     any `yaml:"seen_versions,omitempty" json:"-"`
+	OldDirectoryVersion any `yaml:"directory_version,omitempty" json:"-"`
 
 	// OldID is read only to refuse a file from before hub keys, with a
 	// message saying what to do instead.
@@ -73,9 +59,9 @@ type Link struct {
 	// Address is the other hub's host:port. Without it this side waits
 	// for the other hub to dial.
 	Address string `yaml:"address,omitempty" json:"address,omitempty"`
-	// Users are the names of the users the other hub may speak for here.
-	// Empty means all.
-	Users []string `yaml:"users,omitempty" json:"users,omitempty"`
+	// OldUsers listed the users the other hub could speak for. It is
+	// read only to drop it (convertLegacy).
+	OldUsers any `yaml:"users,omitempty" json:"-"`
 	// Off keeps the link configured but down.
 	Off bool `yaml:"off,omitempty" json:"off,omitempty"`
 
@@ -89,22 +75,18 @@ type Link struct {
 // after that hub becomes unreachable.
 const DefaultHolderGrace = 2 * time.Minute
 
-// MaxHolderGrace is the longest holder grace: a board held by a user of
-// a hub that is gone should not stay blocked for longer.
+// MaxHolderGrace is the longest holder grace: a board held from a hub
+// that is gone should not stay blocked for longer.
 const MaxHolderGrace = time.Hour
 
 // MaxLinks is the most links a hub may have.
 const MaxLinks = 32
 
 // hubName keeps hub names free of "/", "@" and ".", so a hub name never
-// looks like a user name or a board path.
+// looks like an agent name or a board path.
 var hubName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
 var hubID = regexp.MustCompile(`^[0-9a-f]{32}$`)
-
-// localPrefix started the name of the person at another hub's bench
-// machine, who needed no login there. Everyone signs in by name now.
-const localPrefix = "local@"
 
 // errOldMesh refuses a mesh section from before hub keys: its links held
 // a name and a shared secret. It never shows the secret.
@@ -116,16 +98,6 @@ func CheckHubName(name string) error {
 		return fmt.Errorf("hub name %q: use 1-32 lower-case letters, digits or '-', starting with a letter or digit", name)
 	}
 	return nil
-}
-
-// CheckMeshUser checks a name a link may speak for: a user name. A
-// local@<hub> left from before everyone signed in is refused with a
-// message that says so.
-func CheckMeshUser(name string) error {
-	if strings.HasPrefix(name, localPrefix) {
-		return fmt.Errorf("%s is gone: users sign in by name now", name)
-	}
-	return CheckUserName(name)
 }
 
 // HolderGraceDuration parses HolderGrace; empty, or no mesh at all, is
@@ -171,21 +143,11 @@ func (m *Mesh) Clone() *Mesh {
 	}
 	out := *m
 	out.Ignored = slices.Clone(m.Ignored)
-	out.Renames = slices.Clone(m.Renames)
-	out.Applied = maps.Clone(m.Applied)
-	out.KnownHubs = maps.Clone(m.KnownHubs)
-	out.SeenVersions = maps.Clone(m.SeenVersions)
 	if m.Discovery != nil {
 		d := *m.Discovery
 		out.Discovery = &d
 	}
-	if m.Links != nil {
-		out.Links = make([]Link, len(m.Links))
-		for i, l := range m.Links {
-			l.Users = slices.Clone(l.Users)
-			out.Links[i] = l
-		}
-	}
+	out.Links = slices.Clone(m.Links)
 	return &out
 }
 
@@ -245,9 +207,6 @@ func (c *Config) CheckMesh() error {
 		}
 		seenID[l.ID] = true
 	}
-	if err := checkFollowed(m); err != nil {
-		return err
-	}
 	return checkIgnored(own, m)
 }
 
@@ -271,10 +230,7 @@ func checkIDLink(own string, l *Link) error {
 			return err
 		}
 	}
-	if err := checkLinkAddress(l); err != nil {
-		return err
-	}
-	return checkLinkUsers(l)
+	return checkLinkAddress(l)
 }
 
 // checkIgnored validates m.Ignored and writes its IDs in the canonical
@@ -313,17 +269,6 @@ func checkLinkAddress(l *Link) error {
 	n, perr := strconv.Atoi(port)
 	if err != nil || host == "" || perr != nil || n < 1 || n > 65535 {
 		return fmt.Errorf("address %q: want host:port, for example 192.0.2.20:7300", l.Address)
-	}
-	return nil
-}
-
-// checkLinkUsers validates, and trims, the users a link may speak for.
-func checkLinkUsers(l *Link) error {
-	for i := range l.Users {
-		l.Users[i] = strings.TrimSpace(l.Users[i])
-		if err := CheckMeshUser(l.Users[i]); err != nil {
-			return fmt.Errorf("users: %w", err)
-		}
 	}
 	return nil
 }

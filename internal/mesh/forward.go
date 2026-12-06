@@ -15,6 +15,7 @@ import (
 
 	"github.com/lyx10101010/embedded-benchhub/internal/auth"
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
+	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
 
 // meshSuffix ends the host of every request between hubs: the request
@@ -25,14 +26,14 @@ const meshSuffix = ".mesh"
 // copyBuffer is the size of the buffers that copy bodies in transit.
 const copyBuffer = 32 << 10
 
-// credentialHeaders carry a user's credentials for the edge. None of them
+// credentialHeaders carry a caller's credentials for the edge. None of them
 // goes on to another hub: the mesh headers say who the request is for.
 // auth.LocalHeader grants nothing any more, but an older hub would
 // honour it.
 var credentialHeaders = []string{"Authorization", "Cookie", auth.LocalHeader, "Proxy-Authorization"}
 
 // meshHeaders are the headers between hubs.
-var meshHeaders = []string{HeaderTo, HeaderUser, HeaderKind, HeaderOrigin, HeaderVia}
+var meshHeaders = []string{HeaderTo, HeaderOrigin, HeaderOriginName, HeaderKind, HeaderAgent, HeaderName, HeaderVia}
 
 // statusOf is the HTTP status that answers a mesh error code.
 func statusOf(code string) int {
@@ -49,8 +50,8 @@ func statusOf(code string) int {
 	return http.StatusBadGateway
 }
 
-// forbidden refuses a request for a user: a claim the link does not
-// allow, a name no hub may speak for, or a principal that is never
+// forbidden refuses a request: one the link may not send, one for
+// someone no hub could be, or one for a principal that is never
 // forwarded.
 func forbidden(hub, msg string) *Error {
 	return &Error{Code: "forbidden", Hub: hub, Msg: msg}
@@ -134,36 +135,47 @@ func (n *Node) dialHub(ctx context.Context, _, addr string) (net.Conn, error) {
 	return n.openStream(ctx, next)
 }
 
-// hopTransport carries one user's requests from this hub, the edge, to
-// another hub.
+// hopTransport carries the requests of this hub's owner or one of its
+// agents from this hub, the edge, to another hub.
 type hopTransport struct {
-	n                     *Node
-	hub, self, user, kind string
+	n                    *Node
+	hub, self, selfID    string
+	kind, agent, display string
 }
 
 // Transport returns the RoundTripper that carries p's requests to hub.
 // Whatever URL a request has, it goes to hub with the path and query it
-// has, less the query parameter ticket; the user's credentials stay here,
-// and the mesh headers say who it is for.
+// has, less the query parameter ticket; the caller's credentials stay
+// here, and the mesh headers say who it is for: this hub's ID, the kind,
+// the agent's ID and the name.
 //
 // It fails before any I/O, with an *Error: forbidden for benchhub
-// itself, for the person on a loopback GDB port (auth.LocalName), who is
-// nobody's account, for a principal without a name and for one that
+// itself, for the person on a loopback GDB port (auth.LocalName), who did
+// not sign in, for a principal without a name or kind and for one that
 // arrived from another hub (it is never forwarded again); the route
 // table's error when hub is unreachable or in conflict.
 func (n *Node) Transport(p auth.Principal, hub string) (http.RoundTripper, error) {
 	switch {
-	case p.Name == auth.SystemName:
+	case p.OriginID != "" || p.Origin != "":
+		return nil, forbidden(hub, fmt.Sprintf("a caller of %s cannot be sent on to another hub", p.Origin))
+	case p.Kind == target.KindHuman && (p.ID == auth.SystemID || p.Name == auth.SystemName):
 		return nil, forbidden(hub, "benchhub itself does not act on other hubs")
-	case p.Name == "" || p.Name == auth.LocalName:
-		return nil, forbidden(hub, "only a signed-in user can use other hubs")
-	case p.Origin != "":
-		return nil, forbidden(hub, fmt.Sprintf("a user of %s cannot be sent on to another hub", p.Origin))
+	case p.Kind == target.KindHuman && (p.ID != "" || p.Name == "" || p.Name == auth.LocalName):
+		return nil, forbidden(hub, "only a signed-in owner or agent can use other hubs")
+	case p.Kind == target.KindAgent && (p.ID == "" || p.Name == ""):
+		return nil, forbidden(hub, "only a signed-in owner or agent can use other hubs")
+	case p.Kind != target.KindHuman && p.Kind != target.KindAgent:
+		return nil, forbidden(hub, "only a signed-in owner or agent can use other hubs")
 	}
 	if _, _, err := n.table.lookup(hub); err != nil {
 		return nil, err
 	}
-	return &hopTransport{n: n, hub: hub, self: n.Self(), user: p.Name, kind: string(p.Kind)}, nil
+	self := n.selfPeer()
+	agent := ""
+	if p.Kind == target.KindAgent {
+		agent = p.ID
+	}
+	return &hopTransport{n: n, hub: hub, self: self.Name, selfID: self.ID, kind: string(p.Kind), agent: agent, display: p.Name}, nil
 }
 
 // RoundTrip sends a copy of req to the hub.
@@ -185,18 +197,23 @@ func (t *hopTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		out.Header.Del(k)
 	}
 	out.Header.Set(HeaderTo, t.hub)
-	out.Header.Set(HeaderUser, t.user)
+	out.Header.Set(HeaderOrigin, t.selfID)
+	out.Header.Set(HeaderOriginName, t.self)
 	out.Header.Set(HeaderKind, t.kind)
-	out.Header.Set(HeaderOrigin, t.self)
+	if t.agent != "" {
+		out.Header.Set(HeaderAgent, t.agent)
+	}
+	out.Header.Set(HeaderName, t.display)
 	out.Header.Set(HeaderVia, t.self)
 	return t.n.http.RoundTrip(out)
 }
 
 // dispatch handles every request a neighbour sends over a link. In
-// order: the link must let the neighbour speak for the user; the request
-// must not have passed this hub, nor MaxPath hubs; a request for another
-// hub goes on to it (transit); a request for this hub reaches the
-// inbound handler with the user's principal in its context.
+// order: the link must be live and the request for someone its path can
+// vouch for (checkClaim); the request must not have passed this hub, nor
+// MaxPath hubs; a request for another hub goes on to it (transit); a
+// request for this hub reaches the inbound handler with the caller's
+// principal in its context.
 func (n *Node) dispatch(w http.ResponseWriter, r *http.Request) {
 	s := sessionOf(r.Context())
 	if s == nil {
@@ -204,9 +221,10 @@ func (n *Node) dispatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	neighbour := s.hub
-	user := r.Header.Get(HeaderUser)
-	if refusal, ok := n.checkClaim(s, user); !ok {
-		if more, log := n.refusals.note(neighbour, user); log {
+	origin := r.Header.Get(HeaderOrigin)
+	via := splitVia(strings.Join(r.Header.Values(HeaderVia), ","))
+	if refusal, ok := n.checkClaim(s, origin, via); !ok {
+		if more, log := n.refusals.note(neighbour, origin); log {
 			detail := refusal
 			if more > 0 {
 				detail += fmt.Sprintf(" (%d more refused since the last entry)", more)
@@ -217,7 +235,6 @@ func (n *Node) dispatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	self := n.Self()
-	via := splitVia(strings.Join(r.Header.Values(HeaderVia), ","))
 	if slices.Contains(via, self) || len(via) >= MaxPath {
 		writeMeshErr(w, self, loop(self))
 		return
@@ -230,14 +247,7 @@ func (n *Node) dispatch(w http.ResponseWriter, r *http.Request) {
 		writeMeshErr(w, self, forbidden(self, auth.ErrBadClaim.Error()))
 		return
 	}
-	// No user of another hub signed in here: this hub's own users never
-	// arrive over a link.
-	origin := r.Header.Get(HeaderOrigin)
-	if origin == self {
-		writeMeshErr(w, self, forbidden(self, auth.ErrBadClaim.Error()))
-		return
-	}
-	p, err := n.opts.Auth.Remote(user, r.Header.Get(HeaderKind), origin)
+	p, err := n.opts.Auth.Remote(r.Header.Get(HeaderKind), r.Header.Get(HeaderAgent), r.Header.Get(HeaderName), origin, r.Header.Get(HeaderOriginName))
 	if err != nil {
 		writeMeshErr(w, self, forbidden(self, err.Error()))
 		return

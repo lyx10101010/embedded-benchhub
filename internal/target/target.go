@@ -25,35 +25,42 @@ const (
 	KindAgent Kind = "agent"
 )
 
-// Actor identifies who is doing something.
+// Actor identifies who is doing something: a hub's owner (a person) or
+// one of its agents, of this hub or of another one.
 type Actor struct {
-	Kind Kind   `json:"kind"`
+	Kind Kind `json:"kind"`
+	// ID is an agent's ID on its hub; empty for an owner.
+	ID string `json:"id,omitempty"`
+	// Name is shown: the owner's or the agent's name. It may change.
 	Name string `json:"name"`
-	// Admin may do everything on every board.
-	Admin bool `json:"admin,omitempty"`
-	// Origin is the hub the actor signed in on, for a user who arrived
-	// over the mesh; empty for this hub's own users.
+	// OriginID is the ID of the hub the actor belongs to, for one who
+	// arrived over the mesh; empty for this hub's own.
+	OriginID string `json:"origin_id,omitempty"`
+	// Origin is that hub's name, shown only.
 	Origin string `json:"origin,omitempty"`
-	// Claimed is the kind the actor's hub claimed for a user of another
-	// hub. Kind follows this hub's user of the same name while there is
-	// one, so the kind is decided again from Claimed whenever the users
-	// change (auth.Auth.Current), also for a holder of control. It is
-	// never sent anywhere and not compared.
-	Claimed Kind `json:"-"`
 }
 
-// Same reports whether a and b are the same caller. Admin describes the
-// caller's rights, not who it is, so it is not compared. Neither is
-// Origin: user names are unique across the team, so alice is one holder
-// wherever she signs in.
-func (a Actor) Same(b Actor) bool { return a.Kind == b.Kind && a.Name == b.Name }
+// Same reports whether a and b are the same caller: the same kind, agent
+// ID and hub ID. Names are only shown, so a rename of the agent or its hub
+// changes nothing, and two agents of one name on two hubs are two
+// callers.
+func (a Actor) Same(b Actor) bool {
+	return a.Kind == b.Kind && a.ID == b.ID && a.OriginID == b.OriginID
+}
+
+// IsOwner reports whether a is this hub's owner: a person who did not
+// arrive from another hub.
+func (a Actor) IsOwner() bool { return a.Kind == KindHuman && a.OriginID == "" }
 
 // String returns kind:name, as timelines and errors show the actor, with
-// @origin for a user of another hub.
+// @origin for one of another hub.
 func (a Actor) String() string {
 	s := string(a.Kind) + ":" + a.Name
-	if a.Origin != "" {
+	switch {
+	case a.Origin != "":
 		s += "@" + a.Origin
+	case len(a.OriginID) >= 8:
+		s += "@" + a.OriginID[:8]
 	}
 	return s
 }
@@ -215,7 +222,7 @@ func New(name, description string, consoles []ConsoleSpec, events *EventLog) *Ta
 		consoles:    make(map[string]*ConsoleSpec),
 		events:      events,
 		done:        make(chan struct{}),
-		access:      Access{Default: LevelView},
+		access:      Access{Agents: LevelOperate},
 		holders:     map[string]*holder{},
 	}
 	for i := range consoles {

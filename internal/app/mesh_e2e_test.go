@@ -90,24 +90,19 @@ func newMeshBenches(t *testing.T, links [][2]string, setup map[string]func(*conf
 		}
 		t.Cleanup(func() { _ = dev.Close() })
 		h.dev = dev
-		access := harnessAccess()
-		// alice and claude of every other hub get what the harness
-		// users get here.
-		access.Grants = append(access.Grants,
-			config.Grant{User: "alice@*", Level: "manage"},
-			config.Grant{User: "claude@*", Level: "operate"})
-		if k == "lab-c" {
-			access.Mesh = "none"
-		}
+		// Every other hub may manage the board: its owner manages, its
+		// agents operate.
+		share := &config.Share{Others: "manage"}
 		h.cfg = &config.Config{
 			Path:   filepath.Join(t.TempDir(), "benchhub.yaml"),
 			Listen: h.addr,
 			LogDir: filepath.Join(t.TempDir(), "logs"),
-			Users:  benchUsers(),
+			Owner:  benchOwner(),
+			Agents: benchAgents(),
 			Mesh:   &config.Mesh{Name: k, Key: config.NewMeshKey()},
 			Targets: []config.Target{{
-				Name:   "board-01",
-				Access: access,
+				Name:  "board-01",
+				Share: share,
 				Consoles: []config.Console{{
 					Name: "uart0", Driver: "serial", Port: dev.Path, Baud: 57600, Newline: `\r`,
 					Prompt: `(?m)^(root@\S+:\S*# |MT7628 # )$`,
@@ -265,21 +260,28 @@ func bootShell(t *testing.T, b *bench) {
 	}
 }
 
-// setMeshLevel gives users of other hubs level on b's board-01, as the
-// device editor does.
+// setMeshLevel shares b's board-01 with every other hub at level, as the
+// device editor does; none shares it with no other hub.
 func setMeshLevel(t *testing.T, b *bench, level string) {
 	t.Helper()
-	code, raw := b.do("GET", "/api/v1/admin/targets/board-01", "", nil)
-	var device map[string]any
-	if err := json.Unmarshal([]byte(raw), &device); code != http.StatusOK || err != nil {
-		t.Fatalf("device: %d %s", code, raw)
+	var share map[string]any
+	if level != "none" {
+		share = map[string]any{"others": level}
 	}
-	acc, _ := device["access"].(map[string]any)
-	acc["mesh"] = level
-	if code, raw := b.do("PUT", "/api/v1/admin/targets/board-01", "", device); code != http.StatusOK {
-		t.Fatalf("saving mesh %s: %d %s", level, code, raw)
+	setShare(t, b, "", share, http.StatusOK)
+}
+
+// holdsLike reports whether console of tg ("" the whole board) is held by
+// an actor of a's kind, name and hub name: the test knows another hub's
+// user by those, not by IDs.
+func holdsLike(tg *target.Target, a target.Actor, console string) bool {
+	var h *target.Actor
+	if console == "" {
+		h = tg.Control().Holder
+	} else {
+		h = holderOfConsole(tg, console)
 	}
-	b.waitConnected()
+	return h != nil && h.Kind == a.Kind && h.Name == a.Name && h.Origin == a.Origin
 }
 
 // received reads what the simulated board gets from the host for wait.
@@ -403,6 +405,9 @@ func TestMeshNamesakeBoards(t *testing.T) {
 	}
 }
 
+// What another hub's owner and agents may do on a board is its share:
+// nothing and not even seen with none, reading with view; at manage the
+// owner manages and the agents operate.
 func TestMeshAccessLevels(t *testing.T) {
 	mb := newMeshBenches(t, line3, nil)
 	a, c := mb.hub("lab-a"), mb.hub("lab-c")
@@ -410,25 +415,38 @@ func TestMeshAccessLevels(t *testing.T) {
 		_, raw := a.do("GET", "/api/v1/targets", humanSecret, nil)
 		return strings.Contains(raw, `"lab-c/board-01"`)
 	})
-	if code, raw := a.do("GET", "/api/v1/targets", viewerSecret, nil); code != http.StatusOK || strings.Contains(raw, "lab-c/") {
-		t.Fatalf("watcher's list: %d %s", code, raw)
+	if _, body := a.rest("GET", remoteBoard, humanSecret, nil); body["your_level"] != "manage" {
+		t.Fatalf("lab-a's owner on a board shared at manage: %v", body)
 	}
-	if code, body := a.rest("GET", remoteBoard, viewerSecret, nil); code != http.StatusNotFound || body["code"] != "not_found" {
-		t.Fatalf("watcher gets lab-c/board-01: %d %v", code, body)
+	if _, body := a.rest("GET", remoteBoard, agentSecret, nil); body["your_level"] != "operate" {
+		t.Fatalf("lab-a's agent on a board shared at manage: %v", body)
 	}
-	if code, body := a.rest("GET", remoteBoard+"/consoles/uart0/read", viewerSecret, nil); code != http.StatusNotFound || body["code"] != "not_found" {
-		t.Fatalf("watcher reads lab-c/board-01: %d %v", code, body)
+
+	setMeshLevel(t, c, "none")
+	for _, secret := range []string{humanSecret, viewerSecret} {
+		eventually(t, "lab-c/board-01 leaves the list", func() bool {
+			_, raw := a.do("GET", "/api/v1/targets", secret, nil)
+			return !strings.Contains(raw, "lab-c/")
+		})
+		if code, body := a.rest("GET", remoteBoard, secret, nil); code != http.StatusNotFound || body["code"] != "not_found" {
+			t.Fatalf("lab-c/board-01 with share none: %d %v", code, body)
+		}
+		if code, body := a.rest("GET", remoteBoard+"/consoles/uart0/read", secret, nil); code != http.StatusNotFound || body["code"] != "not_found" {
+			t.Fatalf("reading lab-c/board-01 with share none: %d %v", code, body)
+		}
 	}
 
 	setMeshLevel(t, c, "view")
-	if code, body := a.rest("GET", remoteBoard+"/consoles/uart0/read", viewerSecret, nil); code != http.StatusOK {
-		t.Fatalf("watcher reads with mesh view: %d %v", code, body)
-	}
-	if code, body := a.rest("POST", remoteBoard+"/consoles/uart0/write", viewerSecret, map[string]any{"data": "x"}); code != http.StatusForbidden || body["code"] != "forbidden" {
-		t.Fatalf("watcher writes with mesh view: %d %v", code, body)
-	}
-	if code, body := a.rest("POST", remoteBoard+"/control/acquire", viewerSecret, nil); code != http.StatusForbidden || body["code"] != "forbidden" {
-		t.Fatalf("watcher acquires with mesh view: %d %v", code, body)
+	for _, secret := range []string{humanSecret, viewerSecret} {
+		if code, body := a.rest("GET", remoteBoard+"/consoles/uart0/read", secret, nil); code != http.StatusOK {
+			t.Fatalf("reading with share view: %d %v", code, body)
+		}
+		if code, body := a.rest("POST", remoteBoard+"/consoles/uart0/write", secret, map[string]any{"data": "x"}); code != http.StatusForbidden || body["code"] != "forbidden" {
+			t.Fatalf("writing with share view: %d %v", code, body)
+		}
+		if code, body := a.rest("POST", remoteBoard+"/control/acquire", secret, nil); code != http.StatusForbidden || body["code"] != "forbidden" {
+			t.Fatalf("acquiring with share view: %d %v", code, body)
+		}
 	}
 }
 
@@ -453,7 +471,7 @@ func TestMeshManagerTakesOver(t *testing.T) {
 		data, _, _ := tg.Consoles()[0].Ring().ReadFrom(0, 1<<20)
 		return strings.Contains(string(data), "sleep 5")
 	})
-	if !tg.Holds(claude, "uart0") {
+	if !holdsLike(tg, claude, "uart0") {
 		t.Fatalf("claude does not hold uart0: %+v", tg.Control())
 	}
 	if code, body := a.rest("POST", remoteBoard+"/control/acquire", humanSecret, map[string]any{"consoles": []string{"uart0"}}); code != http.StatusOK {
@@ -518,26 +536,27 @@ func TestMeshBrowserWebSocket(t *testing.T) {
 	tg := board(t, c)
 	alice := target.Actor{Kind: target.KindHuman, Name: "alice", Origin: "lab-a"}
 	s.send(map[string]any{"type": "input", "data": "x"})
-	eventually(t, "alice's typing takes uart0", func() bool { return tg.Holds(alice, "uart0") })
+	eventually(t, "alice's typing takes uart0", func() bool { return holdsLike(tg, alice, "uart0") })
 	if h := holderOfConsole(tg, "uart0"); h == nil || h.Name != "alice" || h.Origin != "lab-a" {
 		t.Fatalf("uart0 holder: %+v", h)
 	}
-	if tg.Holds(alice, "shell") || tg.Holds(alice, "") {
+	if holdsLike(tg, alice, "shell") || holdsLike(tg, alice, "") {
 		t.Fatalf("typing took more than uart0: %+v", tg.Control())
 	}
 	s.send(map[string]any{"type": "take", "scope": "board"})
-	eventually(t, "alice holds the board", func() bool { return tg.Holds(alice, "") })
+	eventually(t, "alice holds the board", func() bool { return holdsLike(tg, alice, "") })
 	if h := tg.Control().Holder; h == nil || h.Origin != "lab-a" {
 		t.Fatalf("board holder: %+v", h)
 	}
 }
 
-// lab-a's administrator reaches lab-c's board as an ordinary user of lab-a:
-// the board's mesh level decides, and being an administrator, even of the
-// same name on lab-c, gives nothing there.
+// lab-a's owner reaches lab-c's board as lab-a's owner: the board's
+// share decides, and being an owner, even of the same name on lab-c,
+// gives nothing more there.
 func TestMeshAdministratorArrivesAsUser(t *testing.T) {
 	mb := newMeshBenches(t, line3, nil)
 	a, c := mb.hub("lab-a"), mb.hub("lab-c")
+	setMeshLevel(t, c, "none")
 	if code, body := a.admin("GET", remoteBoard, nil); code != http.StatusNotFound || body["code"] != "not_found" {
 		t.Fatalf("lab-a's administrator with mesh none: %d %v", code, body)
 	}
@@ -558,7 +577,7 @@ func TestMeshAdministratorArrivesAsUser(t *testing.T) {
 		t.Fatalf("lab-c's holder of uart0: %v", ctl)
 	}
 	if _, ok := h["admin"]; ok {
-		t.Fatalf("lab-a's administrator is an administrator on lab-c: %v", h)
+		t.Fatalf("lab-a's owner is an administrator on lab-c: %v", h)
 	}
 	if code, who := a.admin("GET", "/api/v1/whoami", nil); code != http.StatusOK || who["hub"] != "lab-a" {
 		t.Fatalf("whoami on lab-a: %d %v", code, who)
@@ -588,7 +607,7 @@ func testGraceRunsOut(t *testing.T) {
 	tg := board(t, c)
 	// lab-c's own claude holds shell: the same name, another hub's
 	// user. It keeps what it holds when lab-a's claude loses its.
-	localClaude := target.Actor{Kind: target.KindAgent, Name: "claude"}
+	localClaude := claudeActor
 	if code, body := c.rest("POST", "/api/v1/targets/board-01/control/acquire", agentSecret, map[string]any{"consoles": []string{"shell"}}); code != http.StatusOK {
 		t.Fatalf("lab-c's claude acquires shell: %d %v", code, body)
 	}
@@ -620,7 +639,7 @@ func testGraceRunsOut(t *testing.T) {
 	}
 	stopped := time.Now()
 	time.Sleep(time.Second)
-	if !tg.Holds(claudeAt, "uart0") {
+	if !holdsLike(tg, claudeAt, "uart0") {
 		t.Fatalf("lab-a's claude lost uart0 within the grace: %+v", tg.Control())
 	}
 	for holderOfConsole(tg, "uart0") != nil {
@@ -686,7 +705,7 @@ func testLinkBackWithinGrace(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if !tg.Holds(claudeAt, "uart0") {
+	if !holdsLike(tg, claudeAt, "uart0") {
 		t.Fatalf("lab-a's claude lost uart0 though lab-a came back within the grace: %+v", tg.Control())
 	}
 	if out, isErr := call(t, cs, "release_control", map[string]any{"target": "lab-c/board-01"}); isErr {
@@ -694,138 +713,6 @@ func testLinkBackWithinGrace(t *testing.T) {
 	}
 	if tg.Control().State != "free" {
 		t.Fatalf("control after the release: %+v", tg.Control())
-	}
-}
-
-// When the owner narrows a link's users, a holder from that hub who is
-// no longer allowed is released at once, not left to the idle release.
-// Everyone else keeps what they hold: lab-c's own user of the same name,
-// the same name from another hub, and users of a link that allows all.
-func TestNarrowedLinkReleasesHolder(t *testing.T) {
-	mb := newMeshBenches(t, [][2]string{{"lab-b", "lab-c"}}, map[string]func(*config.Config, *fakedev.Device){
-		"lab-c": func(cfg *config.Config, _ *fakedev.Device) {
-			for _, name := range []string{"local", "same-name", "open-link"} {
-				dev, err := fakedev.New(100 * time.Millisecond)
-				if err != nil {
-					t.Skipf("no pty: %v", err)
-				}
-				t.Cleanup(func() { _ = dev.Close() })
-				cfg.Targets[0].Consoles = append(cfg.Targets[0].Consoles, config.Console{
-					Name: name, Driver: "serial", Port: dev.Path, Baud: 57600, Newline: `\r`,
-				})
-			}
-		},
-	})
-	b, c := mb.hub("lab-b"), mb.hub("lab-c")
-	// lab-c's link to lab-b was made by ID; lab-b's name is the one it
-	// presented, learned and saved.
-	if l, ok := savedMesh(t, c).LinkByID(hubIDOf(t, mb.hubs["lab-b"].cfg)); !ok || l.Name != "lab-b" {
-		t.Fatalf("lab-c's saved link to lab-b: %+v", l)
-	}
-	claudeB := target.Actor{Kind: target.KindAgent, Name: "claude", Origin: "lab-b"}
-	if out, isErr := call(t, b.mcp(agentSecret), "acquire_control", map[string]any{"target": "lab-c/board-01", "consoles": []string{"uart0"}}); isErr {
-		t.Fatalf("acquire: %s", out)
-	}
-	tg := board(t, c)
-	// lab-a has a link to lab-c that allows everyone; it need not be up.
-	if _, err := c.app.changeMesh(func(cfg *config.Config) error {
-		cfg.Mesh.Links = append(cfg.Mesh.Links, config.Link{ID: "00000000000000000000000000000001", Name: "lab-a"})
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	kept := map[string]target.Actor{
-		"local":     {Kind: target.KindAgent, Name: "claude"},
-		"same-name": claudeAt,
-		"open-link": {Kind: target.KindHuman, Name: "alice", Origin: "lab-a"},
-	}
-	for console, a := range kept {
-		if _, err := tg.Acquire(a, []string{console}); err != nil {
-			t.Fatalf("%s acquires %s: %v", a, console, err)
-		}
-	}
-	// An empty list allows everyone, and so does a list that still holds
-	// claude.
-	for _, users := range [][]string{{}, {"claude", "alice"}} {
-		if _, err := c.app.UpdateLink("lab-b", api.LinkUpdate{Users: &users}); err != nil {
-			t.Fatal(err)
-		}
-		if !tg.Holds(claudeB, "uart0") {
-			t.Fatalf("claude lost uart0 to users %v, which allow it: %+v", users, tg.Control())
-		}
-	}
-	if _, err := c.app.UpdateLink("lab-b", api.LinkUpdate{Users: &[]string{"alice"}}); err != nil {
-		t.Fatal(err)
-	}
-	if h := holderOfConsole(tg, "uart0"); h != nil {
-		t.Fatalf("uart0 still held by %+v after lab-b may no longer speak for claude", h)
-	}
-	for console, a := range kept {
-		if !tg.Holds(a, console) {
-			t.Errorf("%s lost %s when lab-b's link narrowed: %+v", a, console, tg.Control())
-		}
-	}
-	evs, _ := tg.Events().Since(0)
-	const want = "control released: lab-b may no longer speak for claude here"
-	if !slices.ContainsFunc(evs, func(e target.Event) bool {
-		return e.Kind == "control" && e.Detail == want && e.Actor != nil && e.Actor.Same(claudeB)
-	}) {
-		t.Fatalf("no timeline entry %q: %+v", want, evs)
-	}
-	if n := len(slices.DeleteFunc(evs, func(e target.Event) bool {
-		return e.Kind != "control" || !strings.HasPrefix(e.Detail, "control released")
-	})); n != 1 {
-		t.Fatalf("%d releases, want 1: %+v", n, evs)
-	}
-}
-
-// A narrowed link releases the holders of the hub on it by the name that
-// hub presents on the live link, not by a saved name that went stale: a
-// holder of the stale name, another hub, keeps its console.
-func TestNarrowedLinkUsesLiveName(t *testing.T) {
-	mb := newMeshBenches(t, [][2]string{{"lab-b", "lab-c"}}, map[string]func(*config.Config, *fakedev.Device){
-		"lab-c": func(cfg *config.Config, _ *fakedev.Device) {
-			dev, err := fakedev.New(100 * time.Millisecond)
-			if err != nil {
-				t.Skipf("no pty: %v", err)
-			}
-			t.Cleanup(func() { _ = dev.Close() })
-			cfg.Targets[0].Consoles = append(cfg.Targets[0].Consoles, config.Console{
-				Name: "other", Driver: "serial", Port: dev.Path, Baud: 57600, Newline: `\r`,
-			})
-		},
-	})
-	c := mb.hub("lab-c")
-	idB := hubIDOf(t, mb.hubs["lab-b"].cfg)
-	waitUntil(t, 5*time.Second, "lab-b's name saved", func() bool {
-		l, ok := savedMesh(t, c).LinkByID(idB)
-		return ok && l.Name == "lab-b"
-	})
-	// The saved name goes stale; the live link still presents lab-b.
-	if _, err := c.app.changeMesh(func(cfg *config.Config) error {
-		l, _ := cfg.Mesh.LinkByID(idB)
-		l.Name = "lab-old"
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	tg := board(t, c)
-	claudeB := target.Actor{Kind: target.KindAgent, Name: "claude", Origin: "lab-b"}
-	claudeOld := target.Actor{Kind: target.KindAgent, Name: "claude", Origin: "lab-old"}
-	if _, err := tg.Acquire(claudeB, []string{"uart0"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tg.Acquire(claudeOld, []string{"other"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.app.UpdateLink(idB, api.LinkUpdate{Users: &[]string{"alice"}}); err != nil {
-		t.Fatal(err)
-	}
-	if tg.Holds(claudeB, "uart0") {
-		t.Errorf("claude of lab-b kept uart0: %+v", tg.Control())
-	}
-	if !tg.Holds(claudeOld, "other") {
-		t.Errorf("claude of lab-old lost its console: %+v", tg.Control())
 	}
 }
 
@@ -858,45 +745,6 @@ func TestLearnedNameDoesNotRestartLink(t *testing.T) {
 	// The saved name names the link.
 	if _, err := b.app.UpdateLink("lab-a", api.LinkUpdate{}); err != nil {
 		t.Fatalf("the link by its learned name: %v", err)
-	}
-}
-
-// Editing a link's users, narrower or wider, keeps it up: the users are
-// checked per request.
-func TestUsersEditDoesNotRestartLink(t *testing.T) {
-	mb := newMeshBenches(t, [][2]string{{"lab-a", "lab-b"}}, nil)
-	b := mb.hub("lab-b")
-	ups := func() int {
-		n := 0
-		for _, e := range b.app.MeshActivity() {
-			if strings.Contains(e.Detail, " up (") {
-				n++
-			}
-		}
-		return n
-	}
-	waitUntil(t, 5*time.Second, "lab-b logs the link up", func() bool { return ups() == 1 })
-	var since time.Time
-	for _, l := range b.app.node.Links() {
-		since = l.Since
-	}
-	for _, users := range [][]string{{"alice"}, {"alice", "claude"}, {}} {
-		info, err := b.app.UpdateLink("lab-a", api.LinkUpdate{Users: &users})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if info.State != "connected" || !info.Since.Equal(since) {
-			t.Fatalf("after users %v: %+v", users, info)
-		}
-	}
-	time.Sleep(300 * time.Millisecond)
-	for _, e := range b.app.MeshActivity() {
-		if strings.Contains(e.Detail, " down") {
-			t.Fatalf("the link went down: %+v", b.app.MeshActivity())
-		}
-	}
-	if n := ups(); n != 1 {
-		t.Fatalf("%d links up", n)
 	}
 }
 

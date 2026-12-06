@@ -33,14 +33,14 @@ type Server struct {
 	// ListRelays lists the USB HID relay boards that are plugged in; it
 	// may be nil.
 	ListRelays func() (any, error)
-	// Manager changes devices, users and settings for administrators. The
-	// admin API is disabled when it is nil.
+	// Manager changes devices, the owner, agents and settings for the
+	// owner. The admin API is disabled when it is nil.
 	Manager Manager
-	// Updater checks for and installs newer releases, for
-	// administrators; nil leaves the update endpoints out.
+	// Updater checks for and installs newer releases, for the owner; nil
+	// leaves the update endpoints out.
 	Updater Updater
-	// MeshAdmin administers this hub's links, for administrators; nil
-	// leaves the mesh's admin endpoints out.
+	// MeshAdmin administers this hub's links, for the owner; nil leaves
+	// the mesh's admin endpoints out.
 	MeshAdmin MeshManager
 	// Uploads stores firmware files for flashing; may be nil.
 	Uploads *uploads.Store
@@ -60,13 +60,14 @@ type Server struct {
 	// lists this hub's only.
 	Fanout *Fanout
 	// MeshMCP is mounted at /mcp of MeshHandler when set: the MCP server
-	// for users of other hubs, who come with a principal in the context.
+	// for the owners and agents of other hubs, who come with a principal
+	// in the context.
 	MeshMCP http.Handler
 	// MeshLink is mounted at GET /mesh/v1/link when set, outside the auth
 	// middleware: other hubs open their links there, proving themselves
 	// with the link's secret.
 	MeshLink http.Handler
-	// Setup creates the first administrator with the setup code; nil
+	// Setup sets the owner's first password with the setup code; nil
 	// leaves GET and POST /api/v1/setup out.
 	Setup Setup
 	// Web serves the browser UI at / when set.
@@ -130,14 +131,14 @@ func (s *Server) routes(root, api router) {
 	}
 	if s.MeshAdmin != nil {
 		s.meshAdminRoutes(func(pattern string, h http.HandlerFunc) {
-			api.Handle(pattern, auth.RequireAdmin(h))
+			api.Handle(pattern, auth.RequireOwner(h))
 		})
 	}
 
 	// Signing in is how a browser gets its credentials.
 	root.HandleFunc("POST /api/v1/login", s.login)
 	if s.Setup != nil {
-		// So is creating the first administrator, while nobody can.
+		// So is setting the owner's first password, while nobody can.
 		root.HandleFunc("GET /api/v1/setup", s.setupNeeded)
 		root.HandleFunc("POST /api/v1/setup", s.setup)
 	}
@@ -286,7 +287,7 @@ func Classify(err error) (int, ErrorBody) {
 	case errors.Is(err, xfer.ErrRefused), errors.Is(err, xfer.ErrTooManyRetries):
 		body.Code = "transfer_failed"
 		return http.StatusConflict, body
-	case errors.Is(err, ErrAccessChanged), errors.Is(err, ErrAccessRevisionMissing), errors.Is(err, ErrGrantsChanged):
+	case errors.Is(err, ErrShareChanged), errors.Is(err, ErrShareRevisionMissing):
 		body.Code = "conflict"
 		return http.StatusConflict, body
 	case errors.Is(err, ErrCannotUpdate):
@@ -353,23 +354,18 @@ func Classify(err error) (int, ErrorBody) {
 
 var errNotFound = errors.New("not found")
 
-// ErrBadLogin refuses a login. It does not say whether the user exists.
+// ErrBadLogin refuses a login with the wrong password.
 var ErrBadLogin = auth.ErrBadLogin
 
-// ErrAccessChanged refuses a device save whose access was loaded before
-// someone else changed it, so the save does not bring back a revoked
-// grant.
-var ErrAccessChanged = errors.New("the access of this device changed since you opened it; reopen the device")
+// ErrShareChanged refuses a device save whose sharing (share and agents)
+// was loaded before someone else changed it, so the save does not bring
+// back a share that was taken away.
+var ErrShareChanged = errors.New("the sharing of this device changed since you opened it; reopen the device")
 
-// ErrGrantsChanged refuses a save of a user's grants that were loaded
-// before someone changed them, from a device or from the user's side, so
-// the save does not undo that change.
-var ErrGrantsChanged = errors.New("the boards of this user changed since you opened them; reopen the user")
-
-// ErrAccessRevisionMissing refuses a device save that carries access but
-// not the revision of the access it replaces: without it, a change made
-// meanwhile cannot be noticed.
-var ErrAccessRevisionMissing = errors.New("access_revision is required with access: send back the access_revision that GET returned")
+// ErrShareRevisionMissing refuses a device save that carries share or
+// agents but not the revision of the sharing it replaces: without it, a
+// change made meanwhile cannot be noticed.
+var ErrShareRevisionMissing = errors.New("share_revision is required with share or agents: send back the share_revision that GET returned")
 
 // ErrToolOff means the bench's owner keeps agents from this operation.
 var ErrToolOff = errors.New("this is turned off for agents on this bench")
@@ -463,23 +459,22 @@ func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
 	if s.Remote != nil {
 		hub = s.Remote.Self()
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"actor": p.Actor, "admin": p.Admin, "ble": p.BLE, "version": s.Version, "hub": hub})
+	writeJSON(w, http.StatusOK, map[string]any{"actor": p.Actor, "owner": p.IsOwner(), "ble": p.MayUseBLE(), "version": s.Version, "hub": hub})
 }
 
 // loginRequest is the body of POST /api/v1/login.
 type loginRequest struct {
-	Name     string `json:"name"`
 	Password string `json:"password"`
 }
 
-// login starts a browser session for a person's name and password.
+// login starts a browser session for the owner's password.
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	var req loginRequest
 	if err := decode(r, &req); err != nil {
 		writeErr(w, err)
 		return
 	}
-	session, p, err := s.Auth.Login(remoteIP(r.RemoteAddr), req.Name, req.Password)
+	session, p, err := s.Auth.Login(remoteIP(r.RemoteAddr), req.Password)
 	if err != nil {
 		var many *auth.TooManyAttemptsError
 		if errors.As(err, &many) {
@@ -488,27 +483,26 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"token": session, "actor": p.Actor, "admin": p.Admin})
+	writeJSON(w, http.StatusOK, map[string]any{"token": session, "actor": p.Actor, "owner": p.IsOwner()})
 }
 
-// Setup creates the first administrator: while no user can sign in to
-// the page as an administrator, anyone with the setup code, which
-// benchhub printed when it started, may create one. internal/app
-// implements it.
+// Setup sets the owner's first password: while the owner has none,
+// anyone with the setup code, which benchhub printed when it started, may
+// set it. internal/app implements it.
 type Setup interface {
-	// SetupNeeded says no user can sign in as an administrator.
+	// SetupNeeded says the owner has no password, so nobody can sign in
+	// to the page.
 	SetupNeeded() bool
-	// CompleteSetup checks the setup code from the address from and
-	// creates the administrator name with password, or gives a person of
-	// that name without a password both. It returns a session for the
-	// new administrator. It fails with ErrSetupDone when setup is not
-	// needed, with ErrBadSetupCode, or with a *auth.TooManyAttemptsError.
-	CompleteSetup(from, code, name, password string) (session string, p auth.Principal, err error)
+	// CompleteSetup checks the setup code from the address from and sets
+	// the owner's password. It returns a session for the owner. It fails
+	// with ErrSetupDone when setup is not needed, with ErrBadSetupCode, or
+	// with a *auth.TooManyAttemptsError.
+	CompleteSetup(from, code, password string) (session string, p auth.Principal, err error)
 }
 
 var (
-	// ErrSetupDone refuses a setup when an administrator can sign in.
-	ErrSetupDone = errors.New("benchhub already has an administrator; sign in instead")
+	// ErrSetupDone refuses a setup when the owner has a password.
+	ErrSetupDone = errors.New("this hub's owner has a password already; sign in instead")
 	// ErrBadSetupCode refuses a setup with the wrong setup code. It
 	// never says what the code is.
 	ErrBadSetupCode = errors.New("wrong setup code; it is in the window benchhub started in, in setup-code.txt next to its configuration and, on Windows, behind Show setup code in the tray menu")
@@ -523,19 +517,18 @@ func (s *Server) setupNeeded(w http.ResponseWriter, _ *http.Request) {
 // setupRequest is the body of POST /api/v1/setup.
 type setupRequest struct {
 	Code     string `json:"code"`
-	Name     string `json:"name"`
 	Password string `json:"password"`
 }
 
-// setup creates the first administrator and signs the page in as them,
-// as login does.
+// setup sets the owner's first password and signs the page in, as login
+// does.
 func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 	var req setupRequest
 	if err := decode(r, &req); err != nil {
 		writeErr(w, err)
 		return
 	}
-	session, p, err := s.Setup.CompleteSetup(remoteIP(r.RemoteAddr), req.Code, req.Name, req.Password)
+	session, p, err := s.Setup.CompleteSetup(remoteIP(r.RemoteAddr), req.Code, req.Password)
 	if err != nil {
 		var many *auth.TooManyAttemptsError
 		if errors.As(err, &many) {
@@ -544,7 +537,7 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"token": session, "actor": p.Actor, "admin": p.Admin})
+	writeJSON(w, http.StatusOK, map[string]any{"token": session, "actor": p.Actor, "owner": p.IsOwner()})
 }
 
 // remoteIP is the address part of host:port, which failed logins are

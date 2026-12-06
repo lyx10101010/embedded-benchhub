@@ -10,31 +10,33 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
 )
 
-// Manager changes devices, users and settings at runtime. internal/app
-// implements it; every change is saved to the configuration file.
+// Manager changes devices, the owner, agents and settings at runtime.
+// internal/app implements it; every change is saved to the configuration
+// file. Only this hub's owner may use it.
 type Manager interface {
-	// Users lists the users, with their tokens.
-	Users() []UserInfo
-	// AddUser creates a user with a new token.
-	AddUser(u UserUpdate) (UserInfo, error)
-	// UpdateUser changes a user on behalf of by. An administrator may not
-	// remove their own administrator flag (target.ErrForbidden).
-	UpdateUser(by auth.Principal, name string, u UserUpdate) (UserInfo, error)
-	// RemoveUser deletes a user and the user's grants, and releases the
-	// control the user holds. An administrator may remove their own
-	// account unless no other administrator could sign in to the page then
-	// (target.ErrForbidden).
-	RemoveUser(by auth.Principal, name string) error
-	// RenameUser renames the user old to name on behalf of by. Grants and
-	// sessions follow; control the user holds is released.
-	RenameUser(by auth.Principal, old, name string) (UserInfo, error)
-	// RotateUserToken gives a user a new token; the old one stops working.
-	RotateUserToken(name string) (UserInfo, error)
-	// UserGrants returns a user's grants on every device.
-	UserGrants(name string) (UserGrants, error)
-	// SetUserGrants replaces a user's grants on every device, if they
-	// are still those of g.Revision (else ErrGrantsChanged).
-	SetUserGrants(name string, g UserGrants) (UserGrants, error)
+	// Owner returns this hub's owner, with the owner's token.
+	Owner() OwnerInfo
+	// UpdateOwner changes the owner's name, password or SSH keys. A new
+	// password ends every browser session; the answer then carries a new
+	// one for the caller.
+	UpdateOwner(u OwnerUpdate) (OwnerInfo, error)
+	// NewOwnerToken gives the owner a new token; the old one stops
+	// working at once.
+	NewOwnerToken() (OwnerInfo, error)
+	// Agents lists the agents, without their tokens.
+	Agents() []AgentInfo
+	// AddAgent creates an agent with a new ID and token, and returns it
+	// with the token: the only time the token is shown.
+	AddAgent(name string) (AgentInfo, error)
+	// RenameAgent renames the agent id. Its ID, token and the control it
+	// holds stay.
+	RenameAgent(id, name string) (AgentInfo, error)
+	// NewAgentToken gives the agent id a new token and returns it with the
+	// token. Connections that signed in with the old one end at once.
+	NewAgentToken(id string) (AgentInfo, error)
+	// RemoveAgent deletes the agent id: its token stops working, its
+	// connections end and the control it holds is released.
+	RemoveAgent(id string) error
 	// TargetConfig returns the saved configuration of a device.
 	TargetConfig(name string) (config.Target, error)
 	// AddTarget creates and starts a device.
@@ -50,7 +52,7 @@ type Manager interface {
 }
 
 // Updater checks GitHub for a newer release of benchhub and installs it.
-// internal/app implements it. Only administrators may use it:
+// internal/app implements it. Only the owner may use it:
 // an update replaces the program and restarts it.
 type Updater interface {
 	// UpdateStatus returns what the last check found, without asking.
@@ -98,7 +100,7 @@ type UpdateStatus struct {
 	Installing bool `json:"installing,omitempty"`
 }
 
-// Settings is what an administrator sees in the web UI.
+// Settings is what the owner sees in the web UI.
 type Settings struct {
 	Version    string `json:"version"`
 	ConfigPath string `json:"config_path"`
@@ -108,8 +110,8 @@ type Settings struct {
 	Port int `json:"port"`
 	// Host is the address of Listen: "0.0.0.0" for every network,
 	// "127.0.0.1" for this machine only, or one of its LAN addresses. On a
-	// LAN address benchhub also listens on 127.0.0.1, where this machine's
-	// browser is the administrator.
+	// LAN address benchhub also listens on 127.0.0.1, for this machine's
+	// browser.
 	Host string `json:"host"`
 	// LANAddresses are this machine's LAN addresses, which Host may be.
 	LANAddresses []LANAddress `json:"lan_addresses"`
@@ -168,50 +170,43 @@ type Address struct {
 	MCPURL string `json:"mcp_url"`
 }
 
-// UserInfo is a user as administrators see it.
-type UserInfo struct {
+// OwnerInfo is this hub's owner as the owner sees it.
+type OwnerInfo struct {
 	Name string `json:"name"`
-	// Kind is human or agent.
-	Kind  string `json:"kind"`
-	Admin bool   `json:"admin"`
-	// BLE says the user may use the bench's Bluetooth adapter.
-	BLE bool `json:"ble"`
-	// HasPassword says the user can log in with a password; the password
+	// HasPassword says the owner can sign in to the page; the password
 	// itself is never shown.
 	HasPassword bool `json:"has_password"`
-	// Token is the user's bearer token, for handing it to its owner.
+	// Token is the owner's bearer token, for scripts and the command
+	// line.
 	Token   string   `json:"token"`
 	SSHKeys []string `json:"ssh_keys"`
+	// Session is a new browser session, set only after a password change
+	// ended every session: the page signs in with it again.
+	Session string `json:"session,omitempty"`
 }
 
-// UserGrants is a user's grants on every device, as the user's Boards
-// table edits them.
-type UserGrants struct {
-	Grants []config.UserGrant `json:"grants"`
-	// Revision is a fingerprint of the grants as they were loaded. A save
-	// sends back the revision it loaded and is refused if the grants have
-	// changed since, so it does not undo someone else's change.
-	Revision string `json:"revision"`
-}
-
-// UserUpdate creates a user or changes one; fields left out stay as they
-// are.
-type UserUpdate struct {
-	// Name and Kind are used only when the user is created. Kind defaults
-	// to human.
-	Name  *string `json:"name,omitempty"`
-	Kind  *string `json:"kind,omitempty"`
-	Admin *bool   `json:"admin,omitempty"`
-	BLE   *bool   `json:"ble,omitempty"`
-	// Password sets a person's password; "" removes it.
+// OwnerUpdate changes the owner; fields left out stay as they are.
+type OwnerUpdate struct {
+	Name *string `json:"name,omitempty"`
+	// Password sets the owner's password. It cannot be removed: without
+	// it nobody could sign in to the page.
 	Password *string `json:"password,omitempty"`
-	// SSHKeys replaces the user's public keys, one authorized_keys line
+	// SSHKeys replaces the owner's public keys, one authorized_keys line
 	// each.
 	SSHKeys *[]string `json:"ssh_keys,omitempty"`
 }
 
-// UserRename is the body of a user's rename: the new name.
-type UserRename struct {
+// AgentInfo is one agent of this hub.
+type AgentInfo struct {
+	// ID never changes; the routes name an agent by it.
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Token is set only when the agent was added or got a new token.
+	Token string `json:"token,omitempty"`
+}
+
+// AgentRequest is the body that adds or renames an agent.
+type AgentRequest struct {
 	Name string `json:"name"`
 }
 
@@ -241,7 +236,7 @@ type SettingsUpdate struct {
 
 func (s *Server) adminRoutes(mux router) {
 	admin := func(pattern string, h http.HandlerFunc) {
-		mux.Handle(pattern, auth.RequireAdmin(h))
+		mux.Handle(pattern, auth.RequireOwner(h))
 	}
 	if s.Updater != nil {
 		admin("GET /api/v1/admin/update", func(w http.ResponseWriter, _ *http.Request) {
@@ -316,11 +311,11 @@ func (s *Server) adminRoutes(mux router) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
-	s.userRoutes(admin)
+	s.peopleRoutes(admin)
 }
 
-// userRoutes administer users and their grants.
-func (s *Server) userRoutes(admin func(string, http.HandlerFunc)) {
+// peopleRoutes administer the owner and the agents.
+func (s *Server) peopleRoutes(admin func(string, http.HandlerFunc)) {
 	reply := func(w http.ResponseWriter, status int, v any, err error) {
 		if err != nil {
 			writeErr(w, err)
@@ -328,58 +323,52 @@ func (s *Server) userRoutes(admin func(string, http.HandlerFunc)) {
 		}
 		writeJSON(w, status, v)
 	}
-	admin("GET /api/v1/admin/users", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, s.Manager.Users())
+	admin("GET /api/v1/admin/owner", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, s.Manager.Owner())
 	})
-	admin("POST /api/v1/admin/users", func(w http.ResponseWriter, r *http.Request) {
-		var u UserUpdate
+	admin("PATCH /api/v1/admin/owner", func(w http.ResponseWriter, r *http.Request) {
+		var u OwnerUpdate
 		if err := decode(r, &u); err != nil {
 			writeErr(w, err)
 			return
 		}
-		out, err := s.Manager.AddUser(u)
-		reply(w, http.StatusCreated, out, err)
-	})
-	admin("PATCH /api/v1/admin/users/{name}", func(w http.ResponseWriter, r *http.Request) {
-		var u UserUpdate
-		if err := decode(r, &u); err != nil {
-			writeErr(w, err)
-			return
-		}
-		out, err := s.Manager.UpdateUser(principal(r), r.PathValue("name"), u)
+		out, err := s.Manager.UpdateOwner(u)
 		reply(w, http.StatusOK, out, err)
 	})
-	admin("DELETE /api/v1/admin/users/{name}", func(w http.ResponseWriter, r *http.Request) {
-		if err := s.Manager.RemoveUser(principal(r), r.PathValue("name")); err != nil {
+	admin("POST /api/v1/admin/owner/token", func(w http.ResponseWriter, _ *http.Request) {
+		out, err := s.Manager.NewOwnerToken()
+		reply(w, http.StatusOK, out, err)
+	})
+	admin("GET /api/v1/admin/agents", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, s.Manager.Agents())
+	})
+	admin("POST /api/v1/admin/agents", func(w http.ResponseWriter, r *http.Request) {
+		var req AgentRequest
+		if err := decode(r, &req); err != nil {
+			writeErr(w, err)
+			return
+		}
+		out, err := s.Manager.AddAgent(req.Name)
+		reply(w, http.StatusCreated, out, err)
+	})
+	admin("PATCH /api/v1/admin/agents/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var req AgentRequest
+		if err := decode(r, &req); err != nil {
+			writeErr(w, err)
+			return
+		}
+		out, err := s.Manager.RenameAgent(r.PathValue("id"), req.Name)
+		reply(w, http.StatusOK, out, err)
+	})
+	admin("POST /api/v1/admin/agents/{id}/token", func(w http.ResponseWriter, r *http.Request) {
+		out, err := s.Manager.NewAgentToken(r.PathValue("id"))
+		reply(w, http.StatusOK, out, err)
+	})
+	admin("DELETE /api/v1/admin/agents/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.Manager.RemoveAgent(r.PathValue("id")); err != nil {
 			writeErr(w, err)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
-	})
-	admin("POST /api/v1/admin/users/{name}/rename", func(w http.ResponseWriter, r *http.Request) {
-		var u UserRename
-		if err := decode(r, &u); err != nil {
-			writeErr(w, err)
-			return
-		}
-		out, err := s.Manager.RenameUser(principal(r), r.PathValue("name"), u.Name)
-		reply(w, http.StatusOK, out, err)
-	})
-	admin("POST /api/v1/admin/users/{name}/token", func(w http.ResponseWriter, r *http.Request) {
-		out, err := s.Manager.RotateUserToken(r.PathValue("name"))
-		reply(w, http.StatusOK, out, err)
-	})
-	admin("GET /api/v1/admin/users/{name}/grants", func(w http.ResponseWriter, r *http.Request) {
-		out, err := s.Manager.UserGrants(r.PathValue("name"))
-		reply(w, http.StatusOK, out, err)
-	})
-	admin("PUT /api/v1/admin/users/{name}/grants", func(w http.ResponseWriter, r *http.Request) {
-		var g UserGrants
-		if err := decode(r, &g); err != nil {
-			writeErr(w, err)
-			return
-		}
-		out, err := s.Manager.SetUserGrants(r.PathValue("name"), g)
-		reply(w, http.StatusOK, out, err)
 	})
 }

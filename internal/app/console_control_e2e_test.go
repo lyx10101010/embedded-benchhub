@@ -137,32 +137,6 @@ func TestHeldErrorNamesResource(t *testing.T) {
 	}
 }
 
-// The answer to acquire is Control as the caller may see it: a console the
-// caller may not watch does not show its holder.
-func TestAcquireAnswerIsFilteredForTheCaller(t *testing.T) {
-	b := newDisconnectedBench(t, withShellConsole(t), func(cfg *config.Config, _ *fakedev.Device) {
-		cfg.Targets[0].Access = &config.Access{Default: "none", Grants: []config.Grant{
-			{User: "alice", Level: "manage"},
-			{User: "claude", Level: "operate", Consoles: []string{"shell"}},
-		}}
-	})
-	const acquire = "/api/v1/targets/board-01/control/acquire"
-	if code, body := b.rest("POST", acquire, humanSecret, map[string]any{"consoles": []string{"uart0"}}); code != 200 {
-		t.Fatalf("alice acquires uart0: %d %v", code, body)
-	}
-	code, body := b.rest("POST", acquire, agentSecret, map[string]any{"consoles": []string{"shell"}})
-	if code != 200 {
-		t.Fatalf("claude acquires shell: %d %v", code, body)
-	}
-	if body["state"] != "partial" || holderName(consoleAt(t, body, 0)) != "" || consoleAt(t, body, 0)["state"] != "human" || holderName(consoleAt(t, body, 1)) != "claude" {
-		t.Fatalf("the answer shows more than claude may see: %v", body)
-	}
-	code, body = b.rest("POST", "/api/v1/targets/board-01/control/release", agentSecret, nil)
-	if code != 200 || holderName(consoleAt(t, body, 0)) != "" || consoleAt(t, body, 0)["state"] != "human" {
-		t.Fatalf("release answer: %d %v", code, body)
-	}
-}
-
 // wsStream is an open console stream of the browser protocol.
 type wsStream struct {
 	t    *testing.T

@@ -28,6 +28,10 @@ const (
 	viewerToken = "viewer-secret-0123456789"
 )
 
+// agentsView lets the bench's agents only watch board-01, so the agent
+// watcher is a watch-only caller.
+func agentsView(cfg *config.Config) { cfg.Targets[0].Agents = "view" }
+
 // syncBuffer is a buffer that the command writes and the test reads.
 type syncBuffer struct {
 	mu sync.Mutex
@@ -72,18 +76,14 @@ func newCLIBench(t *testing.T, setup ...func(*config.Config)) *cliBench {
 		Path:   filepath.Join(t.TempDir(), "benchhub.yaml"),
 		Listen: "127.0.0.1:0",
 		LogDir: filepath.Join(t.TempDir(), "logs"),
-		Users: []config.User{
-			{Name: "alice", Kind: config.KindHuman, Token: humanToken},
-			{Name: "claude", Kind: config.KindAgent, Token: agentToken, BLE: true},
-			// watcher has the Bluetooth permission for the ble command.
-			{Name: "watcher", Kind: config.KindHuman, Token: viewerToken, BLE: true},
+		// alice owns the hub; the agents may operate board-01.
+		Owner: config.Owner{Name: "alice", Token: humanToken},
+		Agents: []config.Agent{
+			{ID: "c1a0dec1a0dec1a0dec1a0dec1a0dec1", Name: "claude", Token: agentToken},
+			{ID: "3a7c43a7c43a7c43a7c43a7c43a7c43a", Name: "watcher", Token: viewerToken},
 		},
 		Targets: []config.Target{{
 			Name: "board-01",
-			Access: &config.Access{Default: "view", Grants: []config.Grant{
-				{User: "alice", Level: "manage"},
-				{User: "claude", Level: "operate"},
-			}},
 			Consoles: []config.Console{{
 				Name: "uart0", Driver: "serial", Port: dev.Path, Baud: 57600, Newline: `\r`,
 				Prompt: `(\S+@[^:\s]+:[^#$]*[#$] |[\w.-]+ # )$`,
@@ -149,9 +149,6 @@ func TestClientCommands(t *testing.T) {
 	if code, _, errOut := b.run(agentToken, "exec", "board-01", "uname", "-a"); code != exitRefused || !strings.Contains(errOut, "control") {
 		t.Fatalf("exec without control: %d %q", code, errOut)
 	}
-	if code, _, errOut := b.run(viewerToken, "take", "board-01"); code != exitRefused {
-		t.Fatalf("watch-only token took control: %d %q", code, errOut)
-	}
 	// No credential: the bench machine is nobody special, and is told to
 	// sign in.
 	if code, out, errOut := b.run("", "list"); code != exitError || out != "" || !strings.Contains(errOut, "run benchhub login (or set BENCHHUB_TOKEN)") {
@@ -194,7 +191,7 @@ func TestClientCommands(t *testing.T) {
 // the menu key.
 func TestAttach(t *testing.T) {
 	// A second console shows that t takes this one only.
-	b := newCLIBench(t, withShellConsole(t))
+	b := newCLIBench(t, withShellConsole(t), agentsView)
 	b.run(humanToken, "connect", "board-01")
 	b.waitShell()
 
@@ -274,15 +271,36 @@ func TestAttach(t *testing.T) {
 	<-done
 }
 
+// An agent that may only watch a board is refused what needs operate,
+// with the exit code of a refusal.
+func TestWatchOnlyAgent(t *testing.T) {
+	b := newCLIBench(t, agentsView)
+	b.run(humanToken, "connect", "board-01")
+	b.waitShell()
+	if code, out, errOut := b.run(viewerToken, "list"); code != exitOK || !strings.Contains(out, "board-01") {
+		t.Fatalf("list: %d %q %q", code, out, errOut)
+	}
+	if code, _, errOut := b.run(viewerToken, "take", "board-01"); code != exitRefused {
+		t.Fatalf("a watch-only agent took control: %d %q", code, errOut)
+	}
+	if code, _, errOut := b.run(viewerToken, "power", "board-01", "cycle"); code != exitRefused {
+		t.Fatalf("a watch-only agent cycled the power: %d %q", code, errOut)
+	}
+	file := filepath.Join(t.TempDir(), "x.bin")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := b.run(viewerToken, "send", "board-01", file); code != exitRefused {
+		t.Fatalf("a watch-only agent sent a file: %d %q", code, errOut)
+	}
+}
+
 func TestPowerCommand(t *testing.T) {
 	b := newCLIBench(t)
 	b.run(humanToken, "connect", "board-01")
 	b.waitShell()
 	if code, out, errOut := b.run(viewerToken, "power", "board-01"); code != exitOK || !strings.Contains(out, "power unknown") {
 		t.Fatalf("status: %d %q %q", code, out, errOut)
-	}
-	if code, _, errOut := b.run(viewerToken, "power", "board-01", "cycle"); code != exitRefused {
-		t.Fatalf("a viewer cycled the power: %d %q", code, errOut)
 	}
 	if code, _, errOut := b.run(agentToken, "power", "board-01", "off"); code != exitRefused || !strings.Contains(errOut, "control") {
 		t.Fatalf("an agent without control: %d %q", code, errOut)
@@ -318,9 +336,6 @@ func TestSendCommand(t *testing.T) {
 	want := bytes.Repeat([]byte{0x00, 0x01, 0x0D, '#', 0xFF, 'x'}, 2000)
 	if err := os.WriteFile(file, want, 0o644); err != nil {
 		t.Fatal(err)
-	}
-	if code, _, errOut := b.run(viewerToken, "send", "board-01", file); code != exitRefused {
-		t.Fatalf("a viewer sent a file: %d %q", code, errOut)
 	}
 	if code, _, errOut := b.run(agentToken, "send", "-command", "loadb", "board-01", file); code != exitRefused || !strings.Contains(errOut, "control") {
 		t.Fatalf("an agent without control: %d %q", code, errOut)
@@ -431,14 +446,14 @@ func TestBLEScanCommand(t *testing.T) {
 	app.BLEAdapter = func() ble.Adapter { return radio }
 	t.Cleanup(func() { app.BLEAdapter = old })
 	b := newCLIBench(t)
-	code, out, errOut := b.run(viewerToken, "ble", "scan")
+	code, out, errOut := b.run(humanToken, "ble", "scan")
 	if code != exitOK || !strings.Contains(out, "C0:00:00:00:00:01   -48 dBm  SimSensor\n") || !strings.Contains(out, "C0:00:00:00:00:02   -48 dBm\n") {
 		t.Fatalf("ble scan: %d %q %q", code, out, errOut)
 	}
-	if code, out, _ := b.run(viewerToken, "ble", "-json", "-seconds", "2", "-name", "sim", "scan"); code != exitOK || !strings.Contains(out, `"name": "SimSensor"`) || strings.Contains(out, "C0:00:00:00:00:02") {
+	if code, out, _ := b.run(humanToken, "ble", "-json", "-seconds", "2", "-name", "sim", "scan"); code != exitOK || !strings.Contains(out, `"name": "SimSensor"`) || strings.Contains(out, "C0:00:00:00:00:02") {
 		t.Fatalf("ble scan -json -name: %d %q", code, out)
 	}
-	if code, out, _ := b.run(viewerToken, "ble", "-service", "180d", "scan"); code != exitOK || !strings.Contains(out, "no Bluetooth LE device") {
+	if code, out, _ := b.run(humanToken, "ble", "-service", "180d", "scan"); code != exitOK || !strings.Contains(out, "no Bluetooth LE device") {
 		t.Fatalf("ble scan -service: %d %q", code, out)
 	}
 	// Agents need the owner's leave, on the command line too.
@@ -448,13 +463,13 @@ func TestBLEScanCommand(t *testing.T) {
 	if code, _, _ := b.run(viewerToken, "ble"); code != exitUsage {
 		t.Fatalf("ble without a command: %d", code)
 	}
-	if code, _, errOut := b.run(viewerToken, "ble", "connect"); code != exitUsage || !strings.Contains(errOut, "use scan") {
+	if code, _, errOut := b.run(humanToken, "ble", "connect"); code != exitUsage || !strings.Contains(errOut, "use scan") {
 		t.Fatalf("ble connect: %d %q", code, errOut)
 	}
 	if code, _, _ := b.run("wrong-token-0123456789", "ble", "scan"); code == exitOK {
 		t.Fatal("ble scan with a wrong token worked")
 	}
-	if code, _, _ := b.run(viewerToken, "ble", "-seconds", "600", "scan"); code == exitOK {
+	if code, _, _ := b.run(humanToken, "ble", "-seconds", "600", "scan"); code == exitOK {
 		t.Fatal("a ten-minute scan was accepted")
 	}
 }

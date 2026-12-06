@@ -2,8 +2,6 @@ package mesh
 
 import (
 	"cmp"
-	"crypto/ed25519"
-	"encoding/json"
 	"regexp"
 	"slices"
 	"sync"
@@ -18,10 +16,6 @@ const MaxPath = 16
 // MaxRoutes is the most routes one neighbour may have sent. It bounds the
 // memory a misbehaving neighbour can take.
 const MaxRoutes = 256
-
-// MaxUsers is the most users one hub's route may list. A hub with more
-// lists the first of them in name order.
-const MaxUsers = 256
 
 // idPattern is a hub ID: 16 random bytes in lower-case hex.
 var idPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -42,55 +36,6 @@ type Route struct {
 	// Epoch is the origin's start time in Unix seconds, so a restart is
 	// visible.
 	Epoch int64 `json:"epoch"`
-
-	// The origin's directory: Users, Renames, DirVersion, Key and Sig.
-	// They are absent from a hub that predates them, and from a route
-	// whose directory did not fit in an announcement; a receiver drops
-	// all of them unless Sig verifies (see verifyDirectory).
-
-	// Users are the origin's users, at most MaxUsers, so that a grant can
-	// be given to one of them.
-	Users []User `json:"users,omitempty"`
-	// Renames are the origin's last user renames, at most
-	// config.MaxRenames, so that other hubs move their grants along.
-	Renames []config.UserRename `json:"renames,omitempty"`
-	// DirVersion is the version of the directory; the origin's grows
-	// with every change.
-	DirVersion int64 `json:"dir_version,omitempty"`
-	// Key is the origin's public key in base64url, whose hash is ID, and
-	// Sig its signature of the directory with Hub and ID.
-	Key string `json:"key,omitempty"`
-	Sig string `json:"sig,omitempty"`
-
-	// dirSize is the size of the directory's fields in JSON, which
-	// fitDirectories needs; set where the directory is checked.
-	dirSize int
-}
-
-// User is one user of a hub, as its route lists it.
-type User struct {
-	// Name is the user's name on that hub.
-	Name string `json:"name"`
-	// Kind is human or agent.
-	Kind string `json:"kind"`
-}
-
-// cleanUsers returns the valid users of us, one per name, sorted by
-// name, the first MaxUsers of them.
-func cleanUsers(us []User) []User {
-	var out []User
-	for _, u := range us {
-		if (u.Kind != config.KindHuman && u.Kind != config.KindAgent) || config.CheckUserName(u.Name) != nil {
-			continue
-		}
-		out = append(out, u)
-	}
-	slices.SortStableFunc(out, func(a, b User) int { return cmp.Compare(a.Name, b.Name) })
-	out = slices.CompactFunc(out, func(a, b User) bool { return a.Name == b.Name })
-	if len(out) > MaxUsers {
-		out = out[:MaxUsers]
-	}
-	return out
 }
 
 // Hub is one entry of the table as people see it.
@@ -135,42 +80,19 @@ type table struct {
 	// gen counts the changes of what announce returns, so that a writer
 	// with nothing new to send does not build the announcement.
 	gen uint64
-
-	// dirMu guards seen and verified, which learn uses before it takes
-	// mu: checking a signature takes long enough that lookup, which
-	// every forwarded request needs, must not wait for it. mu may be held
-	// when dirMu is taken, never the other way round.
-	dirMu sync.Mutex
-	// seen is, by hub ID, the newest directory of that hub whose
-	// signature held since this hub started: a directory the same as it
-	// is not checked again, and an older one, or another one of the same
-	// version, is dropped, whichever neighbour sends it. Only the
-	// directory's fields and Hub and ID are set.
-	seen map[string]Route
-	// verified counts the signatures checked, for tests.
-	verified int
 }
-
-// maxSeen is how many hub IDs seen keeps before it forgets those no
-// route leads to any more. It is above what every link's routes can
-// name together, so a hub that is reached is never forgotten.
-const maxSeen = 2 * config.MaxLinks * MaxRoutes
 
 // originData is what this hub says about itself.
 type originData struct {
 	groups  []string
 	version string
 	epoch   int64
-	// dir is this hub's signed directory: a Route of which only Hub, ID
-	// and the directory's fields are set. Hub and ID are what it was
-	// signed for; it is announced only while they are this hub's.
-	dir Route
 }
 
 // newTable returns an empty table for the hub self with ID selfID.
 func newTable(self, selfID string) *table {
 	// gen starts above 0, which a writer that sent nothing yet asks for.
-	return &table{self: self, selfID: selfID, rib: map[string]map[ribKey]Route{}, gen: 1, seen: map[string]Route{}}
+	return &table{self: self, selfID: selfID, rib: map[string]map[ribKey]Route{}, gen: 1}
 }
 
 // setOrigin sets what this hub announces about itself.
@@ -179,36 +101,6 @@ func (t *table) setOrigin(groups []string, version string, epoch int64) {
 	defer t.mu.Unlock()
 	t.origin.groups, t.origin.version, t.origin.epoch = slices.Clone(groups), version, epoch
 	t.gen++
-}
-
-// setDirectory signs with key, and sets as what this hub announces about
-// itself, its directory: users, renames and version, which were read for
-// the hub name, with this hub's name and ID. It reports whether that
-// changed. A directory read for another name than this hub's now is not
-// signed, nor one that differs from the last one signed without a larger
-// version: one version of a hub's directory has one content, which is
-// what lets other hubs tell a replay from a change.
-func (t *table) setDirectory(key ed25519.PrivateKey, name string, version int64, users []User, renames []config.UserRename) bool {
-	users, renames = cleanUsers(users), config.CleanRenames(renames)
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if name != t.self {
-		return false
-	}
-	d := t.origin.dir
-	same := d.Sig != "" && d.Hub == t.self && d.ID == t.selfID && slices.Equal(d.Users, users) && slices.Equal(d.Renames, renames)
-	if same && d.DirVersion == version {
-		return false
-	}
-	if d.Sig != "" && d.ID == t.selfID && version <= d.DirVersion && !(same && version == d.DirVersion) {
-		// Read before the save that made it; the next poll has the newer one.
-		return false
-	}
-	r := Route{Hub: t.self, ID: t.selfID, Users: users, Renames: renames, DirVersion: version}
-	signDirectory(key, &r)
-	t.origin.dir = r
-	t.gen++
-	return true
 }
 
 // SetSelf changes this hub's name and ID, as a rename does at run time.
@@ -260,31 +152,20 @@ func (t *table) acceptable(from string, r Route) bool {
 func copyRoute(r Route) Route {
 	r.Path = slices.Clone(r.Path)
 	r.Groups = slices.Clone(r.Groups)
-	r.Users = slices.Clone(r.Users)
-	r.Renames = slices.Clone(r.Renames)
 	return r
 }
 
 // learn takes the routes neighbour from sent. With full the routes are
 // everything it has, and replace what it sent before; without, they are
 // added to it. It returns how many routes it dropped as invalid, looping
-// or over the limit of MaxRoutes per neighbour. The directories are
-// checked before the table is locked.
+// or over the limit of MaxRoutes per neighbour.
 func (t *table) learn(from string, routes []Route, full bool) (dropped int) {
 	checked := make([]Route, len(routes))
 	for i, r := range routes {
-		r = copyRoute(r)
-		if i < MaxRoutes {
-			t.checkDirectory(&r)
-		} else {
-			// More than a neighbour may have: not worth checking.
-			stripDirectory(&r)
-		}
-		checked[i] = r
+		checked[i] = copyRoute(r)
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	defer t.pruneSeen()
 	cur := t.rib[from]
 	if full || cur == nil {
 		cur = map[ribKey]Route{}
@@ -378,8 +259,7 @@ func (t *table) claims(name string, bs map[ribKey]best) ([]Claim, []best) {
 	return claims, cs
 }
 
-// originRoute is this hub's route to itself, with its directory when
-// that was signed for its name and ID. t.mu is held.
+// originRoute is this hub's route to itself. t.mu is held.
 func (t *table) originRoute() Route {
 	r := Route{
 		Hub:     t.self,
@@ -388,9 +268,6 @@ func (t *table) originRoute() Route {
 		Groups:  slices.Clone(t.origin.groups),
 		Version: t.origin.version,
 		Epoch:   t.origin.epoch,
-	}
-	if d := t.origin.dir; d.Sig != "" && d.Hub == t.self && d.ID == t.selfID {
-		setDirectoryOf(&r, d)
 	}
 	return r
 }
@@ -485,7 +362,6 @@ func (t *table) announceSince(to string, since uint64) (rs []Route, gen uint64, 
 func (t *table) announceLocked(to string) []Route {
 	out := []Route{t.originRoute()}
 	bs := t.bests()
-	newest := t.newestDirectories()
 	keys := make([]ribKey, 0, len(bs))
 	for k, b := range bs {
 		if !slices.Contains(b.r.Path, to) && len(b.r.Path) < MaxPath {
@@ -497,129 +373,8 @@ func (t *table) announceLocked(to string) []Route {
 	})
 	for _, k := range keys {
 		r := copyRoute(bs[k].r)
-		// Passed on is the newest directory of that hub any neighbour
-		// sent, so that one sending an older one cannot hold it back.
-		if d, ok := newest[k.id]; ok && d.Hub == k.hub && (r.Sig == "" || d.DirVersion > r.DirVersion) {
-			setDirectoryOf(&r, d)
-		}
 		r.Path = append([]string{t.self}, r.Path...)
 		out = append(out, r)
 	}
-	fitDirectories(out, directoryBudget)
-	return out
-}
-
-// directoryBudget is how many bytes of one announcement the hubs' users
-// and renames may take, so that it stays well under maxControlLine.
-const directoryBudget = maxControlLine * 3 / 4
-
-// fitDirectories leaves out the users and renames of routes until those
-// of the rest, with the routes themselves, fit in budget bytes: those of
-// the farthest hubs first, as the nearest are the likeliest to be
-// granted. A route left without them is a route of a hub that lists no
-// directory; it still leads there.
-func fitDirectories(rs []Route, budget int) {
-	order := make([]int, len(rs))
-	sizes := make([]int, len(rs))
-	for i, r := range rs {
-		order[i] = i
-		bare := r
-		stripDirectory(&bare)
-		b, _ := json.Marshal(bare)
-		budget -= len(b)
-		if r.Sig != "" {
-			sizes[i] = r.dirSize
-		}
-	}
-	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(len(rs[a].Path), len(rs[b].Path)) })
-	for _, i := range order {
-		if sizes[i] <= budget {
-			budget -= sizes[i]
-			continue
-		}
-		stripDirectory(&rs[i])
-	}
-}
-
-// directory is one hub's entry of the directory: its newest signed
-// directory, the neighbour its best route came from, and whether another
-// hub claims its name.
-type directory struct {
-	via      string
-	r        Route
-	conflict bool
-}
-
-// directory returns every hub this one reaches with a signed directory,
-// other than itself, once per ID: under the name its newest directory
-// gives it, with that directory.
-func (t *table) directory() []directory {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	bs := t.bests()
-	ids := map[string]int{}
-	for k := range bs {
-		ids[k.hub]++
-	}
-	out := []directory{}
-	for id, d := range t.newestDirectories() {
-		b := bs[ribKey{d.Hub, id}]
-		r := copyRoute(b.r)
-		setDirectoryOf(&r, d)
-		out = append(out, directory{via: b.via, r: r, conflict: ids[d.Hub] > 1 || d.Hub == t.self})
-	}
-	slices.SortFunc(out, func(a, b directory) int {
-		return cmp.Or(cmp.Compare(a.r.Hub, b.r.Hub), cmp.Compare(a.r.ID, b.r.ID))
-	})
-	return out
-}
-
-// newestDirectories returns, by hub ID, the route that carries the newest
-// signed directory of that hub any neighbour sent; a tie goes to the
-// shorter route, then to the neighbour whose name sorts first. t.mu is
-// held.
-func (t *table) newestDirectories() map[string]Route {
-	type cand struct {
-		from string
-		r    Route
-	}
-	best := map[string]cand{}
-	t.dirMu.Lock()
-	defer t.dirMu.Unlock()
-	for from, routes := range t.rib {
-		for _, r := range routes {
-			if r.Sig == "" {
-				continue
-			}
-			if s, ok := t.seen[r.ID]; ok && r.DirVersion < s.DirVersion {
-				// A newer one was seen since, maybe from a neighbour
-				// that is gone: an older one is not taken back.
-				continue
-			}
-			c, ok := best[r.ID]
-			if !ok || cmp.Or(-cmp.Compare(r.DirVersion, c.r.DirVersion), cmp.Compare(len(r.Path), len(c.r.Path)), cmp.Compare(from, c.from)) < 0 {
-				best[r.ID] = cand{from, r}
-			}
-		}
-	}
-	out := make(map[string]Route, len(best))
-	for id, c := range best {
-		out[id] = c.r
-	}
-	return out
-}
-
-// routed lists every hub ID and the names it is reached under now, signed
-// or not.
-func (t *table) routed() []config.RoutedName {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	out := []config.RoutedName{}
-	for k := range t.bests() {
-		out = append(out, config.RoutedName{ID: k.id, Name: k.hub})
-	}
-	slices.SortFunc(out, func(a, b config.RoutedName) int {
-		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
-	})
 	return out
 }

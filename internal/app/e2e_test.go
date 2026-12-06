@@ -82,10 +82,10 @@ func newDisconnectedBench(t *testing.T, setup ...func(*config.Config, *fakedev.D
 		Path:   filepath.Join(t.TempDir(), "benchhub.yaml"),
 		Listen: "127.0.0.1:0",
 		LogDir: filepath.Join(t.TempDir(), "logs"),
-		Users:  benchUsers(),
+		Owner:  benchOwner(),
+		Agents: benchAgents(),
 		Targets: []config.Target{{
-			Name:   "board-01",
-			Access: harnessAccess(),
+			Name: "board-01",
 			Consoles: []config.Console{{
 				Name: "uart0", Driver: "serial", Port: dev.Path, Baud: 57600, Newline: `\r`,
 				Prompt: `(?m)^(root@\S+:\S*# |MT7628 # )$`,
@@ -331,10 +331,12 @@ func TestRESTAuthAndRoles(t *testing.T) {
 	if status, _ := b.rest("GET", "/api/v1/targets/nope", viewerSecret, nil); status != 404 {
 		t.Fatalf("unknown target: %d", status)
 	}
+	b.agentsAt("view")
 	status, body := b.rest("POST", "/api/v1/targets/board-01/consoles/uart0/write", viewerSecret, map[string]any{"data": "x"})
 	if status != 403 || body["code"] != "forbidden" {
 		t.Fatalf("viewer write: %d %v", status, body)
 	}
+	b.agentsAt("")
 	status, body = b.rest("POST", "/api/v1/targets/board-01/consoles/uart0/write", agentSecret, map[string]any{"data": "x"})
 	if status != 409 || body["code"] != "not_holder" {
 		t.Fatalf("agent write without control: %d %v", status, body)
@@ -501,9 +503,11 @@ func TestDevicesConnectOnlyWhenAsked(t *testing.T) {
 	}
 
 	// Same rules as typing: viewers never, agents only with control.
+	b.agentsAt("view")
 	if status, body := b.rest("POST", base+"/connect", viewerSecret, nil); status != 403 || body["code"] != "forbidden" {
 		t.Fatalf("viewer connect: %d %v", status, body)
 	}
+	b.agentsAt("")
 	if status, body := b.rest("POST", base+"/connect", agentSecret, nil); status != 409 || body["code"] != "not_holder" {
 		t.Fatalf("agent connect without control: %d %v", status, body)
 	}

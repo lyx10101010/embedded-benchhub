@@ -22,16 +22,21 @@ import (
 )
 
 const (
-	humanTok  = "human-token-0123456789"
 	agentTok  = "agent-token-0123456789"
 	viewerTok = "viewer-token-0123456789"
 	aliceTok  = "alice-token-0123456789"
-	bobTok    = "bob-token-0123456789"
 	alicePW   = "alice-password"
-	rootPW    = "root-password"
+	claudeID  = "c1a0dec1a0dec1a0dec1a0dec1a0dec1"
+	watcherID = "3a7c43a7c43a7c43a7c43a7c43a7c43a"
+	// hubB is the ID of lab-b, which may manage the board "board".
+	hubB = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
 )
 
-var agent = target.Actor{Kind: target.KindAgent, Name: "claude"}
+var (
+	agent = target.Actor{Kind: target.KindAgent, ID: claudeID, Name: "claude"}
+	// owner is this hub's owner, alice.
+	owner = target.Actor{Kind: target.KindHuman, Name: "alice"}
+)
 
 // personKey is a key the server knows; strangerKey is one it does not.
 var personKey, strangerKey = newSigner(), newSigner()
@@ -116,32 +121,18 @@ func newBench(t *testing.T) *bench {
 	// History with a terminal query that must not be replayed.
 	con.Ring().Write([]byte("boot\r\n\x1b[6nready\r\n# "))
 	tg := target.New("board", "", []target.ConsoleSpec{{Console: con}}, nil)
-	// watcher has no grant, so it only watches.
-	tg.SetAccess(target.Access{Default: target.LevelView, Grants: []target.Grant{
-		{User: "share", Level: target.LevelManage},
-		{User: "alice", Level: target.LevelManage},
-		{User: "claude", Level: target.LevelOperate},
-	}})
-	// A board only the administrator sees.
+	// The agents may operate it, and the owner of lab-b manage it.
+	tg.SetAccess(target.Access{Agents: target.LevelOperate, Hubs: map[string]target.Level{hubB: target.LevelManage}})
+	// A board only the owner sees.
 	vault := target.New("vault", "", []target.ConsoleSpec{{Console: stream.NewConsole(stream.ConsoleOptions{Name: "uart0", Open: func() (stream.Port, error) { return newShellPort(), nil }})}}, nil)
-	vault.SetAccess(target.Access{Default: target.LevelNone})
-	// A board bob sees only because of its shell console.
+	vault.SetAccess(target.Access{Agents: target.LevelNone})
+	// A board the agents may only watch.
 	duo := target.New("duo", "", []target.ConsoleSpec{
 		{Console: stream.NewConsole(stream.ConsoleOptions{Name: "shell", Open: func() (stream.Port, error) { return newShellPort(), nil }})},
 		{Console: stream.NewConsole(stream.ConsoleOptions{Name: "uart", Open: func() (stream.Port, error) { return newShellPort(), nil }})},
 	}, nil)
-	duo.SetAccess(target.Access{Default: target.LevelNone, Grants: []target.Grant{
-		{User: "bob", Level: target.LevelOperate, Consoles: []string{"shell"}},
-		{User: "share", Level: target.LevelManage},
-	}})
-	a := auth.New([]auth.User{
-		{Name: "share", Kind: target.KindHuman, Token: humanTok},
-		{Name: "claude", Kind: target.KindAgent, Token: agentTok},
-		{Name: "watcher", Kind: target.KindHuman, Token: viewerTok},
-		{Name: "alice", Kind: target.KindHuman, Token: aliceTok, PasswordHash: hashed(t, alicePW)},
-		{Name: "bob", Kind: target.KindHuman, Token: bobTok},
-		{Name: "root", Kind: target.KindHuman, Admin: true, PasswordHash: hashed(t, rootPW)},
-	})
+	duo.SetAccess(target.Access{Agents: target.LevelView})
+	a := auth.New(benchOwner(t), benchAgents())
 	// The tests fail many logins on purpose; the delay after failures is
 	// auth's to test.
 	a.SetLoginBackoff(time.Millisecond, 2*time.Millisecond)
@@ -164,6 +155,19 @@ func newBench(t *testing.T) *bench {
 		time.Sleep(5 * time.Millisecond)
 	}
 	return &bench{t: t, addr: ln.Addr().String(), tg: tg, duo: duo, port: port, auth: a}
+}
+
+// benchOwner is the owner of the bench, alice.
+func benchOwner(t *testing.T) auth.Owner {
+	return auth.Owner{Name: "alice", Token: aliceTok, PasswordHash: hashed(t, alicePW)}
+}
+
+// benchAgents are the agents claude and watcher.
+func benchAgents() []auth.Agent {
+	return []auth.Agent{
+		{ID: claudeID, Name: "claude", Token: agentTok},
+		{ID: watcherID, Name: "watcher", Token: viewerTok},
+	}
 }
 
 // term is one interactive SSH session.
@@ -246,7 +250,7 @@ func (tm *term) waitFor(substr string) {
 
 func TestPersonTypesAndUsesTheMenu(t *testing.T) {
 	b := newBench(t)
-	me, err := b.login("board", humanTok)
+	me, err := b.login("board", aliceTok)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +263,7 @@ func TestPersonTypesAndUsesTheMenu(t *testing.T) {
 	// Typing on a free device takes control, like the browser.
 	me.send("ls\r")
 	me.waitFor("ok")
-	if c := b.tg.Control(); c.Holder == nil || c.Holder.Name != "share" {
+	if c := b.tg.Control(); c.Holder == nil || !c.Holder.Same(owner) {
 		t.Fatalf("control after typing: %+v", c)
 	}
 	if _, err := b.tg.Acquire(agent, nil); err == nil {
@@ -307,12 +311,12 @@ func TestPersonTypesAndUsesTheMenu(t *testing.T) {
 // releases everything with r.
 func TestSSHMenuTakesConsoleOrBoard(t *testing.T) {
 	b := newBench(t)
-	me, err := b.login("duo/uart", humanTok)
+	me, err := b.login("duo/uart", aliceTok)
 	if err != nil {
 		t.Fatal(err)
 	}
 	me.waitFor("Ctrl-] for the menu")
-	share := target.Actor{Kind: target.KindHuman, Name: "share"}
+	share := owner
 
 	me.send("\x1dt")
 	me.waitFor("you have control of uart")
@@ -331,23 +335,25 @@ func TestSSHMenuTakesConsoleOrBoard(t *testing.T) {
 	}
 }
 
-// A person typing over SSH is told when a manager takes their console.
+// A person typing over SSH is told when a manager takes their console:
+// here the owner of lab-b, which may manage the board.
 func TestSSHNoticeWhenConsoleTaken(t *testing.T) {
 	b := newBench(t)
-	me, err := b.login("board", humanTok)
+	me, err := b.login("board", aliceTok)
 	if err != nil {
 		t.Fatal(err)
 	}
 	me.waitFor("ready")
 	me.send("ls\r")
 	me.waitFor("ok")
-	if !b.tg.Holds(target.Actor{Kind: target.KindHuman, Name: "share"}, "uart0") {
+	if !b.tg.Holds(owner, "uart0") {
 		t.Fatalf("typing did not take uart0: %+v", b.tg.Control())
 	}
-	if _, err := b.tg.Acquire(target.Actor{Kind: target.KindHuman, Name: "alice"}, []string{"uart0"}); err != nil {
+	bob := target.Actor{Kind: target.KindHuman, Name: "bob", OriginID: hubB, Origin: "lab-b"}
+	if _, err := b.tg.Acquire(bob, []string{"uart0"}); err != nil {
 		t.Fatal(err)
 	}
-	me.waitFor("alice took control")
+	me.waitFor("bob@lab-b took control")
 }
 
 // Only an event that takes this console, or the whole board, from me is
@@ -372,22 +378,19 @@ func TestTookFrom(t *testing.T) {
 
 func TestWatchOnlyAndBadLogins(t *testing.T) {
 	b := newBench(t)
-	v, err := b.login("board/uart0", viewerTok)
+	v, err := b.login("duo/uart", viewerTok)
 	if err != nil {
 		t.Fatal(err)
 	}
 	v.waitFor("watch only")
 	v.send("reboot\r")
 	v.waitFor("can only watch")
-	if strings.Contains(b.port.Written(), "reboot") {
-		t.Fatal("a viewer's keys reached the device")
-	}
 
 	if _, err := b.login("board", "wrong-token-0123456789"); err == nil {
 		t.Fatal("wrong token accepted")
 	}
 
-	u, err := b.login("nope", humanTok)
+	u, err := b.login("nope", aliceTok)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -426,31 +429,16 @@ func TestPublicKeyLogin(t *testing.T) {
 	me.waitFor("Ctrl-] for the menu")
 	me.send("id\r")
 	me.waitFor("ok")
-	if c := b.tg.Control(); c.Holder == nil || !c.Holder.Same(target.Actor{Kind: target.KindHuman, Name: "alice"}) {
+	if c := b.tg.Control(); c.Holder == nil || !c.Holder.Same(owner) {
 		t.Fatalf("control after typing with a key: %+v", c)
 	}
 }
 
-func TestSplitLogin(t *testing.T) {
-	for _, c := range []struct{ login, user, device string }{
-		{"alice+board-01/uart0", "alice", "board-01/uart0"},
-		{"alice+board-01", "alice", "board-01"},
-		{"board-01", "", "board-01"},
-		{"board-01/uart0", "", "board-01/uart0"},
-		{"+board-01", "", "board-01"},
-		{"alice+", "alice", ""},
-		{"alice+a+b", "alice", "a+b"},
-		{"", "", ""},
-	} {
-		if user, device := splitLogin(c.login); user != c.user || device != c.device {
-			t.Errorf("splitLogin(%q) = (%q, %q), want (%q, %q)", c.login, user, device, c.user, c.device)
-		}
-	}
-}
-
-func TestSSHPasswordNeedsUser(t *testing.T) {
+// The owner logs in with the password or a token, an agent with its
+// token; the login name is the device alone.
+func TestSSHLogins(t *testing.T) {
 	b := newBench(t)
-	session, _, err := b.auth.Login("", "alice", alicePW)
+	session, _, err := b.auth.Login("", alicePW)
 	if err != nil {
 		t.Fatalf("login: %v", err)
 	}
@@ -458,18 +446,12 @@ func TestSSHPasswordNeedsUser(t *testing.T) {
 		name, login, secret string
 		ok                  bool
 	}{
-		{"password with the user", "alice+board", alicePW, true},
-		{"password without a user", "board", alicePW, false},
-		{"password of another user", "bob+board", alicePW, false},
-		{"password of nobody", "mallory+board", alicePW, false},
-		{"wrong password", "alice+board", "not-the-password", false},
-		{"token without a user", "board", aliceTok, true},
-		{"token with its user", "alice+board", aliceTok, true},
-		{"token of another user", "bob+board", aliceTok, false},
-		{"session id with its user", "alice+board", session, false},
-		{"session id without a user", "board", session, false},
-		{"user without a password", "bob+board", "bob-password", false},
-		{"empty password", "alice+board", "", false},
+		{"the owner's password", "board", alicePW, true},
+		{"the owner's token", "board", aliceTok, true},
+		{"an agent's token", "board", agentTok, true},
+		{"wrong password", "board", "not-the-password", false},
+		{"a browser session", "board", session, false},
+		{"empty password", "board", "", false},
 	} {
 		tm, err := b.login(c.login, c.secret)
 		if (err == nil) != c.ok {
@@ -483,28 +465,19 @@ func TestSSHPasswordNeedsUser(t *testing.T) {
 			continue
 		}
 		tm.waitFor("[benchhub] board · uart0")
-		if strings.Contains(tm.text(), "unknown device") {
-			t.Errorf("%s: the device part was not split off: %q", c.name, tm.text())
-		}
 	}
-}
-
-func TestSSHPublicKeyNamesTheUser(t *testing.T) {
-	b := newBench(t)
-	if _, err := b.loginWith("bob+board", ssh.PublicKeys(personKey)); err == nil {
-		t.Fatal("alice's key logged in as bob")
-	}
-	me, err := b.loginWith("alice+board", ssh.PublicKeys(personKey))
+	// A user name in front of the device is no longer split off.
+	tm, err := b.login("alice+board", alicePW)
 	if err != nil {
-		t.Fatalf("alice's key as alice: %v", err)
+		t.Fatal(err)
 	}
-	me.waitFor("Ctrl-] for the menu")
+	tm.waitFor(`unknown device "alice+board"`)
 }
 
 func TestSSHWatchOnlyByLevel(t *testing.T) {
 	b := newBench(t)
-	// watcher has no grant, so the board's default (view) applies.
-	v, err := b.login("watcher+board/uart0", viewerTok)
+	// The agents may only view duo.
+	v, err := b.login("duo/uart", viewerTok)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -515,22 +488,19 @@ func TestSSHWatchOnlyByLevel(t *testing.T) {
 	v.send("reboot\r")
 	v.waitFor("can only watch")
 	time.Sleep(50 * time.Millisecond)
-	if got := b.port.Written(); got != "" {
-		t.Fatalf("the device received %q from a viewer", got)
-	}
-	if c := b.tg.Control(); c.Holder != nil {
+	if c := b.duo.Control(); c.Holder != nil {
 		t.Fatalf("a viewer took control: %+v", c)
 	}
 }
 
 func TestSSHHiddenBoard(t *testing.T) {
 	b := newBench(t)
-	u, err := b.login("alice+vault", alicePW)
+	u, err := b.login("vault", agentTok)
 	if err != nil {
 		t.Fatal(err)
 	}
 	u.waitFor(`unknown device "vault"`)
-	u.waitFor("<user>+<device>@<bench-pc>")
+	u.waitFor("<device>@<bench-pc>")
 	<-u.done
 	if strings.Contains(u.text(), "devices: board, vault") {
 		t.Fatalf("a hidden board is listed: %q", u.text())
@@ -540,13 +510,12 @@ func TestSSHHiddenBoard(t *testing.T) {
 	}
 }
 
-func TestSSHAdminSeesEverything(t *testing.T) {
+func TestSSHOwnerSeesEverything(t *testing.T) {
 	b := newBench(t)
-	r, err := b.login("root+vault", rootPW)
+	r, err := b.login("vault", alicePW)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The admin flag travels from the login into the session.
 	r.waitFor("[benchhub] vault · uart0")
 	r.waitFor("Ctrl-] for the menu")
 }
@@ -569,73 +538,53 @@ func TestSSHForwardNeedsOperate(t *testing.T) {
 		}
 		return err
 	}
-	if err := dial("bob+board", bobTok); err == nil || !strings.Contains(err.Error(), target.ErrForbidden.Error()) {
+	if err := dial("duo", viewerTok); err == nil || !strings.Contains(err.Error(), target.ErrForbidden.Error()) {
 		t.Fatalf("a viewer may forward: %v", err)
 	}
-	if err := dial("claude+board", agentTok); err == nil || !strings.Contains(err.Error(), target.ErrForbidden.Error()) {
+	if err := dial("board", agentTok); err == nil || !strings.Contains(err.Error(), target.ErrForbidden.Error()) {
 		t.Fatalf("an agent may forward: %v", err)
 	}
-	if err := dial("alice+vault", alicePW); err == nil || !strings.Contains(err.Error(), "unknown device") {
+	if err := dial("vault", agentTok); err == nil || !strings.Contains(err.Error(), "unknown device") {
 		t.Fatalf("a hidden board may be forwarded to: %v", err)
 	}
-	// An operator gets past the checks and meets the board's missing probe.
-	if err := dial("alice+board", alicePW); err == nil || strings.Contains(err.Error(), target.ErrForbidden.Error()) {
-		t.Fatalf("an operator was refused as forbidden: %v", err)
+	// The owner gets past the checks and meets the board's missing probe.
+	if err := dial("board", alicePW); err == nil || strings.Contains(err.Error(), target.ErrForbidden.Error()) {
+		t.Fatalf("the owner was refused as forbidden: %v", err)
 	}
 }
 
-// An open SSH session does not keep rights its user has lost: a demoted
-// administrator may only watch a board without a grant, and a removed
-// user's session ends.
-func TestSSHSessionFollowsUserChanges(t *testing.T) {
+// An open SSH session does not keep rights it has lost: an agent whom
+// the board now lets only watch may only watch, and a removed agent's
+// session ends.
+func TestSSHSessionFollowsChanges(t *testing.T) {
 	b := newBench(t)
-	r, err := b.login("root+board", rootPW)
+	r, err := b.login("board", agentTok)
 	if err != nil {
 		t.Fatal(err)
 	}
 	r.waitFor("Ctrl-] for the menu")
 	r.waitFor("ready")
 
-	b.auth.SetUsers([]auth.User{{Name: "root", Kind: target.KindHuman, PasswordHash: hashed(t, rootPW)}})
+	b.tg.SetAccess(target.Access{Agents: target.LevelView})
 	r.send("reboot\r")
 	r.waitFor("can only watch")
 	r.send("\x1dt")
 	r.waitFor("you may only watch this device")
 	time.Sleep(50 * time.Millisecond)
 	if got := b.port.Written(); got != "" {
-		t.Fatalf("the device received %q from a demoted administrator", got)
+		t.Fatalf("the device received %q from an agent that may only watch", got)
 	}
 	if c := b.tg.Control(); c.Holder != nil {
-		t.Fatalf("a demoted administrator took control: %+v", c)
+		t.Fatalf("an agent that may only watch took control: %+v", c)
 	}
 
-	b.auth.SetUsers(nil)
-	r.waitFor("your user was removed")
+	b.auth.SetPeople(benchOwner(t), benchAgents()[1:])
+	r.waitFor("this agent was removed from the hub")
 	select {
 	case <-r.done:
 	case <-time.After(3 * time.Second):
-		t.Fatal("the session of a removed user did not end")
+		t.Fatal("the session of a removed agent did not end")
 	}
-}
-
-// A console the user may not watch cannot be attached to, though the
-// board is visible because of another console.
-func TestSSHConsoleNeedsView(t *testing.T) {
-	b := newBench(t)
-	u, err := b.login("bob+duo/uart", bobTok)
-	if err != nil {
-		t.Fatal(err)
-	}
-	u.waitFor(`you may not watch console "uart"`)
-	<-u.done
-	if err := u.session.Wait(); err == nil {
-		t.Fatal("a console the user may not watch should exit with an error status")
-	}
-	s, err := b.login("bob+duo/shell", bobTok)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.waitFor("[benchhub] duo · shell · Ctrl-] for the menu")
 }
 
 // flood makes the board's uart0 print without pause until the test ends:
@@ -668,16 +617,16 @@ func (b *bench) flood(d time.Duration) {
 	b.t.Cleanup(func() { close(stop); <-done })
 }
 
-// A session that is busy sending output still ends at once when its user
-// is removed or may no longer watch the console: the change must not be
-// lost while the session is sending.
-func TestBusySSHSessionFollowsUserChanges(t *testing.T) {
-	watcher := auth.User{Name: "watcher", Kind: target.KindHuman, Token: viewerTok}
+// A session that is busy sending output still ends at once when its
+// agent is removed or may no longer watch the console: the change must
+// not be lost while the session is sending.
+func TestBusySSHSessionFollowsChanges(t *testing.T) {
 	for name, change := range map[string]func(b *bench){
-		"removed": func(b *bench) { b.auth.SetUsers(nil) },
+		"removed": func(b *bench) { b.auth.SetPeople(benchOwner(t), benchAgents()[:1]) },
 		"loses view": func(b *bench) {
-			b.tg.SetAccess(target.Access{Default: target.LevelNone})
-			b.auth.SetUsers([]auth.User{watcher})
+			b.tg.SetAccess(target.Access{Agents: target.LevelNone})
+			// What wakes the session up is a change of the people.
+			b.auth.SetPeople(benchOwner(t), benchAgents())
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -724,23 +673,24 @@ func TestBusySSHSessionFollowsUserChanges(t *testing.T) {
 }
 
 // A session opened with a token ends when the token is replaced, for
-// example by "New token": whoever had the old one must lose the user's
-// rights, which may have grown with the change. A session opened with the
-// user's password goes on.
+// example by "New token": whoever had the old one must lose the owner's
+// rights. A session opened with the owner's password goes on.
 func TestSSHSessionEndsWhenItsTokenIsReplaced(t *testing.T) {
 	b := newBench(t)
-	byToken, err := b.login("alice+board", aliceTok)
+	byToken, err := b.login("board", aliceTok)
 	if err != nil {
 		t.Fatal(err)
 	}
-	byPassword, err := b.login("alice+board", alicePW)
+	byPassword, err := b.login("board", alicePW)
 	if err != nil {
 		t.Fatal(err)
 	}
 	byToken.waitFor("ready")
 	byPassword.waitFor("ready")
 
-	b.auth.SetUsers([]auth.User{{Name: "alice", Kind: target.KindHuman, Admin: true, Token: "alice-token-replaced-0123", PasswordHash: hashed(t, alicePW)}})
+	replaced := benchOwner(t)
+	replaced.Token = "alice-token-replaced-0123"
+	b.auth.SetPeople(replaced, benchAgents())
 	byToken.waitFor("the token you logged in with was replaced")
 	select {
 	case <-byToken.done:
@@ -755,31 +705,7 @@ func TestSSHSessionEndsWhenItsTokenIsReplaced(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if _, err := b.login("alice+board", aliceTok); err == nil {
+	if _, err := b.login("board", aliceTok); err == nil {
 		t.Fatal("the old token still logs in")
-	}
-}
-
-// A user whose name was once removed and given again is a later user of
-// that name; an SSH session of theirs works like anyone's.
-func TestSSHSessionOfAReusedName(t *testing.T) {
-	b := newBench(t)
-	b.auth.SetUsers([]auth.User{{Name: "root", Kind: target.KindHuman, Admin: true, PasswordHash: hashed(t, rootPW)}})
-	b.auth.SetUsers([]auth.User{
-		{Name: "root", Kind: target.KindHuman, Admin: true, PasswordHash: hashed(t, rootPW)},
-		{Name: "alice", Kind: target.KindHuman, Token: aliceTok},
-	})
-	r, err := b.login("alice+board", aliceTok)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.waitFor("ready")
-	r.send("ls\r")
-	deadline := time.Now().Add(3 * time.Second)
-	for !strings.Contains(b.port.Written(), "ls") {
-		if time.Now().After(deadline) {
-			t.Fatalf("the session of a reused name: %q", r.text())
-		}
-		time.Sleep(10 * time.Millisecond)
 	}
 }

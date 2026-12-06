@@ -25,7 +25,7 @@ const (
 // twoLinks is a valid mesh of lab-a with links to lab-b and lab-c.
 func twoLinks() *Mesh {
 	return &Mesh{Name: "lab-a", Key: NewMeshKey(), Links: []Link{
-		{ID: idB, Name: "lab-b", Address: "192.0.2.20:7300", Users: []string{"alice", "bob"}},
+		{ID: idB, Name: "lab-b", Address: "192.0.2.20:7300"},
 		{ID: idC},
 	}}
 }
@@ -46,7 +46,6 @@ func TestMeshConfigValidation(t *testing.T) {
 		{"a link without an ID", &Mesh{Name: "lab-a", Links: []Link{{Name: "lab-b"}}}, "needs the other hub's ID"},
 		{"too many links", many, "at most 32 links"},
 		{"address without a port", &Mesh{Name: "lab-a", Links: []Link{{ID: idB, Address: "lab-b"}}}, "want host:port"},
-		{"bad user", &Mesh{Name: "lab-a", Links: []Link{{ID: idB, Users: []string{"Bad Name"}}}}, "user name"},
 		{"bad holder grace", &Mesh{Name: "lab-a", HolderGrace: "soon"}, "holder_grace"},
 		{"holder grace over an hour", &Mesh{Name: "lab-a", HolderGrace: "61m"}, "at most 1h"},
 	}
@@ -77,9 +76,9 @@ func TestMeshCloneIsDeep(t *testing.T) {
 	}
 	cp := c.Clone()
 	cp.Mesh.Name = "lab-z"
-	cp.Mesh.Links[0].Users[0] = "mallory"
+	cp.Mesh.Links[0].Name = "lab-z"
 	cp.Mesh.Links[1].ID = idB
-	if c.Mesh.Name != "lab-a" || c.Mesh.Links[0].Users[0] != "alice" || c.Mesh.Links[1].ID != idC {
+	if c.Mesh.Name != "lab-a" || c.Mesh.Links[0].Name != "lab-b" || c.Mesh.Links[1].ID != idC {
 		t.Fatalf("changing the clone changed the original: %+v", c.Mesh)
 	}
 	if (&Config{}).Clone().Mesh != nil {
@@ -113,19 +112,6 @@ func TestMeshIdentityKept(t *testing.T) {
 	}
 }
 
-func TestCheckMeshUser(t *testing.T) {
-	for _, ok := range []string{"alice", "bob"} {
-		if err := CheckMeshUser(ok); err != nil {
-			t.Errorf("%q refused: %v", ok, err)
-		}
-	}
-	for _, bad := range []string{"local", "benchhub", "local@", "alice@lab-b", "local@LAB", "local@lab-b@lab-c"} {
-		if err := CheckMeshUser(bad); err == nil {
-			t.Errorf("%q accepted", bad)
-		}
-	}
-}
-
 func TestCheckHubName(t *testing.T) {
 	for _, ok := range []string{"lab-a", "a", "0", strings.Repeat("a", 32)} {
 		if err := CheckHubName(ok); err != nil {
@@ -139,31 +125,26 @@ func TestCheckHubName(t *testing.T) {
 	}
 }
 
-func TestAccessMeshLevel(t *testing.T) {
+func TestShareLevels(t *testing.T) {
 	const board = `targets:
   - name: b1
     consoles: [{name: shell, port: /dev/ttyUSB0}]
-    access: {mesh: %s}
+    share: {others: %s}
 `
 	c, err := load(t, fmt.Sprintf(board, "view"))
 	if err != nil {
-		t.Fatalf("mesh: view: %v", err)
+		t.Fatalf("others: view: %v", err)
 	}
-	if c.Targets[0].Access.Mesh != "view" {
-		t.Fatalf("access %+v", c.Targets[0].Access)
+	if c.Targets[0].Share.Others != "view" {
+		t.Fatalf("share %+v", c.Targets[0].Share)
 	}
-	if _, err := load(t, fmt.Sprintf(board, "owner")); err == nil || !strings.Contains(err.Error(), "mesh") {
-		t.Fatalf("mesh: owner: %v", err)
+	if _, err := load(t, fmt.Sprintf(board, "owner")); err == nil || !strings.Contains(err.Error(), "others") {
+		t.Fatalf("others: owner: %v", err)
 	}
-
-	c.dropGrants(&c.Targets[0], "alice")
-	if a := c.Targets[0].Access; a == nil || a.Mesh != "view" {
-		t.Fatalf("dropGrants dropped an access whose only setting is mesh: %+v", a)
-	}
-	tg := Target{Access: &Access{Mesh: "view", Grants: []Grant{{User: "alice", Level: "view"}}}}
-	c.dropGrants(&tg, "alice")
-	if tg.Access == nil || tg.Access.Mesh != "view" || tg.Access.Grants != nil {
-		t.Fatalf("after dropping alice's grant: %+v", tg.Access)
+	// A share that gives nothing is dropped.
+	c, err = load(t, fmt.Sprintf(board, "none"))
+	if err != nil || c.Targets[0].Share != nil {
+		t.Fatalf("others: none: %+v, %v", c.Targets[0].Share, err)
 	}
 }
 
@@ -186,19 +167,5 @@ func TestMeshIgnoreDropsOldestWhenFull(t *testing.T) {
 	}
 	if err := meshConfig(&Mesh{Name: "lab-a", Key: NewMeshKey(), Ignored: m.Ignored}).CheckMesh(); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// local@<hub> named the person at another hub's bench machine, who needed
-// no login there. Nobody is that any more, so a link that still lists one
-// is refused with a message saying why.
-func TestLinkUsersRefuseLocalAt(t *testing.T) {
-	const want = "local@lab-b is gone: users sign in by name now"
-	if err := CheckMeshUser("local@lab-b"); err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("CheckMeshUser: %v", err)
-	}
-	_, err := meshConfig(&Mesh{Name: "lab-a", Links: []Link{{ID: idB, Users: []string{"alice", "local@lab-b"}}}}).normalize()
-	if err == nil || !strings.Contains(err.Error(), want) || !strings.HasPrefix(err.Error(), "mesh: ") {
-		t.Fatalf("a link with local@lab-b: %v", err)
 	}
 }

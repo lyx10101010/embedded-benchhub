@@ -9,36 +9,39 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
 
-// ErrBadClaim refuses a user that a request from another hub says it is
-// for: a name no hub may speak for, an origin that is no hub name, or a
-// kind that is neither human nor agent.
-var ErrBadClaim = errors.New("this hub does not accept that user from another hub")
+// ErrBadClaim refuses who a request from another hub says it is for: an
+// origin that is no hub ID or name, a kind that is neither human nor
+// agent, or an owner's or agent's name or agent ID that no hub could
+// have.
+var ErrBadClaim = errors.New("this hub does not accept that caller from another hub")
 
-// Remote returns the principal of a user who signed in on the hub origin
-// and arrived here over the mesh. name is a user name; local, benchhub and
-// local@<hub>, which named the person at another hub's bench machine
-// before everyone signed in, are never accepted. kind is "human" or
-// "agent", as the other hub claims it, but a user of the same name on this
-// hub decides the kind, so another hub cannot pass an agent off as a
-// person. Admin and BLE are never set:
-// they are rights on the hub that granted them.
-func (a *Auth) Remote(name, kind, origin string) (Principal, error) {
+// Remote returns the principal of the owner (kind "human") or an agent
+// (kind "agent", with its ID) of the hub originID, called origin, that
+// arrived here over the mesh. Which hub a request comes from is what
+// the links' handshakes prove; the rest is as that hub says. Nothing of
+// another hub is ever this hub's owner: OriginID is always set.
+func (a *Auth) Remote(kind, agentID, name, originID, origin string) (Principal, error) {
+	if id, err := config.ParseHubID(originID); err != nil || id != originID {
+		return Principal{}, ErrBadClaim
+	}
 	if config.CheckHubName(origin) != nil {
 		return Principal{}, ErrBadClaim
 	}
-	if config.CheckUserName(name) != nil {
+	act := target.Actor{Kind: target.Kind(kind), Name: name, OriginID: originID, Origin: origin}
+	switch act.Kind {
+	case target.KindHuman:
+		if agentID != "" || name == "" || config.CheckOwnerName(name) != nil {
+			return Principal{}, ErrBadClaim
+		}
+	case target.KindAgent:
+		if config.CheckAgentID(agentID) != nil || config.CheckAgentName(name) != nil {
+			return Principal{}, ErrBadClaim
+		}
+		act.ID = agentID
+	default:
 		return Principal{}, ErrBadClaim
 	}
-	k := target.Kind(kind)
-	if k != target.KindHuman && k != target.KindAgent {
-		return Principal{}, ErrBadClaim
-	}
-	a.mu.RLock()
-	if u, ok := a.userLocked(name); ok {
-		k = u.Kind
-	}
-	a.mu.RUnlock()
-	return Principal{Actor: target.Actor{Kind: k, Name: name, Origin: origin, Claimed: target.Kind(kind)}}, nil
+	return Principal{Actor: act}, nil
 }
 
 // LinkTurn waits for the turn of a link handshake from the address from

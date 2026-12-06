@@ -72,8 +72,8 @@ How to work:
    console_expect. If it does not come, ask the human.
 9. Call release_control when you are done.
 
-Access: you are a named user, and the bench's owner decides per board what
-you may do. list_targets shows only the boards you may see, with
+Access: you are an agent of this hub, or of a hub this one shares boards
+with, and the bench's owner decides per board what you may do. list_targets shows only the boards you may see, with
 "your_level" on each: view (read only), operate (acquire control and
 write) or manage. A board you may not see is reported as not found. The
 code "forbidden" means your access does not allow what you tried, for
@@ -156,13 +156,13 @@ type Options struct {
 	// Fanout adds the boards of other hubs to list_targets; may be nil.
 	Fanout *api.Fanout
 	// Hub returns this hub's name, on the owner's side of the mesh: names
-	// of boards in what the tools print are qualified with it, as users
+	// of boards in what the tools print are qualified with it, as callers
 	// of other hubs address them.
 	Hub func() string
 	// FromContext takes the caller from the request's context
 	// (auth.From) instead of a bearer token, and answers in JSON: for the
 	// owner's side of the mesh, where the mesh dispatcher has put the
-	// user of another hub there.
+	// caller of another hub there.
 	FromContext bool
 }
 
@@ -197,7 +197,9 @@ func Handler(opts Options) http.Handler {
 		DisableLocalhostProtection: opts.FromContext,
 	})
 	info := func(p auth.Principal) *mcpauth.TokenInfo {
-		return &mcpauth.TokenInfo{UserID: p.Name, Scopes: []string{string(p.Kind)}, Extra: map[string]any{principalKey: p}}
+		// The user ID ties an MCP session to its caller: by ID, so a
+		// renamed agent keeps its session.
+		return &mcpauth.TokenInfo{UserID: string(p.Kind) + ":" + p.ID + "@" + p.OriginID, Scopes: []string{string(p.Kind)}, Extra: map[string]any{principalKey: p}}
 	}
 	verify := func(_ context.Context, token string, _ *http.Request) (*mcpauth.TokenInfo, error) {
 		p, ok := opts.Auth.Lookup(token)
@@ -208,12 +210,12 @@ func Handler(opts Options) http.Handler {
 	}
 	if opts.FromContext {
 		// The caller is the one the mesh dispatcher put in the context;
-		// a token in the request counts for nothing. Only a user of
-		// another hub, without rights on this one, comes this way, so a
-		// mistaken mount on the public port serves nobody.
+		// a token in the request counts for nothing. Only a caller of
+		// another hub, without rights of this hub's own, comes this way,
+		// so a mistaken mount on the public port serves nobody.
 		verify = func(_ context.Context, _ string, r *http.Request) (*mcpauth.TokenInfo, error) {
 			p, ok := auth.From(r.Context())
-			if !ok || p.Origin == "" || p.Admin {
+			if !ok || p.OriginID == "" {
 				return nil, mcpauth.ErrInvalidToken
 			}
 			return info(p), nil
@@ -314,8 +316,7 @@ type tools struct{ opts Options }
 // principalKey is where the verifier puts the caller in TokenInfo.Extra.
 const principalKey = "principal"
 
-// principalFrom recovers the caller, with the administrator and Bluetooth
-// permissions, from the verified bearer token.
+// principalFrom recovers the caller from the verified bearer token.
 func principalFrom(req *mcp.CallToolRequest) (auth.Principal, error) {
 	if req != nil && req.Extra != nil && req.Extra.TokenInfo != nil {
 		if p, ok := req.Extra.TokenInfo.Extra[principalKey].(auth.Principal); ok {
@@ -432,15 +433,15 @@ func (t *tools) listTargets(ctx context.Context, req *mcp.CallToolRequest, _ emp
 	for _, tg := range t.opts.Registry.Visible(a) {
 		out = append(out, api.Board{Status: t.statusFor(a, tg)})
 	}
-	// A user of another hub is shown this hub's boards only.
-	mesh := t.opts.Fanout != nil && who.Origin == ""
+	// A caller of another hub is shown this hub's boards only.
+	mesh := t.opts.Fanout != nil && who.OriginID == ""
 	if mesh {
 		out = append(out, t.opts.Fanout.Boards(ctx, who)...)
 	}
 	msg := fmt.Sprintf("you are %s\n%s", a, asJSON(out))
 	if mesh {
 		var down []string
-		for _, h := range t.opts.Fanout.States(who.Admin) {
+		for _, h := range t.opts.Fanout.States(who.IsOwner()) {
 			if h.State != "ok" {
 				down = append(down, fmt.Sprintf("%s (%s)", h.Name, h.State))
 			}

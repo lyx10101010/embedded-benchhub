@@ -55,7 +55,7 @@ func TestSetupCodeMatches(t *testing.T) {
 // A wrong setup code counts as a failed login of its address: the next
 // attempt from there waits, and other addresses do not.
 func TestSetupAttemptThrottlesWrongCodes(t *testing.T) {
-	a := New(nil)
+	a := New(Owner{}, nil)
 	clock, _ := fakeClock(a)
 	var slept time.Duration
 	a.throttle.sleep = func(d time.Duration) { slept += d; *clock = clock.Add(d) }
@@ -89,7 +89,7 @@ func TestSetupAttemptThrottlesWrongCodes(t *testing.T) {
 // Far too many wrong codes from one address are refused at once, like
 // logins.
 func TestSetupAttemptRefusedWhenTurnTooFar(t *testing.T) {
-	a := New(nil)
+	a := New(Owner{}, nil)
 	fakeClock(a)
 	a.throttle.sleep = func(time.Duration) {}
 	code := NewSetupCode()
@@ -109,7 +109,7 @@ func TestSetupAttemptRefusedWhenTurnTooFar(t *testing.T) {
 
 // An attempt that ends without checking a code does not count.
 func TestSetupAttemptCancelDoesNotCount(t *testing.T) {
-	a := New(nil)
+	a := New(Owner{}, nil)
 	fakeClock(a)
 	for range 50 {
 		at, err := a.BeginSetup("10.0.0.9")

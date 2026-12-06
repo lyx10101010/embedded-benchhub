@@ -23,8 +23,8 @@ const (
 
 // withBLE gives the bench a simulated Bluetooth adapter that hears two
 // devices: a development kit being tested, which is not one of the bench's
-// boards, and somebody's watch. Every harness user, and a second agent,
-// codex, may use Bluetooth. on lets agents use Bluetooth on this bench.
+// boards, and somebody's watch. A second agent, codex, is added. on lets
+// agents use Bluetooth on this bench.
 func withBLE(t *testing.T, on bool) (func(*config.Config, *fakedev.Device), *fakedev.Peripheral, *fakedev.Peripheral) {
 	devkit := fakedev.NewPeripheral("DevKit", devkitBLE)
 	watch := fakedev.NewPeripheral("Somebody's Watch", watchBLE)
@@ -34,10 +34,7 @@ func withBLE(t *testing.T, on bool) (func(*config.Config, *fakedev.Device), *fak
 	BLEAdapter = func() ble.Adapter { return radio }
 	t.Cleanup(func() { BLEAdapter = old })
 	return func(cfg *config.Config, _ *fakedev.Device) {
-		cfg.Users = append(cfg.Users, config.User{Name: "codex", Kind: config.KindAgent, Token: agent2Secret, BLE: true})
-		for i := range cfg.Users {
-			cfg.Users[i].BLE = true
-		}
+		cfg.Agents = append(cfg.Agents, config.Agent{ID: "c0dec0dec0dec0dec0dec0dec0dec0de", Name: "codex", Token: agent2Secret})
 		if on {
 			cfg.MCPToolsOn = append(cfg.MCPToolsOn, "ble")
 		}
@@ -187,8 +184,8 @@ func TestBluetoothIsOffForAgentsByDefault(t *testing.T) {
 	if devkit.Connected() {
 		t.Fatal("a refused connect reached the device")
 	}
-	if code, raw := b.raw("GET", "/api/v1/ble/scan?seconds=1", viewerSecret); code != http.StatusOK || !strings.Contains(raw, devkitBLE) {
-		t.Fatalf("viewer scan: %d %s", code, raw)
+	if code, raw := b.raw("GET", "/api/v1/ble/scan?seconds=1", humanSecret); code != http.StatusOK || !strings.Contains(raw, devkitBLE) {
+		t.Fatalf("the owner scans: %d %s", code, raw)
 	}
 	if code, body := b.rest("POST", "/api/v1/ble/connect", humanSecret, map[string]any{"address": devkitBLE}); code != http.StatusOK || body["connected"] != true {
 		t.Fatalf("a person connects: %d %v", code, body)
@@ -217,59 +214,6 @@ func TestBluetoothIsOffForAgentsByDefault(t *testing.T) {
 	}
 	if code, raw := b.raw("GET", "/api/v1/ble/connections", agentSecret); code != http.StatusOK || !strings.Contains(raw, `"name":"alice"`) {
 		t.Fatalf("agent lists connections: %d %s", code, raw)
-	}
-}
-
-// Bluetooth reaches every device in range, so a user needs an
-// administrator's leave to use it, over REST and MCP alike.
-func TestBLENeedsPermission(t *testing.T) {
-	setup, devkit, _ := withBLE(t, true)
-	b := newDisconnectedBench(t, setup, func(cfg *config.Config, _ *fakedev.Device) {
-		for i := range cfg.Users {
-			if cfg.Users[i].Name == "alice" || cfg.Users[i].Name == "claude" {
-				cfg.Users[i].BLE = false
-			}
-		}
-	})
-	const why = "Bluetooth is not turned on for you; an administrator can turn it on under Settings, Users"
-	for _, r := range []struct{ method, path string }{
-		{"GET", "/api/v1/ble/scan?seconds=1"},
-		{"GET", "/api/v1/ble/connections"},
-		{"POST", "/api/v1/ble/connect"},
-		{"GET", "/api/v1/ble/devices/" + devkitBLE + "/read?characteristic=2a19"},
-	} {
-		code, body := b.rest(r.method, r.path, humanSecret, map[string]any{"address": devkitBLE})
-		if code != http.StatusForbidden || body["code"] != "forbidden" || body["error"] != why {
-			t.Fatalf("alice %s %s without Bluetooth: %d %v", r.method, r.path, code, body)
-		}
-	}
-	cs := b.mcp(agentSecret)
-	for _, c := range []struct {
-		tool string
-		args map[string]any
-	}{
-		{"ble_scan", map[string]any{"seconds": 1}},
-		{"ble_connect", map[string]any{"address": devkitBLE}},
-		{"ble_connections", nil},
-	} {
-		if out, isErr := call(t, cs, c.tool, c.args); !isErr || out != "[forbidden] "+why {
-			t.Fatalf("claude %s without Bluetooth: %v %s", c.tool, isErr, out)
-		}
-	}
-	if devkit.Connected() {
-		t.Fatal("a refused connect reached the device")
-	}
-
-	for _, name := range []string{"alice", "claude"} {
-		if code, body := b.admin("PATCH", "/api/v1/admin/users/"+name, map[string]any{"ble": true}); code != http.StatusOK || body["ble"] != true {
-			t.Fatalf("turn Bluetooth on for %s: %d %v", name, code, body)
-		}
-	}
-	if code, raw := b.raw("GET", "/api/v1/ble/scan?seconds=1", humanSecret); code != http.StatusOK || !strings.Contains(raw, devkitBLE) {
-		t.Fatalf("alice scans with Bluetooth: %d %s", code, raw)
-	}
-	if out, isErr := call(t, cs, "ble_scan", map[string]any{"seconds": 1}); isErr || !strings.Contains(out, devkitBLE) {
-		t.Fatalf("claude scans with Bluetooth: %s", out)
 	}
 }
 
@@ -317,7 +261,7 @@ func TestBluetoothConnectionsHaveOwners(t *testing.T) {
 	if code, body := b.rest("GET", p+"/read?characteristic=2a19", viewerSecret, nil); code != http.StatusOK || body["hex"] != "64" {
 		t.Fatalf("read as a viewer: %d %v", code, body)
 	}
-	if code, raw := b.raw("GET", "/api/v1/ble/connections", agent2Secret); code != http.StatusOK || !strings.Contains(raw, `"owner":{"kind":"agent","name":"claude"}`) {
+	if code, raw := b.raw("GET", "/api/v1/ble/connections", agent2Secret); code != http.StatusOK || !strings.Contains(raw, `"owner":{"kind":"agent","id":"`+claudeID+`","name":"claude"}`) {
 		t.Fatalf("connections: %d %s", code, raw)
 	}
 	// The owner writes.

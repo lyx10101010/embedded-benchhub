@@ -15,14 +15,17 @@ import (
 
 // login is Login with the outcome as a bool, for tests that only care
 // whether a login worked.
+// name is ignored: the owner signs in with the password alone.
 func login(a *Auth, from, name, pw string) (string, Principal, bool) {
-	id, p, err := a.Login(from, name, pw)
+	_ = name
+	id, p, err := a.Login(from, pw)
 	return id, p, err == nil
 }
 
 // password is Password with the outcome as a bool.
 func password(a *Auth, from, name, pw string) (Principal, bool) {
-	p, err := a.Password(from, name, pw)
+	_ = name
+	p, err := a.Password(from, pw)
 	return p, err == nil
 }
 
@@ -55,89 +58,61 @@ func fakeClock(a *Auth) (clock *time.Time, attempt func(from, name, pw string, v
 }
 
 // Failed logins from one address slow down its next attempts, doubling up
-// to 5 s, whether the user is unknown or the password wrong. Other
-// addresses are not slowed, and a success starts over.
+// to 5 s, over the web and SSH alike, and a success starts over.
 func TestFailedLoginsSlowDown(t *testing.T) {
-	a := New(testUsers(t))
+	a := testAuth(t)
 	clock, attempt := fakeClock(a)
 
 	const lan = "192.0.2.10"
 	want := []time.Duration{0, 250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second, 5 * time.Second, 5 * time.Second}
 	for i, w := range want {
-		// Unknown users and wrong passwords alternate, over the web and SSH.
-		name := "nobody"
-		if i%2 == 1 {
-			name = "alice"
+		if d, ok := attempt(lan, "", "wrong-password", i%3 == 0); ok || d != w {
+			t.Fatalf("attempt %d: waited %v, ok %v; want %v", i+1, d, ok, w)
 		}
-		if d, ok := attempt(lan, name, "wrong-password", i%3 == 0); ok || d != w {
-			t.Fatalf("attempt %d (%s): waited %v, ok %v; want %v", i+1, name, d, ok, w)
-		}
-	}
-	if d, ok := attempt("192.0.2.11", "bob", "wrong-password", false); ok || d != 0 {
-		t.Fatalf("another address and name waited %v", d)
 	}
 	// The right password still waits its turn, then starts over.
-	if d, ok := attempt(lan, "alice", "alice-password", false); !ok || d != 5*time.Second {
+	if d, ok := attempt(lan, "", "alice-password", false); !ok || d != 5*time.Second {
 		t.Fatalf("right password: waited %v, ok %v", d, ok)
 	}
-	if d, ok := attempt(lan, "alice", "wrong-password", true); ok || d != 0 {
+	if d, ok := attempt(lan, "", "wrong-password", true); ok || d != 0 {
 		t.Fatalf("first failure after a success waited %v", d)
 	}
 	// Time that has passed counts toward the delay, and old failures are
 	// forgotten.
 	*clock = clock.Add(100 * time.Millisecond)
-	if d, _ := attempt(lan, "alice", "wrong-password", false); d != 150*time.Millisecond {
+	if d, _ := attempt(lan, "", "wrong-password", false); d != 150*time.Millisecond {
 		t.Fatalf("after 100 ms: waited %v, want 150ms", d)
 	}
 	*clock = clock.Add(forgetAfter + time.Second)
-	if d, _ := attempt(lan, "alice", "wrong-password", false); d != 0 {
+	if d, _ := attempt(lan, "", "wrong-password", false); d != 0 {
 		t.Fatalf("after %v: waited %v", forgetAfter, d)
 	}
 }
 
-// Failures also slow down the next attempts for the same user name, from
-// any address, whether the user exists or not. Signing in to one's own
-// account resets one's address but not the other account's delay.
-func TestFailedLoginsSlowDownPerName(t *testing.T) {
-	a := New(testUsers(t))
+// The hub has one password: failures slow down the next attempts from
+// any address, so guessing from many addresses gains nothing. The owner's
+// right password waits its turn too, then starts over.
+func TestFailedLoginsSlowDownFromAnywhere(t *testing.T) {
+	a := testAuth(t)
 	_, attempt := fakeClock(a)
-	guesses := func(name, net string) {
-		t.Helper()
-		want := []time.Duration{0, 250 * time.Millisecond, 500 * time.Millisecond, time.Second}
-		for i, w := range want {
-			if d, ok := attempt(fmt.Sprintf("%s.%d", net, i), name, "wrong-password", i%2 == 0); ok || d != w {
-				t.Fatalf("%s, attempt %d from a new address: waited %v, ok %v; want %v", name, i+1, d, ok, w)
-			}
+	want := []time.Duration{0, 250 * time.Millisecond, 500 * time.Millisecond, time.Second}
+	for i, w := range want {
+		if d, ok := attempt(fmt.Sprintf("198.51.100.%d", i), "", "wrong-password", i%2 == 0); ok || d != w {
+			t.Fatalf("attempt %d from a new address: waited %v, ok %v; want %v", i+1, d, ok, w)
 		}
 	}
-	guesses("bob", "198.51.100")
-
-	// From one address: a guess at bob, then the guesser's own login.
-	const from = "192.0.2.20"
-	if d, _ := attempt(from, "bob", "wrong-password", false); d != 2*time.Second {
-		t.Fatalf("fifth guess at bob waited %v, want 2s", d)
+	if d, ok := attempt("192.0.2.21", "", "alice-password", false); !ok || d != 2*time.Second {
+		t.Fatalf("the right password: waited %v, ok %v", d, ok)
 	}
-	if d, ok := attempt(from, "alice", "alice-password", false); !ok || d != 250*time.Millisecond {
-		t.Fatalf("own login waited %v, ok %v", d, ok)
+	if d, _ := attempt("192.0.2.22", "", "wrong-password", false); d != 0 {
+		t.Fatalf("a failure after the success waited %v", d)
 	}
-	if d, _ := attempt(from, "bob", "wrong-password", true); d != 4*time.Second-250*time.Millisecond {
-		t.Fatalf("guess at bob after an own login waited %v, want bob's 4s from his last failure", d)
-	}
-	// bob's own right password waits for his turn too, then starts over.
-	if d, ok := attempt("192.0.2.21", "bob", "bob-password", false); !ok || d != 5*time.Second {
-		t.Fatalf("bob's right password: waited %v, ok %v", d, ok)
-	}
-	if d, _ := attempt("192.0.2.22", "bob", "wrong-password", false); d != 0 {
-		t.Fatalf("bob after his success waited %v", d)
-	}
-	// A name nobody has is counted like a user's.
-	guesses("nobody", "203.0.113")
 }
 
 // Attempts from one address that arrive together take turns: each starts
 // a delay after the one before, instead of all after the same delay.
 func TestParallelLoginsTakeTurns(t *testing.T) {
-	a := New(testUsers(t))
+	a := testAuth(t)
 	clock := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	a.throttle.now = func() time.Time { return clock }
 	const n = 4
@@ -183,59 +158,33 @@ func TestParallelLoginsTakeTurns(t *testing.T) {
 	}
 }
 
-// A user name is remembered by a digest of fixed size: a name as long as
-// a request body takes no more memory than a short one.
-func TestLongNamesAreRememberedSmall(t *testing.T) {
-	a := New(testUsers(t))
-	_, attempt := fakeClock(a)
-	long := strings.Repeat("x", 1<<20)
-	if _, ok := attempt("192.0.2.50", long, "wrong-password", false); ok {
-		t.Fatal("a long unknown name logged in")
-	}
-	a.throttle.mu.Lock()
-	defer a.throttle.mu.Unlock()
-	if len(a.throttle.names) != 1 {
-		t.Fatalf("%d names remembered", len(a.throttle.names))
-	}
-	for k := range a.throttle.names {
-		if len(k) > 32 {
-			t.Fatalf("a name is remembered in %d bytes", len(k))
-		}
-	}
-}
-
 // A login refused because its turn is too far away fails with
-// ErrTooManyAttempts and says when to try again, for an unknown name as
-// for a user, and the refusal is logged with the name and address.
+// ErrTooManyAttempts and says when to try again, and the refusal is
+// logged with the address.
 func TestTooManyAttemptsIsReportedAndLogged(t *testing.T) {
-	a := New(testUsers(t))
+	a := testAuth(t)
 	var log bytes.Buffer
 	a.SetLogger(slog.New(slog.NewTextHandler(&log, nil)))
 	a.SetLoginBackoff(time.Minute, time.Minute)
 	clock := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	a.throttle.now = func() time.Time { return clock }
 	a.throttle.sleep = func(time.Duration) { t.Fatal("an attempt waited") }
-	long := strings.Repeat("y", 500)
-	for i, name := range []string{"bob", "nobody", long} {
-		from := fmt.Sprintf("192.0.2.%d", 60+i)
-		if _, _, err := a.Login(from, name, "wrong-password"); !errors.Is(err, ErrBadLogin) {
-			t.Fatalf("%.10s: first failure: %v", name, err)
-		}
-		// From another address, so only the name's turn is too far away.
-		other := fmt.Sprintf("198.51.100.%d", 60+i)
-		_, err := a.Password(other, name, "bob-password")
-		var many *TooManyAttemptsError
-		if !errors.As(err, &many) || !errors.Is(err, ErrTooManyAttempts) || errors.Is(err, ErrBadLogin) ||
-			many.RetryAfter != 30*time.Second || many.RetrySeconds() != 30 {
-			t.Fatalf("%.10s: refused attempt: %v", name, err)
-		}
-		line := log.String()
-		if !strings.Contains(line, "level=WARN") || !strings.Contains(line, "from="+other) ||
-			!strings.Contains(line, "user="+logName(name)) {
-			t.Fatalf("%.10s: log %q", name, line)
-		}
-		log.Reset()
+	if _, _, err := a.Login("192.0.2.60", "wrong-password"); !errors.Is(err, ErrBadLogin) {
+		t.Fatalf("first failure: %v", err)
 	}
+	// From another address, so only the owner's turn is too far away.
+	const other = "198.51.100.60"
+	_, err := a.Password(other, "alice-password")
+	var many *TooManyAttemptsError
+	if !errors.As(err, &many) || !errors.Is(err, ErrTooManyAttempts) || errors.Is(err, ErrBadLogin) ||
+		many.RetryAfter != 30*time.Second || many.RetrySeconds() != 30 {
+		t.Fatalf("refused attempt: %v", err)
+	}
+	line := log.String()
+	if !strings.Contains(line, "level=WARN") || !strings.Contains(line, "from="+other) || !strings.Contains(line, "via=ssh") {
+		t.Fatalf("log %q", line)
+	}
+	long := strings.Repeat("y", 500)
 	if got := logName(long); len(got) > 70 || !strings.HasSuffix(got, "…") {
 		t.Fatalf("a long name is logged as %q", got)
 	}
@@ -248,7 +197,7 @@ func TestTooManyAttemptsIsReportedAndLogged(t *testing.T) {
 // without a comparison: attempts sent together cannot queue up without
 // end.
 func TestLoginTurnsDoNotQueueWithoutEnd(t *testing.T) {
-	a := New(testUsers(t))
+	a := testAuth(t)
 	clock := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	a.throttle.now = func() time.Time { return clock }
 	var slept time.Duration
@@ -276,7 +225,7 @@ func TestLoginTurnsDoNotQueueWithoutEnd(t *testing.T) {
 // A flood of failures from many addresses does not grow memory without
 // end.
 func TestFailedLoginsMemoryIsBounded(t *testing.T) {
-	a := quick(New(nil))
+	a := quick(New(Owner{}, nil))
 	compare := compareHash
 	t.Cleanup(func() { compareHash = compare })
 	compareHash = func([]byte, []byte) error { return errors.New("mismatch") }
@@ -296,7 +245,7 @@ func TestFailedLoginsMemoryIsBounded(t *testing.T) {
 // At most four password comparisons run at once, however many logins
 // arrive together.
 func TestPasswordComparisonsAreBounded(t *testing.T) {
-	a := quick(New(testUsers(t)))
+	a := quick(testAuth(t))
 	compare := compareHash
 	t.Cleanup(func() { compareHash = compare })
 	var mu sync.Mutex

@@ -81,25 +81,16 @@ type meshLine struct {
 	recA, recB, recC *recorder
 }
 
-// lineOpts changes the links of a line before it starts.
-type lineOpts struct {
-	cFromB, bFromA []string // the link's users
-	cUsers         []auth.User
-}
+// lineOpts changes a line before it starts; nothing yet.
+type lineOpts struct{}
 
 func newLine(t *testing.T, o lineOpts) *meshLine {
 	t.Helper()
 	l := &meshLine{a: newHub(t, "lab-a", 1), b: newHub(t, "lab-b", 2), c: newHub(t, "lab-c", 3)}
+	_ = o
 	l.recA, l.recB, l.recC = &recorder{}, &recorder{}, &recorder{}
-	if o.cUsers != nil {
-		l.c.tweak = func(opts *Options) { opts.Auth.SetUsers(o.cUsers) }
-	}
-	cb := l.c.to(l.b, false)
-	cb.Users = o.cFromB
-	l.cn = l.c.start(t, cb)
-	ba := l.b.to(l.a, false)
-	ba.Users = o.bFromA
-	l.bn = l.b.start(t, ba, l.b.to(l.c, true))
+	l.cn = l.c.start(t, l.c.to(l.b, false))
+	l.bn = l.b.start(t, l.b.to(l.a, false), l.b.to(l.c, true))
 	l.an = l.a.start(t, l.a.to(l.b, true))
 	l.an.SetInbound(l.recA)
 	l.bn.SetInbound(l.recB)
@@ -110,11 +101,16 @@ func newLine(t *testing.T, o lineOpts) *meshLine {
 	return l
 }
 
+// agentID is the ID of the agents of these tests.
+const agentID = "a9e47a9e47a9e47a9e47a9e47a9e47a9"
+
+// principalOf is the owner (kind human) or an agent of this hub, called
+// name.
 func principalOf(kind, name string) auth.Principal {
 	var p auth.Principal
 	p.Kind, p.Name = "human", name
 	if kind == "agent" {
-		p.Kind = "agent"
+		p.Kind, p.ID = "agent", agentID
 	}
 	return p
 }
@@ -172,8 +168,14 @@ func TestRequestReachesOwnerTwoHops(t *testing.T) {
 	}
 	rec := decodeRecorded(t, b)
 	p := rec.Principal
-	if p == nil || p.Kind != "human" || p.Name != "alice" || p.Origin != "lab-a" || p.Admin || p.BLE {
+	if p == nil || p.Kind != "human" || p.Name != "alice" || p.OriginID != l.a.id || p.Origin != "lab-a" || p.IsOwner() || p.MayUseBLE() {
 		t.Fatalf("principal at lab-c: %+v", p)
+	}
+	// An agent arrives with its ID.
+	rt, _ = l.an.Transport(principalOf("agent", "claude"), "lab-c")
+	_, b = get(t, rt, "/x", nil)
+	if p := decodeRecorded(t, b).Principal; p == nil || p.Kind != "agent" || p.ID != agentID || p.Name != "claude" || p.OriginID != l.a.id {
+		t.Fatalf("agent at lab-c: %+v", p)
 	}
 	if rec.Path != "/api/v1/targets/board" {
 		t.Errorf("path %q", rec.Path)
@@ -188,10 +190,16 @@ func TestRequestReachesOwnerTwoHops(t *testing.T) {
 		t.Errorf("lab-b's own handler got %d requests in transit", n)
 	}
 
-	// The person on a loopback GDB port is nobody's account and goes
-	// nowhere else.
+	// The person on a loopback GDB port did not sign in and goes nowhere
+	// else.
 	if _, err := l.an.Transport(auth.LocalAdmin(), "lab-c"); err == nil {
 		t.Fatal("the person on a GDB port was sent to another hub")
+	}
+	// Nor is benchhub itself, by its ID, whatever it is called.
+	sys := auth.System()
+	sys.Name = "alice"
+	if _, err := l.an.Transport(sys, "lab-c"); err == nil {
+		t.Fatal("benchhub itself was sent to another hub")
 	}
 }
 
@@ -207,8 +215,9 @@ func TestTransportSendsNoCredentials(t *testing.T) {
 	h.Set("X-Benchhub-Local", "1")
 	h.Set("Proxy-Authorization", "Basic YWxpY2U6cGFzcw==")
 	// Forged mesh headers from the edge request are replaced.
-	h.Set(HeaderUser, "boss")
-	h.Set(HeaderOrigin, "lab-x")
+	h.Set(HeaderName, "boss")
+	h.Set(HeaderAgent, agentID)
+	h.Set(HeaderOrigin, "00000000000000000000000000000009")
 	resp, b := get(t, rt, "/ws/targets/board/consoles/uart?ticket=x&keep=1", h)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status %d: %s", resp.StatusCode, b)
@@ -225,127 +234,8 @@ func TestTransportSendsNoCredentials(t *testing.T) {
 	if strings.Contains(string(b), "s3cr3t") || strings.Contains(string(b), "alice-token") {
 		t.Errorf("a credential reached lab-c: %s", b)
 	}
-	if p := rec.Principal; p == nil || p.Name != "alice" || p.Origin != "lab-a" {
+	if p := rec.Principal; p == nil || p.Name != "alice" || p.ID != "" || p.OriginID != l.a.id || p.Origin != "lab-a" {
 		t.Errorf("principal %+v", p)
-	}
-}
-
-func TestClaimRefusedAtOwnerAndTransit(t *testing.T) {
-	t.Run("owner", func(t *testing.T) {
-		l := newLine(t, lineOpts{cFromB: []string{"alice"}})
-		rt, err := l.an.Transport(principalOf("human", "bob"), "lab-c")
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp, b := get(t, rt, "/x", nil)
-		msg, code := decodeErr(t, b)
-		if resp.StatusCode != http.StatusForbidden || code != "forbidden" || msg != "lab-c does not let lab-b speak for bob here" {
-			t.Fatalf("bob at lab-c: %d %q %q", resp.StatusCode, code, msg)
-		}
-		if l.recC.hits.Load() != 0 {
-			t.Error("lab-c's handler ran for a refused claim")
-		}
-		evs := l.c.eventsOf("claim_refused")
-		if len(evs) != 1 || evs[0].Hub != "lab-b" || !strings.Contains(evs[0].Detail, "lab-c does not let lab-b speak for bob here") {
-			t.Fatalf("claim_refused events on lab-c: %+v", evs)
-		}
-		// alice is allowed.
-		rt, _ = l.an.Transport(principalOf("human", "alice"), "lab-c")
-		if resp, b := get(t, rt, "/x", nil); resp.StatusCode != http.StatusOK {
-			t.Fatalf("alice at lab-c: %d %s", resp.StatusCode, b)
-		}
-	})
-	t.Run("transit", func(t *testing.T) {
-		l := newLine(t, lineOpts{bFromA: []string{"alice"}})
-		rt, err := l.an.Transport(principalOf("human", "bob"), "lab-c")
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp, b := get(t, rt, "/x", nil)
-		msg, code := decodeErr(t, b)
-		if resp.StatusCode != http.StatusForbidden || code != "forbidden" || msg != "lab-b does not let lab-a speak for bob here" {
-			t.Fatalf("bob through lab-b: %d %q %q", resp.StatusCode, code, msg)
-		}
-		if n := l.recC.hits.Load(); n != 0 {
-			t.Fatalf("lab-c's handler got %d requests refused at lab-b", n)
-		}
-		if evs := l.b.eventsOf("claim_refused"); len(evs) != 1 || evs[0].Hub != "lab-a" {
-			t.Fatalf("claim_refused events on lab-b: %+v", evs)
-		}
-	})
-}
-
-// Narrowing a live link's users applies to its next request at once,
-// and the link stays up: no stream on it is dropped.
-func TestUsersEditAppliesToLiveLink(t *testing.T) {
-	l := newLine(t, lineOpts{})
-	since := linkTo(l.cn, l.b.id).Since
-	rt, err := l.an.Transport(principalOf("human", "bob"), "lab-c")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp, b := get(t, rt, "/x", nil); resp.StatusCode != http.StatusOK {
-		t.Fatalf("bob before the edit: %d %s", resp.StatusCode, b)
-	}
-	cb := l.c.to(l.b, false)
-	cb.Users = []string{"alice"}
-	if err := l.cn.SetConfig(l.c.config(cb)); err != nil {
-		t.Fatal(err)
-	}
-	resp, b := get(t, rt, "/x", nil)
-	if msg, code := decodeErr(t, b); resp.StatusCode != http.StatusForbidden || code != "forbidden" ||
-		msg != "lab-c does not let lab-b speak for bob here" {
-		t.Fatalf("bob after lab-c narrowed the link: %d %q %q", resp.StatusCode, code, msg)
-	}
-	rt, _ = l.an.Transport(principalOf("human", "alice"), "lab-c")
-	if resp, b := get(t, rt, "/x", nil); resp.StatusCode != http.StatusOK {
-		t.Fatalf("alice after the edit: %d %s", resp.StatusCode, b)
-	}
-	if st := linkTo(l.cn, l.b.id); st.State != "connected" || !st.Since.Equal(since) || len(l.c.eventsOf("link_down")) != 0 {
-		t.Fatalf("the users edit restarted lab-c's link to lab-b: %+v", st)
-	}
-	if n := l.recC.hits.Load(); n != 2 {
-		t.Fatalf("lab-c's handler ran %d times, want 2 (bob before, alice after)", n)
-	}
-}
-
-// A page or an agent polling a board list it may not see makes one
-// refused claim every few seconds. Each is refused, but the activity log
-// gets one entry per neighbour and user in claimWindow, and the next one
-// counts those it left out.
-func TestClaimRefusedRateLimited(t *testing.T) {
-	l := newLine(t, lineOpts{cFromB: []string{"alice"}})
-	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
-	l.cn.refusals.setClock(func() time.Time { return now })
-	refused := func(user string) {
-		t.Helper()
-		rt, err := l.an.Transport(principalOf("human", user), "lab-c")
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp, b := get(t, rt, "/x", nil)
-		if msg, _ := decodeErr(t, b); resp.StatusCode != http.StatusForbidden || msg != "lab-c does not let lab-b speak for "+user+" here" {
-			t.Fatalf("%s at lab-c: %d %s", user, resp.StatusCode, b)
-		}
-	}
-	for range 5 {
-		refused("bob")
-	}
-	if evs := l.c.eventsOf("claim_refused"); len(evs) != 1 {
-		t.Fatalf("5 refusals of bob in a row logged %d events: %+v", len(evs), evs)
-	}
-	refused("carol") // another user has an entry of their own
-	if evs := l.c.eventsOf("claim_refused"); len(evs) != 2 || !strings.Contains(evs[1].Detail, "carol") {
-		t.Fatalf("carol: %+v", evs)
-	}
-	if n := l.recC.hits.Load(); n != 0 {
-		t.Fatalf("lab-c's handler ran %d times for refused claims", n)
-	}
-	now = now.Add(claimWindow)
-	refused("bob")
-	evs := l.c.eventsOf("claim_refused")
-	if len(evs) != 3 || !strings.Contains(evs[2].Detail, "bob") || !strings.Contains(evs[2].Detail, "4 more refused") {
-		t.Fatalf("bob after the window: %+v", evs)
 	}
 }
 
@@ -376,30 +266,37 @@ func rawRequest(t *testing.T, from *Node, to string, h map[string]string) (*http
 	return resp, b
 }
 
-func claimHeaders(user, kind, origin, via string) map[string]string {
-	return map[string]string{
-		HeaderTo: "lab-c", HeaderUser: user, HeaderKind: kind, HeaderOrigin: origin, HeaderVia: via,
+// claimHeaders are the mesh headers of a request for lab-c from the
+// owner (agent empty) or an agent of the hub originID, called origin.
+func claimHeaders(kind, agent, name, originID, origin, via string) map[string]string {
+	h := map[string]string{
+		HeaderTo: "lab-c", HeaderKind: kind, HeaderName: name, HeaderOrigin: originID, HeaderOriginName: origin, HeaderVia: via,
 	}
+	if agent != "" {
+		h[HeaderAgent] = agent
+	}
+	return h
 }
 
 func TestClaimNames(t *testing.T) {
-	l := newLine(t, lineOpts{cUsers: []auth.User{{Name: "boss", Kind: "human", Admin: true, BLE: true, Token: "boss-token-0123456789"}}})
-	refused := []struct{ user, kind, origin string }{
-		{"local", "human", "lab-a"},
-		{"benchhub", "human", "lab-a"},
-		{"Bad Name", "human", "lab-a"},
-		{"", "human", "lab-a"},
-		{"local@lab-x", "human", "lab-a"},
-		{"alice", "admin", "lab-a"},
-		{"alice", "human", "Lab A"},
-		// No user of another hub signed in to this one.
-		{"alice", "human", "lab-c"},
-		{"local@lab-c", "human", "lab-c"},
-		// The person at lab-a's bench machine is nobody special any more.
-		{"local@lab-a", "human", "lab-a"},
+	l := newLine(t, lineOpts{})
+	refused := []struct{ kind, agent, name, originID, origin string }{
+		{"human", "", "local", l.a.id, "lab-a"},
+		{"human", "", "benchhub", l.a.id, "lab-a"},
+		{"human", "", "", l.a.id, "lab-a"},
+		{"human", agentID, "alice", l.a.id, "lab-a"},
+		{"agent", "", "claude", l.a.id, "lab-a"},
+		{"agent", "nope", "claude", l.a.id, "lab-a"},
+		{"agent", agentID, "Bad Name", l.a.id, "lab-a"},
+		{"admin", "", "alice", l.a.id, "lab-a"},
+		{"human", "", "alice", l.a.id, "Lab A"},
+		{"human", "", "alice", "lab-a", "lab-a"},
+		{"human", "", "alice", "", "lab-a"},
+		// Nobody of this hub arrives from another one.
+		{"human", "", "alice", l.c.id, "lab-c"},
 	}
 	for _, c := range refused {
-		resp, b := rawRequest(t, l.bn, "lab-c", claimHeaders(c.user, c.kind, c.origin, "lab-a,lab-b"))
+		resp, b := rawRequest(t, l.bn, "lab-c", claimHeaders(c.kind, c.agent, c.name, c.originID, c.origin, "lab-a,lab-b"))
 		if _, code := decodeErr(t, b); resp.StatusCode != http.StatusForbidden || code != "forbidden" {
 			t.Errorf("claim %+v: %d %s", c, resp.StatusCode, b)
 		}
@@ -408,44 +305,67 @@ func TestClaimNames(t *testing.T) {
 		t.Fatalf("lab-c's handler ran %d times for refused names", n)
 	}
 
-	h := claimHeaders("alice", "human", "lab-a", "lab-a,lab-b")
+	h := claimHeaders("human", "", "alice", l.a.id, "lab-a", "lab-a,lab-b")
 	h["X-Benchhub-Local"] = "1"
 	h["Benchhub-Mesh-Admin"] = "true"
 	resp, b := rawRequest(t, l.bn, "lab-c", h)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("alice@lab-a: %d %s", resp.StatusCode, b)
+		t.Fatalf("lab-a's owner: %d %s", resp.StatusCode, b)
 	}
 	rec := decodeRecorded(t, b)
-	if p := rec.Principal; p == nil || p.Name != "alice" || p.Admin || p.BLE || p.Origin != "lab-a" {
-		t.Fatalf("alice@lab-a: %+v", p)
+	if p := rec.Principal; p == nil || p.Name != "alice" || p.IsOwner() || p.MayUseBLE() || p.OriginID != l.a.id {
+		t.Fatalf("lab-a's owner: %+v", p)
 	}
 	if rec.Local {
 		t.Fatal("a stream with X-Benchhub-Local and Host localhost counts as the bench machine's browser")
 	}
-
-	// An administrator of lab-c, claimed from another hub, is no
-	// administrator here.
-	_, b = rawRequest(t, l.bn, "lab-c", claimHeaders("boss", "human", "lab-a", "lab-a,lab-b"))
-	if p := decodeRecorded(t, b).Principal; p == nil || p.Name != "boss" || p.Admin || p.BLE {
-		t.Fatalf("boss claimed from lab-a: %+v", p)
-	}
 }
 
-func TestClaimedKindIgnoredForKnownAgent(t *testing.T) {
-	l := newLine(t, lineOpts{cUsers: []auth.User{{Name: "claude", Kind: "agent", Token: "claude-token-0123456789"}}})
-	rt, err := l.an.Transport(principalOf("human", "claude"), "lab-c")
-	if err != nil {
-		t.Fatal(err)
+// A neighbour vouches for the requests it starts itself: one whose Via
+// names only that neighbour is for its own owner or agents, which its
+// handshake proved. One that claims to come from another hub's owner
+// straight from the neighbour is refused, and logged once in a while.
+func TestClaimFromTheNeighbourIsItsOwn(t *testing.T) {
+	l := newLine(t, lineOpts{})
+	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	l.cn.refusals.setClock(func() time.Time { return now })
+	refused := func(origin string) {
+		t.Helper()
+		resp, b := rawRequest(t, l.bn, "lab-c", claimHeaders("human", "", "mallory", origin, "lab-a", "lab-b"))
+		if msg, code := decodeErr(t, b); resp.StatusCode != http.StatusForbidden || code != "forbidden" ||
+			msg != "lab-b sent a request for hub "+origin+" as its own" {
+			t.Fatalf("lab-b as %s: %d %s", origin, resp.StatusCode, b)
+		}
 	}
-	_, b := get(t, rt, "/x", nil)
-	if p := decodeRecorded(t, b).Principal; p == nil || p.Kind != "agent" || p.Name != "claude" {
-		t.Fatalf("claude claimed human at lab-c: %+v", p)
+	for range 5 {
+		refused(l.a.id)
+	}
+	if evs := l.c.eventsOf("claim_refused"); len(evs) != 1 || evs[0].Hub != "lab-b" {
+		t.Fatalf("5 refusals in a row logged %d events: %+v", len(evs), evs)
+	}
+	refused("00000000000000000000000000000009") // another hub has an entry of its own
+	if evs := l.c.eventsOf("claim_refused"); len(evs) != 2 {
+		t.Fatalf("another hub: %+v", evs)
+	}
+	now = now.Add(claimWindow)
+	refused(l.a.id)
+	evs := l.c.eventsOf("claim_refused")
+	if len(evs) != 3 || !strings.Contains(evs[2].Detail, "4 more refused") {
+		t.Fatalf("after the window: %+v", evs)
+	}
+	if n := l.recC.hits.Load(); n != 0 {
+		t.Fatalf("lab-c's handler ran %d times for refused claims", n)
+	}
+	// lab-b's own owner is fine.
+	resp, b := rawRequest(t, l.bn, "lab-c", claimHeaders("human", "", "bob", l.b.id, "lab-b", "lab-b"))
+	if p := decodeRecorded(t, b).Principal; resp.StatusCode != http.StatusOK || p == nil || p.OriginID != l.b.id {
+		t.Fatalf("lab-b's owner: %d %s", resp.StatusCode, b)
 	}
 }
 
 func TestViaLoop(t *testing.T) {
 	l := newLine(t, lineOpts{})
-	resp, b := rawRequest(t, l.bn, "lab-c", claimHeaders("alice", "human", "lab-a", "lab-a,lab-c,lab-b"))
+	resp, b := rawRequest(t, l.bn, "lab-c", claimHeaders("human", "", "alice", l.a.id, "lab-a", "lab-a,lab-c,lab-b"))
 	if _, code := decodeErr(t, b); resp.StatusCode != http.StatusLoopDetected || code != "mesh_loop" {
 		t.Fatalf("Via with lab-c: %d %s", resp.StatusCode, b)
 	}
@@ -453,7 +373,7 @@ func TestViaLoop(t *testing.T) {
 	for i := range 16 {
 		hubs = append(hubs, fmt.Sprintf("hub-%d", i))
 	}
-	resp, b = rawRequest(t, l.bn, "lab-c", claimHeaders("alice", "human", "lab-a", strings.Join(hubs, ",")))
+	resp, b = rawRequest(t, l.bn, "lab-c", claimHeaders("human", "", "alice", l.a.id, "lab-a", strings.Join(hubs, ",")))
 	if _, code := decodeErr(t, b); resp.StatusCode != http.StatusLoopDetected || code != "mesh_loop" {
 		t.Fatalf("Via of 16: %d %s", resp.StatusCode, b)
 	}
@@ -461,12 +381,12 @@ func TestViaLoop(t *testing.T) {
 		t.Fatalf("lab-c's handler ran %d times for loops", n)
 	}
 	// Fifteen is fine.
-	resp, b = rawRequest(t, l.bn, "lab-c", claimHeaders("alice", "human", "lab-a", strings.Join(hubs[:15], ",")))
+	resp, b = rawRequest(t, l.bn, "lab-c", claimHeaders("human", "", "alice", l.a.id, "lab-a", strings.Join(hubs[:15], ",")))
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("Via of 15: %d %s", resp.StatusCode, b)
 	}
 	// A request for a hub that lab-c cannot reach answers that.
-	h := claimHeaders("alice", "human", "lab-a", "lab-a,lab-b")
+	h := claimHeaders("human", "", "alice", l.a.id, "lab-a", "lab-a,lab-b")
 	h[HeaderTo] = "lab-z"
 	resp, b = rawRequest(t, l.bn, "lab-c", h)
 	if _, code := decodeErr(t, b); resp.StatusCode != http.StatusBadGateway || code != "mesh_unreachable" {
@@ -486,7 +406,7 @@ func TestTransportErrors(t *testing.T) {
 		t.Fatalf("Transport for benchhub: %v", err)
 	}
 	remote := principalOf("human", "alice")
-	remote.Origin = "lab-x"
+	remote.OriginID, remote.Origin = "00000000000000000000000000000009", "lab-x"
 	_, err = l.an.Transport(remote, "lab-c")
 	if !errors.As(err, &me) || me.MeshCode() != "forbidden" {
 		t.Fatalf("Transport for a user of another hub: %v", err)
@@ -494,6 +414,11 @@ func TestTransportErrors(t *testing.T) {
 	_, err = l.an.Transport(principalOf("human", ""), "lab-c")
 	if !errors.As(err, &me) || me.MeshCode() != "forbidden" {
 		t.Fatalf("Transport for nobody: %v", err)
+	}
+	noID := principalOf("agent", "claude")
+	noID.ID = ""
+	if _, err = l.an.Transport(noID, "lab-c"); !errors.As(err, &me) || me.MeshCode() != "forbidden" {
+		t.Fatalf("Transport for an agent without an ID: %v", err)
 	}
 	_, err = l.an.Transport(principalOf("human", "alice"), "lab-a")
 	if !errors.As(err, &me) || me.MeshCode() != "mesh_unreachable" {
@@ -570,8 +495,8 @@ func TestTransitCarriesUpgradeAndBody(t *testing.T) {
 // The mesh header names are the wire protocol; api strips the same names
 // from public requests without importing this package.
 func TestHeaderNames(t *testing.T) {
-	want := []string{"Benchhub-Mesh-To", "Benchhub-Mesh-User", "Benchhub-Mesh-Kind", "Benchhub-Mesh-Origin", "Benchhub-Mesh-Via"}
-	got := []string{HeaderTo, HeaderUser, HeaderKind, HeaderOrigin, HeaderVia}
+	want := []string{"Benchhub-Mesh-To", "Benchhub-Mesh-Origin", "Benchhub-Mesh-Origin-Name", "Benchhub-Mesh-Kind", "Benchhub-Mesh-Agent", "Benchhub-Mesh-Name", "Benchhub-Mesh-Via"}
+	got := meshHeaders
 	for i := range want {
 		if got[i] != want[i] || http.CanonicalHeaderKey(got[i]) != got[i] {
 			t.Errorf("header %d: %q, want %q", i, got[i], want[i])
@@ -609,11 +534,11 @@ func TestClaimNeedsTheLinksSession(t *testing.T) {
 	if s == nil {
 		t.Fatal("b has no session with lab-a")
 	}
-	if why, ok := bn.checkClaim(s, "alice"); !ok {
+	if why, ok := bn.checkClaim(s, a.id, []string{"lab-a"}); !ok {
 		t.Fatalf("the live session is refused: %s", why)
 	}
 	other := &session{n: bn, id: a.id, hub: "lab-a", gen: s.gen}
-	if why, ok := bn.checkClaim(other, "alice"); ok || why == "" {
+	if why, ok := bn.checkClaim(other, a.id, []string{"lab-a"}); ok || why == "" {
 		t.Fatalf("a session that is not the link's served a claim (%q)", why)
 	}
 }

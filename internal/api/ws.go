@@ -34,7 +34,8 @@ type wsMessage struct {
 	Error   string                `json:"error,omitempty"`
 	Code    string                `json:"code,omitempty"`
 	Lost    int64                 `json:"lost,omitempty"`
-	Admin   bool                  `json:"admin,omitempty"`
+	// Owner says the stream is this hub's owner's, in hello.
+	Owner bool `json:"owner,omitempty"`
 
 	// Client to server.
 	Data string `json:"data,omitempty"`
@@ -134,14 +135,12 @@ func (s *Server) serveConsole(w http.ResponseWriter, r *http.Request, p auth.Pri
 
 	ctl := t.ControlFor(actor)
 	st := console.Status()
-	if send(wsMessage{Type: "hello", You: &actor, Admin: p.Admin, Control: &ctl, Status: &st}) != nil {
+	if send(wsMessage{Type: "hello", You: &actor, Owner: p.IsOwner(), Control: &ctl, Status: &st}) != nil {
 		return
 	}
 
-	// gone ends the stream of a user who was removed meanwhile; the page
-	// shows why, and signing in again fails. A renamed user's stream ends
-	// too, since it was opened under the old name, and the page opens it
-	// again under the new one.
+	// gone ends the stream of an agent that was removed meanwhile, or of
+	// a token or password that was replaced; the page shows why.
 	gone := func() { s.endUserGone(p, send, conn) }
 	go s.wsReader(ctx, cancel, conn, t, console.Name(), p, send, gone)
 
@@ -249,29 +248,24 @@ func latestEvent(t *target.Target) (target.Event, int64) {
 	return e, e.Seq
 }
 
-// errUserGone ends the stream of a user who was removed.
-var errUserGone = errors.New("your user was removed from this bench; sign in again")
+// errUserGone ends the stream of an agent that was removed, or of a
+// browser session that ended, for example with a new password.
+var errUserGone = errors.New("you are signed out of this hub: the agent was removed or the password changed; sign in again")
 
 // errTokenReplaced ends a stream opened with a token that was replaced.
 var errTokenReplaced = errors.New("the token this connection signed in with was replaced; sign in with the new one")
 
-// endUserGone ends conn, the stream of p's user, who is gone meanwhile.
-// A removed user's page shows why, and signing in again fails. A renamed
-// user's stream was opened under the old name: the page is told the new
-// one and opens the stream again, as the session follows the rename.
+// endUserGone ends conn, the stream of p, who is gone meanwhile: a
+// removed agent, a replaced token or an ended session. The page shows
+// why.
 func (s *Server) endUserGone(p auth.Principal, send func(wsMessage) error, conn *websocket.Conn) {
-	if to, ok := s.Auth.RenamedTo(p); ok {
-		_ = send(wsMessage{Type: "error", Error: "your user was renamed to " + to + "; reconnecting", Code: "renamed"})
-		_ = conn.Close(websocket.StatusNormalClosure, "user renamed")
-		return
-	}
 	if s.Auth.TokenReplaced(p) {
 		_ = send(wsMessage{Type: "error", Error: errTokenReplaced.Error(), Code: "unauthorized"})
 		_ = conn.Close(websocket.StatusPolicyViolation, "token replaced")
 		return
 	}
 	_ = send(wsMessage{Type: "error", Error: errUserGone.Error(), Code: "unauthorized"})
-	_ = conn.Close(websocket.StatusPolicyViolation, "user removed")
+	_ = conn.Close(websocket.StatusPolicyViolation, "signed out")
 }
 
 // wsReader acts on the browser's messages as p's user is configured at

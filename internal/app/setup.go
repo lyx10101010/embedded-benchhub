@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/api"
 	"github.com/lyx10101010/embedded-benchhub/internal/auth"
@@ -23,15 +22,10 @@ const setupCodeFile = "setup-code.txt"
 // and command-line sessions across restarts.
 const sessionsFile = "sessions.json"
 
-// setupNeededIn says no user of c can sign in to the page as an
-// administrator: there is no person with the admin flag and a password.
+// setupNeededIn says nobody can sign in to the page of c: the owner has
+// no password.
 func setupNeededIn(c *config.Config) bool {
-	for _, u := range c.Users {
-		if u.Admin && u.Kind == config.KindHuman && u.PasswordHash != "" {
-			return false
-		}
-	}
-	return true
+	return !c.HasOwnerPassword()
 }
 
 // besideConfig is the path of name in the folder of the configuration
@@ -98,8 +92,8 @@ func (a *App) SetupCode() string {
 	return a.setupCode
 }
 
-// SetupNeeded says no user can sign in to the page as an administrator,
-// so the page offers setup.
+// SetupNeeded says the owner has no password, so nobody can sign in to
+// the page and the page offers setup.
 func (a *App) SetupNeeded() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -131,16 +125,17 @@ func (a *App) announceSetupLocked() {
 		url = st.Addresses[0].Base + "/"
 	}
 	if a.announce != nil {
-		_, _ = fmt.Fprintf(a.announce, "Setup: open %s and enter the setup code %s to create the first administrator\n", url, a.setupCode)
+		_, _ = fmt.Fprintf(a.announce, "Setup: open %s and enter the setup code %s to set the owner's password\n", url, a.setupCode)
 	}
-	a.logger.Info(fmt.Sprintf("Setup: open %s and enter the setup code from %s next to the configuration to create the first administrator", url, setupCodeFile))
+	a.logger.Info(fmt.Sprintf("Setup: open %s and enter the setup code from %s next to the configuration to set the owner's password", url, setupCodeFile))
 }
 
-// CompleteSetup creates the first administrator with the setup code.
+// CompleteSetup sets the owner's first password with the setup code.
 // Wrong codes count as failed logins of their address. Setups are done
-// one at a time, so of two at once exactly one creates an administrator
-// and the other finds setup done.
-func (a *App) CompleteSetup(from, code, name, password string) (string, auth.Principal, error) {
+// one at a time, so of two at once exactly one sets the password and the
+// other finds setup done. The owner's token is replaced too: whoever had
+// it knew no setup code, and must not gain the owner's page with it.
+func (a *App) CompleteSetup(from, code, password string) (string, auth.Principal, error) {
 	if !a.SetupNeeded() {
 		return "", auth.Principal{}, api.ErrSetupDone
 	}
@@ -160,42 +155,20 @@ func (a *App) CompleteSetup(from, code, name, password string) (string, auth.Pri
 	if !attempt.Check(want, code) {
 		return "", auth.Principal{}, api.ErrBadSetupCode
 	}
-	name = strings.TrimSpace(name)
-	if err := config.CheckUserName(name); err != nil {
-		return "", auth.Principal{}, errConfig{err}
-	}
 	hash, err := auth.HashPassword(password)
 	if err != nil {
 		return "", auth.Principal{}, errConfig{err}
 	}
-	_, err = a.changeUsers(func(c *config.Config) error {
+	_, err = a.changePeople(func(c *config.Config) error {
 		if !setupNeededIn(c) {
 			return api.ErrSetupDone
 		}
-		if u, ok := c.User(name); ok {
-			// A person without a password could not sign in before:
-			// make them the administrator. Anyone else's name is
-			// theirs.
-			if u.Kind != config.KindHuman || u.PasswordHash != "" {
-				return errConfig{fmt.Errorf("the user name %q is taken; choose another", name)}
-			}
-			// Whoever holds the person's token knows no setup code; it
-			// must not become an administrator's. An administrator's
-			// token had those rights already.
-			if !u.Admin {
-				u.Token = config.NewToken()
-			}
-			u.PasswordHash, u.Admin = hash, true
-			return nil
-		}
-		c.Users = append(c.Users, config.User{
-			Name: name, Kind: config.KindHuman, Admin: true, PasswordHash: hash, Token: config.NewToken(),
-		})
+		c.Owner.PasswordHash, c.Owner.Token = hash, config.NewToken()
 		return nil
 	})
 	if err != nil {
 		return "", auth.Principal{}, err
 	}
-	a.logger.Info(fmt.Sprintf("first administrator %s created with the setup code", name), "user", name, "from", from)
-	return a.Auth.StartSession(name)
+	a.logger.Info("the owner's password was set with the setup code", "from", from)
+	return a.Auth.StartSession()
 }

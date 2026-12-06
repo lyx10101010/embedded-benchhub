@@ -33,38 +33,16 @@ const (
 // rnd is the jitter source of the dial backoff.
 var rnd = rand.Float64
 
-// OwnDirectory is what a hub says about its users.
-type OwnDirectory struct {
-	// Name is the hub's name the directory is read with: a directory
-	// read before a rename of the hub is not signed for the new name.
-	Name string
-	// Version only grows: config.Mesh.DirectoryVersion.
-	Version int64
-	// Users are the hub's users; the first MaxUsers by name are listed.
-	Users []User
-	// Renames are its last user renames.
-	Renames []config.UserRename
-}
-
 // Options are what a Node needs from the rest of benchhub.
 type Options struct {
 	// Version is this hub's benchhub version, sent to neighbours.
 	Version string
-	// Auth throttles failed handshakes, and builds the principals of
-	// users of other hubs.
+	// Auth throttles failed handshakes, and builds the principals of the
+	// owners and agents of other hubs.
 	Auth *auth.Auth
 	// Groups returns the MCP tool groups of this hub's own hardware,
 	// which it announces. It is polled every second.
 	Groups func() []string
-	// Directory returns this hub's directory, which its route carries
-	// signed with its key. It is polled every second, and must not call
-	// the node.
-	Directory func() OwnDirectory
-	// OnDirectory is called after the route table changed, so the users
-	// and renames other hubs list may have changed. It runs on the
-	// node's goroutines and must not block or call the node: it may run
-	// while SetConfig does.
-	OnDirectory func()
 	// OnEvent receives the mesh activity log.
 	OnEvent func(Event)
 	// Logger is the log; nil discards.
@@ -174,8 +152,8 @@ type Node struct {
 	running   bool
 	closed    bool
 	groups    []string
-	seen      map[string]bool      // hubs ever reached
-	lostSince map[string]time.Time // seen hubs without a route now
+	seen      map[string]string    // hubs ever reached: their last name by ID
+	lostSince map[string]time.Time // seen hubs without a route now, by ID
 	conflicts map[string]bool      // names in conflict now
 	// webLAN says the web port is on the LAN, not loopback only;
 	// discoveryOn that mesh.discovery is not off. Discovery runs, and
@@ -215,7 +193,7 @@ func New(cfg config.Mesh, opts Options) (*Node, error) {
 		ignored:   idSet(m.Ignored),
 		links:     map[string]*linkState{},
 		byName:    map[string]*session{},
-		seen:      map[string]bool{},
+		seen:      map[string]string{},
 		lostSince: map[string]time.Time{},
 		conflicts: map[string]bool{},
 
@@ -408,9 +386,9 @@ func (n *Node) spawn(f func()) bool {
 
 // SetInbound sets the handler of the requests for this hub that
 // neighbours send over the links. The dispatcher stands in front of it:
-// it refuses claims the link does not allow and requests that loop,
+// it refuses requests the link may not send and requests that loop,
 // sends requests for other hubs on, and gives h only requests for this
-// hub, with the user's principal (auth.Remote) in the context.
+// hub, with the caller's principal (auth.Remote) in the context.
 func (n *Node) SetInbound(h http.Handler) { n.inbound.Store(&h) }
 
 // inboundHandler serves every request that arrives over a link: the
@@ -477,20 +455,6 @@ func (n *Node) pollGroups(force bool) {
 	if changed {
 		n.table.setOrigin(g, n.opts.Version, n.epoch)
 	}
-	if n.opts.Directory != nil {
-		d := n.opts.Directory()
-		n.mu.Lock()
-		key := n.key
-		n.mu.Unlock()
-		// The writers see the table changed, so a change goes out with
-		// the next batch. A directory read for another name than the
-		// table's now waits for the next poll: setDirectory compares
-		// them under the table's lock, so a rename in between cannot
-		// sign the old version for the new name.
-		if key != nil {
-			n.table.setDirectory(key, d.Name, d.Version, d.Users, d.Renames)
-		}
-	}
 }
 
 // kickAll asks every link's writer to send what changed, or with full the
@@ -518,26 +482,31 @@ func (n *Node) tableChanged() {
 	hubs := n.table.hubs()
 	now := time.Now()
 	n.mu.Lock()
-	present := map[string]bool{}
+	// By ID: a hub that is renamed is still the hub its callers came
+	// from, and is not lost.
+	present := map[string]string{}
 	conflicts := map[string]bool{}
 	for _, h := range hubs {
 		if h.Name == n.self.Name && !h.Conflict {
 			continue
 		}
-		present[h.Name] = true
+		present[h.ID] = h.Name
+		for _, c := range h.Claims {
+			present[c.ID] = h.Name
+		}
 		if h.Conflict {
 			conflicts[h.Name] = true
 		}
 	}
-	for name := range present {
-		if name != n.self.Name {
-			n.seen[name] = true
+	for id, name := range present {
+		if id != n.self.ID {
+			n.seen[id] = name
 		}
-		delete(n.lostSince, name)
+		delete(n.lostSince, id)
 	}
-	for name := range n.seen {
-		if _, ok := n.lostSince[name]; !ok && !present[name] {
-			n.lostSince[name] = now
+	for id := range n.seen {
+		if _, ok := n.lostSince[id]; !ok && present[id] == "" {
+			n.lostSince[id] = now
 		}
 	}
 	n.pruneLostLocked()
@@ -549,9 +518,6 @@ func (n *Node) tableChanged() {
 	}
 	n.conflicts = conflicts
 	n.mu.Unlock()
-	if n.opts.OnDirectory != nil {
-		n.opts.OnDirectory()
-	}
 	slices.Sort(newly)
 	for _, name := range newly {
 		if _, _, err := n.table.lookup(name); err != nil {
@@ -561,7 +527,7 @@ func (n *Node) tableChanged() {
 }
 
 // pruneLostLocked forgets the hubs lost longest ago when too many are
-// remembered, so a neighbour announcing ever new names cannot grow it.
+// remembered, so a neighbour announcing ever new hubs cannot grow it.
 func (n *Node) pruneLostLocked() {
 	for len(n.lostSince) > maxLost {
 		var oldest string
@@ -577,9 +543,9 @@ func (n *Node) pruneLostLocked() {
 }
 
 // SetConfig applies a new mesh configuration. A link whose address or
-// off changed is closed and set up again; one whose users or saved name
-// changed stays up, the users applying from its next request. A removed
-// link is closed; a new name or key closes every link.
+// off changed is closed and set up again; one whose saved name changed
+// stays up. A removed link is closed; a new name or key closes every
+// link.
 func (n *Node) SetConfig(cfg config.Mesh) error {
 	m, key, id, err := checkConfig(cfg)
 	if err != nil {
@@ -618,8 +584,8 @@ func (n *Node) SetConfig(cfg config.Mesh) error {
 		n.self = peer{Name: m.Name, ID: id}
 		n.key = key
 		n.table.SetSelf(m.Name, id)
-		delete(n.seen, m.Name)
-		delete(n.lostSince, m.Name)
+		delete(n.seen, id)
+		delete(n.lostSince, id)
 	}
 	n.ignored = idSet(m.Ignored)
 	ignored := n.ignored
@@ -642,8 +608,7 @@ func (n *Node) SetConfig(cfg config.Mesh) error {
 			ls.state, ls.err, ls.since = n.idleStateLocked(ls), "", time.Now()
 			n.startDialLocked(ls)
 		default:
-			// Users or a learned name: the link stays as it is, and
-			// checkClaim reads the new users on its next request.
+			// A learned name: the link stays as it is.
 			ls.cfg = l
 		}
 	}
@@ -668,10 +633,7 @@ func (n *Node) SetConfig(cfg config.Mesh) error {
 
 // sameLink reports whether two entries of one link may share its
 // session. The name is left out: it is what the other hub presented,
-// which the link learns and saves without starting again. So are the
-// users: claims are checked against them per request, and holders a
-// narrowed link no longer allows are released by the app, so closing the
-// link would only drop the streams on it.
+// which the link learns and saves without starting again.
 func sameLink(a, b config.Link) bool {
 	return a.ID == b.ID && a.Address == b.Address && a.Off == b.Off
 }
@@ -703,58 +665,6 @@ func (n *Node) ID() string { return n.selfPeer().ID }
 // Hubs lists the hubs this one can reach, and names in conflict.
 func (n *Node) Hubs() []Hub { return n.table.hubs() }
 
-// HubUsers is what a hub this one reaches says about its users.
-type HubUsers struct {
-	// Name and ID are the hub's name and ID.
-	Name string
-	ID   string
-	// Conflict is set when another hub claims the same name, this hub's
-	// own included: grants to that name cannot tell the two apart.
-	Conflict bool
-	// Version is the version of its directory.
-	Version int64
-	// Users are its users that the link the route came through may
-	// speak for here: everyone when the link lists no users.
-	Users []User
-	// Renames are its last user renames.
-	Renames []config.UserRename
-}
-
-// Directory lists the hubs this one reaches that signed their
-// directories, once per ID under the name the newest directory gives,
-// with their users and renames, sorted by name and ID. A hub that signs
-// no directory, such as one of an older version, is not listed: nothing
-// shows that what its route says comes from it.
-func (n *Node) Directory() []HubUsers {
-	dir := n.table.directory()
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	out := make([]HubUsers, 0, len(dir))
-	for _, d := range dir {
-		h := HubUsers{Name: d.r.Hub, ID: d.r.ID, Conflict: d.conflict, Version: d.r.DirVersion, Renames: d.r.Renames}
-		var allowed []string
-		s := n.byName[d.via]
-		if s != nil {
-			if ls := n.links[s.id]; ls != nil && ls.sess == s {
-				allowed = ls.cfg.Users
-			} else {
-				s = nil
-			}
-		}
-		for _, u := range d.r.Users {
-			if s != nil && (len(allowed) == 0 || slices.Contains(allowed, u.Name)) {
-				h.Users = append(h.Users, u)
-			}
-		}
-		out = append(out, h)
-	}
-	return out
-}
-
-// Routed lists every hub ID this hub reaches and the names it is reached
-// under, whether it signs its directory or not.
-func (n *Node) Routed() []config.RoutedName { return n.table.routed() }
-
 // Reachable reports whether requests for hub have a route: it is known
 // and not in conflict.
 func (n *Node) Reachable(hub string) bool {
@@ -762,18 +672,24 @@ func (n *Node) Reachable(hub string) bool {
 	return err == nil
 }
 
+// LostHub is a hub this one reached once and reaches no more.
+type LostHub struct {
+	// ID is the hub's ID; Name the name it had when last reached.
+	ID, Name string
+}
+
 // Lost lists the hubs this one reached once and has had no route to for
-// longer than longer, counted from when the last route went.
-func (n *Node) Lost(longer time.Duration) []string {
+// longer than longer, counted from when the last route went, by name.
+func (n *Node) Lost(longer time.Duration) []LostHub {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	var out []string
-	for name, t := range n.lostSince {
-		if name != n.self.Name && time.Since(t) > longer {
-			out = append(out, name)
+	var out []LostHub
+	for id, t := range n.lostSince {
+		if id != n.self.ID && time.Since(t) > longer {
+			out = append(out, LostHub{ID: id, Name: n.seen[id]})
 		}
 	}
-	slices.Sort(out)
+	slices.SortFunc(out, func(a, b LostHub) int { return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID)) })
 	return out
 }
 

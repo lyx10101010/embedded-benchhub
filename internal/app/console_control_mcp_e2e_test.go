@@ -56,7 +56,7 @@ func TestAcquireControlConsoles(t *testing.T) {
 		t.Fatalf("acquire_control: %v %s", isErr, out)
 	}
 	tg := board(t, b)
-	claude := target.Actor{Kind: target.KindAgent, Name: "claude"}
+	claude := claudeActor
 	if !tg.Holds(claude, "shell") || tg.Holds(claude, "uart0") || tg.Holds(claude, "") {
 		t.Fatalf("holds after acquiring shell: %+v", tg.Control())
 	}
@@ -162,7 +162,7 @@ func TestAgentShellPersonUart(t *testing.T) {
 
 	tg := board(t, b)
 	alice := target.Actor{Kind: target.KindHuman, Name: "alice"}
-	claude := target.Actor{Kind: target.KindAgent, Name: "claude"}
+	claude := claudeActor
 	if !tg.Holds(alice, "uart0") || tg.Holds(alice, "shell") {
 		t.Fatalf("the person's typing did not take just uart0: %+v", tg.Control())
 	}

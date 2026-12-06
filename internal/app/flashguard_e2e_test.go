@@ -21,7 +21,7 @@ func TestNothingTakesThePortDuringASerialFlash(t *testing.T) {
 	setup, _ := withEsptool(t)
 	t.Setenv(fakedev.EnvEsptoolWait, "1500ms")
 	b := newBench(t, setup)
-	if code, got := b.admin("POST", "/api/v1/admin/targets", map[string]any{"name": "board-02", "access": benchAccess,
+	if code, got := b.admin("POST", "/api/v1/admin/targets", map[string]any{"name": "board-02",
 		"consoles": []map[string]any{{"name": "uart0", "port": b.dev.Path, "baud": 57600}}}); code != http.StatusCreated {
 		t.Fatalf("adding a second profile of the port: %d %v", code, got)
 	}
@@ -64,7 +64,7 @@ func TestNothingTakesThePortDuringASerialFlash(t *testing.T) {
 	refused("disconnect", code, got)
 	code, got = b.rest("POST", "/api/v1/targets/board-02/connect", humanSecret, map[string]any{"take_over": true})
 	refused("take_over by a sibling profile", code, got)
-	code, got = b.admin("PUT", "/api/v1/admin/targets/board-01", map[string]any{"name": "board-01", "access": benchAccess,
+	code, got = b.admin("PUT", "/api/v1/admin/targets/board-01", map[string]any{"name": "board-01",
 		"consoles": []map[string]any{{"name": "uart0", "port": b.dev.Path, "baud": 115200}}})
 	refused("editing the device", code, got)
 	code, got = b.admin("DELETE", "/api/v1/admin/targets/board-01", nil)

@@ -143,17 +143,21 @@ func TestSendFileIsRefused(t *testing.T) {
 	file := image(60000)
 	send := "/api/v1/targets/board-01/consoles/uart0/send"
 
+	b.agentsAt("view")
 	if code, _ := b.upload(viewerSecret, "fw.bin", file); code != http.StatusForbidden {
 		t.Fatalf("a viewer uploaded: %d", code)
 	}
+	b.agentsAt("")
 	if code, _ := b.upload("", "fw.bin", file); code != http.StatusUnauthorized {
 		t.Fatalf("upload without a token: %d", code)
 	}
 	_, id := b.upload(agentSecret, "fw.bin", file)
 	body := map[string]any{"protocol": "kermit", "command": "loadb", "file_id": id}
+	b.agentsAt("view")
 	if code, got := b.rest("POST", send, viewerSecret, body); code != http.StatusForbidden || got["code"] != "forbidden" {
 		t.Fatalf("viewer: %d %v", code, got)
 	}
+	b.agentsAt("")
 	if code, got := b.rest("POST", send, agentSecret, body); code != http.StatusConflict || got["code"] != "not_holder" {
 		t.Fatalf("agent without control: %d %v", code, got)
 	}

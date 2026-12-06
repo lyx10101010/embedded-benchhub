@@ -294,7 +294,6 @@ func TestCheckMeshLinkIDs(t *testing.T) {
 		{"malformed ID", &Mesh{Name: "lab-a", Key: key, Links: []Link{{ID: "xyz"}}}, "hub ID"},
 		{"bad learned name", &Mesh{Name: "lab-a", Key: key, Links: []Link{{ID: b, Name: "Bad Name"}}}, "hub name"},
 		{"bad address", &Mesh{Name: "lab-a", Key: key, Links: []Link{{ID: b, Address: "lab-b"}}}, "want host:port"},
-		{"bad user", &Mesh{Name: "lab-a", Key: key, Links: []Link{{ID: b, Users: []string{"Bad Name"}}}}, "user name"},
 		{"ignored and linked", &Mesh{Name: "lab-a", Key: key, Links: []Link{{ID: b}}, Ignored: []string{b}}, "ignored"},
 		{"ignored own ID", &Mesh{Name: "lab-a", Key: key, Ignored: []string{own}}, "this hub"},
 		{"malformed ignored", &Mesh{Name: "lab-a", Key: key, Ignored: []string{"zz"}}, "hub ID"},
@@ -308,7 +307,7 @@ func TestCheckMeshLinkIDs(t *testing.T) {
 		}
 	}
 
-	ok := &Mesh{Name: "lab-a", Key: key, Links: []Link{{ID: FormatHubID(b), Name: "lab-b", Address: "192.0.2.20:7300", Users: []string{"alice"}}, {ID: c}}, Ignored: []string{" " + FormatHubID("00000000000000000000000000000003")}}
+	ok := &Mesh{Name: "lab-a", Key: key, Links: []Link{{ID: FormatHubID(b), Name: "lab-b", Address: "192.0.2.20:7300"}, {ID: c}}, Ignored: []string{" " + FormatHubID("00000000000000000000000000000003")}}
 	cfg := meshConfig(ok)
 	if err := cfg.CheckMesh(); err != nil {
 		t.Fatalf("valid mesh: %v", err)

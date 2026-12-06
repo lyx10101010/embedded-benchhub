@@ -66,7 +66,7 @@ func probeBench(t *testing.T) (b *emptyBench, tg *target.Target, agent string) {
 	b = newEmptyBench(t)
 	agent = agentSecret
 	b.json("POST", "/api/v1/admin/targets", "", map[string]any{"name": "nrf-01", "consoles": []any{},
-		"probe": map[string]any{"device": "nRF54L10_M33", "tools_dir": tools}, "access": benchAccess}, 201)
+		"probe": map[string]any{"device": "nRF54L10_M33", "tools_dir": tools}}, 201)
 	b.json("POST", "/api/v1/targets/nrf-01/connect", "", nil, 200)
 	b.json("POST", "/api/v1/targets/nrf-01/control/release", "", nil, 200)
 	tg, _ = b.app.Registry.Get("nrf-01")
@@ -108,7 +108,7 @@ func TestPersonAttachesTheirOwnGDB(t *testing.T) {
 		t.Fatalf("a debugger attached while the agent held the board: %q", got)
 	}
 	_ = refused.Close()
-	if !tg.Holds(target.Actor{Kind: target.KindAgent, Name: "claude"}, "") {
+	if !tg.Holds(claudeActor, "") {
 		t.Fatalf("the agent lost the board to a refused debugger: %+v", tg.Control())
 	}
 	// The loopback port is the person at this machine, whom nobody signs
@@ -207,7 +207,7 @@ func TestGDBThroughTheSSHServer(t *testing.T) {
 		t.Fatalf("ssh on: %d %s", code, body)
 	}
 	if code, _, body := b.admin(web, "POST", "/api/v1/admin/targets", map[string]any{"name": "nrf-01", "consoles": []any{},
-		"probe": map[string]any{"device": "nRF54L10_M33", "tools_dir": tools}, "access": benchAccess}); code != 201 {
+		"probe": map[string]any{"device": "nRF54L10_M33", "tools_dir": tools}}); code != 201 {
 		t.Fatalf("add: %d %s", code, body)
 	}
 	b.admin(web, "POST", "/api/v1/targets/nrf-01/connect", nil)
@@ -225,10 +225,10 @@ func TestGDBThroughTheSSHServer(t *testing.T) {
 		t.Cleanup(func() { _ = c.Close() })
 		return c
 	}
-	// A person who may only watch may not debug.
+	// An agent may not debug over SSH.
 	if c, err := login("nrf-01", viewerSecret).Dial("tcp", "gdb:1"); err == nil {
 		_ = c.Close()
-		t.Fatal("a viewer attached a debugger")
+		t.Fatal("an agent attached a debugger")
 	}
 	person := login("nrf-01", humanSecret)
 	// The tunnel leads to the device's debugger and nowhere else.
@@ -258,8 +258,7 @@ func TestGDBThroughTheSSHServer(t *testing.T) {
 
 // The loopback GDB port is the one place the person at this machine needs
 // no login, as before: GDB cannot sign in, and only this machine can
-// reach the port. Removing the bench browser's administrator must not
-// take it away.
+// reach the port.
 func TestGDBPortStillLocal(t *testing.T) {
 	b, tg, _ := probeBench(t)
 	port := gdbPort(t, tg)
@@ -274,8 +273,9 @@ func TestGDBPortStillLocal(t *testing.T) {
 	if h := tg.Status().Control.Holder; h == nil || !h.Same(auth.LocalAdmin().Actor) {
 		t.Fatalf("control while attached: %+v", tg.Status().Control)
 	}
-	// The page shows who that is, and nobody can sign in as them.
-	if code, body := b.call("POST", "/api/v1/login", "", map[string]any{"name": auth.LocalName, "password": adminPassword}); code != http.StatusUnauthorized {
+	// The page shows who that is, and nobody can sign in as them: a
+	// login is the owner's password, and names nobody.
+	if code, body := b.call("POST", "/api/v1/login", "", map[string]any{"name": auth.LocalName, "password": adminPassword}); code != http.StatusBadRequest {
 		t.Fatalf("signing in as %q: %d %s", auth.LocalName, code, body)
 	}
 }
@@ -342,7 +342,7 @@ func TestGDBPortIsLocalUnlessAPersonHoldsTheWholeBoard(t *testing.T) {
 	b, tg, agent := probeBench(t)
 	port := gdbPort(t, tg)
 	local := auth.LocalAdmin().Actor
-	claude := target.Actor{Kind: target.KindAgent, Name: "claude"}
+	claude := claudeActor
 	for _, c := range []struct {
 		name   string
 		secret string

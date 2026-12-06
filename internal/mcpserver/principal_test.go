@@ -13,17 +13,15 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
 
-// The whole caller reaches the tools, not only name and kind: an
-// administrator sees a board hidden from everyone else.
+// The whole caller reaches the tools, not only name and kind: the owner
+// sees a board hidden from the agents.
 func TestToolsSeeTheWholePrincipal(t *testing.T) {
 	hidden := target.New("hidden", "", nil, target.NewEventLog(0))
-	hidden.SetAccess(target.Access{Default: target.LevelNone})
+	hidden.SetAccess(target.Access{Agents: target.LevelNone})
 	srv := httptest.NewServer(Handler(Options{
 		Registry: target.NewRegistry(hidden),
-		Auth: auth.New([]auth.User{
-			{Name: "root", Kind: target.KindHuman, Admin: true, Token: "root-token-0123456789"},
-			{Name: "bob", Kind: target.KindHuman, Token: "bob-token-0123456789"},
-		}),
+		Auth: auth.New(auth.Owner{Name: "root", Token: "root-token-0123456789"},
+			[]auth.Agent{{ID: "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0", Name: "bob", Token: "bob-token-0123456789"}}),
 		Version: "test",
 	}))
 	t.Cleanup(srv.Close)

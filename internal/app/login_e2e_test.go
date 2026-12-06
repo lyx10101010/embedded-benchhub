@@ -120,8 +120,8 @@ func TestLoginPasswordStaysOnTheBench(t *testing.T) {
 		t.Fatalf("no shell: %d %v", code, body)
 	}
 	admin := "/api/v1/admin/targets/board-01"
-	// Only an administrator reads device settings at all.
-	if code, _ := b.rest("GET", admin, humanSecret, nil); code != http.StatusForbidden {
+	// Only the owner reads device settings at all.
+	if code, _ := b.rest("GET", admin, agentSecret, nil); code != http.StatusForbidden {
 		t.Fatalf("a token read the device settings: %d", code)
 	}
 	code, cfg := b.admin("GET", admin, nil)
@@ -176,32 +176,29 @@ func TestLoginConfigValidation(t *testing.T) {
 	}
 }
 
-// When failed logins have pushed a name's next turn too far away, a
-// login is refused at once with 429 and says when to try again, rather
-// than "wrong user name or password". An unknown name is treated the
-// same, so the answer tells nothing about which users exist.
+// When failed logins have pushed the next turn too far away, a login is
+// refused at once with 429 and says when to try again, rather than
+// "wrong password".
 func TestTooManyLoginsAre429(t *testing.T) {
-	for _, name := range []string{"alice", "nobody"} {
-		b := newDisconnectedBench(t, withPassword(t, "alice", "alice-password"))
-		// One failure puts the next turn a minute away.
-		b.app.Auth.SetLoginBackoff(time.Minute, time.Minute)
-		if code, body := b.login(name, "wrong-password"); code != http.StatusUnauthorized {
-			t.Fatalf("%s's first failure: %d %v", name, code, body)
-		}
-		// Even the right password now waits too long: refused at once.
-		req, _ := http.NewRequest("POST", b.srv.URL+"/api/v1/login", strings.NewReader(`{"name":"`+name+`","password":"alice-password"}`))
-		start := time.Now()
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var body map[string]any
-		_ = json.NewDecoder(resp.Body).Decode(&body)
-		resp.Body.Close()
-		msg, _ := body["error"].(string)
-		if resp.StatusCode != http.StatusTooManyRequests || body["code"] != "too_many_attempts" ||
-			resp.Header.Get("Retry-After") != "30" || !strings.Contains(msg, "too many failed logins") || time.Since(start) > 5*time.Second {
-			t.Fatalf("%s's next login: %d %v Retry-After %q after %v", name, resp.StatusCode, body, resp.Header.Get("Retry-After"), time.Since(start))
-		}
+	b := newDisconnectedBench(t)
+	// One failure puts the next turn a minute away.
+	b.app.Auth.SetLoginBackoff(time.Minute, time.Minute)
+	if code, body := b.login("wrong-password"); code != http.StatusUnauthorized {
+		t.Fatalf("the first failure: %d %v", code, body)
+	}
+	// Even the right password now waits too long: refused at once.
+	req, _ := http.NewRequest("POST", b.srv.URL+"/api/v1/login", strings.NewReader(`{"password":"`+adminPassword+`"}`))
+	start := time.Now()
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&body)
+	resp.Body.Close()
+	msg, _ := body["error"].(string)
+	if resp.StatusCode != http.StatusTooManyRequests || body["code"] != "too_many_attempts" ||
+		resp.Header.Get("Retry-After") != "30" || !strings.Contains(msg, "too many failed logins") || time.Since(start) > 5*time.Second {
+		t.Fatalf("the next login: %d %v Retry-After %q after %v", resp.StatusCode, body, resp.Header.Get("Retry-After"), time.Since(start))
 	}
 }

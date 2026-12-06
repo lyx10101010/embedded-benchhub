@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -27,7 +26,8 @@ import (
 )
 
 // setupBench is benchhub started from a configuration file with the given
-// users, as after a first start or an update, with its log kept.
+// owner and agents, as after a first start or an update, with its log
+// kept.
 type setupBench struct {
 	t     *testing.T
 	app   *App
@@ -37,14 +37,14 @@ type setupBench struct {
 	close func()
 }
 
-func newSetupBench(t *testing.T, users []config.User) *setupBench {
+func newSetupBench(t *testing.T, owner config.Owner, agents []config.Agent) *setupBench {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "benchhub.yaml")
 	cfg, _, err := config.LoadOrCreate(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Users = users
+	cfg.Owner, cfg.Agents = owner, agents
 	cfg.LogDir = filepath.Join(filepath.Dir(path), "logs")
 	if err := cfg.Save(); err != nil {
 		t.Fatal(err)
@@ -94,9 +94,9 @@ func (b *setupBench) send(method, path, secret string, body any) (int, http.Head
 	return resp.StatusCode, resp.Header, string(data)
 }
 
-func (b *setupBench) setup(code, name, password string) (int, map[string]any, string) {
+func (b *setupBench) setup(code, password string) (int, map[string]any, string) {
 	b.t.Helper()
-	status, _, raw := b.send("POST", "/api/v1/setup", "", map[string]any{"code": code, "name": name, "password": password})
+	status, _, raw := b.send("POST", "/api/v1/setup", "", map[string]any{"code": code, "password": password})
 	out := map[string]any{}
 	_ = json.Unmarshal([]byte(raw), &out)
 	return status, out, raw
@@ -149,9 +149,9 @@ func lowCostHash(t *testing.T, pw string) string {
 }
 
 func TestSetupNeededWhenNoUsers(t *testing.T) {
-	b := newSetupBench(t, nil)
+	b := newSetupBench(t, config.Owner{}, nil)
 	if !b.needed() {
-		t.Fatal("a bench without users does not need setup")
+		t.Fatal("a bench whose owner has no password does not need setup")
 	}
 	code := b.app.SetupCode()
 	if code == "" || b.fileCode() != code {
@@ -159,20 +159,16 @@ func TestSetupNeededWhenNoUsers(t *testing.T) {
 	}
 }
 
-// An existing install whose only administrator was the passwordless bench
-// browser offers setup, rather than locking everyone out.
-func TestSetupNeededWithoutPasswordAdmin(t *testing.T) {
-	b := newSetupBench(t, []config.User{
-		{Name: "boss", Kind: config.KindHuman, Admin: true, Token: "boss-token-0123456789"},
-		{Name: "dev", Kind: config.KindHuman, PasswordHash: lowCostHash(t, "dev-password"), Token: "dev-token-0123456789"},
-		{Name: "bot", Kind: config.KindAgent, Token: "bot-token-0123456789"},
-	})
+// An owner with a token but no password still needs setup: nobody can
+// sign in to the page.
+func TestSetupNeededWithoutOwnerPassword(t *testing.T) {
+	b := newSetupBench(t, config.Owner{Name: "boss", Token: "boss-token-0123456789"}, benchAgents())
 	if !b.needed() || b.app.SetupCode() == "" || b.fileCode() == "" {
-		t.Fatalf("no setup without an administrator who can sign in: code %v file %v", b.app.SetupCode() != "", b.fileCode() != "")
+		t.Fatalf("no setup without an owner's password: code %v file %v", b.app.SetupCode() != "", b.fileCode() != "")
 	}
 }
 
-func TestSetupNotNeededWithPasswordAdmin(t *testing.T) {
+func TestSetupNotNeededWithOwnerPassword(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "benchhub.yaml")
 	// A code left over from an earlier start must not stay around.
 	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "setup-code.txt"), []byte("AAAA-BBBB-CCCC\n"), 0o600); err != nil {
@@ -182,34 +178,34 @@ func TestSetupNotNeededWithPasswordAdmin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Users = []config.User{{Name: "boss", Kind: config.KindHuman, Admin: true, PasswordHash: lowCostHash(t, "boss-password"), Token: "boss-token-0123456789"}}
+	cfg.Owner = config.Owner{Name: "boss", PasswordHash: lowCostHash(t, "boss-password"), Token: "boss-token-0123456789"}
 	if err := cfg.Save(); err != nil {
 		t.Fatal(err)
 	}
 	b := startSetupBench(t, path, &syncBuffer{})
 	if b.needed() || b.app.SetupCode() != "" {
-		t.Fatal("setup offered although an administrator can sign in")
+		t.Fatal("setup offered although the owner can sign in")
 	}
 	if _, err := os.Stat(b.codeFile()); !os.IsNotExist(err) {
 		t.Fatalf("setup-code.txt is still there: %v", err)
 	}
-	if status, body, _ := b.setup("AAAA-BBBB-CCCC", "eve", "eve-password"); status != http.StatusConflict || body["code"] != "setup_done" {
+	if status, body, _ := b.setup("AAAA-BBBB-CCCC", "eve-password"); status != http.StatusConflict || body["code"] != "setup_done" {
 		t.Fatalf("setup with no setup needed: %d %v", status, body)
 	}
 }
 
 func TestSetupWrongCodeRefusedAndThrottled(t *testing.T) {
-	b := newSetupBench(t, nil)
+	b := newSetupBench(t, config.Owner{}, nil)
 	code := b.app.SetupCode()
-	status, body, _ := b.setup("AAAA-AAAA-AAAA", "boss", "boss-password")
+	status, body, _ := b.setup("AAAA-AAAA-AAAA", "boss-password")
 	if status != http.StatusUnauthorized || body["code"] != "bad_setup_code" {
 		t.Fatalf("wrong code: %d %v", status, body)
 	}
 	// After a failure the next turn is further away than an attempt may
 	// wait: it is refused at once, even with the right code.
 	b.app.Auth.SetLoginBackoff(time.Minute, time.Minute)
-	b.setup("AAAA-AAAA-AAAA", "boss", "boss-password")
-	status, hdr, raw := b.send("POST", "/api/v1/setup", "", map[string]any{"code": code, "name": "boss", "password": "boss-password"})
+	b.setup("AAAA-AAAA-AAAA", "boss-password")
+	status, hdr, raw := b.send("POST", "/api/v1/setup", "", map[string]any{"code": code, "password": "boss-password"})
 	if status != http.StatusTooManyRequests || hdr.Get("Retry-After") == "" || !strings.Contains(raw, "too_many_attempts") {
 		t.Fatalf("after wrong codes: %d %q %s", status, hdr.Get("Retry-After"), raw)
 	}
@@ -217,33 +213,41 @@ func TestSetupWrongCodeRefusedAndThrottled(t *testing.T) {
 		t.Fatal("a refused setup changed the setup")
 	}
 	// A wrong code is a failed login of the address: it slows logins too.
-	status, _, raw = b.send("POST", "/api/v1/login", "", map[string]any{"name": "x", "password": "y-password"})
+	status, _, raw = b.send("POST", "/api/v1/login", "", map[string]any{"password": "y-password"})
 	if status != http.StatusTooManyRequests {
 		t.Fatalf("login after wrong setup codes: %d %s", status, raw)
 	}
 }
 
-func TestSetupCreatesAdminAndSignsIn(t *testing.T) {
-	b := newSetupBench(t, harnessUsers())
+// Setup sets the owner's password and signs the page in. The owner's
+// token is replaced: whoever holds it (a script, a colleague it was
+// handed to) knows no setup code and must not gain the owner's page with
+// it. The agents are untouched.
+func TestSetupSetsTheOwnersPasswordAndSignsIn(t *testing.T) {
+	b := newSetupBench(t, config.Owner{Name: "boss", Token: humanSecret}, benchAgents())
+	// A connection the owner's token opened before setup, such as a
+	// stream or an SSH session.
+	before, ok := b.app.Auth.Lookup(humanSecret)
+	if !ok {
+		t.Fatal("the owner's token before setup")
+	}
 	code := b.app.SetupCode()
-	// Bad input does not use up the code.
-	for _, bad := range [][2]string{{"Boss!", "boss-password"}, {"boss", "short"}, {"local", "boss-password"}, {"claude", "boss-password"}} {
-		if status, body, _ := b.setup(code, bad[0], bad[1]); status != http.StatusBadRequest {
-			t.Fatalf("setup as %q: %d %v", bad[0], status, body)
-		}
+	// A bad password does not use up the code.
+	if status, body, _ := b.setup(code, "short"); status != http.StatusBadRequest {
+		t.Fatalf("setup with a short password: %d %v", status, body)
 	}
 	// Typed in lower case without dashes.
-	status, body, raw := b.setup(strings.ToLower(auth.NormalizeSetupCode(code)), "boss", "boss-password")
+	status, body, raw := b.setup(strings.ToLower(auth.NormalizeSetupCode(code)), "boss-password")
 	if status != http.StatusOK {
 		t.Fatalf("setup: %d %s", status, raw)
 	}
 	token, _ := body["token"].(string)
 	actor, _ := body["actor"].(map[string]any)
-	if !strings.HasPrefix(token, "bhs_") || body["admin"] != true || actor["name"] != "boss" || actor["kind"] != "human" {
+	if !strings.HasPrefix(token, "bhs_") || body["owner"] != true || actor["name"] != "boss" || actor["kind"] != "human" {
 		t.Fatalf("setup answer: %s", raw)
 	}
 	status, _, raw = b.send("GET", "/api/v1/whoami", token, nil)
-	if status != http.StatusOK || !strings.Contains(raw, `"admin":true`) || !strings.Contains(raw, `"name":"boss"`) {
+	if status != http.StatusOK || !strings.Contains(raw, `"owner":true`) || !strings.Contains(raw, `"name":"boss"`) {
 		t.Fatalf("whoami with the setup's session: %d %s", status, raw)
 	}
 	if b.needed() || b.app.SetupCode() != "" {
@@ -253,81 +257,48 @@ func TestSetupCreatesAdminAndSignsIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	u, ok := saved.User("boss")
-	if !ok || !u.Admin || u.Kind != config.KindHuman || u.PasswordHash == "" || len(u.Token) < config.MinTokenLength {
-		t.Fatalf("saved administrator: %+v", u)
+	if o := saved.Owner; o.Name != "boss" || o.PasswordHash == "" || o.Token == humanSecret || len(o.Token) < config.MinTokenLength || len(saved.Agents) != len(benchAgents()) {
+		t.Fatalf("saved owner: password %v, old token kept %v, %d agents", o.PasswordHash != "", o.Token == humanSecret, len(saved.Agents))
 	}
-	status, _, raw = b.send("POST", "/api/v1/login", "", map[string]any{"name": "boss", "password": "boss-password"})
+	if _, ok := b.app.Auth.Lookup(humanSecret); ok {
+		t.Fatal("the owner's old token still works")
+	}
+	if p, ok := b.app.Auth.Current(before); ok {
+		t.Fatalf("a connection opened with the owner's old token goes on as %+v", p)
+	}
+	if _, ok := b.app.Auth.Lookup(agentSecret); !ok {
+		t.Fatal("an agent's token stopped working")
+	}
+	status, _, raw = b.send("POST", "/api/v1/login", "", map[string]any{"password": "boss-password"})
 	if status != http.StatusOK {
-		t.Fatalf("login as the new administrator: %d %s", status, raw)
+		t.Fatalf("login with the new password: %d %s", status, raw)
 	}
-	if !strings.Contains(b.log.String(), "first administrator boss created with the setup code") {
+	if !strings.Contains(b.log.String(), "the owner's password was set with the setup code") {
 		t.Fatalf("no log entry for the setup:\n%s", b.log.String())
 	}
 }
 
-// A person without a password may become the first administrator. Their
-// token is replaced: whoever holds it (a script, a colleague it was
-// handed to) knows no setup code and must not become an administrator
-// with it. A passwordless administrator keeps the token, which had those
-// rights already.
-func TestSetupNameOfPasswordlessPerson(t *testing.T) {
-	b := newSetupBench(t, harnessUsers())
-	// A connection alice's token opened before setup, such as a stream
-	// or an SSH session.
-	before, ok := b.app.Auth.Lookup(humanSecret)
-	if !ok {
-		t.Fatal("alice's token before setup")
-	}
-	status, body, raw := b.setup(b.app.SetupCode(), "alice", "alice-password")
-	if status != http.StatusOK || body["admin"] != true {
-		t.Fatalf("setup as alice: %d %s", status, raw)
-	}
-	saved, _ := config.Load(b.path)
-	u, _ := saved.User("alice")
-	if !u.Admin || u.PasswordHash == "" || u.Token == humanSecret || u.Token == "" || len(saved.Users) != len(harnessUsers()) {
-		t.Fatalf("alice after setup: admin %v, password %v, old token kept %v, %d users", u.Admin, u.PasswordHash != "", u.Token == humanSecret, len(saved.Users))
-	}
-	if _, ok := b.app.Auth.Lookup(humanSecret); ok {
-		t.Fatal("alice's old token still works, now as an administrator")
-	}
-	if p, ok := b.app.Auth.Current(before); ok {
-		t.Fatalf("a connection opened with alice's old token goes on as %+v", p)
-	}
-}
-
-func TestSetupNameOfPasswordlessAdminKeepsToken(t *testing.T) {
-	b := newSetupBench(t, []config.User{
-		{Name: "boss", Kind: config.KindHuman, Admin: true, Token: "boss-token-0123456789"},
-	})
-	if status, _, raw := b.setup(b.app.SetupCode(), "boss", "boss-password"); status != http.StatusOK {
-		t.Fatalf("setup as boss: %d %s", status, raw)
-	}
-	if p, ok := b.app.Auth.Lookup("boss-token-0123456789"); !ok || !p.Admin {
-		t.Fatalf("boss's token after setup: %+v %v", p, ok)
-	}
-}
-
 func TestSetupAfterDone409(t *testing.T) {
-	b := newSetupBench(t, nil)
+	b := newSetupBench(t, config.Owner{}, nil)
 	code := b.app.SetupCode()
-	if status, _, raw := b.setup(code, "boss", "boss-password"); status != http.StatusOK {
+	if status, _, raw := b.setup(code, "boss-password"); status != http.StatusOK {
 		t.Fatalf("setup: %d %s", status, raw)
 	}
+	saved, _ := config.Load(b.path)
+	hash := saved.Owner.PasswordHash
 	for _, c := range []string{code, "AAAA-AAAA-AAAA"} {
-		status, body, _ := b.setup(c, "eve", "eve-password")
+		status, body, _ := b.setup(c, "eve-password")
 		if status != http.StatusConflict || body["code"] != "setup_done" {
 			t.Fatalf("second setup: %d %v", status, body)
 		}
 	}
-	saved, _ := config.Load(b.path)
-	if _, ok := saved.User("eve"); ok {
-		t.Fatal("a second setup created a user")
+	if saved, _ := config.Load(b.path); saved.Owner.PasswordHash != hash {
+		t.Fatal("a second setup changed the password")
 	}
 }
 
 func TestSetupConcurrentOneWins(t *testing.T) {
-	b := newSetupBench(t, nil)
+	b := newSetupBench(t, config.Owner{}, nil)
 	// Attempts from one address are spaced out as if each failed; this
 	// is about who wins, not about the delay.
 	b.app.Auth.SetLoginBackoff(0, 0)
@@ -339,23 +310,29 @@ func TestSetupConcurrentOneWins(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			statuses[i], _, _ = b.setup(code, n, n+"-password")
+			statuses[i], _, _ = b.setup(code, n+"-password")
 		}()
 	}
 	wg.Wait()
-	won := 0
+	won := -1
 	for i, s := range statuses {
 		switch s {
 		case http.StatusOK:
-			won++
+			if won >= 0 {
+				t.Fatalf("%s and %s both set the password", names[won], names[i])
+			}
+			won = i
 		case http.StatusConflict:
 		default:
 			t.Errorf("%s: status %d", names[i], s)
 		}
 	}
+	if won < 0 {
+		t.Fatal("no setup won")
+	}
 	saved, _ := config.Load(b.path)
-	if won != 1 || len(saved.Users) != 1 {
-		t.Fatalf("%d setups won, %d users saved", won, len(saved.Users))
+	if bcrypt.CompareHashAndPassword([]byte(saved.Owner.PasswordHash), []byte(names[won]+"-password")) != nil {
+		t.Fatal("the saved password is not the winner's")
 	}
 }
 
@@ -363,13 +340,13 @@ func TestSetupConcurrentOneWins(t *testing.T) {
 // names the file instead (it may be readable by other accounts, and it is
 // copied to the console), and no answer or error holds it.
 func TestSetupCodeNotInResponsesOrLogs(t *testing.T) {
-	b := newSetupBench(t, harnessUsers())
+	b := newSetupBench(t, config.Owner{}, benchAgents())
 	code := b.app.SetupCode()
 	plain := auth.NormalizeSetupCode(code)
 	var out bytes.Buffer
 	b.app.AnnounceSetup(&out)
 	line := "Setup: open http://"
-	if !strings.HasPrefix(out.String(), line) || !strings.Contains(out.String(), " and enter the setup code "+code+" to create the first administrator\n") || strings.Count(out.String(), "\n") != 1 {
+	if !strings.HasPrefix(out.String(), line) || !strings.Contains(out.String(), " and enter the setup code "+code+" to set the owner's password\n") || strings.Count(out.String(), "\n") != 1 {
 		t.Fatalf("printed: %q", out.String())
 	}
 	if strings.Count(b.log.String(), "Setup: open http://") != 1 || !strings.Contains(b.log.String(), "enter the setup code from setup-code.txt next to the configuration") {
@@ -379,19 +356,18 @@ func TestSetupCodeNotInResponsesOrLogs(t *testing.T) {
 	var answers []string
 	keep := func(_ int, _ http.Header, raw string) { answers = append(answers, raw) }
 	keep(b.send("GET", "/api/v1/setup", "", nil))
-	_, _, raw := b.setup("AAAA-AAAA-AAAA", "boss", "boss-password")
+	_, _, raw := b.setup("AAAA-AAAA-AAAA", "boss-password")
 	answers = append(answers, raw)
-	_, _, raw = b.setup(code, "Bad Name", "boss-password")
+	_, _, raw = b.setup(code, "short")
 	answers = append(answers, raw)
-	_, _, raw = b.setup(code, "boss", "short")
-	answers = append(answers, raw)
-	_, done, raw := b.setup(code, "boss", "boss-password")
+	_, done, raw := b.setup(code, "boss-password")
 	answers = append(answers, raw)
 	session, _ := done["token"].(string)
-	_, _, raw = b.setup(code, "eve", "eve-password")
+	_, _, raw = b.setup(code, "eve-password")
 	answers = append(answers, raw)
 	keep(b.send("GET", "/api/v1/admin/settings", session, nil))
-	keep(b.send("GET", "/api/v1/admin/users", session, nil))
+	keep(b.send("GET", "/api/v1/admin/owner", session, nil))
+	keep(b.send("GET", "/api/v1/admin/agents", session, nil))
 	for _, a := range answers {
 		if strings.Contains(a, code) || strings.Contains(a, plain) {
 			t.Fatalf("an answer holds the setup code: %s", a)
@@ -412,40 +388,55 @@ func TestSetupCodeNotInResponsesOrLogs(t *testing.T) {
 	})
 }
 
-// setup-code.txt goes when setup is done. When no administrator can sign
-// in again, there is a new code, in a new file and a new printed line.
+// setup-code.txt goes when setup is done. When the owner's password is
+// taken out of the file, there is a new code, in a new file and a new
+// printed line.
 func TestSetupCodeFileRemovedAfterSetup(t *testing.T) {
-	b := newSetupBench(t, nil)
+	b := newSetupBench(t, config.Owner{}, nil)
 	var out bytes.Buffer
 	b.app.AnnounceSetup(&out)
 	code := b.app.SetupCode()
 	if b.fileCode() != code {
 		t.Fatalf("setup-code.txt holds %q, want the code", b.fileCode())
 	}
-	status, body, raw := b.setup(code, "boss", "boss-password")
+	status, body, raw := b.setup(code, "boss-password")
 	if status != http.StatusOK {
 		t.Fatalf("setup: %d %s", status, raw)
 	}
 	if _, err := os.Stat(b.codeFile()); !os.IsNotExist(err) {
 		t.Fatalf("setup-code.txt is still there: %v", err)
 	}
-	// The only administrator who can sign in loses the password.
+	// The page cannot take the owner's password away: nobody could sign
+	// in.
 	token := body["token"].(string)
-	empty := ""
-	if status, _, raw := b.send("PATCH", "/api/v1/admin/users/boss", token, map[string]any{"password": empty}); status != http.StatusOK {
+	if status, _, raw := b.send("PATCH", "/api/v1/admin/owner", token, map[string]any{"password": ""}); status != http.StatusBadRequest {
 		t.Fatalf("removing the password: %d %s", status, raw)
 	}
-	again := b.app.SetupCode()
-	if !b.needed() || again == "" || again == code || b.fileCode() != again {
-		t.Fatalf("setup again: needed %v, new code %v, file %v", b.needed(), again != "" && again != code, b.fileCode() == again)
+	if b.needed() {
+		t.Fatal("setup offered again after a refused change")
 	}
-	if !strings.Contains(out.String(), "enter the setup code "+again+" to create the first administrator") {
-		t.Fatalf("the new code is not printed:\n%s", out.String())
+	// Without the password in the file, the next start offers setup with
+	// a new code.
+	b.close()
+	cfg, err := config.Load(b.path)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if strings.Count(b.log.String(), "Setup: open http://") != 2 || strings.Contains(b.log.String(), again) {
-		t.Fatalf("the run log should name the file for the new code, not hold it:\n%s", b.log.String())
+	cfg.Owner.PasswordHash = ""
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
 	}
-	if status, _, raw := b.setup(code, "boss", "boss-password"); status != http.StatusUnauthorized {
+	c := startSetupBench(t, b.path, &syncBuffer{})
+	var out2 bytes.Buffer
+	c.app.AnnounceSetup(&out2)
+	again := c.app.SetupCode()
+	if !c.needed() || again == "" || again == code || c.fileCode() != again {
+		t.Fatalf("setup again: needed %v, new code %v, file %v", c.needed(), again != "" && again != code, c.fileCode() == again)
+	}
+	if !strings.Contains(out2.String(), "enter the setup code "+again+" to set the owner's password") {
+		t.Fatalf("the new code is not printed:\n%s", out2.String())
+	}
+	if status, _, raw := c.setup(code, "boss-password"); status != http.StatusUnauthorized {
 		t.Fatalf("the old code: %d %s", status, raw)
 	}
 }
@@ -453,8 +444,8 @@ func TestSetupCodeFileRemovedAfterSetup(t *testing.T) {
 // The CLI on the bench machine stays signed in across a restart or an
 // update: sessions are saved next to the configuration, as hashes only.
 func TestSessionsSurviveRestart(t *testing.T) {
-	b := newSetupBench(t, nil)
-	_, body, _ := b.setup(b.app.SetupCode(), "boss", "boss-password")
+	b := newSetupBench(t, config.Owner{}, nil)
+	_, body, _ := b.setup(b.app.SetupCode(), "boss-password")
 	token, _ := body["token"].(string)
 	if token == "" {
 		t.Fatalf("setup: %v", body)
@@ -474,24 +465,33 @@ func TestSessionsSurviveRestart(t *testing.T) {
 		}
 	}
 	c := startSetupBench(t, b.path, &syncBuffer{})
-	if status, _, raw := c.send("GET", "/api/v1/whoami", token, nil); status != http.StatusOK || !strings.Contains(raw, `"name":"boss"`) {
+	if status, _, raw := c.send("GET", "/api/v1/whoami", token, nil); status != http.StatusOK || !strings.Contains(raw, `"owner":true`) {
 		t.Fatalf("whoami after a restart: %d %s", status, raw)
 	}
 }
 
 func TestSessionsDroppedOnPasswordChange(t *testing.T) {
-	b := newSetupBench(t, nil)
-	_, body, _ := b.setup(b.app.SetupCode(), "boss", "boss-password")
+	b := newSetupBench(t, config.Owner{}, nil)
+	_, body, _ := b.setup(b.app.SetupCode(), "boss-password")
 	token, _ := body["token"].(string)
-	status, _, raw := b.send("POST", "/api/v1/login", "", map[string]any{"name": "boss", "password": "boss-password"})
+	status, _, raw := b.send("POST", "/api/v1/login", "", map[string]any{"password": "boss-password"})
 	other := map[string]any{}
 	_ = json.Unmarshal([]byte(raw), &other)
 	second, _ := other["token"].(string)
 	if status != http.StatusOK || second == "" {
 		t.Fatalf("login: %d %s", status, raw)
 	}
-	if status, _, raw := b.send("PATCH", "/api/v1/admin/users/boss", second, map[string]any{"password": "boss-new-password"}); status != http.StatusOK {
+	status, _, raw = b.send("PATCH", "/api/v1/admin/owner", second, map[string]any{"password": "boss-new-password"})
+	changed := map[string]any{}
+	_ = json.Unmarshal([]byte(raw), &changed)
+	if status != http.StatusOK {
 		t.Fatalf("new password: %d %s", status, raw)
+	}
+	// The page that changed it goes on with a new session.
+	if s, _ := changed["session"].(string); s == "" {
+		t.Fatalf("no new session in %s", raw)
+	} else if status, _, _ := b.send("GET", "/api/v1/whoami", s, nil); status != http.StatusOK {
+		t.Fatalf("the new session: %d", status)
 	}
 	for _, s := range []string{token, second} {
 		if status, _, _ := b.send("GET", "/api/v1/whoami", s, nil); status != http.StatusUnauthorized {
@@ -508,7 +508,7 @@ func TestSessionsDroppedOnPasswordChange(t *testing.T) {
 }
 
 func TestCorruptSessionsFileIsNotFatal(t *testing.T) {
-	b := newSetupBench(t, nil)
+	b := newSetupBench(t, config.Owner{}, nil)
 	b.close()
 	file := filepath.Join(filepath.Dir(b.path), "sessions.json")
 	if err := os.WriteFile(file, []byte("\x00garbage{"), 0o600); err != nil {
@@ -519,7 +519,7 @@ func TestCorruptSessionsFileIsNotFatal(t *testing.T) {
 	if !strings.Contains(log.String(), "sessions") {
 		t.Fatalf("the corrupt sessions file was not logged:\n%s", log.String())
 	}
-	status, body, raw := c.setup(c.app.SetupCode(), "boss", "boss-password")
+	status, body, raw := c.setup(c.app.SetupCode(), "boss-password")
 	if status != http.StatusOK {
 		t.Fatalf("setup after a corrupt sessions file: %d %s", status, raw)
 	}
@@ -527,48 +527,5 @@ func TestCorruptSessionsFileIsNotFatal(t *testing.T) {
 	d := startSetupBench(t, b.path, &syncBuffer{})
 	if status, _, _ := d.send("GET", "/api/v1/whoami", body["token"].(string), nil); status != http.StatusOK {
 		t.Fatalf("the sessions file was not written again: %d", status)
-	}
-}
-
-// Removing a user through the admin API drops their sessions from
-// sessions.json at once, not only from memory, so a crash or a stop
-// before the next save cannot bring them back.
-func TestSessionsFileDropsARemovedUser(t *testing.T) {
-	b := newSetupBench(t, nil)
-	_, body, _ := b.setup(b.app.SetupCode(), "boss", "boss-password")
-	boss, _ := body["token"].(string)
-	if status, _, raw := b.send("POST", "/api/v1/admin/users", boss, map[string]any{"name": "eve", "kind": "human", "password": "eve-password"}); status != http.StatusCreated {
-		t.Fatalf("add eve: %d %s", status, raw)
-	}
-	if status, _, raw := b.send("POST", "/api/v1/login", "", map[string]any{"name": "eve", "password": "eve-password"}); status != http.StatusOK {
-		t.Fatalf("eve signs in: %d %s", status, raw)
-	}
-	saved := func() []string {
-		t.Helper()
-		raw, err := os.ReadFile(filepath.Join(filepath.Dir(b.path), "sessions.json"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var f struct {
-			Sessions []struct{ User string } `json:"sessions"`
-		}
-		if err := json.Unmarshal(raw, &f); err != nil {
-			t.Fatal(err)
-		}
-		var users []string
-		for _, s := range f.Sessions {
-			users = append(users, s.User)
-		}
-		slices.Sort(users)
-		return users
-	}
-	if got := saved(); !slices.Equal(got, []string{"boss", "eve"}) {
-		t.Fatalf("sessions.json before: %v", got)
-	}
-	if status, _, raw := b.send("DELETE", "/api/v1/admin/users/eve", boss, nil); status != http.StatusNoContent {
-		t.Fatalf("remove eve: %d %s", status, raw)
-	}
-	if got := saved(); !slices.Equal(got, []string{"boss"}) {
-		t.Fatalf("sessions.json after removing eve: %v", got)
 	}
 }

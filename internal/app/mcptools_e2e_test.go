@@ -106,8 +106,8 @@ func TestOwnerTurnsToolGroupsOff(t *testing.T) {
 	b := newBench(t, withRelay(t))
 	settings := "/api/v1/admin/settings"
 	off := map[string]any{"mcp_tools_off": []string{"power", "log"}}
-	if code, _ := b.rest("PATCH", settings, humanSecret, off); code != http.StatusForbidden {
-		t.Fatalf("a token changed the settings: %d", code)
+	if code, _ := b.rest("PATCH", settings, agentSecret, off); code != http.StatusForbidden {
+		t.Fatalf("an agent changed the settings: %d", code)
 	}
 	if code, got := b.admin("PATCH", settings, map[string]any{"mcp_tools_off": []string{"everything"}}); code != http.StatusBadRequest {
 		t.Fatalf("an unknown group: %d %v", code, got)

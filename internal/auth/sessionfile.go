@@ -41,8 +41,10 @@ type sessionFile struct {
 type savedSession struct {
 	// Hash is the SHA-256 hash of the session's secret, in hex.
 	Hash string `json:"hash"`
-	User string `json:"user"`
-	// Password is passwordStamp of the user's password when the session
+	// User named the user of a session before a hub had one owner; it is
+	// no longer written.
+	User string `json:"user,omitempty"`
+	// Password is passwordStamp of the owner's password when the session
 	// started.
 	Password string    `json:"password_stamp"`
 	Created  time.Time `json:"created"`
@@ -50,9 +52,9 @@ type savedSession struct {
 }
 
 // KeepSessionsIn loads the browser sessions saved in path and saves them
-// there from now on, so a restart or an update does not sign anyone out.
-// Sessions that expired, whose user is gone, or whose user's password
-// changed meanwhile are dropped. A missing or unreadable file means no
+// there from now on, so a restart or an update does not sign the owner
+// out. Sessions that expired, or that started with another password than
+// the owner's now, are dropped. A missing or unreadable file means no
 // sessions; it is logged, not fatal.
 func (a *Auth) KeepSessionsIn(path string) {
 	a.mu.Lock()
@@ -74,12 +76,11 @@ func (a *Auth) KeepSessionsIn(path string) {
 	now := time.Now()
 	kept := 0
 	for _, s := range f.Sessions {
-		u, ok := a.userLocked(s.User)
 		expires := s.LastUsed.Add(SessionTTL)
-		if !ok || len(s.Hash) != sha256.Size*2 || now.After(expires) || u.PasswordHash == "" || s.Password != passwordStamp(u.PasswordHash) {
+		if len(s.Hash) != sha256.Size*2 || now.After(expires) || a.owner.PasswordHash == "" || s.Password != passwordStamp(a.owner.PasswordHash) {
 			continue
 		}
-		a.sessions[s.Hash] = session{user: s.User, stamp: s.Password, created: s.Created, expires: expires}
+		a.sessions[s.Hash] = session{stamp: s.Password, created: s.Created, expires: expires}
 		kept++
 	}
 	if kept != len(f.Sessions) {
@@ -97,7 +98,7 @@ func (a *Auth) saveSessionsLocked() {
 	f := sessionFile{Sessions: make([]savedSession, 0, len(a.sessions))}
 	for k, s := range a.sessions {
 		f.Sessions = append(f.Sessions, savedSession{
-			Hash: k, User: s.user, Password: s.stamp, Created: s.created, LastUsed: s.expires.Add(-SessionTTL),
+			Hash: k, Password: s.stamp, Created: s.created, LastUsed: s.expires.Add(-SessionTTL),
 		})
 	}
 	err := writePrivate(a.sessionsPath, f)

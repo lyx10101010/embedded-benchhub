@@ -99,9 +99,11 @@ func TestAgentFlashesOverTheSerialPort(t *testing.T) {
 	}
 
 	// The rules of control hold.
+	b.agentsAt("view")
 	if code, got := b.rest("POST", flashURL, viewerSecret, one); code != http.StatusForbidden || got["code"] != "forbidden" {
 		t.Fatalf("viewer: %d %v", code, got)
 	}
+	b.agentsAt("")
 	app := base64.StdEncoding.EncodeToString([]byte("APPLICATION"))
 	flash := map[string]any{"files": []any{
 		map[string]any{"file_id": boot, "address": "0x0"},

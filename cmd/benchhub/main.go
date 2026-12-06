@@ -40,27 +40,27 @@ Usage:
   benchhub ports         list serial ports on this machine
   benchhub init [-config FILE] [-port COM3]
                          write a configuration without starting the server
-  benchhub user add NAME [-kind human|agent] [-admin] [-ble] [-no-password]
-                         add a user to the configuration and print the
-                         token (shown once); people are asked for a
-                         password. Needed to make the first administrator
-                         on a machine without a browser.
-  benchhub user list | passwd NAME | token NAME | rename OLD NEW | rm NAME
-                         list users, change a password, give a user a new
-                         token, rename a user, remove a user. These edit
-                         the file, so stop benchhub first (list may run
-                         any time).
+  benchhub password       set the password of this hub's owner (asked for).
+                         Sets the first one on a machine without a
+                         browser.
+  benchhub token          give the owner a new token and print it
+  benchhub agent add NAME
+                         add an agent and print its token (shown once)
+  benchhub agent list | token NAME | rename NAME NEW | rm NAME
+                         list the agents, give one a new token, rename
+                         one, remove one. These commands edit the file,
+                         so stop benchhub first (list may run any time).
   benchhub mesh [name NAME]
                          print this hub's name and ID, which other hubs
                          link to, or name this hub in a mesh of hubs.
                          Printing may run any time; naming edits the
                          file, so stop benchhub first.
-  benchhub link add HUB-ID [--address host:port] [--users a,b]
+  benchhub link add HUB-ID [--address host:port]
                          link this hub to the hub with that ID, so its
                          boards can be used here as HUB/BOARD. That hub
                          then shows a request to add this one.
   benchhub link list | rm NAME|HUB-ID
-                         list the links, or remove one. Like user, these
+                         list the links, or remove one. Like agent, these
                          edit the file: stop benchhub first (list may run
                          any time).
   benchhub version       print the version
@@ -70,8 +70,7 @@ http://localhost:7300). Sign in once with benchhub login; the sign-in is kept
 per address in the benchhub folder of your user configuration directory
 (credentials.json, readable by you only). A command uses, in this order:
 -token, $BENCHHUB_TOKEN, the saved sign-in for the address.
-  benchhub login [-url URL] [-name NAME]
-                                     sign in with your name and password
+  benchhub login [-url URL]          sign in with the owner's password
                                      (asked for; without echo at a
                                      terminal, otherwise one line from
                                      standard input). The password is not
@@ -127,8 +126,12 @@ func main() {
 		}
 	case "init":
 		err = runInit(args)
-	case "user":
-		os.Exit(runUser(args, os.Stdin, os.Stdout, os.Stderr))
+	case "password":
+		os.Exit(runPassword(args, os.Stdin, os.Stdout, os.Stderr))
+	case "token":
+		os.Exit(runToken(args, os.Stdin, os.Stdout, os.Stderr))
+	case "agent":
+		os.Exit(runAgent(args, os.Stdin, os.Stdout, os.Stderr))
 	case "mesh":
 		os.Exit(runMesh(args, os.Stdin, os.Stdout, os.Stderr))
 	case "link":
@@ -319,10 +322,10 @@ func runServe(args []string) error {
 	case st.SSHError != "":
 		fmt.Printf("  ssh     not started: %s (choose another port in Settings, Network)\n", st.SSHError)
 	default:
-		fmt.Printf("  ssh     ssh -p %d <user>+<device>@<this machine>   (password: your own)\n", st.SSHPort)
+		fmt.Printf("  ssh     ssh -p %d <device>@<this machine>   (the owner's password, or a token)\n", st.SSHPort)
 	}
-	// While nobody can sign in as an administrator, the setup code
-	// creates the first one: printed here and logged, once.
+	// While the owner has no password, the setup code sets it: printed
+	// here and logged, once.
 	a.AnnounceSetup(os.Stdout)
 	fmt.Println("Press Ctrl+C to stop.")
 	if !*noBrowser && !restarted {

@@ -457,7 +457,7 @@ func (t *Target) ServeLocalDebugger(ctx context.Context, local Actor, client io.
 // person of this hub.
 func (t *Target) localDebugHolder() (Actor, bool) {
 	c := t.Control()
-	if c.Holder == nil || c.Holder.Kind != KindHuman || c.Holder.Origin != "" {
+	if c.Holder == nil || !c.Holder.IsOwner() {
 		return Actor{}, false
 	}
 	return *c.Holder, true

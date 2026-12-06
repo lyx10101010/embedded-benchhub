@@ -59,14 +59,14 @@ func (t *tools) registerBLE(s *mcp.Server) {
 		Description: "Return the notifications a device sent since a sequence number, waiting up to timeout_ms for the first when there are none yet, and with idle_ms collecting more until the device is quiet that long."}, t.bleNotifications)
 }
 
-// bleActor returns the caller of a Bluetooth tool, who needs an
-// administrator's leave to use the adapter, as over REST.
+// bleActor returns the caller of a Bluetooth tool, who must be this hub's
+// own owner or agent to use the adapter, as over REST.
 func (t *tools) bleActor(req *mcp.CallToolRequest) (target.Actor, error) {
 	p, err := principalFrom(req)
 	if err != nil {
 		return target.Actor{}, err
 	}
-	if !p.BLE {
+	if !p.MayUseBLE() {
 		return target.Actor{}, toolErr(api.ErrNoBluetooth, "")
 	}
 	return p.Actor, nil

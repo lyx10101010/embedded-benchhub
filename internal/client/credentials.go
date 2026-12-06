@@ -12,8 +12,8 @@ import (
 )
 
 // Credential is a sign-in the command line remembers for one hub: the
-// session secret that benchhub login got, and the name it was for. The
-// password is never kept.
+// session secret that benchhub login got, and the owner's name it was
+// for. The password is never kept.
 type Credential struct {
 	Token string `json:"token"`
 	Name  string `json:"name"`

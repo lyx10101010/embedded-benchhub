@@ -18,8 +18,8 @@ func TestLoadOrCreateMakesAUsableDefault(t *testing.T) {
 	if c.Listen != DefaultListen || len(c.Targets) != 0 {
 		t.Fatalf("unexpected default %+v", c)
 	}
-	if len(c.Users) != 0 {
-		t.Fatalf("a first start created users: %+v", c.Users)
+	if len(c.Agents) != 0 || c.HasOwnerPassword() || len(c.Owner.Token) < MinTokenLength {
+		t.Fatalf("a first start made agents, a password or no owner token: %+v %+v", c.Agents, c.Owner)
 	}
 	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0o600 {
 		t.Fatalf("config file mode: %v %v", st.Mode(), err)
@@ -45,7 +45,7 @@ func TestSaveRoundTrip(t *testing.T) {
 	if err := NormalizeTarget(&c.Targets[0]); err != nil {
 		t.Fatal(err)
 	}
-	c.Users = []User{{Name: "bot", Kind: KindAgent, Token: NewToken()}}
+	c.Agents = []Agent{{ID: NewAgentID(), Name: "bot", Token: NewToken()}}
 	if err := c.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -60,8 +60,8 @@ func TestSaveRoundTrip(t *testing.T) {
 	if d, _ := got.IdleReleaseDuration(); d != 0 {
 		t.Fatalf("idle release = %v", d)
 	}
-	if len(got.Users) != 1 || got.Users[0].Token != c.Users[0].Token {
-		t.Fatalf("users not saved: %+v", got.Users)
+	if len(got.Agents) != 1 || got.Agents[0] != c.Agents[0] || got.Owner.Token != c.Owner.Token {
+		t.Fatalf("owner or agents not saved: %+v %+v", got.Owner, got.Agents)
 	}
 	raw, _ := os.ReadFile(path)
 	if !strings.HasPrefix(string(raw), "# benchhub configuration") {
@@ -104,17 +104,25 @@ func TestNormalizeTarget(t *testing.T) {
 
 func TestValidation(t *testing.T) {
 	cases := map[string]string{
-		"bad kind":            "users: [{name: a, kind: root, token: 0123456789abcdef}]",
-		"short token":         "users: [{name: a, kind: agent, token: short}]",
+		"bad agent name":      "agents: [{id: 0123456789abcdef0123456789abcdef, name: A, token: 0123456789abcdef}]",
+		"bad agent id":        "agents: [{id: 12, name: a, token: 0123456789abcdef}]",
+		"short token":         "agents: [{id: 0123456789abcdef0123456789abcdef, name: a, token: short}]",
+		"short owner token":   "owner: {token: short}",
+		"dup agent name":      "agents: [{id: 0123456789abcdef0123456789abcdef, name: a, token: 0123456789abcdef}, {id: 0123456789abcdef0123456789abcde0, name: a, token: 0123456789abcdeg}]",
+		"dup agent id":        "agents: [{id: 0123456789abcdef0123456789abcdef, name: a, token: 0123456789abcdef}, {id: 0123456789abcdef0123456789abcdef, name: b, token: 0123456789abcdeg}]",
+		"not bcrypt":          "owner: {password_hash: secret}",
 		"bad prompt":          "targets: [{name: a, consoles: [{port: x, prompt: '('}]}]",
 		"unknown driver":      "targets: [{name: a, consoles: [{port: x, driver: jlink}]}]",
 		"unknown field":       "targets: [{name: a, consoles: [{port: x, speed: 9}]}]",
-		"dup token":           "users: [{name: a, kind: agent, token: 0123456789abcdef}, {name: b, kind: human, token: 0123456789abcdef}]",
+		"dup token":           "owner: {token: 0123456789abcdef}\nagents: [{id: 0123456789abcdef0123456789abcdef, name: a, token: 0123456789abcdef}]",
 		"bad idle":            "idle_release: soon",
 		"bad listen":          "listen: 7300",
 		"bad ssh port":        "ssh_listen: 0.0.0.0:99999",
 		"same ports":          "listen: 0.0.0.0:7300\nssh_listen: 127.0.0.1:7300",
-		"bad ssh key":         "users: [{name: a, kind: human, token: 0123456789abcdef, ssh_keys: [ssh-ed25519 notbase64 me]}]",
+		"bad ssh key":         "owner: {ssh_keys: [ssh-ed25519 notbase64 me]}",
+		"agents manage":       "targets: [{name: a, agents: manage, consoles: [{port: x}]}]",
+		"bad share level":     "targets: [{name: a, share: {others: owner}, consoles: [{port: x}]}]",
+		"bad share hub":       "targets: [{name: a, share: {hubs: [{hub: lab-b, level: view}]}, consoles: [{port: x}]}]",
 		"console named board": "targets: [{name: a, consoles: [{name: board, port: x}]}]",
 	}
 	// messages are the errors whose wording matters.
@@ -137,7 +145,7 @@ func TestValidation(t *testing.T) {
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if c, err := Load(path); err != nil || len(c.Users) != 0 {
+	if c, err := Load(path); err != nil || len(c.Agents) != 0 {
 		t.Fatalf("empty file: %v", err)
 	}
 	c := &Config{IdleRelease: "90s"}

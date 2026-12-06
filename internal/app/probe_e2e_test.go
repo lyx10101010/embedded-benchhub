@@ -81,7 +81,7 @@ func TestJLinkBoardFromTheWebUIToTheAgent(t *testing.T) {
 	b.json("PATCH", "/api/v1/admin/settings", "", map[string]any{"mcp_tools_on": []string{"flash"}}, 200)
 
 	device := map[string]any{"name": "nrf-01", "consoles": []any{},
-		"probe": map[string]any{"device": "nRF54L10_M33", "tools_dir": tools}, "access": benchAccess}
+		"probe": map[string]any{"device": "nRF54L10_M33", "tools_dir": tools}}
 	if _, body := b.call("POST", "/api/v1/admin/targets", "", device); !strings.Contains(string(body), `"consoles":[]`) {
 		t.Fatalf("a device without consoles must list them as [] for the web UI: %s", body)
 	}
@@ -169,7 +169,8 @@ func TestJLinkBoardFromTheWebUIToTheAgent(t *testing.T) {
 	if log := b.json("GET", "/api/v1/targets/nrf-01/probe/log", viewer, nil, 200); !strings.Contains(log["log"].(string), "-LocalhostOnly 1") {
 		t.Fatalf("REST log: %v", log)
 	}
-	b.json("POST", "/api/v1/targets/nrf-01/probe/monitor", viewer, map[string]any{"command": "go"}, 403)
+	// Another agent, without control, is refused.
+	b.json("POST", "/api/v1/targets/nrf-01/probe/monitor", viewer, map[string]any{"command": "go"}, 409)
 
 	// Large images go over HTTP first, then flash by id.
 	upload := func(secret, name string, body []byte) (int, map[string]any) {
@@ -185,8 +186,8 @@ func TestJLinkBoardFromTheWebUIToTheAgent(t *testing.T) {
 		_ = json.Unmarshal(data, &m)
 		return resp.StatusCode, m
 	}
-	if status, _ := upload(viewer, "app.bin", []byte("x")); status != http.StatusForbidden {
-		t.Fatalf("viewer upload: %d", status)
+	if status, _ := upload("not-a-token-0123456789", "app.bin", []byte("x")); status != http.StatusUnauthorized {
+		t.Fatalf("upload with a wrong token: %d", status)
 	}
 	status, f := upload(agent, "app2.bin", []byte("FIRMWARE-V2"))
 	if status != http.StatusCreated {
@@ -200,7 +201,7 @@ func TestJLinkBoardFromTheWebUIToTheAgent(t *testing.T) {
 	if mem["hex"] != "4649524d574152452d5632" {
 		t.Fatalf("memory after REST flash: %v", mem)
 	}
-	b.json("POST", "/api/v1/targets/nrf-01/probe/erase", viewer, nil, 403)
+	b.json("POST", "/api/v1/targets/nrf-01/probe/erase", viewer, nil, 409)
 
 	// The timeline records what the agent did to the chip.
 	_, ev := b.call("GET", "/api/v1/targets/nrf-01/events", viewer, nil)
@@ -217,7 +218,7 @@ func TestJLinkBoardFromTheWebUIToTheAgent(t *testing.T) {
 	}
 
 	// Editing the device restarts the probe with the new settings.
-	b.json("PUT", "/api/v1/admin/targets/nrf-01", "", b.withRev("nrf-01", map[string]any{"name": "nrf-01", "access": benchAccess, "consoles": []any{},
+	b.json("PUT", "/api/v1/admin/targets/nrf-01", "", b.withRev("nrf-01", map[string]any{"name": "nrf-01", "consoles": []any{},
 		"probe": map[string]any{"device": "nRF54L10_M33", "tools_dir": tools, "speed": 2000, "rtt": false}}), 200)
 	tg, _ = b.app.Registry.Get("nrf-01")
 	waitProbe(t, tg, "ready")
@@ -231,7 +232,7 @@ func TestJLinkBoardFromTheWebUIToTheAgent(t *testing.T) {
 
 	// Nordic chips are flashed with nrfutil once it is set (or on PATH).
 	b.json("POST", "/api/v1/targets/nrf-01/control/release", "", nil, 200)
-	b.json("PUT", "/api/v1/admin/targets/nrf-01", "", b.withRev("nrf-01", map[string]any{"name": "nrf-01", "access": benchAccess, "consoles": []any{},
+	b.json("PUT", "/api/v1/admin/targets/nrf-01", "", b.withRev("nrf-01", map[string]any{"name": "nrf-01", "consoles": []any{},
 		"probe": map[string]any{"device": "nRF54L10_M33", "tools_dir": tools, "nrfutil": tools}}), 200)
 	tg, _ = b.app.Registry.Get("nrf-01")
 	if st := waitProbe(t, tg, "ready"); !strings.HasPrefix(st.Flasher, "nrfutil (") {
@@ -304,7 +305,7 @@ func TestOpenOCDBoardFromTheWebUIToTheAgent(t *testing.T) {
 	agent, viewer := agentSecret, viewerSecret
 	b.json("PATCH", "/api/v1/admin/settings", "", map[string]any{"mcp_tools_on": []string{"flash"}}, 200)
 	probe := map[string]any{"driver": "openocd", "adapter": "interface/stlink.cfg", "target": "target/stm32f4x.cfg", "openocd": tools, "reset_on_connect": true}
-	b.json("POST", "/api/v1/admin/targets", "", map[string]any{"name": "stm-01", "consoles": []any{}, "probe": probe, "access": benchAccess}, 201)
+	b.json("POST", "/api/v1/admin/targets", "", map[string]any{"name": "stm-01", "consoles": []any{}, "probe": probe}, 201)
 	saved := b.savedTargets()[0].Probe
 	if saved.Driver != "openocd" || saved.Target != "target/stm32f4x.cfg" || saved.Device != "" || saved.Interface != "" || !saved.ResetOnConnect {
 		t.Fatalf("saved probe: %+v", saved)
@@ -331,7 +332,7 @@ func TestOpenOCDBoardFromTheWebUIToTheAgent(t *testing.T) {
 	if out, isErr := call(t, cs, "probe_flash", flash); !isErr || !strings.Contains(out, "not_holder") {
 		t.Fatalf("flash without control: %s", out)
 	}
-	b.json("POST", "/api/v1/targets/stm-01/probe/erase", viewer, nil, 403)
+	b.json("POST", "/api/v1/targets/stm-01/probe/erase", viewer, nil, 409)
 	if out, isErr := call(t, cs, "acquire_control", map[string]any{"target": "stm-01"}); isErr {
 		t.Fatal(out)
 	}
@@ -412,7 +413,7 @@ func TestAgentsFlashOnlyWhenTheOwnerAllows(t *testing.T) {
 	const settingsPath = "/api/v1/admin/settings"
 	agent, share := agentSecret, humanSecret
 	b.json("POST", "/api/v1/admin/targets", "", map[string]any{"name": "nrf-01", "consoles": []any{},
-		"probe": map[string]any{"device": "nRF54L10_M33", "tools_dir": tools}, "access": benchAccess}, 201)
+		"probe": map[string]any{"device": "nRF54L10_M33", "tools_dir": tools}}, 201)
 	b.json("POST", "/api/v1/targets/nrf-01/connect", "", nil, 200)
 	b.json("POST", "/api/v1/targets/nrf-01/control/release", "", nil, 200)
 	tg, _ := b.app.Registry.Get("nrf-01")
@@ -491,7 +492,6 @@ func TestAgentsFlashOnlyWhenTheOwnerAllows(t *testing.T) {
 	// Only the owner turns it on, and only groups that are off by default.
 	on := map[string]any{"mcp_tools_on": []string{"flash"}}
 	b.json("PATCH", settingsPath, agent, on, 403)
-	b.json("PATCH", settingsPath, share, on, 403)
 	b.json("PATCH", settingsPath, "", map[string]any{"mcp_tools_on": []string{"power"}}, 400)
 	b.json("PATCH", settingsPath, "", on, 200)
 	if g := group(); g["on"] != true {

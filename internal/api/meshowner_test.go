@@ -19,8 +19,8 @@ import (
 // fakeManager answers the admin routes these tests reach.
 type fakeManager struct{ Manager }
 
-func (fakeManager) Settings() Settings { return Settings{Version: "test"} }
-func (fakeManager) Users() []UserInfo  { return nil }
+func (fakeManager) Settings() Settings  { return Settings{Version: "test"} }
+func (fakeManager) Agents() []AgentInfo { return nil }
 
 // fakeUpdater answers the update status.
 type fakeUpdater struct{ Updater }
@@ -39,22 +39,25 @@ func (inUseConnector) Connected() bool { return false }
 const (
 	watcherToken = "watcher-token-0123456789"
 	bossToken    = "boss-token-0123456789"
+	// watcherID is the ID of the agent watcher.
+	watcherID = "3a7c43a7c43a7c43a7c43a7c43a7c43a"
+	// hubA is the ID of lab-a.
+	hubA = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
 )
 
-// meshServer is the owner lab-c with the board "board", which users of
-// other hubs may operate, and the board "secret", which they may not see.
+// meshServer is the hub lab-c, owned by boss, with the board "board",
+// which other hubs may operate, and the board "secret", which they may
+// not see. Its agent watcher may view both.
 func meshServer(t *testing.T) *Server {
 	t.Helper()
 	board := target.New("board", "", []target.ConsoleSpec{{Console: stream.NewConsole(stream.ConsoleOptions{Name: "uart"})}}, target.NewEventLog(0))
-	board.SetAccess(target.Access{Default: target.LevelView, Mesh: target.LevelOperate})
+	board.SetAccess(target.Access{Agents: target.LevelView, Others: target.LevelOperate})
 	secret := target.New("secret", "", nil, target.NewEventLog(0))
-	secret.SetAccess(target.Access{Default: target.LevelView, Mesh: target.LevelNone})
+	secret.SetAccess(target.Access{Agents: target.LevelView})
 	return &Server{
 		Registry: target.NewRegistry(board, secret),
-		Auth: auth.New([]auth.User{
-			{Name: "watcher", Kind: target.KindHuman, Token: watcherToken},
-			{Name: "boss", Kind: target.KindHuman, Admin: true, BLE: true, Token: bossToken},
-		}),
+		Auth: auth.New(auth.Owner{Name: "boss", Token: bossToken},
+			[]auth.Agent{{ID: watcherID, Name: "watcher", Token: watcherToken}}),
 		Manager: fakeManager{},
 		Updater: fakeUpdater{},
 		Remote:  &fakeRemote{self: "lab-c"},
@@ -63,7 +66,7 @@ func meshServer(t *testing.T) *Server {
 
 func remotePrincipal(t *testing.T, s *Server, name string) auth.Principal {
 	t.Helper()
-	p, err := s.Auth.Remote(name, "human", "lab-a")
+	p, err := s.Auth.Remote("human", "", name, hubA, "lab-a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +129,7 @@ func TestMeshHandlerAllowList(t *testing.T) {
 
 	closed := []struct{ method, path string }{
 		{"GET", "/api/v1/admin/settings"},
-		{"GET", "/api/v1/admin/users"},
+		{"GET", "/api/v1/admin/agents"},
 		{"POST", "/api/v1/login"},
 		{"POST", "/api/v1/ws-ticket"},
 		{"GET", "/api/v1/admin/update"},
@@ -137,15 +140,10 @@ func TestMeshHandlerAllowList(t *testing.T) {
 		{"GET", "/mesh/v1/link"},
 		{"GET", "/"},
 	}
-	// Even a principal that some bug flagged admin finds none of them.
 	alice := remotePrincipal(t, s, "alice")
-	flagged := alice
-	flagged.Admin, flagged.BLE = true, true
 	for _, c := range closed {
-		for _, p := range []auth.Principal{alice, flagged} {
-			if w := meshDo(t, s, &p, c.method, c.path, "{}"); w.Code != http.StatusNotFound {
-				t.Errorf("%s %s over the mesh (admin %v): %d %s", c.method, c.path, p.Admin, w.Code, w.Body)
-			}
+		if w := meshDo(t, s, &alice, c.method, c.path, "{}"); w.Code != http.StatusNotFound {
+			t.Errorf("%s %s over the mesh: %d %s", c.method, c.path, w.Code, w.Body)
 		}
 	}
 	// The admin routes exist on the public port, so the 404 above is the
@@ -178,7 +176,12 @@ func TestMeshHandlerNeedsRemotePrincipal(t *testing.T) {
 	boss, _ := s.Auth.Lookup(bossToken)
 	w = meshDo(t, s, &boss, "GET", "/api/v1/targets", "")
 	if w.Code != http.StatusForbidden {
-		t.Fatalf("an admin of this hub: %d %s", w.Code, w.Body)
+		t.Fatalf("the owner of this hub: %d %s", w.Code, w.Body)
+	}
+	// A principal of another hub is never the owner here, and has no
+	// Bluetooth.
+	if alice := remotePrincipal(t, s, "boss"); alice.IsOwner() || alice.MayUseBLE() {
+		t.Fatalf("lab-a's owner called boss: %+v", alice)
 	}
 }
 
@@ -255,12 +258,12 @@ func TestMeshWebSocketUsesContextPrincipal(t *testing.T) {
 	var hello struct {
 		Type  string       `json:"type"`
 		You   target.Actor `json:"you"`
-		Admin bool         `json:"admin"`
+		Owner bool         `json:"owner"`
 	}
 	if err := json.Unmarshal(b, &hello); err != nil {
 		t.Fatal(err)
 	}
-	if hello.Type != "hello" || hello.You.Origin != "lab-a" || hello.You.Name != "alice" || hello.Admin {
+	if hello.Type != "hello" || hello.You.Origin != "lab-a" || hello.You.OriginID != hubA || hello.You.Name != "alice" || hello.Owner {
 		t.Fatalf("hello over the mesh: %s", b)
 	}
 
@@ -290,11 +293,13 @@ func TestPublicPortStripsMeshHeaders(t *testing.T) {
 	s.MCP, s.MeshLink = mcp, link
 	h := s.Handler()
 	forged := map[string]string{
-		"Benchhub-Mesh-User":   "alice",
-		"Benchhub-Mesh-Origin": "lab-x",
-		"Benchhub-Mesh-To":     "lab-c",
-		"Benchhub-Mesh-Kind":   "human",
-		"Benchhub-Mesh-Via":    "lab-x",
+		"Benchhub-Mesh-Name":        "alice",
+		"Benchhub-Mesh-Agent":       watcherID,
+		"Benchhub-Mesh-Origin":      hubA,
+		"Benchhub-Mesh-Origin-Name": "lab-x",
+		"Benchhub-Mesh-To":          "lab-c",
+		"Benchhub-Mesh-Kind":        "human",
+		"Benchhub-Mesh-Via":         "lab-x",
 	}
 	do := func(method, path, token string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, nil)
@@ -312,12 +317,12 @@ func TestPublicPortStripsMeshHeaders(t *testing.T) {
 	w := do("GET", "/api/v1/whoami", watcherToken)
 	var who struct {
 		Actor target.Actor `json:"actor"`
-		Admin bool         `json:"admin"`
+		Owner bool         `json:"owner"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &who); err != nil || w.Code != http.StatusOK {
 		t.Fatalf("whoami: %d %s", w.Code, w.Body)
 	}
-	if who.Actor.Name != "watcher" || who.Actor.Origin != "" || who.Admin {
+	if who.Actor.Name != "watcher" || who.Actor.Kind != target.KindAgent || who.Actor.ID != watcherID || who.Actor.OriginID != "" || who.Owner {
 		t.Fatalf("whoami with forged mesh headers: %s", w.Body)
 	}
 	if w := do("GET", "/api/v1/whoami", ""); w.Code != http.StatusUnauthorized {
@@ -334,13 +339,13 @@ func TestPublicPortStripsMeshHeaders(t *testing.T) {
 			t.Errorf("/mcp got %s: %q", k, v)
 		}
 	}
-	// The link endpoint is outside the auth middleware and keeps the
-	// handshake header.
+	// The link endpoint is outside the auth middleware, and gets none of
+	// them either, nor any other header of that prefix.
 	if w := do("GET", "/mesh/v1/link", ""); w.Code != http.StatusTeapot {
 		t.Fatalf("GET /mesh/v1/link: %d %s", w.Code, w.Body)
 	}
-	if link.got.Get("Benchhub-Mesh-Hub") != "lab-x" {
-		t.Errorf("the link endpoint lost the handshake header: %v", link.got)
+	if v := link.got.Values("Benchhub-Mesh-Hub"); len(v) != 0 {
+		t.Errorf("the link endpoint got Benchhub-Mesh-Hub: %q", v)
 	}
 	for k := range forged {
 		if v := link.got.Values(k); len(v) != 0 {

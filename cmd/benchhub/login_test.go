@@ -29,13 +29,7 @@ func newLoginBench(t *testing.T) (*cliBench, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := newCLIBench(t, func(cfg *config.Config) {
-		for i := range cfg.Users {
-			if cfg.Users[i].Name == "alice" {
-				cfg.Users[i].PasswordHash = hash
-			}
-		}
-	})
+	b := newCLIBench(t, func(cfg *config.Config) { cfg.Owner.PasswordHash = hash })
 	return b, filepath.Join(t.TempDir(), "benchhub", "credentials.json")
 }
 
@@ -56,7 +50,7 @@ func (b *cliBench) runAs(cred, stdin string, env map[string]string, args ...stri
 
 func TestLoginStoresCredential(t *testing.T) {
 	b, cred := newLoginBench(t)
-	code, out, errOut := b.runAs(cred, alicePassword+"\n", nil, "login", "-name", "alice")
+	code, out, errOut := b.runAs(cred, alicePassword+"\n", nil, "login")
 	if code != exitOK || out != "signed in to "+b.url+" as alice\n" {
 		t.Fatalf("login: %d %q %q", code, out, errOut)
 	}
@@ -89,21 +83,10 @@ func TestLoginStoresCredential(t *testing.T) {
 	}
 }
 
-func TestLoginAsksForTheNameOnStandardInput(t *testing.T) {
-	b, cred := newLoginBench(t)
-	code, out, errOut := b.runAs(cred, "alice\n"+alicePassword+"\n", nil, "login")
-	if code != exitOK || !strings.Contains(out, "as alice") {
-		t.Fatalf("login: %d %q %q", code, out, errOut)
-	}
-	if !strings.Contains(errOut, "Name") {
-		t.Fatalf("no name prompt on stderr: %q", errOut)
-	}
-}
-
 func TestLoginWrongPassword(t *testing.T) {
 	b, cred := newLoginBench(t)
-	code, out, errOut := b.runAs(cred, "not the password\n", nil, "login", "-name", "alice")
-	if code != exitError || out != "" || !strings.Contains(errOut, "wrong user name or password") {
+	code, out, errOut := b.runAs(cred, "not the password\n", nil, "login")
+	if code != exitError || out != "" || !strings.Contains(errOut, "wrong password") {
 		t.Fatalf("login: %d %q %q", code, out, errOut)
 	}
 	if strings.Contains(errOut, "not the password") {
@@ -113,11 +96,11 @@ func TestLoginWrongPassword(t *testing.T) {
 		t.Fatalf("a failed login stored something: %v", err)
 	}
 	// A failed login keeps the sign-in that was already there.
-	if code, _, errOut := b.runAs(cred, alicePassword+"\n", nil, "login", "-name", "alice"); code != exitOK {
+	if code, _, errOut := b.runAs(cred, alicePassword+"\n", nil, "login"); code != exitOK {
 		t.Fatal(errOut)
 	}
 	before, _ := os.ReadFile(cred)
-	if code, _, _ := b.runAs(cred, "nope\n", nil, "login", "-name", "alice"); code != exitError {
+	if code, _, _ := b.runAs(cred, "nope\n", nil, "login"); code != exitError {
 		t.Fatal("wrong password accepted")
 	}
 	if after, _ := os.ReadFile(cred); string(after) != string(before) {
@@ -127,17 +110,17 @@ func TestLoginWrongPassword(t *testing.T) {
 
 func TestLoginWithoutAPassword(t *testing.T) {
 	b, cred := newLoginBench(t)
-	if code, _, errOut := b.runAs(cred, "", nil, "login", "-name", "alice"); code != exitError || !strings.Contains(errOut, "password") {
+	if code, _, errOut := b.runAs(cred, "", nil, "login"); code != exitError || !strings.Contains(errOut, "password") {
 		t.Fatalf("empty standard input: %d %q", code, errOut)
 	}
-	if code, _, _ := b.runAs("", alicePassword+"\n", nil, "login", "-name", "alice"); code != exitError {
+	if code, _, _ := b.runAs("", alicePassword+"\n", nil, "login"); code != exitError {
 		t.Fatal("login with nowhere to store it must fail, not pretend")
 	}
 }
 
 func TestLogoutForgets(t *testing.T) {
 	b, cred := newLoginBench(t)
-	if code, _, errOut := b.runAs(cred, alicePassword+"\n", nil, "login", "-name", "alice"); code != exitOK {
+	if code, _, errOut := b.runAs(cred, alicePassword+"\n", nil, "login"); code != exitOK {
 		t.Fatal(errOut)
 	}
 	var m map[string]client.Credential
@@ -250,7 +233,7 @@ func TestLoginBehindAPathPrefix(t *testing.T) {
 		code := c.run(args[0], append(args[1:], "-url", prefixed))
 		return code, out.String(), errOut.String()
 	}
-	if code, out, errOut := run(alicePassword+"\n", "login", "-name", "alice"); code != exitOK || out != "signed in to "+proxy.URL+" as alice\n" {
+	if code, out, errOut := run(alicePassword+"\n", "login"); code != exitOK || out != "signed in to "+proxy.URL+" as alice\n" {
 		t.Fatalf("login: %d %q %q", code, out, errOut)
 	}
 	if code, _, errOut := run("", "list"); code != exitOK {

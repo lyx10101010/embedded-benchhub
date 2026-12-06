@@ -78,7 +78,7 @@ func (t *Target) live() error {
 // agent can use a board a person connected for it. Nobody may act while
 // someone else holds any of it.
 func (t *Target) mayConnect(a Actor) error {
-	if t.Level(a, "") < LevelOperate && t.consoleGrant(a) == nil {
+	if t.Level(a, "") < LevelOperate {
 		return fmt.Errorf("%w: you may only view this device; connecting needs operate on the whole board", ErrForbidden)
 	}
 	if err := t.mayOperateAll(a); err != nil {

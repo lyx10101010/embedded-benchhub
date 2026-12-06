@@ -13,22 +13,19 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/stream"
 )
 
+// The cast of the target tests: alice owns this hub, bob owns lab-b,
+// claude and other are agents of this hub, and viewer owns lab-c.
 var (
 	alice  = Actor{Kind: KindHuman, Name: "alice"}
-	bob    = Actor{Kind: KindHuman, Name: "bob"}
-	claude = Actor{Kind: KindAgent, Name: "claude"}
-	other  = Actor{Kind: KindAgent, Name: "other"}
-	viewer = Actor{Kind: KindHuman, Name: "viewer"}
+	bob    = Actor{Kind: KindHuman, Name: "bob", OriginID: hubB, Origin: "lab-b"}
+	claude = Actor{Kind: KindAgent, ID: "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1", Name: "claude"}
+	other  = Actor{Kind: KindAgent, ID: "0101010101010101010101010101010f", Name: "other"}
+	viewer = Actor{Kind: KindHuman, Name: "viewer", OriginID: hubC, Origin: "lab-c"}
 )
 
-// benchAccess is how the test boards are shared: the people manage them,
-// the agents operate them and viewer, like anyone else, only watches.
-var benchAccess = Access{Default: LevelView, Grants: []Grant{
-	{User: "alice", Level: LevelManage},
-	{User: "bob", Level: LevelManage},
-	{User: "claude", Level: LevelOperate},
-	{User: "other", Level: LevelOperate},
-}}
+// benchAccess is how the test boards are shared: alice and bob manage
+// them, the agents operate them and viewer only watches.
+var benchAccess = Access{Agents: LevelOperate, Hubs: map[string]Level{hubB: LevelManage, hubC: LevelView}}
 
 // loopPort echoes nothing and records writes.
 type loopPort struct {

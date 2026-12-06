@@ -88,22 +88,20 @@ var meshAdminRoutes = []struct {
 	{"GET", "/api/v1/admin/mesh", nil},
 	{"PUT", "/api/v1/admin/mesh", map[string]any{"name": "lab-a"}},
 	{"GET", "/api/v1/admin/mesh/activity", nil},
-	{"GET", "/api/v1/admin/mesh/users", nil},
 	{"POST", "/api/v1/admin/mesh/links", map[string]any{"id": idB}},
 	{"PUT", "/api/v1/admin/mesh/links/lab-b", map[string]any{"off": true}},
 	{"DELETE", "/api/v1/admin/mesh/links/lab-b", nil},
-	{"POST", "/api/v1/admin/mesh/pending/" + idB + "/accept", map[string]any{"users": []string{"alice"}}},
+	{"POST", "/api/v1/admin/mesh/pending/" + idB + "/accept", nil},
 	{"POST", "/api/v1/admin/mesh/pending/" + idB + "/ignore", nil},
-	{"DELETE", "/api/v1/admin/mesh/known/lab-b", nil},
 }
 
 func TestMeshAdminRequiresAdmin(t *testing.T) {
 	b := newDisconnectedBench(t)
 	for _, r := range meshAdminRoutes {
-		for _, secret := range []string{humanSecret, agentSecret} {
+		for _, secret := range []string{agentSecret, viewerSecret} {
 			code, raw := b.do(r.method, r.path, secret, r.body)
-			if code != http.StatusForbidden || !strings.Contains(raw, `"code":"admin_only"`) {
-				t.Errorf("%s %s with a user's token: %d %s", r.method, r.path, code, raw)
+			if code != http.StatusForbidden || !strings.Contains(raw, `"code":"owner_only"`) {
+				t.Errorf("%s %s with an agent's token: %d %s", r.method, r.path, code, raw)
 			}
 		}
 	}
@@ -114,14 +112,14 @@ func TestMeshAdminRequiresAdmin(t *testing.T) {
 }
 
 // meshAdminNotOverTheMesh sends every admin route of the mesh to lab-b
-// through lab-a's link, as alice and as lab-a's administrator: MeshHandler
+// through lab-a's link, as lab-a's owner and as its agent: MeshHandler
 // has none of them.
 func meshAdminNotOverTheMesh(t *testing.T) {
 	mb := newMeshBenches(t, [][2]string{{"lab-a", "lab-b"}}, nil)
 	a := mb.hub("lab-a")
-	alice := auth.Principal{Actor: target.Actor{Kind: target.KindHuman, Name: "alice"}}
-	ada := auth.Principal{Actor: target.Actor{Kind: target.KindHuman, Name: adminName, Admin: true}, BLE: true}
-	for _, p := range []auth.Principal{alice, ada} {
+	owner, _ := a.app.Auth.Lookup(humanSecret)
+	agent, _ := a.app.Auth.Lookup(agentSecret)
+	for _, p := range []auth.Principal{owner, agent} {
 		rt, err := a.app.node.Transport(p, "lab-b")
 		if err != nil {
 			t.Fatal(err)
@@ -180,7 +178,7 @@ func TestMeshAdminRefusals(t *testing.T) {
 	bad("POST", "/api/v1/admin/mesh/links", map[string]any{"id": "lab-b"}, http.StatusBadRequest, "hub ID")
 	bad("POST", "/api/v1/admin/mesh/links", map[string]any{"id": own}, http.StatusBadRequest, "this hub's own ID")
 	bad("POST", "/api/v1/admin/mesh/links", map[string]any{"id": idB, "address": "nowhere"}, http.StatusBadRequest, "host:port")
-	bad("POST", "/api/v1/admin/mesh/links", map[string]any{"id": idB, "users": []string{"no body"}}, http.StatusBadRequest, "users")
+	bad("POST", "/api/v1/admin/mesh/links", map[string]any{"id": idB, "users": []string{"alice"}}, http.StatusBadRequest, "unknown field")
 	// A key pasted for an ID is refused, and never shown back.
 	code, raw := b.do("POST", "/api/v1/admin/mesh/links", "", map[string]any{"id": key})
 	if code != http.StatusBadRequest || strings.Contains(raw, key) || !strings.Contains(raw, "characters") {
@@ -235,19 +233,12 @@ func TestMeshAdminLinks(t *testing.T) {
 	// A link to an ID as a person writes it.
 	addr := closedAddr(t)
 	out, raw := meshJSON(t, b, "POST", "/api/v1/admin/mesh/links",
-		map[string]any{"id": strings.ToUpper(config.FormatHubID(idB)), "address": addr, "users": []string{"alice", "watcher"}}, http.StatusCreated)
+		map[string]any{"id": strings.ToUpper(config.FormatHubID(idB)), "address": addr}, http.StatusCreated)
 	if out["id"] != idB || out["address"] != addr || out["state"] == "" || out["state"] == nil || strings.Contains(raw, "secret") {
 		t.Fatalf("POST link: %s", raw)
 	}
-	if l, ok := savedMesh(t, b).LinkByID(idB); !ok || l.Address != addr || strings.Join(l.Users, ",") != "alice,watcher" {
+	if l, ok := savedMesh(t, b).LinkByID(idB); !ok || l.Address != addr {
 		t.Fatalf("saved: %+v", l)
-	}
-	// The person at another hub's bench machine is nobody special any
-	// more.
-	_, raw = meshJSON(t, b, "POST", "/api/v1/admin/mesh/links",
-		map[string]any{"id": idC, "users": []string{"local@lab-c"}}, http.StatusBadRequest)
-	if !strings.Contains(raw, "local@lab-c is gone: users sign in by name now") {
-		t.Fatalf("a link for local@lab-c: %s", raw)
 	}
 	// One without an address waits to be dialed.
 	out, _ = meshJSON(t, b, "POST", "/api/v1/admin/mesh/links", map[string]any{"id": idC}, http.StatusCreated)
@@ -271,12 +262,12 @@ func TestMeshAdminLinks(t *testing.T) {
 	}
 
 	// Editing changes what it names and keeps the rest.
-	out, _ = meshJSON(t, b, "PUT", "/api/v1/admin/mesh/links/"+config.FormatHubID(idB), map[string]any{"off": true, "users": []string{"claude"}}, http.StatusOK)
+	out, _ = meshJSON(t, b, "PUT", "/api/v1/admin/mesh/links/"+config.FormatHubID(idB), map[string]any{"off": true}, http.StatusOK)
 	if out["off"] != true || out["state"] != "off" || out["id"] != idB {
 		t.Fatalf("PUT link: %v", out)
 	}
 	l, _ := savedMesh(t, b).LinkByID(idB)
-	if !l.Off || l.Address != addr || strings.Join(l.Users, ",") != "claude" {
+	if !l.Off || l.Address != addr {
 		t.Fatalf("saved after PUT: %+v", l)
 	}
 	meshJSON(t, b, "PUT", "/api/v1/admin/mesh", map[string]any{"holder_grace": "90s"}, http.StatusOK)
@@ -414,22 +405,22 @@ func requestingPair(t *testing.T) (a, b *bench, idA string) {
 
 func TestAcceptRequest(t *testing.T) {
 	a, b, idA := requestingPair(t)
-	if _, err := b.app.AcceptRequest(idC, nil); !errors.Is(err, target.ErrUnknown) {
+	if _, err := b.app.AcceptRequest(idC); !errors.Is(err, target.ErrUnknown) {
 		t.Fatalf("a hub that never asked: %v", err)
 	}
-	if _, err := b.app.AcceptRequest("not-an-id", nil); !errors.As(err, new(errConfig)) {
+	if _, err := b.app.AcceptRequest("not-an-id"); !errors.As(err, new(errConfig)) {
 		t.Fatalf("not an ID: %v", err)
 	}
-	info, err := b.app.AcceptRequest(config.FormatHubID(idA), []string{"alice"})
+	info, err := b.app.AcceptRequest(config.FormatHubID(idA))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.ID != idA || info.Name != "lab-a" || info.Address != "" || len(info.Users) != 1 || info.Users[0] != "alice" {
+	if info.ID != idA || info.Name != "lab-a" || info.Address != "" {
 		t.Fatalf("the new link: %+v", info)
 	}
 	m := savedMesh(t, b)
 	l, ok := m.LinkByID(idA)
-	if !ok || l.Name != "lab-a" || l.Address != "" || len(l.Users) != 1 || l.Users[0] != "alice" || len(m.Ignored) != 0 {
+	if !ok || l.Name != "lab-a" || l.Address != "" || len(m.Ignored) != 0 {
 		t.Fatalf("saved: %+v", m)
 	}
 	if reqs := b.app.node.Pending(); len(reqs) != 0 {
@@ -444,7 +435,7 @@ func TestAcceptRequest(t *testing.T) {
 	if evs := b.app.MeshActivity(); !slices.ContainsFunc(evs, func(e target.Event) bool { return e.Detail == want }) {
 		t.Fatalf("no %q in %+v", want, evs)
 	}
-	if _, err := b.app.AcceptRequest(idA, nil); !errors.Is(err, target.ErrUnknown) {
+	if _, err := b.app.AcceptRequest(idA); !errors.Is(err, target.ErrUnknown) {
 		t.Fatalf("accepting it again: %v", err)
 	}
 }
@@ -650,25 +641,25 @@ func TestMalformedID400(t *testing.T) {
 
 func TestAcceptRequestOverREST(t *testing.T) {
 	a, b, idA := requestingPair(t)
-	// Users that do not exist are refused, and the request stays.
-	code, raw := b.do("POST", "/api/v1/admin/mesh/pending/"+config.FormatHubID(idA)+"/accept", "", map[string]any{"users": []string{"no body"}})
-	if code != http.StatusBadRequest || !strings.Contains(raw, "users") {
-		t.Fatalf("accept with bad users: %d %s", code, raw)
+	// An unknown field, such as the users of old, is refused, not
+	// ignored, and the request stays.
+	code, raw := b.do("POST", "/api/v1/admin/mesh/pending/"+config.FormatHubID(idA)+"/accept", "", map[string]any{"users": []string{"alice"}})
+	if code != http.StatusBadRequest || !strings.Contains(raw, "unknown field") {
+		t.Fatalf("accept with users: %d %s", code, raw)
 	}
 	if len(b.app.node.Pending()) != 1 || len(savedMesh(t, b).Links) != 0 {
 		t.Fatal("a refused accept changed something")
 	}
-	// An unknown field is refused, not ignored.
 	if code, raw := b.do("POST", "/api/v1/admin/mesh/pending/"+idA+"/accept", "", map[string]any{"secret": "x"}); code != http.StatusBadRequest || !strings.Contains(raw, "unknown field") {
 		t.Fatalf("accept with an unknown field: %d %s", code, raw)
 	}
-	// No body at all adds the link for every user.
+	// No body at all adds the link.
 	out, raw := meshJSON(t, b, "POST", "/api/v1/admin/mesh/pending/"+strings.ToUpper(config.FormatHubID(idA))+"/accept", nil, http.StatusOK)
 	if out["id"] != idA || out["name"] != "lab-a" || out["state"] == "" || strings.Contains(raw, "users") {
 		t.Fatalf("accept: %s", raw)
 	}
-	if l, ok := savedMesh(t, b).LinkByID(idA); !ok || len(l.Users) != 0 {
-		t.Fatalf("saved: %+v", l)
+	if _, ok := savedMesh(t, b).LinkByID(idA); !ok {
+		t.Fatal("not saved")
 	}
 	waitUntil(t, 10*time.Second, "both connected", func() bool {
 		return linkState(a.app, "lab-b") == "connected" && linkState(b.app, "lab-a") == "connected"
@@ -809,7 +800,7 @@ func TestAcceptDialsBackOnServedPorts(t *testing.T) {
 		return ok && next.Last.After(r.Last)
 	})
 	r, _ = request()
-	if _, err := b.app.AcceptRequest(idA, nil); err != nil {
+	if _, err := b.app.AcceptRequest(idA); err != nil {
 		t.Fatal(err)
 	}
 	waitUntil(t, 10*time.Second, "both connected", func() bool {
@@ -817,44 +808,5 @@ func TestAcceptDialsBackOnServedPorts(t *testing.T) {
 	})
 	if took := time.Since(r.Last); took > 3500*time.Millisecond {
 		t.Fatalf("connected %v after lab-a's last request: not the dial back", took)
-	}
-}
-
-// An administrator forgets a known hub that is not reached, by name or
-// ID; one that is not known is not found, and users cannot.
-func TestForgetKnownHub(t *testing.T) {
-	b := newDisconnectedBench(t)
-	meshJSON(t, b, "PUT", "/api/v1/admin/mesh", map[string]any{"name": "lab-a"}, http.StatusOK)
-	idC := "0000000000000000000000000000000c"
-	if _, err := b.app.changeUsers(func(c *config.Config) error {
-		c.Targets[0].Access = &config.Access{Grants: []config.Grant{{User: "alice@lab-b", Level: "view"}, {User: "carol@lab-c", Level: "view"}}}
-		c.Mesh.KnownHubs = map[string]string{idB: "lab-b", idC: "lab-c"}
-		c.Mesh.Applied = map[string]int64{idB: 3}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	out, _ := meshJSON(t, b, "GET", "/api/v1/admin/mesh", nil, http.StatusOK)
-	known, _ := out["known"].([]any)
-	if len(known) != 2 || known[0].(map[string]any)["name"] != "lab-b" || known[0].(map[string]any)["id"] != idB {
-		t.Fatalf("known: %v", out["known"])
-	}
-	for _, secret := range []string{humanSecret, agentSecret} {
-		if code, _ := b.do("DELETE", "/api/v1/admin/mesh/known/lab-b", secret, nil); code != http.StatusForbidden {
-			t.Fatalf("a user forgot a hub: %d", code)
-		}
-	}
-	for _, hub := range []string{"lab-x", "0000000000000000000000000000000d", "A_B"} {
-		if code, raw := b.do("DELETE", "/api/v1/admin/mesh/known/"+hub, "", nil); code != http.StatusNotFound || !strings.Contains(raw, "no hub of that name or ID is known") {
-			t.Fatalf("forget %s: %d %s", hub, code, raw)
-		}
-	}
-	if m := savedMesh(t, b); len(m.KnownHubs) != 2 || m.Applied[idB] != 3 {
-		t.Fatalf("a refused request changed the file: %+v", m)
-	}
-	meshJSON(t, b, "DELETE", "/api/v1/admin/mesh/known/lab-b", nil, http.StatusNoContent)
-	meshJSON(t, b, "DELETE", "/api/v1/admin/mesh/known/"+config.FormatHubID(idC), nil, http.StatusNoContent)
-	if m := savedMesh(t, b); len(m.KnownHubs) != 0 || len(m.Applied) != 0 {
-		t.Fatalf("not forgotten: %+v", m)
 	}
 }

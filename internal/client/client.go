@@ -204,21 +204,24 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	return json.Unmarshal(data, out)
 }
 
-// Login signs in with a person's name and password and returns the
-// session secret to use as Token. The server counts a wrong password
-// against the caller's address, like a login in the browser.
-func (c *Client) Login(ctx context.Context, name, password string) (token string, err error) {
+// Login signs in with the hub owner's password and returns the session
+// secret to use as Token, and the owner's name. The server counts a wrong
+// password against the caller's address, like a login in the browser.
+func (c *Client) Login(ctx context.Context, password string) (token, name string, err error) {
 	var out struct {
 		Token string `json:"token"`
+		Actor struct {
+			Name string `json:"name"`
+		} `json:"actor"`
 	}
-	body := map[string]string{"name": name, "password": password}
+	body := map[string]string{"password": password}
 	if err := c.do(ctx, "POST", "/api/v1/login", body, &out); err != nil {
-		return "", err
+		return "", "", err
 	}
 	if out.Token == "" {
-		return "", errors.New("the server signed in but gave no session")
+		return "", "", errors.New("the server signed in but gave no session")
 	}
-	return out.Token, nil
+	return out.Token, out.Actor.Name, nil
 }
 
 // Logout ends the session that Token is. A personal token is not

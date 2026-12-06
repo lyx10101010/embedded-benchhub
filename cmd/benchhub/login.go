@@ -42,12 +42,12 @@ func (c *cli) savedSignIn(hub string) (token string, err error) {
 	return cred.Token, nil
 }
 
-// login signs in to a hub and remembers the session, never the password.
+// login signs in to a hub as its owner, with the owner's password, and
+// remembers the session, never the password.
 func (c *cli) login(args []string) int {
 	fs := flag.NewFlagSet("login", flag.ContinueOnError)
 	fs.SetOutput(c.stderr)
 	rawURL := fs.String("url", c.getenv("BENCHHUB_URL"), "address of benchhub (default http://localhost:7300, or $BENCHHUB_URL)")
-	name := fs.String("name", "", "your name (asked for when missing)")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
@@ -62,31 +62,20 @@ func (c *cli) login(args []string) int {
 		return c.fail(errors.New("nowhere to keep the sign-in: no configuration directory for this user"))
 	}
 	in := bufio.NewReader(c.stdin)
-	if *name == "" {
-		fmt.Fprint(c.stderr, "Name: ")
-		line, err := in.ReadString('\n')
-		if err != nil && (!errors.Is(err, io.EOF) || line == "") {
-			return c.fail(errors.New("no name given; use -name or type it"))
-		}
-		*name = strings.TrimSpace(line)
-	}
-	if *name == "" {
-		return c.fail(errors.New("no name given"))
-	}
 	password, err := c.readPassword(in)
 	if err != nil {
 		return c.fail(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	token, err := (&client.Client{URL: raw}).Login(ctx, *name, password)
+	token, name, err := (&client.Client{URL: raw}).Login(ctx, password)
 	if err != nil {
 		return c.fail(err)
 	}
-	if err := client.SaveCredential(c.credFile, hub, client.Credential{Token: token, Name: *name}); err != nil {
+	if err := client.SaveCredential(c.credFile, hub, client.Credential{Token: token, Name: name}); err != nil {
 		return c.fail(fmt.Errorf("signed in, but could not keep it: %w", err))
 	}
-	fmt.Fprintf(c.stdout, "signed in to %s as %s\n", hub, *name)
+	fmt.Fprintf(c.stdout, "signed in to %s as %s\n", hub, name)
 	return exitOK
 }
 

@@ -1,9 +1,9 @@
 // Package config loads, creates and saves benchhub's YAML configuration.
 //
 // A missing configuration is not an error: LoadOrCreate writes a default one
-// with no users and no devices, so the program works the first time it is
-// started: the first administrator is created with the setup code it
-// prints. Devices and settings changed in the web UI are written back with
+// with no devices and an owner without a password, so the program works
+// the first time it is started: the owner's password is set with the setup
+// code it prints. Devices and settings changed in the web UI are written back with
 // Save.
 package config
 
@@ -26,8 +26,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// DefaultListen accepts connections from the LAN. Every request that does
-// not come from the machine itself must carry a user's token or session.
+// DefaultListen accepts connections from the LAN. Every request must carry
+// the owner's or an agent's token, or the owner's session.
 const DefaultListen = "0.0.0.0:7300"
 
 // DefaultSSHPort is the SSH server's port when it is turned on without
@@ -71,19 +71,21 @@ type Config struct {
 	// whether a newer release exists. Empty means on. benchhub never
 	// installs a release on its own.
 	UpdateCheck string `yaml:"update_check,omitempty"`
-	// Users are the people and agents who may use the bench.
-	Users []User `yaml:"users"`
+	// Owner is the person this hub belongs to.
+	Owner Owner `yaml:"owner"`
+	// Agents are the AI agents that may use the bench, each with its own
+	// token.
+	Agents []Agent `yaml:"agents,omitempty"`
 	// Targets are the boards (devices) on this bench.
 	Targets []Target `yaml:"targets"`
 	// Mesh links this hub to other hubs. LoadOrCreate always makes it, with
 	// the hub's key and name.
 	Mesh *Mesh `yaml:"mesh,omitempty"`
-	// GrantsByHub records that the grants name the hub of a user of
-	// another hub (name@hub, or name@* for any linked hub), and a plain
-	// name means a user of this hub only. A file from before has it unset:
-	// reading it rewrites its grants to users who are not users of this
-	// hub to name@*, once, so they keep meaning what they meant.
-	GrantsByHub bool `yaml:"grants_by_hub,omitempty" json:"-"`
+
+	// OldUsers and OldGrantsByHub are read only to convert a file from
+	// before the owner (convertLegacy).
+	OldUsers       []legacyUser `yaml:"users,omitempty" json:"-"`
+	OldGrantsByHub any          `yaml:"grants_by_hub,omitempty" json:"-"`
 
 	// OldTokens and OldSSHKeys are read only to refuse a file from before
 	// users, with a message saying what to write instead.
@@ -105,13 +107,19 @@ type Target struct {
 	Probe *Probe `yaml:"probe,omitempty" json:"probe,omitempty"`
 	// Power is a switch in the board's supply line, if any.
 	Power *Power `yaml:"power,omitempty" json:"power,omitempty"`
-	// Access is who may do what on the board. Without it everyone may
-	// watch and only administrators may do more.
-	Access *Access `yaml:"access,omitempty" json:"access,omitempty"`
-	// AccessRevision travels with Access between benchhub and an editor:
-	// the revision of the access the editor loaded (Access.Revision). It
-	// is never saved.
-	AccessRevision string `yaml:"-" json:"access_revision,omitempty"`
+	// Agents is what this hub's agents may do on the board: none, view or
+	// operate. Empty means operate.
+	Agents string `yaml:"agents,omitempty" json:"agents,omitempty"`
+	// Share is what other hubs may do on the board. Without it no other
+	// hub sees it.
+	Share *Share `yaml:"share,omitempty" json:"share,omitempty"`
+	// ShareRevision travels with Agents and Share between benchhub and an
+	// editor: the revision the editor loaded (Target.Revision). It is
+	// never saved.
+	ShareRevision string `yaml:"-" json:"share_revision,omitempty"`
+	// OldAccess is read only to convert a file from before the owner
+	// (convertLegacy).
+	OldAccess *legacyAccess `yaml:"access,omitempty" json:"-"`
 	// OldBLE is the Bluetooth setting of benchhub v0.1.0, when a device
 	// was its board's Bluetooth side. Bluetooth LE is a tool of the whole
 	// bench now: the setting is dropped when the file is read.
@@ -424,9 +432,10 @@ func LoadOrCreate(path string) (cfg *Config, created bool, err error) {
 	return c, false, nil
 }
 
-// Default returns a configuration with no users and no devices.
+// Default returns a configuration with no devices, no agents and an owner
+// with a token but no password.
 func Default() *Config {
-	return &Config{Listen: DefaultListen, LogDir: "logs", GrantsByHub: true}
+	return &Config{Listen: DefaultListen, LogDir: "logs", Owner: Owner{Token: NewToken()}}
 }
 
 // normalize fills in defaults and validates. It reports whether defaults
@@ -453,14 +462,17 @@ func (c *Config) normalize() (bool, error) {
 	if _, err := c.AgentIdleReleaseDuration(); err != nil {
 		return false, err
 	}
-	if err := c.CheckUsers(); err != nil {
+	changed := c.convertLegacy()
+	if c.Owner.Token == "" {
+		c.Owner.Token = NewToken()
+		changed = true
+	}
+	if err := c.checkPeople(); err != nil {
 		return false, err
 	}
 	if err := c.CheckMesh(); err != nil {
 		return false, err
 	}
-	changed := false
-	var moved []string
 	names := map[string]bool{}
 	for i := range c.Targets {
 		if t := &c.Targets[i]; t.OldBLE != nil {
@@ -471,23 +483,13 @@ func (c *Config) normalize() (bool, error) {
 		if err := NormalizeTarget(&c.Targets[i]); err != nil {
 			return false, fmt.Errorf("targets[%d]: %w", i, err)
 		}
-		if !c.GrantsByHub {
-			moved = append(moved, c.grantsToAnyHub(&c.Targets[i])...)
-		}
-		if err := c.CheckAccess(&c.Targets[i]); err != nil {
+		if err := c.CheckShare(&c.Targets[i]); err != nil {
 			return false, fmt.Errorf("targets[%d]: %w", i, err)
 		}
 		if names[c.Targets[i].Name] {
 			return false, fmt.Errorf("duplicate target name %q", c.Targets[i].Name)
 		}
 		names[c.Targets[i].Name] = true
-	}
-	if !c.GrantsByHub {
-		c.GrantsByHub = true
-		changed = true
-		if len(moved) > 0 {
-			c.Notes = append(c.Notes, "grants now name the hub of a user of another hub; these grants to names that are not users of this hub now mean that name on any linked hub: "+strings.Join(moved, ", "))
-		}
 	}
 	return changed, nil
 }
@@ -724,7 +726,7 @@ func NormalizeTarget(t *Target) error {
 			}
 		}
 	}
-	return normalizeAccess(t)
+	return normalizeShare(t)
 }
 
 // IdleReleaseDuration parses IdleRelease. Zero means "never".
@@ -839,14 +841,8 @@ func (c *Config) ResolvedLogDir() string {
 // everything succeeded.
 func (c *Config) Clone() *Config {
 	out := *c
-	out.Users = make([]User, len(c.Users))
-	for i, u := range c.Users {
-		u.SSHKeys = slices.Clone(u.SSHKeys)
-		out.Users[i] = u
-	}
-	if c.Users == nil {
-		out.Users = nil
-	}
+	out.Owner.SSHKeys = slices.Clone(c.Owner.SSHKeys)
+	out.Agents = slices.Clone(c.Agents)
 	out.Targets = make([]Target, len(c.Targets))
 	for i, t := range c.Targets {
 		t.Consoles = append([]Console(nil), t.Consoles...)
@@ -858,7 +854,7 @@ func (c *Config) Clone() *Config {
 			}
 			t.Probe = &p
 		}
-		t.Access = t.Access.Clone()
+		t.Share = t.Share.Clone()
 		out.Targets[i] = t
 	}
 	out.Mesh = c.Mesh.Clone()
@@ -868,27 +864,21 @@ func (c *Config) Clone() *Config {
 const fileHeader = `# benchhub configuration. benchhub edits this file when you change devices or
 # settings in the web UI; you may also edit it by hand while benchhub is stopped.
 #
-# Keep it private: the users' tokens below give control of your boards.
-#   users  - people (kind: human) and AI agents (kind: agent), each with a
-#            token; people may also have a password and SSH keys
-#   access - per device: what users without a grant may do (default: none,
-#            view, operate or manage) and each user's grant
-# Every request needs a sign-in. The first administrator is made with the
-# setup code that benchhub prints when it starts.
+# Keep it private: the tokens below give control of your boards.
+#   owner  - the person this hub belongs to: password, token and SSH keys
+#   agents - AI agents, each with an ID, a name and its own token
+#   per device, agents - what this hub's agents may do (none, view or
+#            operate) and share - what other hubs may do, by hub ID
+# Every request needs a sign-in. The owner's password is set with the setup
+# code that benchhub prints when it starts.
 
 `
 
 // Save writes the configuration to Path atomically with private
-// permissions. It advances mesh.directory_version first, so that what
-// the hub announces after the save is newer than anything before it.
+// permissions.
 func (c *Config) Save() error {
 	if c.Path == "" {
 		return errors.New("configuration has no file path")
-	}
-	if c.Mesh != nil {
-		// Any save may change what this hub announces; a larger version
-		// than needed costs nothing.
-		c.Mesh.DirectoryVersion = max(c.Mesh.DirectoryVersion+1, time.Now().UnixMilli())
 	}
 	body, err := yaml.Marshal(c)
 	if err != nil {
@@ -919,7 +909,7 @@ func (c *Config) Save() error {
 	return nil
 }
 
-// NewToken returns a random user token.
+// NewToken returns a random token for the owner or an agent.
 func NewToken() string {
 	b := make([]byte, 24)
 	if _, err := rand.Read(b); err != nil {
