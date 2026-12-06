@@ -9,7 +9,8 @@ Guidance for AI coding agents (and humans) working in this repository.
 ## Language
 
 - **Everything in this repository is in English**: commit messages, code comments, identifiers, docs, issue and PR text, log and error messages.
-- The exceptions are `README.zh-CN.md`, the Chinese translation of `README.md`, and the web UI's translation tables `internal/webui/static/i18n.js` and `server-i18n.js`. Keep the two READMEs in sync: when you change one, change the other in the same commit.
+- The exceptions are `README.zh-CN.md`, the Chinese translation of `README.md`; `docs/zh-CN/`, the Chinese translation of `docs/*.md`; and the web UI's translation tables `internal/webui/static/i18n.js` and `server-i18n.js`.
+- Keep the two READMEs in sync: when you change one, change the other in the same commit. The same goes for the docs: when you change an English doc in `docs/`, change its `docs/zh-CN/` version in the same commit, and add a new doc in both.
 - Error messages stay English in the code. When you add or change one that people see in the page, add its translation to `server-i18n.js` (the `internal/webui` tests fail when a translated message no longer exists).
 
 ## Commits

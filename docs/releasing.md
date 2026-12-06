@@ -1,5 +1,7 @@
 # Releasing
 
+[简体中文](zh-CN/releasing.md)
+
 A release is a version tag. Pushing `vX.Y.Z` runs [`.github/workflows/release.yml`](../.github/workflows/release.yml), which:
 
 1. runs `make check` on Linux;
@@ -18,9 +20,9 @@ git tag v0.2.0
 git push origin v0.2.0
 ```
 
-Versions follow [semantic versioning](https://semver.org/). Until 1.0, the minor number goes up for new features and for changes that break a configuration or an API, and the patch number for fixes.
+Versions follow [semantic versioning](https://semver.org/). Until 1.0, the minor number goes up for new features and for changes that break a configuration or an API, and the patch number goes up for fixes.
 
-Only plain `vX.Y.Z` tags start the workflow. benchhub's updater compares these versions, so a tag must never be moved to another commit once it is published.
+Only plain `vX.Y.Z` tags start the workflow. benchhub's updater compares these versions, so never move a published tag to another commit.
 
 ## What a release contains
 
@@ -32,13 +34,13 @@ Only plain `vX.Y.Z` tags start the workflow. benchhub's updater compares these v
 | `changelog-vX.Y.Z.md` | the release notes |
 | `SHA256SUMS` | checksums of all of the above |
 
-The files sit at the top of each archive. benchhub's updater picks its archive by these names and checks it against `SHA256SUMS`, so keep them as they are.
+The files sit at the top of each archive, so unpacking into a folder puts `benchhub.yaml` and `logs/` next to the program. benchhub's updater picks its archive by these names and checks it against `SHA256SUMS`, so keep the names as they are. `THIRD-PARTY-NOTICES.md` carries the licenses of the third-party code compiled into the program; `make notices` rewrites it, and `make check` fails when it is out of date.
 
 The Windows and Linux builds are cross-compiled without cgo, and `make package` makes the same four archives locally. The macOS builds need cgo for the serial port library, so they are built on a macOS runner.
 
 ## Trying the updater without a release
 
-`BENCHHUB_UPDATE_API` points benchhub at another server that answers like GitHub's releases API (`/repos/lyx10101010/embedded-benchhub/releases/latest`, with `browser_download_url`s for the archives and `SHA256SUMS`). Build a release-numbered program (`go build -ldflags "-X main.version=v0.1.0" ./cmd/benchhub`), pack a later one with `scripts/package.sh v0.2.0 linux amd64`, serve that folder from a small local server, and start the older program with the variable set. The update tests in `internal/app` do the same with `internal/update/updatetest`.
+`BENCHHUB_UPDATE_API` points benchhub at another server that answers like GitHub's releases API (`/repos/lyx10101010/embedded-benchhub/releases/latest`, with `browser_download_url`s for the archives and `SHA256SUMS`). Build a program with a release number (`go build -ldflags "-X main.version=v0.1.0" ./cmd/benchhub`), pack a later one with `scripts/package.sh v0.2.0 linux amd64`, serve that folder from a small local server, and start the older program with the variable set. The update tests in `internal/app` do the same with `internal/update/updatetest`.
 
 ## macOS: the first start
 

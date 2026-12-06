@@ -1,5 +1,7 @@
 # A mesh of hubs
 
+[简体中文](zh-CN/mesh.md)
+
 Boards usually hang off several PCs, one benchhub per PC. Linking those hubs lets an agent connected to any one of them, and a person signed in to any one of them, use the boards of the others: a board of another hub is named `hub/board`, for example `lab-b/imx`, and works like a board of your own hub.
 
 The hub a board is plugged into stays in charge of it. It decides who may see and do what, holds control, and writes the session log. The other hubs only carry requests. Each hub keeps working on its own: the mesh is something a hub joins, not something it depends on.
@@ -61,7 +63,7 @@ Every hub makes an Ed25519 key on its first start and keeps it as `mesh.key` in 
 
 - The ID is not a secret. Give it to the other hub's administrator in any way you like, and compare it by eye: the **Copy** button on **Settings → Mesh** copies it. Input accepts dashes, spaces and upper case.
 - The key is a secret. It is only in `benchhub.yaml`, never in a page, a log or an error. Keep that file private, as you do for its tokens.
-- A copy of `benchhub.yaml` on another PC is the same hub. To make a copy a hub of its own, remove `mesh.key` from the copy before it starts, and it gets a key and ID of its own. The hubs that were linked to the old ID show "the hub has another ID" and must add the new one.
+- A copy of `benchhub.yaml` on another PC is the same hub. To make a copy a hub of its own, remove `mesh.key` from the copy before it starts, and it gets a key and ID of its own. A hub that was linked to the old ID and dials the copy gets "the hub at … has another ID" and must add the new ID.
 - A name is only what a hub calls itself: it can be changed, and anyone can claim any name. Trust belongs to the ID.
 
 ### Requests and the ID you compare
@@ -69,7 +71,7 @@ Every hub makes an Ed25519 key on its first start and keeps it as `mesh.key` in 
 A hub with no link to the one that dials it is not turned away blindly: it is told "pending", and records a **request** in memory with the name the dialer gave, the address it came from and its ID. Requests are shown in **Settings → Mesh**, above everything else, and as a dot on the **Settings** tab, to administrators only. Add or **Ignore** each one.
 
 - **Compare the ID before you click Add.** The name and address of a request are only what the dialer said, and anyone on your LAN can call themselves `lab-a`. The ID is derived from the key, so it cannot be copied. Open **Settings → Mesh** on the real `lab-a` (or run `benchhub mesh` there) and check that its ID is the one in the request. If it is not, **Ignore** it.
-- A hub you add is dialed with the ID you added, and a hub at that address that has another key is refused before it hears anything. The link shows "unreachable: the hub at 192.0.2.30:7300 has another ID". That protects you only when the ID is the right one: one typed from what the other hub's administrator gave you is, but one from **Nearby hubs** is only what a broadcast said, and anyone on the LAN can announce their own key under the name `lab-b`. So the dialog that adds a hub shows its full ID: compare it with the other hub's **Settings → Mesh** before you click **Add**, as you do for a request. The short ID in the list (8 digits) is not enough to tell two keys apart.
+- A hub you add is dialed with the ID you added, and a hub at that address that has another key is refused before it hears anything. The link shows **Unreachable** with "the hub at 192.0.2.30:7300 has another ID (…)". That protects you only when the ID is the right one: one typed from what the other hub's administrator gave you is, but one from **Nearby hubs** is only what a broadcast said, and anyone on the LAN can announce their own key under the name `lab-b`. So the dialog that adds a hub shows its full ID: compare it with the other hub's **Settings → Mesh** before you click **Add**, as you do for a request. The short ID in the list (8 digits) is not enough to tell two keys apart.
 - **Add** makes the link, with the users you chose, and dials the requester at once; the dial still checks the ID. **Ignore** drops the request and adds the ID to `mesh.ignored`: from then on that hub is refused, with the reason "this hub does not accept links from it", and records no request. Adding the ID by hand under **Add a hub**, or with `benchhub link add`, undoes it. Up to 256 hubs are ignored; ignoring one more drops the one ignored longest ago.
 - A hub keeps asking while it is waiting, so a request you did not answer reappears after it expires (15 minutes after the last attempt) and after a restart. At most 16 requests are kept, 2 per address; the first stay. Each new request is one line in the activity log ("lab-a (ID 3f9c0e12) at 192.0.2.10 asks to link with this hub"), and, like a failed login, it slows down the next handshakes from that address.
 
@@ -103,7 +105,7 @@ A dynamic link with none of these yet shows **Waiting to be dialed**: it waits f
 | Waiting to be dialed | A link with no address known yet. |
 | Unreachable | Nobody answered at the address, or the hub there has another ID, or TLS failed. The last error is under the state. Tried again from 1 s, doubling to 60 s. |
 | Refused | The other hub answered "refused", with its reason: the link is off there, it ignores this hub, another mesh protocol, a name it may not have (this hub's own, or one another linked hub already presents). Tried again like Unreachable. |
-| Off | The link is kept in the file but down. |
+| Link off | The link is kept in the file but down (**Keep the link down for now** in its **Edit** form). |
 
 A hub refused because another linked hub presents the same name does not retry every second: it backs off from 1 s up to 60 s like any other refusal. Rename one of them (or remove one link) to end it.
 
@@ -115,7 +117,7 @@ Renaming a hub closes every link, because the other hubs keep routes by the name
 
 ### Editing a link
 
-**Edit** on a link changes its address, its users and whether it is off. Changing the users does not drop the link: it applies from the next request, and when you narrow the list, what that hub's users who are no longer allowed hold on your boards is released at once. Changing the address, or turning the link off, restarts it.
+**Edit** on a link changes its address (**Its address**), its users (**Users it may speak for here**) and whether it is down (**Keep the link down for now**); **Save link** applies it. Changing the users does not drop the link: it applies from the next request, and when you narrow the list, what that hub's users who are no longer allowed hold on your boards is released at once. Changing the address, or turning the link off, restarts it.
 
 ### In `benchhub.yaml`
 
@@ -187,7 +189,7 @@ On the **Access** tab, the user field suggests this hub's users by name, the use
 
 Each hub's route, which reaches every hub of the mesh, carries its **directory**: the names and kinds of its users (at most 256, the first by name) and its last 64 user renames. The hub signs its directory, with its name, its ID and a version that grows with every save of its `benchhub.yaml`, with its mesh key, and the route carries the public key. A hub that receives it checks that the key hashes to the hub's ID and that the signature holds; otherwise it drops the directory and keeps the route. So a directory is that hub's own word, whichever hubs passed it on. That is where the **Access** tab's suggestions come from (`GET /api/v1/admin/mesh/users`, administrators only). A hub lists another hub's users only as far as the link they come through may speak for them here: when this hub's link to `lab-b` lists `alice` only, it lists `alice@lab-b` and `alice@lab-c` (behind `lab-b`) and nobody else of theirs. A hub of an older version signs no directory: its users are listed nowhere and its renames, of users or of itself, are not followed, and it passes on no directory from the hubs behind it. Its users are typed by hand, and grants to them are moved by hand after a rename.
 
-- **A user renamed** on their hub (in **Settings → Users** or with `benchhub user rename`) is added to that hub's `mesh.renames`, numbered by a `seq` that only grows. Every hub that grants that user moves the grant along: `alice@lab-b` becomes `alicia@lab-b`, at the same level and consoles. Renames are applied in order, so a swap (alice → tmp, bob → alice, tmp → bob) comes out right; a list whose last `seq` is lower than the one applied moves nothing. Each grant moved is an entry of the activity log, for example "grant alice@lab-b → alicia@lab-b on imx". A grant the board already had for the new name is dropped: it was for a user who did not exist when the rename was made.
+- **A user renamed** on their hub (**Rename** on the user's page under **Users**, or `benchhub user rename`) is added to that hub's `mesh.renames`, numbered by a `seq` that only grows. Every hub that grants that user moves the grant along: `alice@lab-b` becomes `alicia@lab-b`, at the same level and consoles. Renames are applied in order, so a swap (alice → tmp, bob → alice, tmp → bob) comes out right; a list whose last `seq` is lower than the one applied moves nothing. Each grant moved is an entry of the activity log, for example "grant alice@lab-b → alicia@lab-b on imx". A grant the board already had for the new name is dropped: it was for a user who did not exist when the rename was made.
 - **A hub renamed** keeps its ID, so the hubs that grant its users move their grants from `x@<old name>` to `x@<new name>`, once its signed directory gives the new name. All hub renames seen at once are worked out together, so a chain (`lab-c` became `lab-d`, then `lab-b` became `lab-c`) and a swap come out right, and each grant moves once. A move is skipped, with an activity-log entry, when the old name may be another hub's (another ID was known by it, or is reached under it now, as when a machine was set up again under that name), or when another hub has the new name: that would give one hub's grants to another hub's users. Rename one of the hubs, or move the grants by hand.
 - **A hub that was away** catches up when it reaches the other hub again. When more than 64 renames happened meanwhile, the activity log says that grants to users of that hub may name old users: check them on the **Access** tabs.
 - What a hub has followed is in its `benchhub.yaml`: `mesh.applied` (by hub ID, the last rename applied), `mesh.known_hubs` (by hub ID, its name) and `mesh.seen_versions` (by hub ID, the version of the directory grants last moved on: an older directory sent again moves nothing back). Only hubs that a grant here names are kept. A hub met for the first time, or granted for the first time, starts from its latest rename: renames before that were not for these grants.
@@ -195,7 +197,7 @@ Each hub's route, which reaches every hub of the mesh, carries its **directory**
 
 On a user's page (the **Users** tab) the table of boards lists this hub's boards only, with a note under it: "Boards of other hubs are granted on those hubs: lab-b, lab-c." Each owner grants access to their own boards.
 
-A grant to `bob@lab-b` is a grant to whoever `lab-b` says is `bob`, which is why each link has a list of the users it may speak for (below). Those lists hold plain names: each belongs to one link, so it is clear which hub's users it means. When a user is renamed on their own hub, the `name@hub` grants of the other hubs follow (above); change the name in the links' lists by hand.
+A grant to `bob@lab-b` is a grant to whoever `lab-b` says is `bob`, which is why each link has a list of the users it may speak for (below). Those lists hold plain names: each belongs to one link, so it is clear which hub's users it means. When a user is renamed on their own hub, the `name@hub` grants of the other hubs follow (above); change the name in the links' lists by hand. The other way round, a user of this hub cannot be renamed to a name that a link's list holds: that name is another hub's user.
 
 ### Who a user of another hub is
 
