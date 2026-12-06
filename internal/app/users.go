@@ -99,8 +99,8 @@ func (a *App) UpdateUser(by auth.Principal, name string, u api.UserUpdate) (api.
 }
 
 // RemoveUser deletes a user and the user's grants. The token, sessions
-// and SSH keys stop working at once, and control the user holds on any
-// board is released. Administrators may delete their own account while
+// and SSH keys stop working at once, control the user holds on any board
+// is released, and the user's Bluetooth connections are closed. Administrators may delete their own account while
 // another administrator can still sign in to the page (setupNeededIn):
 // otherwise nobody would be left to manage the bench.
 func (a *App) RemoveUser(by auth.Principal, name string) error {
@@ -131,14 +131,18 @@ func (a *App) RemoveUser(by auth.Principal, name string) error {
 	for _, t := range a.Registry.All() {
 		t.Release(gone, nil)
 	}
+	if a.ble != nil {
+		a.ble.CloseOwnedBy(gone, "the user was removed")
+	}
 	a.logger.Info("user removed", "user", name, "by", by.Actor.String())
 	return nil
 }
 
 // RenameUser renames the user old to name. Grants and browser sessions
 // follow the user to the new name; token, password and SSH keys stay.
-// Control the user holds on any board is released, since it is held under
-// the old name. Connections that authenticated under the old name, such
+// Control the user holds on any board is released, and the user's
+// Bluetooth connections are closed, since they are held under the old
+// name. Connections that authenticated under the old name, such
 // as open console streams and SSH sessions, end and are opened again
 // under the new one.
 func (a *App) RenameUser(by auth.Principal, old, name string) (api.UserInfo, error) {
@@ -162,6 +166,9 @@ func (a *App) RenameUser(by auth.Principal, old, name string) (api.UserInfo, err
 	if old != name {
 		for _, t := range a.Registry.All() {
 			t.Release(gone, nil)
+		}
+		if a.ble != nil {
+			a.ble.CloseOwnedBy(gone, "the user was renamed to "+name)
 		}
 		a.logger.Info("user renamed", "old", old, "new", name, "by", by.Actor.String())
 	}

@@ -409,3 +409,35 @@ func activity(h *Hub, text string) bool {
 	}
 	return false
 }
+
+// A removed or renamed user's connections close: nobody could use or
+// close them under that name any more. Others', and those of a user of
+// another hub with the same name, stay.
+func TestConnectionsOfAGoneUserClose(t *testing.T) {
+	sensor := fakedev.NewPeripheral("SimSensor", sensorAddr)
+	watch := fakedev.NewPeripheral("Watch", watchAddr)
+	h := newHub(t, sensor, watch)
+	ctx := context.Background()
+	remoteAgent := agent
+	remoteAgent.Origin = "lab-b"
+	if _, err := h.Connect(ctx, agent, sensorAddr); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Connect(ctx, remoteAgent, watchAddr); err != nil {
+		t.Fatal(err)
+	}
+	h.CloseOwnedBy(other, "the user was removed")
+	if !sensor.Connected() || !watch.Connected() {
+		t.Fatal("another user's removal closed a connection")
+	}
+	h.CloseOwnedBy(agent, "the user was renamed to agent-2")
+	if sensor.Connected() {
+		t.Fatal("the renamed agent's connection is still open")
+	}
+	if !watch.Connected() {
+		t.Fatal("the connection of a user of another hub of that name closed")
+	}
+	if n := len(h.Connections()); n != 1 {
+		t.Fatalf("%d connections left", n)
+	}
+}

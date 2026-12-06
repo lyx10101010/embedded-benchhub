@@ -430,6 +430,29 @@ func (h *Hub) Disconnect(a target.Actor, address string) error {
 	return err
 }
 
+// CloseOwnedBy closes the connections that a holds, because a is gone:
+// its user was removed or renamed, and nobody could use or close them
+// under that name any more. why ends the log line.
+func (h *Hub) CloseOwnedBy(a target.Actor, why string) {
+	type owned struct {
+		addr string
+		conn ble.Conn
+	}
+	var gone []owned
+	h.mu.Lock()
+	for _, l := range h.links {
+		if l.conn != nil && l.owner.Same(a) && l.owner.Origin == a.Origin {
+			gone = append(gone, owned{l.address, l.conn})
+			h.endLocked(l, why)
+		}
+	}
+	h.mu.Unlock()
+	for _, c := range gone {
+		_ = c.conn.Close()
+		h.event(nil, "closed the connection of %s to %s: %s", a, h.label(c.addr), why)
+	}
+}
+
 // Connections lists the open connections.
 func (h *Hub) Connections() []Connection {
 	h.mu.Lock()
