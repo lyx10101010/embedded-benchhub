@@ -149,13 +149,21 @@ type Hub struct {
 	stop    chan struct{}
 
 	mu         sync.Mutex
-	links      map[string]*link  // by address, open and recently ended
-	heard      map[string]string // address → name from the last scans
-	connecting map[string]bool
+	links      map[string]*link    // by address, open and recently ended
+	heard      map[string]string   // address → name from the last scans
+	connecting map[string]*dialing // by address
 	closed     bool
 	// opWait is how long a read, write or subscription waits for the
 	// device to answer.
 	opWait time.Duration
+}
+
+// dialing is a connection being made: whose it will be, and why it must
+// be closed as soon as it is made, when its owner went away meanwhile
+// (CloseOwnedBy).
+type dialing struct {
+	owner target.Actor
+	gone  string
 }
 
 // link is the state of one device.
@@ -182,7 +190,7 @@ func New(adapter ble.Adapter) *Hub {
 		stop:       make(chan struct{}),
 		links:      map[string]*link{},
 		heard:      map[string]string{},
-		connecting: map[string]bool{},
+		connecting: map[string]*dialing{},
 		opWait:     OpWait,
 	}
 	go h.closeIdleLoop()
@@ -290,7 +298,7 @@ func (h *Hub) Connect(ctx context.Context, a target.Actor, address string) ([]Se
 		l.used = h.now()
 		return services(l.conn), nil
 	}
-	if h.connecting[addr] {
+	if h.connecting[addr] != nil {
 		h.mu.Unlock()
 		return nil, fmt.Errorf("someone is connecting to %s right now; try again in a moment", addr)
 	}
@@ -298,7 +306,8 @@ func (h *Hub) Connect(ctx context.Context, a target.Actor, address string) ([]Se
 		h.mu.Unlock()
 		return nil, ErrTooMany
 	}
-	h.connecting[addr] = true
+	d := &dialing{owner: a}
+	h.connecting[addr] = d
 	h.mu.Unlock()
 
 	c, err := h.dial(ctx, addr)
@@ -309,6 +318,13 @@ func (h *Hub) Connect(ctx context.Context, a target.Actor, address string) ([]Se
 		h.mu.Unlock()
 		_ = c.Close()
 		return nil, errClosed
+	}
+	if err == nil && d.gone != "" {
+		// Nobody could use or close it under a's name.
+		h.mu.Unlock()
+		_ = c.Close()
+		h.event(nil, "closed the new connection of %s to %s: %s", a, h.label(addr), d.gone)
+		return nil, fmt.Errorf("the connection to %s was closed as soon as it was made: %s", addr, d.gone)
 	}
 	if err != nil {
 		h.mu.Unlock()
@@ -432,7 +448,8 @@ func (h *Hub) Disconnect(a target.Actor, address string) error {
 
 // CloseOwnedBy closes the connections that a holds, because a is gone:
 // its user was removed or renamed, and nobody could use or close them
-// under that name any more. why ends the log line.
+// under that name any more. why ends the log line. A connection a is still
+// making is closed as soon as it is made.
 func (h *Hub) CloseOwnedBy(a target.Actor, why string) {
 	type owned struct {
 		addr string
@@ -444,6 +461,11 @@ func (h *Hub) CloseOwnedBy(a target.Actor, why string) {
 		if l.conn != nil && l.owner.Same(a) && l.owner.Origin == a.Origin {
 			gone = append(gone, owned{l.address, l.conn})
 			h.endLocked(l, why)
+		}
+	}
+	for _, d := range h.connecting {
+		if d.owner.Same(a) && d.owner.Origin == a.Origin {
+			d.gone = why
 		}
 	}
 	h.mu.Unlock()

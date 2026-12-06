@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lyx10101010/embedded-benchhub/internal/drivers/ble"
 	"github.com/lyx10101010/embedded-benchhub/internal/fakedev"
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
@@ -439,5 +440,53 @@ func TestConnectionsOfAGoneUserClose(t *testing.T) {
 	}
 	if n := len(h.Connections()); n != 1 {
 		t.Fatalf("%d connections left", n)
+	}
+}
+
+// slowRadio is a radio whose Connect waits until release is closed.
+type slowRadio struct {
+	ble.Adapter
+	dialing chan struct{} // closed when a Connect has started
+	release chan struct{}
+}
+
+func (r *slowRadio) Connect(ctx context.Context, address string) (ble.Conn, error) {
+	close(r.dialing)
+	<-r.release
+	return r.Adapter.Connect(ctx, address)
+}
+
+// A connection its user was still making when the user was removed or
+// renamed is closed as soon as it is made: otherwise it would be owned
+// by a name nobody can use. Another user's connection being made stays.
+func TestConnectionBeingMadeForAGoneUserCloses(t *testing.T) {
+	for _, who := range []target.Actor{agent, other} {
+		t.Run(who.Name, func(t *testing.T) {
+			sensor := fakedev.NewPeripheral("SimSensor", sensorAddr)
+			radio := &slowRadio{Adapter: fakedev.NewRadio(sensor), dialing: make(chan struct{}), release: make(chan struct{})}
+			h := New(radio)
+			t.Cleanup(h.Close)
+			done := make(chan error, 1)
+			go func() {
+				_, err := h.Connect(context.Background(), who, sensorAddr)
+				done <- err
+			}()
+			<-radio.dialing
+			h.CloseOwnedBy(agent, "the user was removed")
+			close(radio.release)
+			err := <-done
+			if who == agent {
+				if err == nil || !strings.Contains(err.Error(), "the user was removed") {
+					t.Fatalf("connect of the removed user: %v", err)
+				}
+				if sensor.Connected() || len(h.Connections()) != 0 {
+					t.Fatalf("the removed user's connection is open: %v", h.Connections())
+				}
+				return
+			}
+			if err != nil || !sensor.Connected() {
+				t.Fatalf("another user's connect: %v, connected %v", err, sensor.Connected())
+			}
+		})
 	}
 }
