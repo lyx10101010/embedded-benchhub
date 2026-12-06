@@ -78,9 +78,46 @@ func (a *App) newMesh(cfg *config.Config) (*mesh.Node, error) {
 		OnEvent: func(e mesh.Event) {
 			events.Add(target.Event{Kind: "mesh", Time: e.Time, Detail: e.Detail})
 		},
-		OnLinkName: a.learnLinkName,
-		Discovery:  meshDiscovery,
+		OnLinkName:  a.learnLinkName,
+		OnAgentGone: a.remoteAgentGone,
+		GoneKeep:    a.goneKeep,
+		Discovery:   meshDiscovery,
 	})
+}
+
+// remoteAgentGone ends what the agent agentID of the hub originID, called
+// origin, has here, as that hub said it was removed or got a new token at
+// the time at of its clock: the control it holds on every board is
+// released, and its streams end (auth.RemoteAgentGone). A note this hub
+// had already is ignored, so a note sent again does not end what the
+// agent opened with its new token.
+func (a *App) remoteAgentGone(originID, origin, agentID string, at time.Time) {
+	if !a.Auth.RemoteAgentGone(originID, agentID, at) {
+		return
+	}
+	why := "control released: the agent was removed or got a new token on " + origin
+	for _, t := range a.Registry.All() {
+		match := func(actor target.Actor) bool {
+			return actor.OriginID == originID && actor.Kind == target.KindAgent && actor.ID == agentID
+		}
+		if t.ReleaseWhere(match, why) {
+			a.meshEvents.Add(target.Event{Kind: "mesh", Detail: "released an agent of " + origin + " on " + t.Name + ": it was removed or got a new token there"})
+		}
+	}
+}
+
+// goneKeep is how long this hub tells hubs it reaches later that one of
+// its agents is gone: its own agents' idle release, after which another
+// hub with the same setting releases them anyway, or the default when it
+// is off.
+func (a *App) goneKeep() time.Duration {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	d, err := a.cfg.AgentIdleReleaseDuration()
+	if err != nil || d <= 0 {
+		return config.DefaultAgentIdleRelease
+	}
+	return d
 }
 
 // errNoChange stops a change of the configuration that turned out to

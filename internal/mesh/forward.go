@@ -231,7 +231,8 @@ func (t *hopTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 // refused, as a tunnel carries no tunnels. Any other request is from the
 // hub at the other end of the link or the tunnel, whose key the
 // handshake proved: the link or the tunnel must still be the live one,
-// and the request reaches the inbound handler with the principal of
+// and a note of gone agents (GonePath) is taken as that hub's; any other
+// request reaches the inbound handler with the principal of
 // that hub's owner or agent (auth.Remote) in its context. The headers
 // say only who of that hub it is for, never which hub.
 func (n *Node) dispatch(w http.ResponseWriter, r *http.Request) {
@@ -259,6 +260,10 @@ func (n *Node) dispatch(w http.ResponseWriter, r *http.Request) {
 		id, name = t.id, t.hub
 	default:
 		writeMeshErr(w, "", forbidden("", auth.ErrBadClaim.Error()))
+		return
+	}
+	if r.URL.Path == GonePath {
+		n.serveGone(w, r, id, name)
 		return
 	}
 	self := n.Self()

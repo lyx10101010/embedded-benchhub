@@ -149,7 +149,8 @@ func (a *App) RenameAgent(id, name string) (api.AgentInfo, error) {
 }
 
 // NewAgentToken gives the agent id a new token and returns it with the
-// token. Connections that signed in with the old one end at once.
+// token. Connections that signed in with the old one end at once, and so
+// does what it holds or streams on other hubs' boards (mesh.AgentGone).
 func (a *App) NewAgentToken(id string) (api.AgentInfo, error) {
 	var out api.AgentInfo
 	_, err := a.changePeople(func(c *config.Config) error {
@@ -168,12 +169,14 @@ func (a *App) NewAgentToken(id string) (api.AgentInfo, error) {
 		return api.AgentInfo{}, err
 	}
 	a.logger.Info("agent token replaced", "agent", out.Name, "id", id)
+	a.node.AgentGone(id)
 	return out, nil
 }
 
 // RemoveAgent deletes the agent id. Its token stops working, its open
 // streams and SSH sessions end, the control it holds on any board is
-// released, and its Bluetooth connections are closed.
+// released, also on other hubs' boards (mesh.AgentGone), and its
+// Bluetooth connections are closed.
 func (a *App) RemoveAgent(id string) error {
 	var gone target.Actor
 	_, err := a.changePeople(func(c *config.Config) error {
@@ -191,6 +194,7 @@ func (a *App) RemoveAgent(id string) error {
 		a.ble.CloseOwnedBy(gone, "the agent was removed")
 	}
 	a.logger.Info("agent removed", "agent", gone.Name, "id", id)
+	a.node.AgentGone(id)
 	return nil
 }
 

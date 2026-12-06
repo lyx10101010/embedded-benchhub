@@ -55,6 +55,17 @@ type Options struct {
 	// It runs without the node's locks held, and may call SetConfig: a
 	// link whose only change is its name stays up.
 	OnLinkName func(id, name string)
+	// OnAgentGone is called when the hub originID, called origin, says
+	// its agent agentID was removed or got a new token at the time at of
+	// its clock: what that agent holds here is released, and its
+	// streams end. The hub is the one whose key the link or the tunnel
+	// the note came over proved.
+	OnAgentGone func(originID, origin, agentID string, at time.Time)
+	// GoneKeep is how long this hub keeps telling hubs it reaches later
+	// that one of its agents is gone (AgentGone): the time after which
+	// they would release that agent's control anyway. Nil or 0 means
+	// config.DefaultAgentIdleRelease.
+	GoneKeep func() time.Duration
 	// Discovery is how LAN discovery reaches the network; the zero value
 	// is the real network. Tests replace it so that they never
 	// broadcast.
@@ -148,6 +159,12 @@ type Node struct {
 	tunnelDialing map[string]chan struct{}
 	tclosed       bool
 
+	// goneMu guards gone, the agents of this hub other hubs are told are
+	// gone (gone.go); goneNow wakes the loop that tells them.
+	goneMu  sync.Mutex
+	gone    []*goneEntry
+	goneNow chan struct{}
+
 	mu   sync.Mutex
 	self peer
 	// key is this hub's key, nil when it is in no mesh.
@@ -209,6 +226,7 @@ func New(cfg config.Mesh, opts Options) (*Node, error) {
 		tunnelsOut:    map[string]*tunnel{},
 		tunnelsIn:     map[string]*tunnel{},
 		tunnelDialing: map[string]chan struct{}{},
+		goneNow:       make(chan struct{}, 1),
 
 		announceNow: make(chan struct{}, 1),
 		discoveryOn: m.DiscoveryOn(),
@@ -430,6 +448,7 @@ func (n *Node) Run(ctx context.Context) {
 	}
 	n.syncDiscoveryLocked()
 	n.mu.Unlock()
+	n.spawn(n.goneLoop)
 
 	batch := time.NewTicker(batchEvery)
 	defer batch.Stop()
@@ -511,6 +530,16 @@ func (n *Node) tableChanged() {
 			conflicts[h.Name] = true
 		}
 	}
+	// A hub reached for the first time, or again, is told of the agents
+	// of this hub that are gone.
+	reached := false
+	for id := range present {
+		if _, known := n.seen[id]; !known {
+			reached = true
+		} else if _, lost := n.lostSince[id]; lost {
+			reached = true
+		}
+	}
 	for id, name := range present {
 		if id != n.self.ID {
 			n.seen[id] = name
@@ -536,6 +565,9 @@ func (n *Node) tableChanged() {
 		if _, _, err := n.table.lookup(name); err != nil {
 			n.emit("conflict", name, err.Error())
 		}
+	}
+	if reached {
+		n.kickGone()
 	}
 }
 

@@ -186,7 +186,7 @@ A save takes effect at once and leaves the device running: its ports, streams an
 - Control is held by who the caller is, not by name: the kind, the agent's ID and the hub's ID. A caller keeps the control they hold when their hub or the agent is renamed, and two agents called `claude` on two hubs are two holders.
 - Owner rights never cross a link. The owner of `lab-a` has on `lab-b`'s boards the level `lab-b` shares with `lab-a`, and no request over the mesh reaches the admin API, login, settings or updates. Nobody of another hub may use the bench's Bluetooth adapter.
 - An agent's tool switches apply on both hubs: those of the hub it is connected to (**Settings → AI tools** there), and those of the board's hub. An owner who keeps flashing off for agents keeps it off for every hub's agents.
-- An agent removed on its own hub, or given a new token there, can no longer reach anything, but control it held on another hub's board is released only by that hub's idle release (`agent_idle_release`, 10 minutes by default).
+- An agent removed on its own hub, or given a new token there, can no longer reach anything, and its hub tells every hub it reaches, over the link or the tunnel, so the note is known to come from the agent's own hub. Those hubs release at once the control the agent holds on their boards, with "control released: the agent was removed or got a new token on lab-a" in the board's timeline, and end its console streams. A hub that is not reached at that moment is told when it is reached again, for as long as the agent's own hub's idle release (`agent_idle_release`, 10 minutes by default); after that, that hub's own idle release has freed the board anyway. With its new token the agent works again at once.
 
 ## The trust model
 
@@ -237,7 +237,7 @@ benchhub never guesses which of two hubs called `lab-c` you meant, because a gue
 
 ## The activity log
 
-Each hub keeps a log of its links: links up and down with the reason, refused handshakes (with the address and the hub name and ID it presented), link requests, discovery problems, refused tunnels (at most one entry per neighbour and reason in 10 minutes), names in conflict, and holders released after the grace. **Settings → Mesh** shows the recent entries under **Activity**; the file is `logs/_mesh/<YYYY-MM-DD>.jsonl`.
+Each hub keeps a log of its links: links up and down with the reason, refused handshakes (with the address and the hub name and ID it presented), link requests, discovery problems, refused tunnels (at most one entry per neighbour and reason in 10 minutes), names in conflict, holders released after the grace, and agents of other hubs released because their hub removed them or gave them a new token. **Settings → Mesh** shows the recent entries under **Activity**; the file is `logs/_mesh/<YYYY-MM-DD>.jsonl`.
 
 What callers of other hubs do on a board is in the session log of the hub the board is plugged into, as for its own owner and agents, with the caller written as `claude@lab-a`. The hubs in between log no operations: there is one record per board, where the board is.
 

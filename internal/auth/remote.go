@@ -41,7 +41,11 @@ func (a *Auth) Remote(kind, agentID, name, originID, origin string) (Principal, 
 	default:
 		return Principal{}, ErrBadClaim
 	}
-	return Principal{Actor: act}, nil
+	// The epoch of a remote principal is the count of gone agents when
+	// it was built: one built before its agent is gone is not current.
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return Principal{Actor: act, epoch: a.goneSeq}, nil
 }
 
 // LinkTurn waits for the turn of a link handshake from the address from

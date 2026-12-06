@@ -81,7 +81,9 @@ type Principal struct {
 	target.Actor
 	// epoch tells an agent from a later agent of the same ID, which only
 	// an edited file can make: a ticket or stream of the removed agent
-	// must not become the new one's (Auth.Current).
+	// must not become the new one's (Auth.Current). For a caller of
+	// another hub it is the count of gone agents when it was built
+	// (Auth.RemoteAgentGone).
 	epoch uint64
 	// token is the SHA-256 of the token the caller signed in with, zero
 	// for any other login. A connection opened with a token ends when the
@@ -140,6 +142,10 @@ type Auth struct {
 	// changed is closed, and replaced, when the owner or the agents
 	// change.
 	changed chan struct{}
+	// gone are the agents of other hubs that their hub removed or gave a
+	// new token, and goneSeq counts them (remotegone.go).
+	gone    map[remoteAgent]remoteGone
+	goneSeq uint64
 	// throttle slows down password logins (throttle.go).
 	throttle *throttle
 	// log receives warnings about refused logins; nil is slog.Default.
@@ -197,15 +203,16 @@ func (a *Auth) Touch() {
 // ended (logout, a new password, expiry), with a password that changed
 // since, or with an SSH key that was removed. The owner and agents of
 // other hubs are as their hub says (the mesh decides whether they may
-// still arrive), and so are the person on the loopback GDB port and
-// benchhub itself. An owner without any of these, as a control holder
-// is asked about, is the owner.
+// still arrive), except an agent its hub said was removed or got a new
+// token after p was built (RemoteAgentGone). The person on the loopback
+// GDB port and benchhub itself are as they are. An owner without any of
+// these, as a control holder is asked about, is the owner.
 func (a *Auth) Current(p Principal) (Principal, bool) {
-	if p.OriginID != "" {
-		return p, true
-	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
+	if p.OriginID != "" {
+		return p, !a.remoteGoneLocked(p)
+	}
 	switch p.Kind {
 	case target.KindHuman:
 		if p.token == ([sha256.Size]byte{}) {
