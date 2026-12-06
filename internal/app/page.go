@@ -18,12 +18,17 @@ func newPageWatch() *pageWatch { return &pageWatch{seen: make(chan struct{})} }
 
 // wrap passes every request on to next and notes the ones a local page
 // makes: those come from this machine, addressed to it by a loopback name,
-// and from a browser, which says where a request comes from in
-// Sec-Fetch-Site; agents and command-line clients do not send it. Whether
-// the page is signed in does not matter: noticing grants nothing.
+// and from benchhub's own page in a browser, which says where a request
+// comes from in Sec-Fetch-Site: same-origin for the page's own requests,
+// none for an address typed in. Agents and command-line clients send no
+// such header, and a request another site's page starts (cross-site, or
+// same-site from another port) must not stop the launcher from opening a
+// tab. Whether the page is signed in does not matter: noticing grants
+// nothing.
 func (p *pageWatch) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Sec-Fetch-Site") != "" && auth.IsLocal(r) {
+		site := r.Header.Get("Sec-Fetch-Site")
+		if (site == "same-origin" || site == "none") && auth.IsLocal(r) {
 			p.once.Do(func() { close(p.seen) })
 		}
 		next.ServeHTTP(w, r)
