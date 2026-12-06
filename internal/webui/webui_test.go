@@ -1884,4 +1884,7 @@ func TestEscapeKeepsTheSignInDialogs(t *testing.T) {
 	if !regexp.MustCompile(`for \(const id of \["login", "setup"\]\) \{[^}]*\$\(id\)\.addEventListener\("cancel", \(e\) => e\.preventDefault\(\)\)`).MatchString(string(data)) {
 		t.Error("Escape can close the sign-in or setup dialog")
 	}
+	if !strings.Contains(string(data), `$(id).addEventListener("close", () => {`) || regexp.MustCompile(`\$\("(login|setup)"\)\.close\(\)`).MatchString(string(data)) {
+		t.Error("a close of the sign-in or setup dialog that the page did not ask for must open it again, and the page must close them with closeAuthDialog")
+	}
 }

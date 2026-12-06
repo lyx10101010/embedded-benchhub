@@ -652,8 +652,15 @@
   });
   for (const id of ["login", "setup"]) {
     // Esc would leave an empty page with no way back but a reload: the
-    // page has nothing to show before someone signs in.
+    // page has nothing to show before someone signs in. Chrome lets a
+    // second Esc close a dialog whatever cancel says, when nothing was
+    // clicked or typed in between, so a close that closeAuthDialog did
+    // not ask for opens the dialog again.
     $(id).addEventListener("cancel", (e) => e.preventDefault());
+    $(id).addEventListener("close", () => {
+      if ($(id).dataset.closing) delete $(id).dataset.closing;
+      else $(id).showModal();
+    });
   }
   $("f-login").onchange = () => {
     // Ticking the box fills in what most Linux boards print.
@@ -764,8 +771,15 @@
     return err.message;
   }
 
+  // closeAuthDialog closes the sign-in or setup dialog on purpose, which
+  // its close listener then leaves closed.
+  function closeAuthDialog(id) {
+    $(id).dataset.closing = "1";
+    $(id).close();
+  }
+
   function askLogin(message) {
-    if ($("setup").open) $("setup").close();
+    if ($("setup").open) closeAuthDialog("setup");
     dialogMessage.login = message;
     renderDialogMessages();
     if (!$("login").open) $("login").showModal();
@@ -810,7 +824,7 @@
       const me = await api("GET", "/api/v1/whoami");
       saveToken(credential);
       for (const id of ["setup-code", "setup-pass", "setup-pass2"]) $(id).value = "";
-      $("setup").close();
+      closeAuthDialog("setup");
       start(me);
     } catch (err) {
       state.token = "";
@@ -870,10 +884,10 @@
           state.dirty = false;
           return location.reload();
         }
-        $("login").close();
+        closeAuthDialog("login");
         return toast(t("Signed in again. Your changes are still here; save them again."));
       }
-      $("login").close();
+      closeAuthDialog("login");
       start(me);
     } catch (err) {
       state.token = "";
