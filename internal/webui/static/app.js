@@ -2224,6 +2224,7 @@
     state.conIndex = -1;
     $("f-name").value = cfg.name;
     $("f-description").value = cfg.description || "";
+    $("f-autoconnect").checked = !!cfg.auto_connect;
     const p = cfg.probe;
     $("f-probe").checked = !!p;
     $("f-jdevice").value = p ? p.device : "";
@@ -2741,6 +2742,7 @@
     const body = {
       name: $("f-name").value.trim(),
       description: $("f-description").value.trim(),
+      auto_connect: $("f-autoconnect").checked,
       // isNew, followUsb and savedAs are the form's own notes.
       consoles: state.consoles.map(({ isNew, followUsb, savedAs, ...c }) =>
         savedAs && savedAs !== c.name ? { ...c, renamed_from: savedAs } : c),

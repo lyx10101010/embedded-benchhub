@@ -78,7 +78,7 @@ loginctl enable-linger "$USER"
 
 Open `http://<server>:7300/` in a browser on your own PC and sign in with the owner's password. The owner gets **Settings** from any machine, so adding devices and agents needs neither an SSH tunnel nor a browser on the server. Other people do not sign in to this hub: they run a hub of their own, and you share boards with it; see [Security in the README](../README.md#security) and [mesh.md](mesh.md).
 
-Devices start disconnected after every start, as on any bench: click **Connect** on a device when you need it.
+Devices start disconnected after every start, as on any bench: click **Connect** on a device when you need it. A device you want connected whenever the service starts, for example after the server reboots, gets **Connect when benchhub starts** ticked in its **General** tab.
 
 ## Passwords cross the network in clear text
 

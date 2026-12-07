@@ -51,7 +51,7 @@ agent 拿到的每个工具都占它的上下文，用不用都一样。41 个�
 | `status` | 否 | 同上，只看一块板。 |
 | `acquire_control` | — | 接管 `consoles` 里的控制台（例如 `["shell"]`），不带 `consoles` 时接管整块板。要么全部拿到，要么什么都不拿。有人或别的 agent 持有其中任何一部分时以 `[held]` 失败，错误里写明是哪个控制台、谁持有。agent 没有操作权限时以 `[forbidden]` 失败，比如只能查看这块板，或者只有部分控制台的 `operate` 却要接管整块板。agent 永远不会从别人手里抢控制权。agent 在一块板上持有的控制权，如果 `agent_idle_release`（默认 10 分钟）内没有写入，就会被释放。 |
 | `release_control` | — | 交还 `consoles` 里的控制台，不带 `consoles` 时交还 agent 在这块板上持有的全部。整块板接管后只释放其中一个控制台，也就放弃了板子本身的操作，其他控制台仍然保留。 |
-| `connect` | 整块板 | 打开板子的端口：串口或 SSH 控制台，以及调试探针。板子启动时都是断开的（`"connected": false`）。如果另一块板正在用同一个串口或探针，以 `[in_use]` 失败并给出那块板的名字；`take_over: true` 会先断开那块板，除非有别人持有它的控制权。 |
+| `connect` | 整块板 | 打开板子的端口：串口或 SSH 控制台，以及调试探针。板子启动时都是断开的（`"connected": false`），除非主人设了 benchhub 启动时连接。如果另一块板正在用同一个串口或探针，以 `[in_use]` 失败并给出那块板的名字；`take_over: true` 会先断开那块板，除非有别人持有它的控制权。 |
 | `disconnect` | 整块板 | 关闭板子的端口，让另一个板子配置或别的程序使用。旧的输出仍然可读。 |
 | `console_read` | 否 | 不带 `since` 时返回最新输出。带 `since` 时返回这个偏移之后的输出，没有新输出就最多等 `wait_ms`。返回 `next`。 |
 | `console_write` | 该控制台 | 发送按键，支持 C 转义：`\r` 回车、`\x03` Ctrl-C、`\x04` Ctrl-D、`\e` Esc。`literal` 让文本原样发送。 |

@@ -93,6 +93,8 @@ const I18N = {"zh-CN": {
   "Description": "描述",
   "Optional": "可选",
   "What the board is, for you and for agents.": "这块板是什么，写给你自己和 AI 代理看。",
+  "Connect when benchhub starts": "benchhub 启动时连接",
+  "Otherwise it stays disconnected until someone clicks Connect. If another device that starts first uses the same port, this one stays disconnected.": "不勾的话，设备保持断开，直到有人点「连接」。如果先启动的另一台设备用着同一个端口，这台就保持断开。",
   "This device has no console. Add one, or turn on the debug probe in its tab for a board that is reached only through its debug probe.": "该设备没有控制台。请添加一个；如果这块板只能通过调试探针访问，请在“调试探针”页中启用它。",
   "Connection": "连接方式",
   "Type": "类型",

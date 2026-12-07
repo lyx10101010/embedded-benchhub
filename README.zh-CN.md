@@ -51,7 +51,7 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
 
    一个设备可以有多个控制台。在 **设备**（Devices）下打开这个设备的页面（终端上方的铅笔图标），进 **控制台**（Consoles）标签页，点 **+ SSH** 在串口之外再加一个走网络的 shell（填地址、用户，以及密码或密钥文件；板子不要密码的话两个都不填），或者点 **+ 串口**（+ Serial）再加一个串口。控制权按控制台分别持有；页面上每个控制台一个标签页，也可以并排显示最多四个。板子接了 SEGGER J-Link 的，打开 **调试探针**（Debug probe）标签页，勾上 **这块板有调试探针**（This board has a debug probe），填芯片名，比如 `nRF54L10_M33`（先装好 [J-Link 软件](https://www.segger.com/downloads/jlink/)）。
 
-   benchhub 不会自己打开任何端口。设备默认是断开的，**连接** 和 **断开**（Disconnect）打开或关闭这个设备的全部端口（串口或 SSH 控制台、调试探针）。所以你可以给共用同一个 COM 口或 J-Link 的几块板子各建一个设备配置，用哪个连哪个；端口被占用时 benchhub 会问你要不要切换过去。
+   设备默认是断开的，**连接** 和 **断开**（Disconnect）打开或关闭这个设备的全部端口（串口或 SSH 控制台、调试探针）。所以你可以给共用同一个 COM 口或 J-Link 的几块板子各建一个设备配置，用哪个连哪个；端口被占用时 benchhub 会问你要不要切换过去。想让某个设备每次 benchhub 启动后都自动连上，就在它的 **常规**（General）标签页里勾上 **benchhub 启动时连接**（Connect when benchhub starts）。
 4. 打开 **设置 → AI 工具**（Settings → AI tools），在 **新 AI 代理**（New agent）里填一个名字，点 **添加 AI 代理**（Add agent）。页面会显示这个 agent 的令牌和用它的 `claude mcp add …` 命令，只显示这一次：复制命令，到 agent 所在的机器上运行。同事想用你的板子，就让他跑一个自己的 hub，把两个 hub 连起来，再把设备共享给他的 hub（见 [hub 组网](#多个-hub-组网)）。
 
 benchhub 里的一切都要先登录，工作台电脑上的网页也不例外。不用改 YAML，也不用粘贴令牌，但要登录。只要主人还没有密码，benchhub 每次启动都会生成一个新的设置码：打印在终端里（“Setup: open … and enter the setup code ABCD-EFGH-JKMN …”；`logs/benchhub.log` 里只指向那个文件），写在 `benchhub.yaml` 旁边的 `setup-code.txt` 里（在 Linux 和 macOS 上只有你自己能读，在 Windows 上由文件夹的权限决定；设置完成后删除），放在启动器打开的网址的 `#` 后面（`#` 后面的部分不会发到服务器，也不会进日志），在 Windows 上还可以在托盘菜单的 **Show setup code** 里找到。想在另一台电脑上设密码，就在那台电脑上打开 `http://<工作台电脑>:7300/`，把设置码输进去。要在没有浏览器的 Linux 机器上运行 benchhub，见[在 Linux 上作为服务运行](#在-linux-上作为服务运行)。
@@ -103,7 +103,7 @@ benchhub 里的一切都要先登录，工作台电脑上的网页也不例外�
 | `console_break`、`console_set_lines`、`console_config` | Break、DTR/RTS、波特率。 |
 | `console_send_file` | 通过串口把文件发给 bootloader：Kermit（U-Boot 的 `loadb`）或 YMODEM（`loady`）。 |
 | `acquire_control`、`release_control`、`list_targets`、`status`、`get_log` | 控制权和查看状态。`acquire_control` 带 `consoles: ["shell"]` 只拿那个控制台，不带 `consoles` 就拿整块板子；`connect`、`disconnect`、电源、调试探针和 `serial_flash` 需要整块板子。`list_targets` 显示每个控制台由谁持有。 |
-| `connect`、`disconnect` | 打开或关闭板子的端口（默认断开）；`take_over` 把共用的端口从另一块板子切过来。 |
+| `connect`、`disconnect` | 打开或关闭板子的端口（默认断开，除非主人设了启动时连接）；`take_over` 把共用的端口从另一块板子切过来。 |
 | `probe_flash`、`probe_erase` | 烧录 `.hex`、`.elf`、`.bin` 或 `.srec`，烧完复位运行；整片擦除。默认关闭，在 **设置 → AI 工具**（Settings → AI tools）里打开。 |
 | `serial_flash` | 通过串口控制台用 esptool 烧录芯片（ESP32），烧完复位。默认关闭，在 **设置 → AI 工具** 里打开。 |
 | `probe_reset`、`probe_halt`、`probe_go`、`probe_status` | 复位、暂停、继续、看状态。 |

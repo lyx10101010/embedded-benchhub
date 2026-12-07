@@ -282,8 +282,12 @@ func runServe(args []string) error {
 	}
 	a.Start(ctx)
 	if restarted {
+		// The devices that were connected before the update, whatever
+		// their start-up setting.
 		logger.Info("restarted after an update", "reconnect", reconnect)
 		a.ConnectAgain(reconnect)
+	} else {
+		a.ConnectAtStart()
 	}
 	if api := os.Getenv("BENCHHUB_UPDATE_API"); api != "" {
 		// For trying an update against a local copy of a release.

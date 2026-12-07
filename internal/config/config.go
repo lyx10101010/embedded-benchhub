@@ -107,6 +107,10 @@ type Target struct {
 	Probe *Probe `yaml:"probe,omitempty" json:"probe,omitempty"`
 	// Power is a switch in the board's supply line, if any.
 	Power *Power `yaml:"power,omitempty" json:"power,omitempty"`
+	// AutoConnect connects the device when benchhub starts. Without it the
+	// device stays disconnected until someone connects it, because several
+	// devices may be profiles of one port and only the owner knows which.
+	AutoConnect bool `yaml:"auto_connect,omitempty" json:"auto_connect,omitempty"`
 	// Agents is what this hub's agents may do on the board: none, view or
 	// operate. Empty means operate.
 	Agents string `yaml:"agents,omitempty" json:"agents,omitempty"`

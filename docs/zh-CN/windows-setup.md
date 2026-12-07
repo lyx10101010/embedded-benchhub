@@ -34,7 +34,7 @@ make windows        # → dist/benchhub-windows-amd64.exe
 
 打开 **添加设备**（Add device）标签页。电脑上每个串口都有一张卡片，上面写着 USB 产品名，比如 `COM8 — CP2102 USB to UART Bridge Controller`。**SSH 控制台**（SSH console）和**空白设备**（Empty device）两张卡片用来建一个不带串口的设备。点你那个串口的卡片，设好波特率，点 **添加设备**，再点 **连接**（Connect）。
 
-benchhub 不会自己打开端口，重启后也不会：每个设备启动时都是断开的。页头的 **连接** 打开这个设备的全部端口（串口或 SSH 控制台、J-Link），**断开**（Disconnect）把它们关掉。几块板子共用一个 COM 口或一个 J-Link 时，也是一块板子一个设备，用哪块就连哪块。端口被另一个设备占着时，benchhub 会说出是哪个设备，并提出替你断开它。J-Link 设备断开期间，nRF Connect、J-Flash 等程序可以使用这个调试探针。AI agent 拿到控制权后也能连接和断开设备。
+每个设备启动时都是断开的，重启后也一样，除非你在它的 **常规**（General）标签页里勾了 **benchhub 启动时连接**（Connect when benchhub starts），这时 benchhub 一启动就连接它。页头的 **连接** 打开这个设备的全部端口（串口或 SSH 控制台、J-Link），**断开**（Disconnect）把它们关掉。几块板子共用一个 COM 口或一个 J-Link 时，也是一块板子一个设备，用哪块就连哪块。端口被另一个设备占着时，benchhub 会说出是哪个设备，并提出替你断开它。J-Link 设备断开期间，nRF Connect、J-Flash 等程序可以使用这个调试探针。AI agent 拿到控制权后也能连接和断开设备。
 
 设备的设置：
 

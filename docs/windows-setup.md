@@ -34,7 +34,7 @@ The first time, Windows Defender Firewall asks whether benchhub may communicate 
 
 Open the **Add device** tab. It has a card for every serial port on the PC, with its USB product name, for example `COM8 — CP2102 USB to UART Bridge Controller`. The **SSH console** and **Empty device** cards start a device without a serial port. Click your port's card, set the baud rate, click **Add device**, then **Connect**.
 
-benchhub never opens a port by itself, not even after a restart: every device starts disconnected. **Connect** in the header opens all of the device's ports (serial or SSH console, J-Link) and **Disconnect** closes them. Keep one device per board even when several boards share a COM port or a J-Link, and connect the one in front of you. If another device has the port, benchhub names it and offers to disconnect it. While a J-Link device is disconnected, nRF Connect, J-Flash and other programs can use the probe. AI agents can connect and disconnect too, once they have control.
+Every device starts disconnected, also after a restart, unless you ticked **Connect when benchhub starts** in its **General** tab; then benchhub connects it as it starts. **Connect** in the header opens all of the device's ports (serial or SSH console, J-Link) and **Disconnect** closes them. Keep one device per board even when several boards share a COM port or a J-Link, and connect the one in front of you. If another device has the port, benchhub names it and offers to disconnect it. While a J-Link device is disconnected, nRF Connect, J-Flash and other programs can use the probe. AI agents can connect and disconnect too, once they have control.
 
 The device's settings:
 

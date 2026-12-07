@@ -314,3 +314,41 @@ func TestAnESP32HasNoRTT(t *testing.T) {
 		}
 	}
 }
+
+// TestAutoConnectIsSavedOnlyWhenOn checks that auto_connect survives a save
+// and that a device without it is saved without the field.
+func TestAutoConnectIsSavedOnlyWhenOn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.yaml")
+	body := `listen: 127.0.0.1:7300
+targets:
+  - name: a
+    auto_connect: true
+    consoles: [{port: /dev/ttyUSB0}]
+  - name: b
+    consoles: [{port: /dev/ttyUSB1}]
+`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Targets[0].AutoConnect || c.Targets[1].AutoConnect {
+		t.Fatalf("auto_connect read as %v, %v", c.Targets[0].AutoConnect, c.Targets[1].AutoConnect)
+	}
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(data), "auto_connect"); n != 1 {
+		t.Fatalf("auto_connect saved %d times:\n%s", n, data)
+	}
+	again, err := Load(path)
+	if err != nil || !again.Targets[0].AutoConnect || again.Targets[1].AutoConnect {
+		t.Fatalf("loading again: %+v %v", again.Targets, err)
+	}
+}

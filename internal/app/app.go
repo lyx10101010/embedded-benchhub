@@ -434,8 +434,9 @@ func (a *App) newConsole(targetName string, cc config.Console, lg *audit.Log, ev
 	return spec, nil
 }
 
-// Start opens every console and runs the idle-release loop until ctx is
-// cancelled. Devices stay disconnected until someone connects them.
+// Start runs the idle-release loop and the other background work until
+// ctx is cancelled. It connects no device: ConnectAtStart connects those
+// set to connect at start.
 func (a *App) Start(ctx context.Context) {
 	a.mu.Lock()
 	a.ctx = ctx
@@ -925,10 +926,11 @@ func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error)
 		a.mu.Unlock()
 		return config.Target{}, api.ErrShareChanged
 	}
-	// A change of who may use the board only, which the editor's
-	// sharing section makes, keeps the device running: its ports stay
-	// open and its streams go on, each as its caller may now.
-	shareOnly := idx >= 0 && sameButShare(a.cfg.Targets[idx], tc)
+	// A change of who may use the board, which the editor's sharing
+	// section makes, or of whether it connects at start, keeps the device
+	// running: its ports stay open and its streams go on, each as its
+	// caller may now.
+	settingsOnly := idx >= 0 && sameButSettings(a.cfg.Targets[idx], tc)
 	next := a.cfg.Clone()
 	if idx >= 0 {
 		next.Targets[idx] = tc
@@ -942,11 +944,11 @@ func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error)
 	if err != nil {
 		return config.Target{}, fmt.Errorf("saving configuration: %w", err)
 	}
-	if shareOnly {
+	if settingsOnly {
 		old.SetAccess(accessOf(tc))
 		// Open streams check what their callers may do now.
 		a.Auth.Touch()
-		a.logger.Info("device sharing changed", "device", tc.Name)
+		a.logger.Info("device sharing or start-up setting changed", "device", tc.Name)
 		return savedTarget(tc), nil
 	}
 	saved = true
@@ -1004,11 +1006,12 @@ func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error)
 	return savedTarget(tc), nil
 }
 
-// sameButShare reports whether a and b differ in who may use the board
-// only: the agents' level and the share.
-func sameButShare(a, b config.Target) bool {
-	a.Agents, a.Share, a.ShareRevision = "", nil, ""
-	b.Agents, b.Share, b.ShareRevision = "", nil, ""
+// sameButSettings reports whether a and b differ only in settings that
+// need no restart of the device: the agents' level, the share and whether
+// it connects at start.
+func sameButSettings(a, b config.Target) bool {
+	a.Agents, a.Share, a.ShareRevision, a.AutoConnect = "", nil, "", false
+	b.Agents, b.Share, b.ShareRevision, b.AutoConnect = "", nil, "", false
 	return reflect.DeepEqual(a, b)
 }
 

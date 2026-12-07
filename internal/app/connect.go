@@ -12,7 +12,8 @@ import (
 )
 
 // connector opens and closes the ports of one device. A device starts
-// disconnected; benchhub never connects one on its own.
+// disconnected unless the owner set it to connect at start
+// (ConnectAtStart).
 type connector struct {
 	a    *App
 	name string
@@ -114,6 +115,45 @@ func (a *App) reconnect(t *target.Target, tc config.Target) {
 		t.Events().Add(target.Event{Kind: "connection", Detail: fmt.Sprintf(
 			"not reconnected: %s is in use by %s", conflicts[0].resource, target.DeviceName(""))})
 		a.logger.Info("device not reconnected: a port is in use", "device", tc.Name, "port", conflicts[0].resource, "in_use_by", conflicts[0].device)
+	}
+}
+
+// ConnectAtStart connects the devices set to connect when benchhub starts,
+// in the configuration's order. One whose port an earlier device has
+// stays disconnected and its timeline says why. It acts for nobody: no
+// one holds control of the devices it connects.
+func (a *App) ConnectAtStart() {
+	a.mu.Lock()
+	var chosen []config.Target
+	for _, tc := range a.cfg.Targets {
+		if tc.AutoConnect {
+			chosen = append(chosen, tc)
+		}
+	}
+	a.mu.Unlock()
+	for _, tc := range chosen {
+		t, err := a.Registry.Get(tc.Name)
+		if err != nil {
+			continue
+		}
+		a.mu.Lock()
+		running := a.runners[tc.Name] != nil
+		conflicts := a.conflictsLocked(tc)
+		if !running && len(conflicts) == 0 {
+			a.startTargetLocked(tc.Name)
+		}
+		a.mu.Unlock()
+		switch {
+		case running:
+		case len(conflicts) > 0:
+			// As in reconnect, the timeline does not name the other device.
+			t.Events().Add(target.Event{Kind: "connection", Detail: fmt.Sprintf(
+				"not connected at start: %s is in use by %s", conflicts[0].resource, target.DeviceName(""))})
+			a.logger.Info("device not connected at start: a port is in use", "device", tc.Name, "port", conflicts[0].resource, "in_use_by", conflicts[0].device)
+		default:
+			t.Events().Add(target.Event{Kind: "connection", Detail: "connected when benchhub started"})
+			a.logger.Info("device connected at start", "device", tc.Name)
+		}
 	}
 }
 

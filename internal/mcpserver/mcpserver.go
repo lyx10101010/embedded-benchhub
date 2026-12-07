@@ -392,7 +392,7 @@ func (t *tools) register(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "release_control",
 		Description: "Give back control of some consoles, or of everything you hold on the board when you leave consoles out."}, t.release)
 	mcp.AddTool(s, &mcp.Tool{Name: "connect", Annotations: rw(),
-		Description: "Open a board's ports: its serial or SSH consoles and its debug probe (requires control). Boards start disconnected. Fails with code in_use when another connected board uses the same serial port or J-Link; take_over disconnects that board first."}, t.connect)
+		Description: "Open a board's ports: its serial or SSH consoles and its debug probe (requires control). Boards start disconnected unless the owner set them to connect when benchhub starts. Fails with code in_use when another connected board uses the same serial port or J-Link; take_over disconnects that board first."}, t.connect)
 	mcp.AddTool(s, &mcp.Tool{Name: "disconnect", Annotations: rw(),
 		Description: "Close a board's ports so other boards or programs can use them (requires control). Old console output stays readable."}, t.disconnect)
 	mcp.AddTool(s, &mcp.Tool{Name: "console_read", Annotations: ro(),
