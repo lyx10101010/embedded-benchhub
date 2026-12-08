@@ -727,7 +727,7 @@ const I18N = {"zh-CN": {
   "Font size": "字号",
   "Copy text as soon as you select it": "选中文字时立即复制",
   "Ctrl+C copies selected text, Ctrl+V pastes": "Ctrl+C 复制选中的文字，Ctrl+V 粘贴",
-  "With nothing selected, Ctrl+C still interrupts the running command.": "没有选中文字时，Ctrl+C 仍然中断正在运行的命令。",
+  "With nothing selected, Ctrl+C still interrupts the running command; with copying on select, it always does, since the text is copied already.": "没有选中文字时，Ctrl+C 仍然中断正在运行的命令；打开「选中即复制」后，文字选中时已经复制，Ctrl+C 永远是中断。",
   "Copy: Ctrl+Shift+C or Ctrl+Insert. Paste: Ctrl+Shift+V or Shift+Insert. Search: Ctrl+Shift+F. On a Mac: ⌘C and ⌘V.": "复制：Ctrl+Shift+C 或 Ctrl+Insert。粘贴：Ctrl+Shift+V 或 Shift+Insert。搜索：Ctrl+Shift+F。Mac 上用 ⌘C 和 ⌘V。",
   "The browser did not let the page copy. Press Ctrl+Insert, or right-click and choose Copy.": "浏览器不允许页面复制。请按 Ctrl+Insert，或右键选择「复制」。",
   "Ask before pasting several lines": "粘贴多行前先确认",

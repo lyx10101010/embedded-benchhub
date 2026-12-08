@@ -4438,14 +4438,17 @@
         const size = axis === "col" ? box.width : box.height;
         setSplit(axis, (at - gap / 2) / Math.max(1, size - gap));
       };
+      // The drag ends once, however it ends: the button goes up, the
+      // browser cancels it, or the line is hidden and loses the pointer.
+      const ends = ["pointerup", "pointercancel", "lostpointercapture"];
       const done = () => {
         line.removeEventListener("pointermove", move);
+        for (const n of ends) line.removeEventListener(n, done);
         panesBox.classList.remove("resizing-" + axis);
         savePanes();
       };
       line.addEventListener("pointermove", move);
-      line.addEventListener("pointerup", done, { once: true });
-      line.addEventListener("pointercancel", done, { once: true });
+      for (const n of ends) line.addEventListener(n, done);
     });
     line.addEventListener("dblclick", () => {
       setSplit(axis, 0.5);
@@ -4563,6 +4566,9 @@
 
   const TERM_KEY = "benchhub.term";
   const FONT_SIZES = [11, 12, 13, 14, 15, 16, 18, 20];
+  // PASTE_PACES are the speeds of a slow paste, in ms per character and
+  // ms more after each line; "off" pastes at full speed.
+  const PASTE_PACES = { off: null, fast: { char: 1, line: 20 }, medium: { char: 3, line: 100 }, slow: { char: 10, line: 300 } };
   // A Mac copies and pastes with ⌘C and ⌘V already, and Ctrl+C there is
   // only the interrupt.
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
@@ -4575,6 +4581,7 @@
       }
     } catch (_) {}
     if (!FONT_SIZES.includes(s.fontSize)) s.fontSize = 13;
+    if (!Object.hasOwn(PASTE_PACES, s.slowPaste)) s.slowPaste = "off";
     return s;
   })();
 
@@ -4592,7 +4599,7 @@
     $("t-win-keys").checked = termSettings.winKeys;
     $("t-win-keys-row").hidden = isMac;
     $("t-confirm-paste").checked = termSettings.confirmPaste;
-    $("t-slow-paste").value = PASTE_PACES[termSettings.slowPaste] ? termSettings.slowPaste : "off";
+    $("t-slow-paste").value = termSettings.slowPaste;
     $("t-font-size").value = String(termSettings.fontSize);
     const p = focusedPane();
     $("t-search").disabled = $("t-save").disabled = $("t-clear").disabled = !p || !p.console;
@@ -4619,7 +4626,7 @@
     saveTermSettings();
   };
   $("t-slow-paste").onchange = (e) => {
-    termSettings.slowPaste = e.target.value;
+    termSettings.slowPaste = Object.hasOwn(PASTE_PACES, e.target.value) ? e.target.value : "off";
     saveTermSettings();
   };
   $("t-font-size").onchange = (e) => {
@@ -4637,7 +4644,9 @@
   $("t-save").onclick = () => {
     showTermMenu(false);
     const p = focusedPane();
-    if (p && p.console) saveOutput(p);
+    if (!p || !p.console) return;
+    saveOutput(p);
+    p.term.focus();
   };
   $("t-clear").onclick = () => {
     showTermMenu(false);
@@ -4677,10 +4686,6 @@
     setTimeout(() => URL.revokeObjectURL(url), 10000);
   }
 
-  // PASTE_PACES are the speeds of a slow paste, in ms per character and
-  // ms more after each line.
-  const PASTE_PACES = { fast: { char: 1, line: 20 }, medium: { char: 3, line: 100 }, slow: { char: 10, line: 300 } };
-
   // pasteAllowed asks before text of several lines goes to pane p's
   // console, where a shell runs each line as soon as it arrives. A shell
   // that asked for bracketed paste waits for Enter instead, and is not
@@ -4717,12 +4722,18 @@
       if (stopped) paneNote(p, t("Paste stopped"));
     };
     const tick = () => {
+      // A stream that closed takes no more; the note says the paste stopped.
+      if (!p.ws || p.ws.readyState !== WebSocket.OPEN) return stop(true);
       const now = performance.now();
+      // A tick that comes late (a tab in the background runs timers once a
+      // second) does not make up for lost time in one burst.
+      due = Math.max(due, now - 10);
       let chunk = "";
       while (i < chars.length && due <= now) {
         const c = chars[i++];
         chunk += c;
         due += pace.char + (c === "\r" ? pace.line : 0);
+        if (c === "\r") break;
       }
       if (chunk && !sendInput(p, chunk)) return stop(false);
       if (i >= chars.length) return stop(false);
@@ -4751,7 +4762,9 @@
     const k = /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() : e.code.startsWith("Key") ? e.code.slice(3).toLowerCase() : "";
     if (e.shiftKey) return k === "c" ? "copy" : k === "v" ? "paste" : k === "f" ? "search" : "";
     if (isMac || !termSettings.winKeys) return "";
-    if (k === "c" && term.hasSelection()) return "copy";
+    // A selection of blank cells has no text to copy, and one copied on
+    // select is on the clipboard already: Ctrl+C interrupts then.
+    if (k === "c" && !termSettings.copyOnSelect && term.getSelection()) return "copy";
     return k === "v" ? "paste" : "";
   }
 
@@ -4760,9 +4773,9 @@
   // next Ctrl+C interrupts.
   async function copySelection(p, clear) {
     const text = p.term.getSelection();
+    if (clear) p.term.clearSelection();
     if (!text) return;
     const ok = await writeClipboard(text);
-    if (clear) p.term.clearSelection();
     if (ok) paneNote(p, t("Copied"));
     else toast(t("The browser did not let the page copy. Press Ctrl+Insert, or right-click and choose Copy."), "error");
   }
@@ -4793,12 +4806,15 @@
     input.type = "text";
     input.spellcheck = false;
     input.autocomplete = "off";
-    input.setAttribute("aria-label", t("Find in the output"));
-    input.placeholder = t("Find in the output");
     prev.type = next.type = close.type = "button";
-    prev.title = t("Previous match (Shift+Enter)");
-    next.title = t("Next match (Enter)");
-    close.title = t("Close (Esc)");
+    // In the page's language when it opens: the language may change.
+    const label = () => {
+      input.setAttribute("aria-label", t("Find in the output"));
+      input.placeholder = t("Find in the output");
+      prev.title = t("Previous match (Shift+Enter)");
+      next.title = t("Next match (Enter)");
+      close.title = t("Close (Esc)");
+    };
     bar.append(input, count, prev, next, close);
 
     const find = (back, incremental) => {
@@ -4822,6 +4838,7 @@
       count.textContent = !resultCount ? t("No matches") : resultIndex >= 0 ? `${resultIndex + 1}/${resultCount}` : String(resultCount);
     };
     p.openFind = () => {
+      label();
       // A selection of one line is what to look for.
       const sel = p.term.hasSelection() ? p.term.getSelection() : "";
       if (sel && !sel.includes("\n")) input.value = sel;
@@ -4832,6 +4849,8 @@
     };
     input.oninput = () => find(false, true);
     input.onkeydown = (e) => {
+      // Enter that ends composing Chinese text is not a search.
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Enter") find(e.shiftKey, false);
       else if (e.key === "Escape") hide();
       else return;
@@ -4896,7 +4915,10 @@
     p.note.hidden = true;
     p.pasting.type = "button";
     p.pasting.hidden = true;
-    p.pasting.onclick = () => p.stopPaste?.();
+    p.pasting.onclick = () => {
+      p.stopPaste?.();
+      term.focus();
+    };
     p.body.append(p.box, p.note, p.pasting, makeFind(p));
     p.el.append(p.head, p.body);
     // Before the overlays, so that the panes are the grid's first cells.
@@ -5053,6 +5075,7 @@
       };
       ws.onclose = (ev) => {
         if (p.ws !== ws) return;
+        p.stopPaste?.();
         p.ws = null;
         p.live = false;
         if (p.closing) return;
@@ -5459,6 +5482,8 @@
 
   function typeKey(data) {
     focusTerm();
+    // A key from the Keys menu (Ctrl-C, Esc) stops a slow paste, as typing does.
+    focusedPane()?.stopPaste?.();
     if (readOnly(currentTarget())) return;
     const p = focusedPane();
     if (!p || refusedKeys(p.console)) return;

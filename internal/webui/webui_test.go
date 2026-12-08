@@ -818,7 +818,7 @@ func TestTerminalCopyAndPaste(t *testing.T) {
 		t.Error("the terminal's key handler does not ask terminalKey before handling other keys")
 	}
 	tk := funcBody(t, js, "terminalKey")
-	for _, want := range []string{`k === "c" ? "copy"`, `k === "v" ? "paste"`, "term.hasSelection()", "termSettings.winKeys", "isMac"} {
+	for _, want := range []string{`k === "c" ? "copy"`, `k === "v" ? "paste"`, "term.getSelection()", "!termSettings.copyOnSelect", "termSettings.winKeys", "isMac"} {
 		if !strings.Contains(tk, want) {
 			t.Errorf("terminalKey lacks %q", want)
 		}
