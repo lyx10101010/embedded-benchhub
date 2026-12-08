@@ -4430,6 +4430,106 @@
       : isMe(h) ? t("You have control of {name}", { name }) : t("{who} has control of {name}", { who: who(h), name });
   }
 
+  // ---- terminal settings ---------------------------------------------------
+  //
+  // How the terminals copy and paste, kept in this browser for every
+  // device. The terminal menu in the header changes them.
+
+  const TERM_KEY = "benchhub.term";
+  // A Mac copies and pastes with ⌘C and ⌘V already, and Ctrl+C there is
+  // only the interrupt.
+  const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+  const termSettings = (() => {
+    const s = { copyOnSelect: false, winKeys: true };
+    try {
+      const saved = JSON.parse(recall(TERM_KEY));
+      if (saved && typeof saved === "object") {
+        for (const k of Object.keys(s)) if (typeof saved[k] === typeof s[k]) s[k] = saved[k];
+      }
+    } catch (_) {}
+    return s;
+  })();
+
+  function saveTermSettings() {
+    remember(TERM_KEY, JSON.stringify(termSettings));
+  }
+
+  // The menu is a small dialog: its check boxes leave it open, a click
+  // elsewhere or Esc closes it.
+  function showTermMenu(open) {
+    $("term-menu").hidden = !open;
+    $("term-btn").setAttribute("aria-expanded", String(open));
+    if (!open) return;
+    $("t-copy-select").checked = termSettings.copyOnSelect;
+    $("t-win-keys").checked = termSettings.winKeys;
+    $("t-win-keys-row").hidden = isMac;
+  }
+  $("term-btn").onclick = () => showTermMenu($("term-menu").hidden);
+  document.addEventListener("pointerdown", (e) => {
+    if (!$("term-menu").hidden && !$("term-btn").parentElement.contains(e.target)) showTermMenu(false);
+  });
+  $("term-menu").addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    showTermMenu(false);
+    $("term-btn").focus();
+  });
+  $("t-copy-select").onchange = (e) => {
+    termSettings.copyOnSelect = e.target.checked;
+    saveTermSettings();
+  };
+  $("t-win-keys").onchange = (e) => {
+    termSettings.winKeys = e.target.checked;
+    saveTermSettings();
+  };
+
+  // terminalKey says what key event e does in terminal term other than
+  // typing: "copy" the selection, "paste" (the browser pastes, and
+  // xterm.js sends what it pastes), or "" for a key that goes to the
+  // board. Ctrl+Shift+C and Ctrl+Shift+V are the terminal's own keys;
+  // like Windows Terminal, Ctrl+C copies while text is selected and Ctrl+V
+  // pastes, unless the menu says otherwise.
+  function terminalKey(e, term) {
+    if (!e.ctrlKey || e.altKey || e.metaKey) return "";
+    // The letter's place on the keyboard for layouts without Latin letters.
+    const k = /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() : e.code.startsWith("Key") ? e.code.slice(3).toLowerCase() : "";
+    if (e.shiftKey) return k === "c" ? "copy" : k === "v" ? "paste" : "";
+    if (isMac || !termSettings.winKeys) return "";
+    if (k === "c" && term.hasSelection()) return "copy";
+    return k === "v" ? "paste" : "";
+  }
+
+  // copySelection puts the text selected in pane p on the clipboard and
+  // says so in the pane. Ctrl+C also clears the selection, so that the
+  // next Ctrl+C interrupts.
+  async function copySelection(p, clear) {
+    const text = p.term.getSelection();
+    if (!text) return;
+    const ok = await writeClipboard(text);
+    if (clear) p.term.clearSelection();
+    if (ok) paneNote(p, t("Copied"));
+    else toast(t("The browser did not let the page copy. Press Ctrl+Insert, or right-click and choose Copy."), "error");
+  }
+
+  // paneNote shows a short note in pane p's top right corner.
+  function paneNote(p, text) {
+    clearTimeout(p.noteTimer);
+    p.note.textContent = text;
+    p.note.hidden = false;
+    p.noteTimer = setTimeout(() => (p.note.hidden = true), 1200);
+  }
+
+  // Copying on select: the selection is final once xterm.js has seen the
+  // button go up. Its listener is on the document, and this one, on the
+  // window, comes after it, still in the user's action, which a copy
+  // without the clipboard API needs.
+  let selectingIn = null; // the pane where the left button went down
+  window.addEventListener("mouseup", (e) => {
+    const p = selectingIn;
+    selectingIn = null;
+    if (!p || p.closed || e.button !== 0 || !termSettings.copyOnSelect || !p.term.hasSelection()) return;
+    copySelection(p, false);
+  });
+
   // makePane adds a pane to the console page: a terminal with its own
   // stream, which connect() opens for the console p.console.
   function makePane() {
@@ -4441,6 +4541,7 @@
       ctl: el("span", "pill pane-control"), // who holds the pane's console
       body: el("div", "pane-body"),
       box: el("div", "pane-term"),
+      note: el("div", "pane-note"), // "Copied", for a moment
       term: null,
       fit: null,
       console: null, // the console shown; null = the first one free
@@ -4457,7 +4558,8 @@
     };
     p.pick.setAttribute("aria-label", t("Console in this pane"));
     p.head.append(p.pick, p.port, p.ctl);
-    p.body.appendChild(p.box);
+    p.note.hidden = true;
+    p.body.append(p.box, p.note);
     p.el.append(p.head, p.body);
     // Before the overlays, so that the panes are the grid's first cells.
     panesBox.insertBefore(p.el, $("focus-hint"));
@@ -4494,6 +4596,17 @@
     term.attachCustomKeyEventHandler((e) => {
       if (e.key === "Control") ctrlAtTerm = e.type === "keydown";
       if (browserKey(e)) return false;
+      const action = terminalKey(e, term);
+      if (action) {
+        if (action === "copy") {
+          // Ctrl+Shift+C with nothing selected does nothing either: the
+          // browser would open its developer tools.
+          if (e.type === "keydown") copySelection(p, !e.shiftKey);
+          e.preventDefault();
+        }
+        // A paste is left to the browser, which pastes into the terminal.
+        return false;
+      }
       if (e.key === "Backspace" && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
         if (e.type === "keydown") typeKey("\x17");
         e.preventDefault();
@@ -4508,6 +4621,7 @@
       focusPane(p);
     });
     p.el.addEventListener("pointerdown", () => focusPane(p));
+    p.box.addEventListener("mousedown", (e) => (selectingIn = e.button === 0 ? p : null), true);
     p.pick.onchange = () => {
       // Only a console no other pane shows: two streams of one console in
       // one page would only confuse.
@@ -5464,26 +5578,52 @@
     setTimeout(() => tg.remove(), kind === "error" ? 7000 : 3500);
   }
 
-  async function copy(text, button) {
-    let ok = false;
-    try {
-      if (navigator.clipboard && window.isSecureContext) {
-        await navigator.clipboard.writeText(text);
-        ok = true;
-      }
-    } catch (_) {}
-    if (!ok) {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.select();
+  // writeClipboard puts text on the clipboard and says whether it could.
+  // A hub reached over plain http is no secure context, so the page has no
+  // clipboard API there: only a copy command works, and only while the
+  // user's click or key press is being handled. Call it from the handler,
+  // before anything else awaits.
+  async function writeClipboard(text) {
+    if (navigator.clipboard && window.isSecureContext) {
       try {
-        ok = document.execCommand("copy");
+        await navigator.clipboard.writeText(text);
+        return true;
       } catch (_) {}
-      ta.remove();
     }
+    // The copy event the command fires carries the text: no selection,
+    // and the focus stays where it is (in a terminal, say).
+    let ok = false;
+    const onCopy = (e) => {
+      e.clipboardData.setData("text/plain", text);
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      ok = true;
+    };
+    document.addEventListener("copy", onCopy, true);
+    try {
+      document.execCommand("copy");
+    } catch (_) {}
+    document.removeEventListener("copy", onCopy, true);
+    if (ok) return true;
+    // A browser that fires no copy event without a selection copies a
+    // hidden text area's.
+    const back = document.activeElement;
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      ok = document.execCommand("copy");
+    } catch (_) {}
+    ta.remove();
+    back?.focus?.();
+    return ok;
+  }
+
+  async function copy(text, button) {
+    const ok = await writeClipboard(text);
     // The button's own text node is changed rather than replaced, so that
     // a static label stays the page's to translate.
     const node = button.childNodes.length === 1 && button.firstChild.nodeType === Node.TEXT_NODE ? button.firstChild : button;

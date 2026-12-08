@@ -784,6 +784,54 @@ func TestSplitConsoles(t *testing.T) {
 	}
 }
 
+// TestTerminalCopyAndPaste checks the terminal menu and the keys that copy
+// and paste: the menu sits with the device's view buttons, so that people
+// who may only watch have it too; its settings are this browser's, for
+// every device; the terminal's key handler asks terminalKey first; and the
+// page has one way of writing to the clipboard, which works without the
+// clipboard API on a hub reached over plain http.
+func TestTerminalCopyAndPaste(t *testing.T) {
+	read := func(name string) string {
+		t.Helper()
+		data, err := files.ReadFile("static/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	page, js := read("index.html"), read("app.js")
+
+	view := page[strings.Index(page, `id="view-cluster"`):]
+	view = view[:strings.Index(view, `id="edit-device"`)]
+	for _, id := range []string{"term-btn", "term-menu", "t-copy-select", "t-win-keys"} {
+		if !strings.Contains(view, `id="`+id+`"`) {
+			t.Errorf("the terminal menu before the device settings button lacks #%s", id)
+		}
+	}
+	if !strings.Contains(js, `const TERM_KEY = "benchhub.term";`) {
+		t.Error("the terminal settings are not kept under benchhub.term")
+	}
+
+	keys := funcBody(t, js, "makePane")
+	keys = keys[strings.Index(keys, "attachCustomKeyEventHandler"):]
+	if i, j := strings.Index(keys, "terminalKey(e, term)"), strings.Index(keys, "e.key === \"Backspace\""); i < 0 || j < 0 || i > j {
+		t.Error("the terminal's key handler does not ask terminalKey before handling other keys")
+	}
+	tk := funcBody(t, js, "terminalKey")
+	for _, want := range []string{`k === "c" ? "copy"`, `k === "v" ? "paste"`, "term.hasSelection()", "termSettings.winKeys", "isMac"} {
+		if !strings.Contains(tk, want) {
+			t.Errorf("terminalKey lacks %q", want)
+		}
+	}
+
+	if n := strings.Count(js, `document.execCommand("copy")`); n != 2 || !strings.Contains(funcBody(t, js, "writeClipboard"), `document.execCommand("copy")`) {
+		t.Errorf("app.js copies with execCommand in %d places; only writeClipboard should, twice", n)
+	}
+	if !strings.Contains(funcBody(t, js, "copy"), "await writeClipboard(text)") {
+		t.Error("copy() does not use writeClipboard")
+	}
+}
+
 // TestUnsavedWorkOutlivesASignOut checks that an ended session does not
 // reload a page with unsaved changes: the sign-in dialog opens over it and
 // the request fails with a message, and signing in again as the same user

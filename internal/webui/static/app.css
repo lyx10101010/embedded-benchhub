@@ -196,6 +196,13 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .theme-btn svg { display: none; }
 :root:not([data-theme]) .theme-btn .ti-auto, :root[data-theme="light"] .theme-btn .ti-light, :root[data-theme="dark"] .theme-btn .ti-dark { display: block; }
 .theme-switch.menu { min-width: 200px; }
+/* The terminal menu: settings for every console in this browser. */
+.menu.term-menu { display: grid; gap: 8px; width: 330px; padding: 10px 14px 12px; }
+.term-menu h4 { margin: 4px 0 0; color: var(--muted); font-size: var(--fs-sm); font-weight: 600; }
+.term-menu small, .term-menu .term-keys { display: block; margin: 2px 0 0 22px; color: var(--muted); font-size: var(--fs-sm); }
+.term-menu .term-keys { margin: 4px 0 0; padding-top: 8px; border-top: 1px solid var(--line); }
+.term-menu .check { align-items: flex-start; }
+.term-menu .check input { margin-top: 3px; }
 .theme-switch.menu button { align-items: center; }
 .theme-switch.menu svg { width: 14px; height: 14px; color: var(--muted); }
 .theme-switch.menu button[aria-checked="true"]::after { content: "✓"; margin-left: auto; color: var(--accent); font-weight: 600; }
@@ -413,8 +420,16 @@ a.btn { text-decoration: none; }
 /* Who holds the pane's console, at the header's right end. */
 .pane-head .pane-control { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .pane-head select.pane-pick { width: auto; min-width: 0; max-width: 60%; height: var(--ctl-h-sm); padding: 0 6px; font-size: var(--fs-sm); font-weight: 500; }
-.pane-body { flex: 1; min-height: 0; padding: 10px 5px 5px 11px; }
+.pane-body { position: relative; flex: 1; min-height: 0; padding: 10px 5px 5px 11px; }
 .pane-term { height: 100%; }
+/* A short note in the pane's top right corner: "Copied". */
+.pane-note {
+  position: absolute; top: 8px; right: 14px; z-index: 3;
+  padding: 2px 9px; border-radius: 6px;
+  background: var(--accent); color: var(--accent-fg); font-size: var(--fs-sm);
+  pointer-events: none;
+}
+.pane-note[hidden] { display: none; }
 /* Layout pictures, in the layout menu and on its button. */
 .lay-icon {
   display: inline-grid; flex: none; width: 18px; height: 13px; gap: 2px;
