@@ -4436,17 +4436,19 @@
   // device. The terminal menu in the header changes them.
 
   const TERM_KEY = "benchhub.term";
+  const FONT_SIZES = [11, 12, 13, 14, 15, 16, 18, 20];
   // A Mac copies and pastes with ⌘C and ⌘V already, and Ctrl+C there is
   // only the interrupt.
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
   const termSettings = (() => {
-    const s = { copyOnSelect: false, winKeys: true, confirmPaste: true, slowPaste: "off" };
+    const s = { copyOnSelect: false, winKeys: true, confirmPaste: true, slowPaste: "off", fontSize: 13 };
     try {
       const saved = JSON.parse(recall(TERM_KEY));
       if (saved && typeof saved === "object") {
         for (const k of Object.keys(s)) if (typeof saved[k] === typeof s[k]) s[k] = saved[k];
       }
     } catch (_) {}
+    if (!FONT_SIZES.includes(s.fontSize)) s.fontSize = 13;
     return s;
   })();
 
@@ -4465,6 +4467,9 @@
     $("t-win-keys-row").hidden = isMac;
     $("t-confirm-paste").checked = termSettings.confirmPaste;
     $("t-slow-paste").value = PASTE_PACES[termSettings.slowPaste] ? termSettings.slowPaste : "off";
+    $("t-font-size").value = String(termSettings.fontSize);
+    const p = focusedPane();
+    $("t-save").disabled = $("t-clear").disabled = !p || !p.console;
   }
   $("term-btn").onclick = () => showTermMenu($("term-menu").hidden);
   document.addEventListener("pointerdown", (e) => {
@@ -4491,6 +4496,56 @@
     termSettings.slowPaste = e.target.value;
     saveTermSettings();
   };
+  $("t-font-size").onchange = (e) => {
+    termSettings.fontSize = Number(e.target.value);
+    saveTermSettings();
+    for (const p of state.panes) {
+      p.term.options.fontSize = termSettings.fontSize;
+      p.fitNow();
+    }
+  };
+  $("t-save").onclick = () => {
+    showTermMenu(false);
+    const p = focusedPane();
+    if (p && p.console) saveOutput(p);
+  };
+  $("t-clear").onclick = () => {
+    showTermMenu(false);
+    const p = focusedPane();
+    if (!p) return;
+    p.term.clear();
+    p.term.focus();
+  };
+
+  // saveOutput downloads what pane p's terminal holds as a text file: its
+  // last 10000 lines, with lines the terminal wrapped joined again.
+  function saveOutput(p) {
+    const buf = p.term.buffer.normal;
+    const lines = [];
+    for (let i = 0; i < buf.length; i++) {
+      const line = buf.getLine(i);
+      if (!line) continue;
+      // Spaces at the end of a line are dropped, except where it goes on
+      // in the next row.
+      const text = line.translateToString(!buf.getLine(i + 1)?.isWrapped);
+      if (line.isWrapped && lines.length) lines[lines.length - 1] += text;
+      else lines.push(text);
+    }
+    while (lines.length && !lines[lines.length - 1]) lines.pop();
+    const d = new Date();
+    const two = (n) => String(n).padStart(2, "0");
+    const stamp = `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`;
+    // A board of another hub is hub/board.
+    const name = `${state.current}-${p.console}-${stamp}.txt`.replace(/[^\w.-]/g, "_");
+    const url = URL.createObjectURL(new Blob([lines.join("\n") + "\n"], { type: "text/plain;charset=utf-8" }));
+    const a = el("a");
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
 
   // PASTE_PACES are the speeds of a slow paste, in ms per character and
   // ms more after each line.
@@ -4646,7 +4701,7 @@
       cursorBlink: true,
       scrollback: 10000,
       fontFamily: 'ui-monospace, "Cascadia Mono", "SF Mono", Consolas, "DejaVu Sans Mono", monospace',
-      fontSize: 13,
+      fontSize: termSettings.fontSize,
       // The terminal stays dark in both page themes: serial output's colours
       // are made for a dark background. Keep in step with --term-bg in app.css.
       theme: { background: "#18181c", foreground: "#e7e7ec", cursor: "#a5b4fc", cursorAccent: "#18181c", selectionBackground: "#3a3b5e" },

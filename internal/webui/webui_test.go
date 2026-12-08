@@ -849,6 +849,24 @@ func TestTerminalCopyAndPaste(t *testing.T) {
 		t.Error("a slow paste does not send through sendInput, which refuses keys the user may not type")
 	}
 
+	// The font size is the menu's, for new panes too; saving joins the
+	// lines the terminal wrapped and names the file after the board and
+	// console, without the '/' of a board of another hub.
+	for _, id := range []string{"t-font-size", "t-save", "t-clear"} {
+		if !strings.Contains(view, `id="`+id+`"`) {
+			t.Errorf("the terminal menu lacks #%s", id)
+		}
+	}
+	if !strings.Contains(pane, "fontSize: termSettings.fontSize,") {
+		t.Error("a new pane does not take the font size from the terminal settings")
+	}
+	save := funcBody(t, js, "saveOutput")
+	for _, want := range []string{"p.term.buffer.normal", "line.isWrapped", `.replace(/[^\w.-]/g, "_")`, "a.download = name"} {
+		if !strings.Contains(save, want) {
+			t.Errorf("saveOutput lacks %q", want)
+		}
+	}
+
 	if n := strings.Count(js, `document.execCommand("copy")`); n != 2 || !strings.Contains(funcBody(t, js, "writeClipboard"), `document.execCommand("copy")`) {
 		t.Errorf("app.js copies with execCommand in %d places; only writeClipboard should, twice", n)
 	}

@@ -132,10 +132,16 @@
         </div>
         <div class="cluster" id="view-cluster" hidden>
           <div class="menu-wrap">
-            <button id="term-btn" type="button" class="icon-btn" title="Terminal settings: copying and pasting" aria-label="Terminal settings" aria-haspopup="dialog" aria-expanded="false" aria-controls="term-menu">
+            <button id="term-btn" type="button" class="icon-btn" title="Terminal: save the output, copy and paste, font size" aria-label="Terminal settings" aria-haspopup="dialog" aria-expanded="false" aria-controls="term-menu">
               <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M4.5 6.5l2 1.5-2 1.5M8.5 10.5h3"/></svg>
             </button>
             <div id="term-menu" class="menu term-menu" role="dialog" aria-label="Terminal settings" hidden>
+              <h4>This console</h4>
+              <div class="term-actions">
+                <button id="t-save" type="button" class="btn small" title="Download what this page holds of the console's output as a text file">Save output</button>
+                <button id="t-clear" type="button" class="btn small" title="Clears only this page's copy of the output; nothing is sent to the board">Clear screen</button>
+              </div>
+              <small>For the console you clicked last. Saving keeps the last 10,000 lines this page holds; the bench PC keeps the whole session log.</small>
               <h4>Copy and paste</h4>
               <label class="check"><input type="checkbox" id="t-copy-select"> <span>Copy text as soon as you select it</span></label>
               <div id="t-win-keys-row">
@@ -153,6 +159,13 @@
                 </select>
               </label>
               <small>For boot loaders such as U-Boot that lose characters when a paste arrives at full speed. Typing stops a slow paste.</small>
+              <h4>Display</h4>
+              <label class="field term-field term-inline"><span>Font size</span>
+                <select id="t-font-size">
+                  <option>11</option><option>12</option><option>13</option><option>14</option>
+                  <option>15</option><option>16</option><option>18</option><option>20</option>
+                </select>
+              </label>
               <p class="term-keys">Copy: Ctrl+Shift+C or Ctrl+Insert. Paste: Ctrl+Shift+V or Shift+Insert. On a Mac: ⌘C and ⌘V.</p>
             </div>
           </div>

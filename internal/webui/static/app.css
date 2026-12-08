@@ -202,8 +202,20 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .term-menu small, .term-menu .term-keys { display: block; margin: 2px 0 0 22px; color: var(--muted); font-size: var(--fs-sm); }
 .term-menu .term-keys { margin: 4px 0 0; padding-top: 8px; border-top: 1px solid var(--line); }
 .term-menu .check { align-items: flex-start; }
+.term-menu .check + small { margin-top: -6px; }
 .term-menu .check input { margin-top: 3px; }
 .term-menu .term-field { margin: 4px 0 0; }
+.term-menu .term-inline { flex-direction: row; align-items: center; justify-content: space-between; }
+.term-menu .term-inline select { width: auto; }
+.term-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+/* Buttons, not the menu's rows. */
+.menu .term-actions .btn {
+  flex: 1; justify-content: center; width: auto; padding: 0 8px;
+  background: var(--btn); border: 1px solid var(--btn-line); box-shadow: var(--btn-shadow); border-radius: var(--radius-sm);
+}
+.menu .term-actions .btn:hover:not(:disabled) { background: var(--pill-hover); }
+.menu .term-actions .btn:disabled { opacity: .45; cursor: not-allowed; }
+.term-menu .term-actions + small, .term-menu .term-field + small { margin-left: 0; }
 /* A slow paste's progress: a click stops it. */
 .pane-note.pane-pasting { border: 0; font: inherit; font-size: var(--fs-sm); pointer-events: auto; cursor: pointer; }
 .theme-switch.menu button { align-items: center; }
