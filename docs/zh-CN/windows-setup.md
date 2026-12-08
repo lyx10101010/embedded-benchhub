@@ -125,6 +125,8 @@ benchhub 启动时会在浏览器里打开网页，除非之前的标签页还�
 | 出现乱码 | 波特率不对。 |
 | 活动面板显示“automatic login stopped” | 板子一直在要求登录：设备设置里的用户名或密码不对，或者提示文字匹配到了别的内容。改好后保存，会重新尝试登录。 |
 | 按 Esc 后按键到不了板子（比如退不出 vi），并出现“按键没有发送到终端”的提示 | 带 Vim 风格快捷键的浏览器扩展（Vimium、Vimium C、Surfingkeys 等）截走了 Esc，把焦点移出了终端。在扩展里排除 benchhub 的地址，或者用页头的 **按键 → Esc**（Keys → Esc）。 |
+| <kbd>Ctrl</kbd>+<kbd>C</kbd> 发了中断而不是复制，或者 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> 打开了浏览器的开发者工具 | 先选中文字：选中文字时 <kbd>Ctrl</kbd>+<kbd>C</kbd> 复制，没选中时才中断；<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> 在终端里永远是复制。粘贴用 <kbd>Ctrl</kbd>+<kbd>V</kbd> 或 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd>。设备设置旁边的终端按钮可以关掉 <kbd>Ctrl</kbd>+<kbd>C</kbd> / <kbd>Ctrl</kbd>+<kbd>V</kbd> 的这种用法，或者打开「选中即复制」。 |
+| 往 U-Boot 等 bootloader 里粘贴时丢字符 | 它跟不上全速粘贴。在终端菜单的 **串口慢速粘贴** 里选一档速度。 |
 | <kbd>Ctrl</kbd>+<kbd>W</kbd> 关掉了浏览器标签页，而不是在 shell 里删一个词 | 浏览器保留这个快捷键，不会交给网页。在终端里按 <kbd>Ctrl</kbd>+<kbd>Backspace</kbd>，或者用 **按键 → Ctrl-W**，两者都发送 Ctrl-W。在终端里按住 <kbd>Ctrl</kbd> 打字时，浏览器关标签页前会先问一下。 |
 | agent 连不上 | 检查：防火墙提示是否对 agent 所在的网络放行了；**连接** 标签页上的地址从 agent 的机器能不能访问；agent 用的是不是它当前的令牌；它能不能看到这块板子：设备的 **共享** 标签页给本 hub 的 agent 设成 `none` 时，这块板子会报告为不存在。 |
 | benchhub 自己停了（图标没了） | 打开 `benchhub.yaml` 旁边的 `logs\benchhub.log`。最后几行会写原因：`stopping reason=…`（Ctrl+C、窗口被关、Windows 注销）、`benchhub stopped error=…`，或者崩溃时的堆栈（窗口里看不到）。提交 bug 时请附上这个文件。 |
