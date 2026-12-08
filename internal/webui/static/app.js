@@ -2216,7 +2216,12 @@
     state.consoles = cfg.consoles || [];
     // Remember each saved console's name: when it is renamed, the server
     // is told, so its history and saved passwords follow it.
-    for (const c of state.consoles) c.savedAs = c.name;
+    // An SSH console saved without a password or key file was saved so on
+    // purpose: the owner was warned then, and is not asked again.
+    for (const c of state.consoles) {
+      c.savedAs = c.name;
+      c.savedBare = !c.isNew && c.driver === "ssh" && !c.password_set && !c.key_file;
+    }
     loadShare(cfg);
     // Sent back with the sharing, so the server can refuse a save that
     // would undo a change of it made since the editor opened.
@@ -2743,8 +2748,8 @@
       name: $("f-name").value.trim(),
       description: $("f-description").value.trim(),
       auto_connect: $("f-autoconnect").checked,
-      // isNew, followUsb and savedAs are the form's own notes.
-      consoles: state.consoles.map(({ isNew, followUsb, savedAs, ...c }) =>
+      // isNew, followUsb, savedAs and savedBare are the form's own notes.
+      consoles: state.consoles.map(({ isNew, followUsb, savedAs, savedBare, ...c }) =>
         savedAs && savedAs !== c.name ? { ...c, renamed_from: savedAs } : c),
     };
     if ($("f-probe").checked && $("f-pkind").value === "openocd") {
@@ -2802,8 +2807,9 @@
     const share = shareToSave();
     if (share) body.share = share;
     if (state.editing) body.share_revision = state.shareRevision;
-    for (const c of body.consoles) {
-      if (c.driver === "ssh" && !c.password && !c.key_file && !c.password_set &&
+    // Only the first save of a console without a password asks.
+    for (const c of state.consoles) {
+      if (c.driver === "ssh" && !c.password && !c.key_file && !c.password_set && !c.savedBare &&
           !confirm(t("No password or key file is set for {name}. benchhub will log in as {user} without one, which works only if the board allows it.", { name: c.name, user: c.user }) +
             "\n\n" + t("Save anyway?"))) return;
     }
