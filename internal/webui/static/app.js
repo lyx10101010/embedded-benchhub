@@ -4440,7 +4440,7 @@
   // only the interrupt.
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
   const termSettings = (() => {
-    const s = { copyOnSelect: false, winKeys: true };
+    const s = { copyOnSelect: false, winKeys: true, confirmPaste: true, slowPaste: "off" };
     try {
       const saved = JSON.parse(recall(TERM_KEY));
       if (saved && typeof saved === "object") {
@@ -4463,6 +4463,8 @@
     $("t-copy-select").checked = termSettings.copyOnSelect;
     $("t-win-keys").checked = termSettings.winKeys;
     $("t-win-keys-row").hidden = isMac;
+    $("t-confirm-paste").checked = termSettings.confirmPaste;
+    $("t-slow-paste").value = PASTE_PACES[termSettings.slowPaste] ? termSettings.slowPaste : "off";
   }
   $("term-btn").onclick = () => showTermMenu($("term-menu").hidden);
   document.addEventListener("pointerdown", (e) => {
@@ -4481,6 +4483,76 @@
     termSettings.winKeys = e.target.checked;
     saveTermSettings();
   };
+  $("t-confirm-paste").onchange = (e) => {
+    termSettings.confirmPaste = e.target.checked;
+    saveTermSettings();
+  };
+  $("t-slow-paste").onchange = (e) => {
+    termSettings.slowPaste = e.target.value;
+    saveTermSettings();
+  };
+
+  // PASTE_PACES are the speeds of a slow paste, in ms per character and
+  // ms more after each line.
+  const PASTE_PACES = { fast: { char: 1, line: 20 }, medium: { char: 3, line: 100 }, slow: { char: 10, line: 300 } };
+
+  // pasteAllowed asks before text of several lines goes to pane p's
+  // console, where a shell runs each line as soon as it arrives. A shell
+  // that asked for bracketed paste waits for Enter instead, and is not
+  // asked about.
+  function pasteAllowed(p, text) {
+    if (!termSettings.confirmPaste || p.term.modes.bracketedPasteMode) return true;
+    const lines = text.replace(/(\r\n|\r|\n)$/, "").split(/\r\n|\r|\n/);
+    if (lines.length < 2) return true;
+    const shown = lines.slice(0, 3).map((l) => (l.length > 80 ? l.slice(0, 79) + "…" : l));
+    if (lines.length > 3) shown.push("…");
+    return confirm(
+      t("Paste {n} lines into {name}? A shell runs each line as soon as it arrives.", { n: lines.length, name: p.console }) +
+        "\n\n" + shown.join("\n") + "\n\n" + t("The terminal menu can turn this question off."),
+    );
+  }
+
+  // pastePaced sends text to pane p's console a few characters at a time,
+  // as fast as pace allows, for a boot loader that loses characters when
+  // they come faster than it echoes them. Lines end in CR and a shell that
+  // asked for bracketed paste gets it, as from xterm.js. Typing in the
+  // pane, another console in it or a click on its note stops the rest.
+  function pastePaced(p, text, pace) {
+    p.stopPaste?.();
+    let data = text.replace(/\r?\n/g, "\r");
+    if (p.term.modes.bracketedPasteMode) data = "\x1b[200~" + data + "\x1b[201~";
+    const chars = Array.from(data);
+    let i = 0;
+    let timer = 0;
+    let due = performance.now();
+    const stop = (stopped) => {
+      clearTimeout(timer);
+      p.stopPaste = null;
+      p.pasting.hidden = true;
+      if (stopped) paneNote(p, t("Paste stopped"));
+    };
+    const tick = () => {
+      const now = performance.now();
+      let chunk = "";
+      while (i < chars.length && due <= now) {
+        const c = chars[i++];
+        chunk += c;
+        due += pace.char + (c === "\r" ? pace.line : 0);
+      }
+      if (chunk && !sendInput(p, chunk)) return stop(false);
+      if (i >= chars.length) return stop(false);
+      p.pasting.textContent = t("Pasting {done}/{total} · click to stop", { done: i, total: chars.length });
+      p.pasting.hidden = false;
+      timer = setTimeout(tick, Math.max(1, Math.min(10, due - performance.now())));
+    };
+    p.stopPaste = () => stop(true);
+    tick();
+  }
+
+  // consoleDriver is the driver of pane p's console: "serial", "ssh" or "rtt".
+  function consoleDriver(p) {
+    return currentTarget()?.consoles.find((c) => c.name === p.console)?.driver || "";
+  }
 
   // terminalKey says what key event e does in terminal term other than
   // typing: "copy" the selection, "paste" (the browser pastes, and
@@ -4542,6 +4614,8 @@
       body: el("div", "pane-body"),
       box: el("div", "pane-term"),
       note: el("div", "pane-note"), // "Copied", for a moment
+      pasting: el("button", "pane-note pane-pasting"), // a slow paste's progress
+      stopPaste: null, // stops a slow paste
       term: null,
       fit: null,
       console: null, // the console shown; null = the first one free
@@ -4559,7 +4633,10 @@
     p.pick.setAttribute("aria-label", t("Console in this pane"));
     p.head.append(p.pick, p.port, p.ctl);
     p.note.hidden = true;
-    p.body.append(p.box, p.note);
+    p.pasting.type = "button";
+    p.pasting.hidden = true;
+    p.pasting.onclick = () => p.stopPaste?.();
+    p.body.append(p.box, p.note, p.pasting);
     p.el.append(p.head, p.body);
     // Before the overlays, so that the panes are the grid's first cells.
     panesBox.insertBefore(p.el, $("focus-hint"));
@@ -4584,14 +4661,9 @@
         if (!p.replaying && holdsConsole(p.console)) p.send({ type: "input", data });
         return;
       }
-      if (readOnly(currentTarget())) {
-        showBanner(() => t("You may only watch this device."));
-        return;
-      }
-      // Typing takes this pane's console when it is free (the server does
-      // that); keys for a console someone else holds are not sent.
-      if (refusedKeys(p.console)) return;
-      p.send({ type: "input", data });
+      // Typing stops a slow paste; the key itself still goes.
+      p.stopPaste?.();
+      sendInput(p, data);
     });
     term.attachCustomKeyEventHandler((e) => {
       if (e.key === "Control") ctrlAtTerm = e.type === "keydown";
@@ -4622,6 +4694,21 @@
     });
     p.el.addEventListener("pointerdown", () => focusPane(p));
     p.box.addEventListener("mousedown", (e) => (selectingIn = e.button === 0 ? p : null), true);
+    // A paste is looked at before xterm.js sends it: several lines are
+    // asked about first, and a serial console may get it slowly. One the
+    // user may not type is left to xterm.js, which sends it to be refused
+    // with the usual banner.
+    p.box.addEventListener("paste", (e) => {
+      const text = e.clipboardData?.getData("text/plain");
+      if (!text || readOnly(currentTarget()) || othersHold(p.console)) return;
+      const pace = PASTE_PACES[termSettings.slowPaste];
+      const allowed = pasteAllowed(p, text);
+      if (allowed && !(pace && consoleDriver(p) === "serial")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (allowed) pastePaced(p, text, pace);
+      term.focus();
+    }, true);
     p.pick.onchange = () => {
       // Only a console no other pane shows: two streams of one console in
       // one page would only confuse.
@@ -4726,6 +4813,7 @@
     };
 
     p.disconnect = () => {
+      p.stopPaste?.();
       p.gen++;
       p.closing = true;
       p.live = false;
@@ -5018,11 +5106,18 @@
     changeControl("take", "board");
   }
 
+  // othersHold says someone else holds console name (the board, for no
+  // name), so that the user's keys for it are not sent.
+  function othersHold(name) {
+    const h = name ? consoleHolder(name) : othersHolding()[0]?.holder;
+    return !!h && !isMe(h);
+  }
+
   // refusedKeys says keys for console name are not sent, because someone
   // else holds it, and says so in the banner.
   function refusedKeys(name) {
+    if (!othersHold(name)) return false;
     const h = name ? consoleHolder(name) : othersHolding()[0]?.holder;
-    if (!h || isMe(h)) return false;
     showBanner(() => t("{who} has control of {name}. Your keys are not sent.", { who: who(h), name: name || t("the board") }), managesConsole(name));
     return true;
   }
@@ -5076,6 +5171,21 @@
     if (e.key === "F5" || e.key === "F11" || e.key === "F12") return true;
     const r = e.key === "r" || e.key === "R";
     return r && !!(e.metaKey || (e.ctrlKey && e.shiftKey));
+  }
+
+  // sendInput sends what the user typed or pasted in pane p to its
+  // console, and says whether it did. Typing takes the console when it is
+  // free (the server does that); keys for a board the user may only watch,
+  // or for a console someone else holds, are not sent, and the banner says
+  // why.
+  function sendInput(p, data) {
+    if (readOnly(currentTarget())) {
+      showBanner(() => t("You may only watch this device."));
+      return false;
+    }
+    if (refusedKeys(p.console)) return false;
+    p.send({ type: "input", data });
+    return true;
   }
 
   function typeKey(data) {

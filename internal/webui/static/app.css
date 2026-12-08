@@ -203,6 +203,9 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .term-menu .term-keys { margin: 4px 0 0; padding-top: 8px; border-top: 1px solid var(--line); }
 .term-menu .check { align-items: flex-start; }
 .term-menu .check input { margin-top: 3px; }
+.term-menu .term-field { margin: 4px 0 0; }
+/* A slow paste's progress: a click stops it. */
+.pane-note.pane-pasting { border: 0; font: inherit; font-size: var(--fs-sm); pointer-events: auto; cursor: pointer; }
 .theme-switch.menu button { align-items: center; }
 .theme-switch.menu svg { width: 14px; height: 14px; color: var(--muted); }
 .theme-switch.menu button[aria-checked="true"]::after { content: "✓"; margin-left: auto; color: var(--accent); font-weight: 600; }

@@ -824,6 +824,31 @@ func TestTerminalCopyAndPaste(t *testing.T) {
 		}
 	}
 
+	// Pasting: several lines are asked about unless the shell waits for
+	// Enter, a serial console may get it slowly, and both typing and
+	// leaving the console stop a slow paste.
+	pane := funcBody(t, js, "makePane")
+	for _, want := range []string{
+		`p.box.addEventListener("paste"`,
+		"pasteAllowed(p, text)",
+		`consoleDriver(p) === "serial"`,
+		"pastePaced(p, text, pace)",
+		"p.stopPaste?.();\n      sendInput(p, data);",
+		"p.disconnect = () => {\n      p.stopPaste?.();",
+	} {
+		if !strings.Contains(pane, want) {
+			t.Errorf("makePane lacks %q", want)
+		}
+	}
+	for _, want := range []string{"termSettings.confirmPaste", "p.term.modes.bracketedPasteMode", "confirm("} {
+		if !strings.Contains(funcBody(t, js, "pasteAllowed"), want) {
+			t.Errorf("pasteAllowed lacks %q", want)
+		}
+	}
+	if !strings.Contains(funcBody(t, js, "pastePaced"), "sendInput(p, chunk)") {
+		t.Error("a slow paste does not send through sendInput, which refuses keys the user may not type")
+	}
+
 	if n := strings.Count(js, `document.execCommand("copy")`); n != 2 || !strings.Contains(funcBody(t, js, "writeClipboard"), `document.execCommand("copy")`) {
 		t.Errorf("app.js copies with execCommand in %d places; only writeClipboard should, twice", n)
 	}

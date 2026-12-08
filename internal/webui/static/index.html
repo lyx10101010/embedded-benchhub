@@ -142,6 +142,17 @@
                 <label class="check"><input type="checkbox" id="t-win-keys"> <span>Ctrl+C copies selected text, Ctrl+V pastes</span></label>
                 <small>With nothing selected, Ctrl+C still interrupts the running command.</small>
               </div>
+              <label class="check"><input type="checkbox" id="t-confirm-paste"> <span>Ask before pasting several lines</span></label>
+              <small>A shell runs each line as soon as it arrives. Shells that wait for Enter after a paste are not asked about.</small>
+              <label class="field term-field"><span>Slow paste into serial consoles</span>
+                <select id="t-slow-paste">
+                  <option value="off">Off: full speed</option>
+                  <option value="fast">1 ms per character, 20 ms per line</option>
+                  <option value="medium">3 ms per character, 100 ms per line</option>
+                  <option value="slow">10 ms per character, 300 ms per line</option>
+                </select>
+              </label>
+              <small>For boot loaders such as U-Boot that lose characters when a paste arrives at full speed. Typing stops a slow paste.</small>
               <p class="term-keys">Copy: Ctrl+Shift+C or Ctrl+Insert. Paste: Ctrl+Shift+V or Shift+Insert. On a Mac: ⌘C and ⌘V.</p>
             </div>
           </div>
