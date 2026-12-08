@@ -418,10 +418,26 @@ a.btn { text-decoration: none; }
   position: relative; flex: 1; min-width: 0; min-height: 0;
   display: grid; gap: 8px; grid-template: minmax(0, 1fr) / minmax(0, 1fr);
 }
-.panes[data-layout="2-side"] { grid-template: minmax(0, 1fr) / repeat(2, minmax(0, 1fr)); }
-.panes[data-layout="2-stack"] { grid-template: repeat(2, minmax(0, 1fr)) / minmax(0, 1fr); }
-.panes[data-layout="3"], .panes[data-layout="4"] { grid-template: repeat(2, minmax(0, 1fr)) / repeat(2, minmax(0, 1fr)); }
+/* The lines between them can be dragged: --col-a and --col-b share the
+   width, --row-a and --row-b the height. */
+.panes[data-layout="2-side"] { grid-template: minmax(0, 1fr) / minmax(0, var(--col-a, 1fr)) minmax(0, var(--col-b, 1fr)); }
+.panes[data-layout="2-stack"] { grid-template: minmax(0, var(--row-a, 1fr)) minmax(0, var(--row-b, 1fr)) / minmax(0, 1fr); }
+.panes[data-layout="3"], .panes[data-layout="4"] { grid-template: minmax(0, var(--row-a, 1fr)) minmax(0, var(--row-b, 1fr)) / minmax(0, var(--col-a, 1fr)) minmax(0, var(--col-b, 1fr)); }
 .panes[data-layout="3"] > .pane:first-child { grid-row: span 2; }
+/* A line between panes: over the gap, a little wider than it to be easy
+   to catch. */
+.pane-split { position: absolute; z-index: 3; touch-action: none; outline: none; }
+.pane-split[hidden] { display: none; }
+.pane-split[data-axis="col"] { margin: 0 -3px; padding: 0 3px; box-sizing: content-box; cursor: col-resize; }
+.pane-split[data-axis="row"] { margin: -3px 0; padding: 3px 0; box-sizing: content-box; cursor: row-resize; }
+/* What shows while it is hovered or dragged: a thin line in the gap's middle. */
+.pane-split::after { content: ""; position: absolute; border-radius: 1px; }
+.pane-split[data-axis="col"]::after { top: 0; bottom: 0; left: 50%; width: 2px; margin-left: -1px; }
+.pane-split[data-axis="row"]::after { left: 0; right: 0; top: 50%; height: 2px; margin-top: -1px; }
+.pane-split:hover::after, .pane-split:focus-visible::after,
+.panes.resizing-col .pane-split[data-axis="col"]::after, .panes.resizing-row .pane-split[data-axis="row"]::after { background: var(--accent); }
+.panes.resizing-col { cursor: col-resize; user-select: none; }
+.panes.resizing-row { cursor: row-resize; user-select: none; }
 .pane {
   display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden;
   border-radius: var(--radius);

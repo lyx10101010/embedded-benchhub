@@ -4283,7 +4283,7 @@
     if (!state.current) return;
     const consoles = state.paneConsoles.slice(0, layoutOf(state.layout).panes);
     state.panes.forEach((p, i) => (consoles[i] = p.console));
-    remember(panesKey(state.current), JSON.stringify({ layout: state.layout, consoles }));
+    remember(panesKey(state.current), JSON.stringify({ layout: state.layout, consoles, split: state.split }));
   }
 
   // openPanes shows the current device in the layout remembered for it.
@@ -4307,6 +4307,10 @@
     }
     state.layout = layout.id;
     state.paneConsoles = Array.isArray(saved.consoles) ? saved.consoles.filter((c) => typeof c === "string") : [];
+    const split = saved.split && typeof saved.split === "object" ? saved.split : {};
+    const share = (f) => (typeof f === "number" && f >= SPLIT_MIN && f <= 1 - SPLIT_MIN ? f : 0.5);
+    state.split = { col: share(split.col), row: share(split.row) };
+    applySplit();
     state.focus = 0;
     clearTimeline();
     applyLayout();
@@ -4334,6 +4338,128 @@
     // The terminals take their size before the history arrives.
     for (const p of state.panes) p.fitNow();
     for (const p of added) p.connect();
+    placeSplits();
+  }
+
+  // ---- resizing panes -------------------------------------------------------
+  //
+  // The lines between panes can be dragged. state.split holds where: col
+  // is the left column's share of the width (two side by side, three and
+  // four), row the top row's share of the height (two stacked, the right
+  // column of three, and four), each remembered with the device's layout.
+
+  const SPLIT_MIN = 0.15; // the least share a pane keeps
+  const splitLines = { col: makeSplitLine("col"), row: makeSplitLine("row") };
+  new ResizeObserver(() => placeSplits()).observe(panesBox);
+
+  // applySplit lays the panes out as state.split says; their terminals fit
+  // themselves to their new size.
+  function applySplit() {
+    const s = state.split || { col: 0.5, row: 0.5 };
+    panesBox.style.setProperty("--col-a", s.col + "fr");
+    panesBox.style.setProperty("--col-b", 1 - s.col + "fr");
+    panesBox.style.setProperty("--row-a", s.row + "fr");
+    panesBox.style.setProperty("--row-b", 1 - s.row + "fr");
+    for (const axis of ["col", "row"]) splitLines[axis].setAttribute("aria-valuenow", String(Math.round(s[axis] * 100)));
+    placeSplits();
+  }
+
+  // setSplit moves line axis to share f of the room, keeping every pane at
+  // least 160 px wide, 100 px high and SPLIT_MIN of the room.
+  function setSplit(axis, f) {
+    const box = panesBox.getBoundingClientRect();
+    const cs = getComputedStyle(panesBox);
+    // The panes share what the gap between them leaves.
+    const room = (axis === "col" ? box.width - (parseFloat(cs.columnGap) || 0) : box.height - (parseFloat(cs.rowGap) || 0));
+    const min = Math.min(0.5, Math.max(SPLIT_MIN, (axis === "col" ? 160 : 100) / Math.max(room, 1)));
+    state.split = { ...(state.split || { col: 0.5, row: 0.5 }), [axis]: Math.min(1 - min, Math.max(min, f)) };
+    applySplit();
+  }
+
+  // placeSplits lays each line over the gap it moves, once the panes are
+  // laid out, and hides the lines the layout does not have.
+  function placeSplits() {
+    requestAnimationFrame(() => {
+      const layout = panesBox.dataset.layout;
+      const has = { col: ["2-side", "3", "4"].includes(layout), row: ["2-stack", "3", "4"].includes(layout) };
+      const r = state.panes.map((p) => p.el.getBoundingClientRect());
+      const box = panesBox.getBoundingClientRect();
+      for (const axis of ["col", "row"]) {
+        const line = splitLines[axis];
+        line.hidden = !has[axis] || r.length < 2 || !box.width;
+        line.title = t("Drag to resize the consoles; double-click to make them equal");
+        if (line.hidden) continue;
+        // The panes on either side: the first and the second, but for the
+        // rows of four, the first and the third, and of three, the right
+        // column's two.
+        const [a, b] = axis === "col" ? [r[0], r[1]] : layout === "4" ? [r[0], r[2]] : layout === "3" ? [r[1], r[2]] : [r[0], r[1]];
+        if (!a || !b) {
+          line.hidden = true;
+          continue;
+        }
+        const st = line.style;
+        if (axis === "col") {
+          st.left = a.right - box.left + "px";
+          st.width = Math.max(0, b.left - a.right) + "px";
+          st.top = "0px";
+          st.height = box.height + "px";
+        } else {
+          st.top = a.bottom - box.top + "px";
+          st.height = Math.max(0, b.top - a.bottom) + "px";
+          st.left = (layout === "3" ? a.left : r[0].left) - box.left + "px";
+          st.width = (layout === "3" ? a.right : r[r.length - 1].right) - (layout === "3" ? a.left : r[0].left) + "px";
+        }
+      }
+    });
+  }
+
+  // makeSplitLine makes the line that moves axis: dragged, with the arrow
+  // keys across it, and back to the middle on a double click.
+  function makeSplitLine(axis) {
+    const line = el("div", "pane-split");
+    line.dataset.axis = axis;
+    line.hidden = true;
+    line.tabIndex = 0;
+    line.setAttribute("role", "separator");
+    line.setAttribute("aria-orientation", axis === "col" ? "vertical" : "horizontal");
+    line.setAttribute("aria-valuemin", "0");
+    line.setAttribute("aria-valuemax", "100");
+    panesBox.appendChild(line);
+    line.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      line.setPointerCapture(e.pointerId);
+      panesBox.classList.add("resizing-" + axis);
+      const move = (ev) => {
+        const box = panesBox.getBoundingClientRect();
+        const cs = getComputedStyle(panesBox);
+        const gap = parseFloat(axis === "col" ? cs.columnGap : cs.rowGap) || 0;
+        const at = axis === "col" ? ev.clientX - box.left : ev.clientY - box.top;
+        const size = axis === "col" ? box.width : box.height;
+        setSplit(axis, (at - gap / 2) / Math.max(1, size - gap));
+      };
+      const done = () => {
+        line.removeEventListener("pointermove", move);
+        panesBox.classList.remove("resizing-" + axis);
+        savePanes();
+      };
+      line.addEventListener("pointermove", move);
+      line.addEventListener("pointerup", done, { once: true });
+      line.addEventListener("pointercancel", done, { once: true });
+    });
+    line.addEventListener("dblclick", () => {
+      setSplit(axis, 0.5);
+      savePanes();
+    });
+    line.addEventListener("keydown", (e) => {
+      const across = axis === "col" ? { ArrowLeft: -1, ArrowRight: 1 } : { ArrowUp: -1, ArrowDown: 1 };
+      const d = across[e.key];
+      if (!d) return;
+      e.preventDefault();
+      setSplit(axis, (state.split || { col: 0.5, row: 0.5 })[axis] + d * 0.05);
+      savePanes();
+    });
+    return line;
   }
 
   // setLayout switches the current device to layout id.

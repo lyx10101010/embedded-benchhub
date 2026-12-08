@@ -708,6 +708,7 @@ const I18N = {"zh-CN": {
   "Select and copy": "请选中后复制",
   "Terminal settings": "终端设置",
   "Copy and paste": "复制和粘贴",
+  "Drag to resize the consoles; double-click to make them equal": "拖动调整控制台大小；双击恢复等分",
   "Terminal: search, save the output, copy and paste, font size": "终端：搜索、保存输出、复制粘贴、字号",
   "Search…": "搜索…",
   "Find text in the console's output (Ctrl+Shift+F)": "在控制台输出里查找文字（Ctrl+Shift+F）",

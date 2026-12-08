@@ -896,6 +896,61 @@ func TestTerminalCopyAndPaste(t *testing.T) {
 	}
 }
 
+// TestPanesResize checks that the lines between console panes can be
+// dragged: every layout of several panes takes its column and row shares
+// from the variables the lines set, the lines are separators the keyboard
+// can move too, and where they are is remembered with the device's layout
+// and read back only when it is a share a pane can live with.
+func TestPanesResize(t *testing.T) {
+	read := func(name string) string {
+		t.Helper()
+		data, err := files.ReadFile("static/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	js, css := read("app.js"), read("app.css")
+	for layout, want := range map[string][]string{
+		"2-side":  {"var(--col-a, 1fr)", "var(--col-b, 1fr)"},
+		"2-stack": {"var(--row-a, 1fr)", "var(--row-b, 1fr)"},
+		"4":       {"var(--col-a, 1fr)", "var(--row-a, 1fr)"},
+	} {
+		i := strings.Index(css, `.panes[data-layout="`+layout+`"]`)
+		if i < 0 {
+			t.Errorf("app.css does not lay out layout %q", layout)
+			continue
+		}
+		rule := css[i : i+strings.Index(css[i:], "}")]
+		for _, w := range want {
+			if !strings.Contains(rule, w) {
+				t.Errorf("layout %q does not size its panes with %s: %s", layout, w, rule)
+			}
+		}
+	}
+	if !strings.Contains(css, ".pane-split[data-axis=\"col\"]") || !strings.Contains(css, ".pane-split[data-axis=\"row\"]") {
+		t.Error("app.css does not style the lines between panes")
+	}
+	line := funcBody(t, js, "makeSplitLine")
+	for _, want := range []string{`"separator"`, `"pointerdown"`, "setPointerCapture", `"dblclick"`, `"keydown"`, "savePanes()"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("makeSplitLine lacks %s", want)
+		}
+	}
+	if !strings.Contains(funcBody(t, js, "savePanes"), "split: state.split") {
+		t.Error("savePanes does not remember where the lines are")
+	}
+	open := funcBody(t, js, "openPanes")
+	for _, want := range []string{"saved.split", "f >= SPLIT_MIN && f <= 1 - SPLIT_MIN", "applySplit()"} {
+		if !strings.Contains(open, want) {
+			t.Errorf("openPanes lacks %q", want)
+		}
+	}
+	if !strings.Contains(funcBody(t, js, "applyLayout"), "placeSplits()") {
+		t.Error("applyLayout does not lay the lines over the new layout's gaps")
+	}
+}
+
 // TestUnsavedWorkOutlivesASignOut checks that an ended session does not
 // reload a page with unsaved changes: the sign-in dialog opens over it and
 // the request fails with a message, and signing in again as the same user
