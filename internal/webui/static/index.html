@@ -132,12 +132,13 @@
         </div>
         <div class="cluster" id="view-cluster" hidden>
           <div class="menu-wrap">
-            <button id="term-btn" type="button" class="icon-btn" title="Terminal: save the output, copy and paste, font size" aria-label="Terminal settings" aria-haspopup="dialog" aria-expanded="false" aria-controls="term-menu">
+            <button id="term-btn" type="button" class="icon-btn" title="Terminal: search, save the output, copy and paste, font size" aria-label="Terminal settings" aria-haspopup="dialog" aria-expanded="false" aria-controls="term-menu">
               <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M4.5 6.5l2 1.5-2 1.5M8.5 10.5h3"/></svg>
             </button>
             <div id="term-menu" class="menu term-menu" role="dialog" aria-label="Terminal settings" hidden>
               <h4>This console</h4>
               <div class="term-actions">
+                <button id="t-search" type="button" class="btn small" title="Find text in the console's output (Ctrl+Shift+F)">Search…</button>
                 <button id="t-save" type="button" class="btn small" title="Download what this page holds of the console's output as a text file">Save output</button>
                 <button id="t-clear" type="button" class="btn small" title="Clears only this page's copy of the output; nothing is sent to the board">Clear screen</button>
               </div>
@@ -166,7 +167,7 @@
                   <option>15</option><option>16</option><option>18</option><option>20</option>
                 </select>
               </label>
-              <p class="term-keys">Copy: Ctrl+Shift+C or Ctrl+Insert. Paste: Ctrl+Shift+V or Shift+Insert. On a Mac: ⌘C and ⌘V.</p>
+              <p class="term-keys">Copy: Ctrl+Shift+C or Ctrl+Insert. Paste: Ctrl+Shift+V or Shift+Insert. Search: Ctrl+Shift+F. On a Mac: ⌘C and ⌘V.</p>
             </div>
           </div>
           <button id="edit-device" type="button" class="icon-btn owner-only" title="Device settings" aria-label="Device settings">
@@ -1071,6 +1072,7 @@
 
   <script src="vendor/xterm.js"></script>
   <script src="vendor/addon-fit.js"></script>
+  <script src="vendor/addon-search.js"></script>
   <script src="i18n.js"></script>
   <script src="server-i18n.js"></script>
   <script src="app.js"></script>

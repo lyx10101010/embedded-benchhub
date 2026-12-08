@@ -4469,7 +4469,7 @@
     $("t-slow-paste").value = PASTE_PACES[termSettings.slowPaste] ? termSettings.slowPaste : "off";
     $("t-font-size").value = String(termSettings.fontSize);
     const p = focusedPane();
-    $("t-save").disabled = $("t-clear").disabled = !p || !p.console;
+    $("t-search").disabled = $("t-save").disabled = $("t-clear").disabled = !p || !p.console;
   }
   $("term-btn").onclick = () => showTermMenu($("term-menu").hidden);
   document.addEventListener("pointerdown", (e) => {
@@ -4503,6 +4503,10 @@
       p.term.options.fontSize = termSettings.fontSize;
       p.fitNow();
     }
+  };
+  $("t-search").onclick = () => {
+    showTermMenu(false);
+    focusedPane()?.openFind();
   };
   $("t-save").onclick = () => {
     showTermMenu(false);
@@ -4611,15 +4615,15 @@
 
   // terminalKey says what key event e does in terminal term other than
   // typing: "copy" the selection, "paste" (the browser pastes, and
-  // xterm.js sends what it pastes), or "" for a key that goes to the
-  // board. Ctrl+Shift+C and Ctrl+Shift+V are the terminal's own keys;
+  // xterm.js sends what it pastes), "search" the output, or "" for a key
+  // that goes to the board. Ctrl+Shift+C, V and F are the terminal's own keys;
   // like Windows Terminal, Ctrl+C copies while text is selected and Ctrl+V
   // pastes, unless the menu says otherwise.
   function terminalKey(e, term) {
     if (!e.ctrlKey || e.altKey || e.metaKey) return "";
     // The letter's place on the keyboard for layouts without Latin letters.
     const k = /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() : e.code.startsWith("Key") ? e.code.slice(3).toLowerCase() : "";
-    if (e.shiftKey) return k === "c" ? "copy" : k === "v" ? "paste" : "";
+    if (e.shiftKey) return k === "c" ? "copy" : k === "v" ? "paste" : k === "f" ? "search" : "";
     if (isMac || !termSettings.winKeys) return "";
     if (k === "c" && term.hasSelection()) return "copy";
     return k === "v" ? "paste" : "";
@@ -4637,7 +4641,83 @@
     else toast(t("The browser did not let the page copy. Press Ctrl+Insert, or right-click and choose Copy."), "error");
   }
 
-  // paneNote shows a short note in pane p's top right corner.
+  // FIND_COLORS mark the matches of a search in the output, the current
+  // one brighter; the terminal is dark in both page themes.
+  const FIND_COLORS = {
+    matchBackground: "#4a3f12",
+    matchBorder: "#8a7420",
+    matchOverviewRuler: "#c9a227",
+    activeMatchBackground: "#a35a07",
+    activeMatchColorOverviewRuler: "#f59e0b",
+  };
+
+  // makeFind makes pane p's search bar, which finds text in what its
+  // terminal holds, and returns it. p.openFind shows it; Enter and
+  // Shift+Enter go to the next and the previous match, Esc closes it.
+  // p.showMatches, called by the search addon, shows where the current
+  // match is among them.
+  function makeFind(p) {
+    const bar = el("div", "pane-find");
+    const input = el("input");
+    const count = el("span", "pane-find-count");
+    const prev = el("button", "icon-btn", "↑");
+    const next = el("button", "icon-btn", "↓");
+    const close = el("button", "icon-btn", "×");
+    bar.hidden = true;
+    input.type = "text";
+    input.spellcheck = false;
+    input.autocomplete = "off";
+    input.setAttribute("aria-label", t("Find in the output"));
+    input.placeholder = t("Find in the output");
+    prev.type = next.type = close.type = "button";
+    prev.title = t("Previous match (Shift+Enter)");
+    next.title = t("Next match (Enter)");
+    close.title = t("Close (Esc)");
+    bar.append(input, count, prev, next, close);
+
+    const find = (back, incremental) => {
+      const q = input.value;
+      if (!q) {
+        p.search.clearDecorations();
+        count.textContent = "";
+        return;
+      }
+      const opts = { decorations: FIND_COLORS, incremental };
+      if (back) p.search.findPrevious(q, opts);
+      else p.search.findNext(q, opts);
+    };
+    const hide = () => {
+      bar.hidden = true;
+      p.search.clearDecorations();
+      p.term.focus();
+    };
+    p.showMatches = ({ resultIndex, resultCount }) => {
+      if (!input.value) return;
+      count.textContent = !resultCount ? t("No matches") : resultIndex >= 0 ? `${resultIndex + 1}/${resultCount}` : String(resultCount);
+    };
+    p.openFind = () => {
+      // A selection of one line is what to look for.
+      const sel = p.term.hasSelection() ? p.term.getSelection() : "";
+      if (sel && !sel.includes("\n")) input.value = sel;
+      bar.hidden = false;
+      input.focus();
+      input.select();
+      if (input.value) find(false, false);
+    };
+    input.oninput = () => find(false, true);
+    input.onkeydown = (e) => {
+      if (e.key === "Enter") find(e.shiftKey, false);
+      else if (e.key === "Escape") hide();
+      else return;
+      e.preventDefault();
+    };
+    prev.onclick = () => find(true, false);
+    next.onclick = () => find(false, false);
+    close.onclick = hide;
+    return bar;
+  }
+
+  // paneNote shows a short note in pane p's bottom right corner.
   function paneNote(p, text) {
     clearTimeout(p.noteTimer);
     p.note.textContent = text;
@@ -4691,7 +4771,7 @@
     p.pasting.type = "button";
     p.pasting.hidden = true;
     p.pasting.onclick = () => p.stopPaste?.();
-    p.body.append(p.box, p.note, p.pasting);
+    p.body.append(p.box, p.note, p.pasting, makeFind(p));
     p.el.append(p.head, p.body);
     // Before the overlays, so that the panes are the grid's first cells.
     panesBox.insertBefore(p.el, $("focus-hint"));
@@ -4702,12 +4782,17 @@
       scrollback: 10000,
       fontFamily: 'ui-monospace, "Cascadia Mono", "SF Mono", Consolas, "DejaVu Sans Mono", monospace',
       fontSize: termSettings.fontSize,
+      // The search addon marks its matches with decorations.
+      allowProposedApi: true,
       // The terminal stays dark in both page themes: serial output's colours
       // are made for a dark background. Keep in step with --term-bg in app.css.
       theme: { background: "#18181c", foreground: "#e7e7ec", cursor: "#a5b4fc", cursorAccent: "#18181c", selectionBackground: "#3a3b5e" },
     }));
     p.fit = new FitAddon.FitAddon();
     term.loadAddon(p.fit);
+    p.search = new SearchAddon.SearchAddon();
+    term.loadAddon(p.search);
+    p.search.onDidChangeResults(p.showMatches);
     term.open(p.box);
 
     term.onData((data) => {
@@ -4729,6 +4814,9 @@
           // Ctrl+Shift+C with nothing selected does nothing either: the
           // browser would open its developer tools.
           if (e.type === "keydown") copySelection(p, !e.shiftKey);
+          e.preventDefault();
+        } else if (action === "search") {
+          if (e.type === "keydown") p.openFind();
           e.preventDefault();
         }
         // A paste is left to the browser, which pastes into the terminal.

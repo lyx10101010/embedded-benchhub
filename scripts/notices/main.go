@@ -39,6 +39,7 @@ var licenseFiles = regexp.MustCompile(`(?i)^(licen[cs]e|copying|notice|patents)(
 var vendored = []struct{ name, versionVar, source, file string }{
 	{"@xterm/xterm", "XTERM_VERSION", "https://github.com/xtermjs/xterm.js", "LICENSE.xterm"},
 	{"@xterm/addon-fit", "FIT_VERSION", "https://github.com/xtermjs/xterm.js", "LICENSE.addon-fit"},
+	{"@xterm/addon-search", "SEARCH_VERSION", "https://github.com/xtermjs/xterm.js", "LICENSE.addon-search"},
 }
 
 // vendorVersion reads the version scripts/update-web-vendor.sh vendors

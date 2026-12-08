@@ -437,14 +437,24 @@ a.btn { text-decoration: none; }
 .pane-head select.pane-pick { width: auto; min-width: 0; max-width: 60%; height: var(--ctl-h-sm); padding: 0 6px; font-size: var(--fs-sm); font-weight: 500; }
 .pane-body { position: relative; flex: 1; min-height: 0; padding: 10px 5px 5px 11px; }
 .pane-term { height: 100%; }
-/* A short note in the pane's top right corner: "Copied". */
+/* A short note in the pane's bottom right corner: "Copied". */
 .pane-note {
-  position: absolute; top: 8px; right: 14px; z-index: 3;
+  position: absolute; bottom: 10px; right: 18px; z-index: 3;
   padding: 2px 9px; border-radius: 6px;
   background: var(--accent); color: var(--accent-fg); font-size: var(--fs-sm);
   pointer-events: none;
 }
 .pane-note[hidden] { display: none; }
+/* Finding text in the output, in the pane's top right corner. */
+.pane-find {
+  position: absolute; top: 6px; right: 16px; z-index: 4;
+  display: flex; align-items: center; gap: 2px; padding: 3px 3px 3px 4px;
+  background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow);
+}
+.pane-find[hidden] { display: none; }
+.pane-find input { width: 190px; height: var(--ctl-h-sm); padding: 0 6px; font-size: var(--fs-sm); }
+.pane-find-count { min-width: 64px; padding: 0 4px; color: var(--muted); font-size: var(--fs-sm); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pane-find .icon-btn { width: 24px; height: 24px; font-size: 14px; }
 /* Layout pictures, in the layout menu and on its button. */
 .lay-icon {
   display: inline-grid; flex: none; width: 18px; height: 13px; gap: 2px;

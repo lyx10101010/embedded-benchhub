@@ -867,6 +867,27 @@ func TestTerminalCopyAndPaste(t *testing.T) {
 		}
 	}
 
+	// Searching the output: the search addon is vendored with its
+	// license, loaded after xterm.js, used by every pane, and opened by
+	// Ctrl+Shift+F and the menu.
+	xterm, search := strings.Index(page, `<script src="vendor/xterm.js">`), strings.Index(page, `<script src="vendor/addon-search.js">`)
+	if xterm < 0 || search < xterm || search > strings.Index(page, `<script src="app.js">`) {
+		t.Error("index.html does not load vendor/addon-search.js between xterm.js and app.js")
+	}
+	for _, f := range []string{"vendor/addon-search.js", "vendor/LICENSE.addon-search"} {
+		if _, err := files.ReadFile("static/" + f); err != nil {
+			t.Errorf("%s is not embedded: %v", f, err)
+		}
+	}
+	for _, want := range []string{"new SearchAddon.SearchAddon()", "makeFind(p)", "p.openFind()"} {
+		if !strings.Contains(pane, want) {
+			t.Errorf("makePane lacks %q", want)
+		}
+	}
+	if !strings.Contains(tk, `k === "f" ? "search"`) || !strings.Contains(view, `id="t-search"`) {
+		t.Error("neither Ctrl+Shift+F nor the terminal menu opens the search")
+	}
+
 	if n := strings.Count(js, `document.execCommand("copy")`); n != 2 || !strings.Contains(funcBody(t, js, "writeClipboard"), `document.execCommand("copy")`) {
 		t.Errorf("app.js copies with execCommand in %d places; only writeClipboard should, twice", n)
 	}
