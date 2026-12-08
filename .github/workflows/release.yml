@@ -31,9 +31,10 @@ jobs:
           - { runner: ubuntu-latest, goos: linux, goarch: amd64, cgo: "0" }
           - { runner: ubuntu-latest, goos: linux, goarch: arm64, cgo: "0" }
           # The serial port library needs cgo on macOS, which a Linux runner
-          # cannot cross-compile; the Apple runner builds both architectures.
-          - { runner: macos-latest, goos: darwin, goarch: arm64, cgo: "1" }
-          - { runner: macos-latest, goos: darwin, goarch: amd64, cgo: "1" }
+          # cannot cross-compile. One Apple runner builds both architectures:
+          # GitHub's macOS runners are scarce, and a second job waited for
+          # one until it was cancelled, three times in a row for v0.8.0.
+          - { runner: macos-latest, goos: darwin, goarch: "arm64 amd64", cgo: "1" }
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -43,10 +44,13 @@ jobs:
       - name: Package
         env:
           CGO_ENABLED: ${{ matrix.cgo }}
-        run: scripts/package.sh "$GITHUB_REF_NAME" "${{ matrix.goos }}" "${{ matrix.goarch }}"
+        run: |
+          for arch in ${{ matrix.goarch }}; do
+            scripts/package.sh "$GITHUB_REF_NAME" "${{ matrix.goos }}" "$arch"
+          done
       - uses: actions/upload-artifact@v4
         with:
-          name: package-${{ matrix.goos }}-${{ matrix.goarch }}
+          name: package-${{ matrix.goos }}-${{ strategy.job-index }}
           path: dist/benchhub-*
           if-no-files-found: error
 
