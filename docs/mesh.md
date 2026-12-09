@@ -147,7 +147,7 @@ An older mesh section that names hubs instead of IDs is refused at start, with a
 - A hub's own name as the prefix means its own board: `lab-a/imx` on `lab-a` is `imx`. So a name copied from any hub's list works on any hub.
 - Every board of another hub is listed with its prefix, so a remote `imx` and a local `imx` are never confused.
 
-The page lists this hub's boards first, then one group per hub it reaches ("lab-b", "1 hop"). `benchhub list` does the same, under a line such as `lab-b (1 hop)`. A hub that did not answer in time, or whose name two hubs claim, shows as a greyed group with the reason. A board of another hub has its consoles, power, probe, flashing, file transfer and timeline, all through your hub; its settings are on its own hub ("This board's settings are on lab-b.").
+The page lists this hub's boards first, then one group per hub it reaches ("lab-b", "1 hop"). In the device list on the left, clicking a group's head folds its boards away and shows how many it holds; clicking again shows them. The browser remembers which groups are folded. `benchhub list` does the same, under a line such as `lab-b (1 hop)`. A hub that did not answer in time, or whose name two hubs claim, shows as a greyed group with the reason. A board of another hub has its consoles, power, probe, flashing, file transfer and timeline, all through your hub; its settings are on its own hub ("This board's settings are on lab-b.").
 
 ## Who may do what
 
