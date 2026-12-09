@@ -5564,7 +5564,7 @@
   const PORT_WAITING = new Set(["connecting", "reconnecting", "paused"]);
 
   function portLabel(st) {
-    const err = st.last_error || "";
+    const err = tServer(st.last_error || "");
     switch (st.state || (st.connected ? "open" : "failed")) {
       case "open":
         return { cls: "ok", text: t("Connected"), title: "" };

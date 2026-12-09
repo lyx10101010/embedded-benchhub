@@ -6,16 +6,20 @@
 package sshconsole
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/stream"
 )
@@ -26,6 +30,9 @@ type Config struct {
 	Address string
 	User    string
 	// Password and/or KeyFile (a private key file on the bench machine).
+	// Without a key file, the bench machine's own keys are offered too, as
+	// ssh offers them: those of its SSH agent and its ~/.ssh/id_ed25519,
+	// id_ecdsa and id_rsa.
 	Password string
 	KeyFile  string
 	// HostKey pins the server's key as "SHA256:..." (ssh-keygen -l format).
@@ -107,17 +114,34 @@ func Opener(cfg Config) (stream.Opener, error) {
 		return nil
 	}
 	return func() (stream.Port, error) {
-		auth, err := authMethods(cfg)
+		lg, err := newLogin(cfg)
 		if err != nil {
 			return nil, err
 		}
+		defer lg.close()
+		var offered, tried []string
 		client, err := ssh.Dial("tcp", cfg.Address, &ssh.ClientConfig{
-			User:            cfg.User,
-			Auth:            auth,
+			Config: ssh.Config{
+				KeyExchanges: algorithms.KeyExchanges,
+				Ciphers:      algorithms.Ciphers,
+				MACs:         algorithms.MACs,
+			},
+			HostKeyAlgorithms: algorithms.HostKeys,
+			User:              cfg.User,
+			Auth:              lg.methods,
+			// Called after every refused attempt, only to learn what the
+			// board offers; the ssh package then picks the next method.
+			AuthCallback: func(c *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
+				offered, tried = c.AllowedMethods, c.TriedMethods
+				return nil, nil
+			},
 			HostKeyCallback: hostKey,
 			Timeout:         cfg.DialTimeout,
 		})
 		if err != nil {
+			if why := lg.refused(err, offered, tried); why != nil {
+				err = why
+			}
 			return nil, fmt.Errorf("ssh %s@%s: %w", cfg.User, cfg.Address, err)
 		}
 		p, err := startShell(client, cfg)
@@ -127,6 +151,121 @@ func Opener(cfg Config) (stream.Opener, error) {
 		}
 		return p, nil
 	}, nil
+}
+
+// algorithms are every algorithm the ssh package implements, the secure
+// ones first. A board's SSH server, often an old dropbear, may offer only
+// ones the package leaves out by default (CBC ciphers, 3DES, key
+// exchanges with SHA-1); a newer one agrees on the first that both have,
+// which is a secure one.
+var algorithms = func() ssh.Algorithms {
+	s, old := ssh.SupportedAlgorithms(), ssh.InsecureAlgorithms()
+	return ssh.Algorithms{
+		KeyExchanges: slices.Concat(s.KeyExchanges, old.KeyExchanges),
+		Ciphers:      slices.Concat(s.Ciphers, old.Ciphers),
+		MACs:         slices.Concat(s.MACs, old.MACs),
+		HostKeys:     slices.Concat(s.HostKeys, old.HostKeys),
+	}
+}()
+
+// ownKeyFiles are the private keys ssh offers without -i, in its order,
+// in the ~/.ssh of the user running benchhub.
+var ownKeyFiles = []string{"id_ed25519", "id_ecdsa", "id_rsa"}
+
+// login is how one connection attempt logs in: its methods, and what it
+// needs to explain a refusal and to clean up.
+type login struct {
+	cfg     Config
+	methods []ssh.AuthMethod
+	// ownKeys counts the bench machine's keys offered; agentConn is the
+	// SSH agent's connection while its keys may sign.
+	ownKeys   int
+	agentConn io.Closer
+}
+
+// newLogin lists the methods for cfg: the key file, then the password
+// (or, with neither, an empty one: the "none" method, which the ssh
+// package tries first, and an empty password are how a board without a
+// password lets people in), then without a key file the bench machine's
+// own keys, loaded only if the board asks for a key.
+func newLogin(cfg Config) (*login, error) {
+	lg := &login{cfg: cfg}
+	methods, err := authMethods(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.KeyFile == "" {
+		methods = append(methods, ssh.PublicKeysCallback(lg.ownSigners))
+	}
+	lg.methods = methods
+	return lg, nil
+}
+
+// ownSigners loads the bench machine's keys: the SSH agent's, then the
+// files in ~/.ssh, each key once. Keys that cannot be read, or need a
+// passphrase, are left out: a board that takes none of them says so.
+func (lg *login) ownSigners() ([]ssh.Signer, error) {
+	var signers []ssh.Signer
+	seen := func(s ssh.Signer) bool {
+		pub := s.PublicKey().Marshal()
+		return slices.ContainsFunc(signers, func(o ssh.Signer) bool { return bytes.Equal(o.PublicKey().Marshal(), pub) })
+	}
+	if conn, err := dialAgent(); err == nil {
+		lg.agentConn = conn
+		if ss, err := agent.NewClient(conn).Signers(); err == nil {
+			signers = append(signers, ss...)
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		for _, name := range ownKeyFiles {
+			pem, err := os.ReadFile(filepath.Join(home, ".ssh", name))
+			if err != nil {
+				continue
+			}
+			if s, err := ssh.ParsePrivateKey(pem); err == nil && !seen(s) {
+				signers = append(signers, s)
+			}
+		}
+	}
+	lg.ownKeys = len(signers)
+	return signers, nil
+}
+
+// close ends the attempt's connection to the SSH agent, if it made one.
+func (lg *login) close() {
+	if lg.agentConn != nil {
+		_ = lg.agentConn.Close()
+	}
+}
+
+// refused explains a login the board turned down, from the methods it
+// offered and those tried; nil for any other error. The ssh package says
+// only which methods it tried.
+func (lg *login) refused(err error, offered, tried []string) error {
+	if !strings.Contains(err.Error(), "unable to authenticate") {
+		return nil
+	}
+	cfg := lg.cfg
+	only := strings.Join(offered, ", ")
+	keys := slices.Contains(offered, "publickey")
+	triedPassword := slices.Contains(tried, "password") || slices.Contains(tried, "keyboard-interactive")
+	switch {
+	case triedPassword && cfg.Password == "":
+		return fmt.Errorf("the board wants a password for %s: set it in the console's settings", cfg.User)
+	case triedPassword:
+		return fmt.Errorf("the board refused the password for %s", cfg.User)
+	case cfg.KeyFile != "" && keys && len(offered) > 1:
+		return fmt.Errorf("the board refused the key file %s", cfg.KeyFile)
+	case cfg.KeyFile != "" && keys:
+		return fmt.Errorf("the board accepts only keys (it offers %s) and refused the key file %s", only, cfg.KeyFile)
+	case keys && lg.ownKeys > 0:
+		return fmt.Errorf("the board accepts only keys (it offers %s) and refused those of the bench machine's SSH agent and ~/.ssh: set a key file whose public key is in the board's authorized_keys", only)
+	case keys:
+		return fmt.Errorf("the board accepts only keys (it offers %s), and the bench machine has none in its SSH agent or ~/.ssh: set a key file whose public key is in the board's authorized_keys", only)
+	case len(offered) > 0:
+		return fmt.Errorf("the board offers only %s, which benchhub cannot log in with", only)
+	}
+	return nil
 }
 
 func authMethods(cfg Config) ([]ssh.AuthMethod, error) {

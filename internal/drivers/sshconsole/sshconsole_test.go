@@ -4,14 +4,20 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/pem"
 	"errors"
+	"net"
+	"os"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/fakessh"
 	"github.com/lyx10101010/embedded-benchhub/internal/stream"
@@ -163,5 +169,167 @@ func TestBoardWithoutAPassword(t *testing.T) {
 	open, _ = Opener(Config{Address: locked.Addr, User: "root", DialTimeout: 2 * time.Second})
 	if _, err := open(); err == nil {
 		t.Fatal("logged in to a board that wants a password")
+	}
+}
+
+// noOwnKeys gives the test a home without ~/.ssh and no SSH agent, so the
+// bench machine's own keys are none.
+func noOwnKeys(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("SSH_AUTH_SOCK", "")
+	return home
+}
+
+// writeKey saves k as an unencrypted OpenSSH private key file.
+func writeKey(t *testing.T, path string, k ed25519.PrivateKey) {
+	t.Helper()
+	block, err := ssh.MarshalPrivateKey(k, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newEd25519(t *testing.T) (ed25519.PrivateKey, ssh.PublicKey) {
+	t.Helper()
+	pub, k, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k, sp
+}
+
+func TestOldAlgorithms(t *testing.T) {
+	noOwnKeys(t)
+	// Like an old dropbear: CBC, SHA-1 key exchange and MAC only.
+	srv, err := fakessh.StartWith(fakessh.Options{User: "root", Password: "pw",
+		KeyExchanges: []string{"diffie-hellman-group1-sha1"}, Ciphers: []string{"aes128-cbc"}, MACs: []string{"hmac-sha1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	// The ssh package's defaults do not speak to it.
+	if c, err := ssh.Dial("tcp", srv.Addr, &ssh.ClientConfig{User: "root", Auth: []ssh.AuthMethod{ssh.Password("pw")},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 2 * time.Second}); err == nil {
+		_ = c.Close()
+		t.Fatal("the defaults agreed with an old server: the test proves nothing")
+	}
+	open, err := Opener(Config{Address: srv.Addr, User: "root", Password: "pw", DialTimeout: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := open()
+	if err != nil {
+		t.Fatalf("old algorithms: %v", err)
+	}
+	_ = p.Close()
+}
+
+func TestBenchMachinesOwnKey(t *testing.T) {
+	home := noOwnKeys(t)
+	k, pub := newEd25519(t)
+	srv, err := fakessh.StartWith(fakessh.Options{User: "root", NoPassword: true, Keys: []ssh.PublicKey{pub}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	open, err := Opener(Config{Address: srv.Addr, User: "root", DialTimeout: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" { // where the OpenSSH agent of the machine may hold keys
+		_, err := open()
+		if err == nil || !strings.Contains(err.Error(), "the board accepts only keys (it offers publickey), and the bench machine has none in its SSH agent or ~/.ssh") {
+			t.Fatalf("no keys: %v", err)
+		}
+	}
+	writeKey(t, filepath.Join(home, ".ssh", "id_ed25519"), k)
+	p, err := open()
+	if err != nil {
+		t.Fatalf("with ~/.ssh/id_ed25519: %v", err)
+	}
+	_ = p.Close()
+
+	// A key the board does not know is refused, and said so.
+	other, _ := newEd25519(t)
+	writeKey(t, filepath.Join(home, ".ssh", "id_ed25519"), other)
+	if _, err := open(); err == nil || !strings.Contains(err.Error(), "refused those of the bench machine's SSH agent and ~/.ssh") {
+		t.Fatalf("unknown key: %v", err)
+	}
+	// So is a key file of its own, which replaces the machine's keys.
+	file := filepath.Join(t.TempDir(), "board_key")
+	writeKey(t, file, other)
+	open, _ = Opener(Config{Address: srv.Addr, User: "root", KeyFile: file, DialTimeout: 2 * time.Second})
+	if _, err := open(); err == nil || !strings.Contains(err.Error(), "the board accepts only keys (it offers publickey) and refused the key file "+file) {
+		t.Fatalf("unknown key file: %v", err)
+	}
+}
+
+func TestSSHAgentKey(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the agent is a named pipe on Windows")
+	}
+	noOwnKeys(t)
+	k, pub := newEd25519(t)
+	keyring := agent.NewKeyring()
+	if err := keyring.Add(agent.AddedKey{PrivateKey: k}); err != nil {
+		t.Fatal(err)
+	}
+	sock := filepath.Join(t.TempDir(), "agent.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { _ = agent.ServeAgent(keyring, c); _ = c.Close() }()
+		}
+	}()
+	t.Setenv("SSH_AUTH_SOCK", sock)
+	srv, err := fakessh.StartWith(fakessh.Options{User: "root", NoPassword: true, Keys: []ssh.PublicKey{pub}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	open, _ := Opener(Config{Address: srv.Addr, User: "root", DialTimeout: 2 * time.Second})
+	p, err := open()
+	if err != nil {
+		t.Fatalf("with the agent's key: %v", err)
+	}
+	_ = p.Close()
+}
+
+func TestRefusedPasswordSaysWhy(t *testing.T) {
+	noOwnKeys(t)
+	srv, err := fakessh.Start("root", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	for pw, want := range map[string]string{
+		"":     "the board wants a password for root: set it in the console's settings",
+		"nope": "the board refused the password for root",
+	} {
+		open, _ := Opener(Config{Address: srv.Addr, User: "root", Password: pw, DialTimeout: 2 * time.Second})
+		if _, err := open(); err == nil || !strings.Contains(err.Error(), want) || !strings.HasPrefix(err.Error(), "ssh root@"+srv.Addr+": ") {
+			t.Errorf("password %q: %v", pw, err)
+		}
 	}
 }

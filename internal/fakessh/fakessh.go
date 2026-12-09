@@ -3,6 +3,7 @@
 package fakessh
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"fmt"
@@ -36,27 +37,65 @@ type Server struct {
 
 // Start listens on a random localhost port and accepts user/password.
 func Start(user, password string) (*Server, error) {
-	_, key, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, err
-	}
-	signer, err := ssh.NewSignerFromKey(key)
-	if err != nil {
-		return nil, err
-	}
-	return StartWithKey(user, password, signer)
+	return StartWith(Options{User: user, Password: password})
 }
 
 // StartWithKey is Start with a given host key, to simulate a reinstalled
 // board (new key) or the same board coming back (same key).
 func StartWithKey(user, password string, hostKey ssh.Signer) (*Server, error) {
+	return StartWith(Options{User: user, Password: password, HostKey: hostKey})
+}
+
+// Options says how a fake board lets people in, and which algorithms its
+// SSH server speaks.
+type Options struct {
+	// User and Password are the login.
+	User, Password string
+	// NoPassword turns password logins off, as on a board that takes only
+	// keys.
+	NoPassword bool
+	// Keys are the public keys the board accepts for User, as in its
+	// authorized_keys.
+	Keys []ssh.PublicKey
+	// HostKey is the server's key; nil means a new one.
+	HostKey ssh.Signer
+	// KeyExchanges, Ciphers and MACs, when set, are the only algorithms
+	// the server speaks, like an old server's.
+	KeyExchanges, Ciphers, MACs []string
+}
+
+// StartWith listens on a random localhost port for logins as o says.
+func StartWith(o Options) (*Server, error) {
+	hostKey := o.HostKey
+	if hostKey == nil {
+		_, key, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			return nil, err
+		}
+		if hostKey, err = ssh.NewSignerFromKey(key); err != nil {
+			return nil, err
+		}
+	}
 	cfg := &ssh.ServerConfig{
-		PasswordCallback: func(c ssh.ConnMetadata, pw []byte) (*ssh.Permissions, error) {
-			if c.User() == user && string(pw) == password {
+		Config: ssh.Config{KeyExchanges: o.KeyExchanges, Ciphers: o.Ciphers, MACs: o.MACs},
+	}
+	if !o.NoPassword {
+		cfg.PasswordCallback = func(c ssh.ConnMetadata, pw []byte) (*ssh.Permissions, error) {
+			if c.User() == o.User && string(pw) == o.Password {
 				return nil, nil
 			}
 			return nil, fmt.Errorf("access denied")
-		},
+		}
+	}
+	if len(o.Keys) > 0 {
+		cfg.PublicKeyCallback = func(c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			for _, k := range o.Keys {
+				if c.User() == o.User && bytes.Equal(k.Marshal(), key.Marshal()) {
+					return nil, nil
+				}
+			}
+			return nil, fmt.Errorf("unknown key")
+		}
 	}
 	cfg.AddHostKey(hostKey)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
