@@ -2105,3 +2105,35 @@ func TestEscapeKeepsTheSignInDialogs(t *testing.T) {
 		t.Error("a close of the sign-in or setup dialog that the page did not ask for must open it again, and the page must close them with closeAuthDialog")
 	}
 }
+
+// TestLoginFieldsSuggest checks that → completes the automatic login
+// fields with their examples, which must stay as the board prints them.
+func TestLoginFieldsSuggest(t *testing.T) {
+	page := string(mustRead(t, "static/index.html"))
+	js := string(mustRead(t, "static/app.js"))
+	zh := i18nTable(t)["zh-CN"]
+	for id, hint := range map[string]string{
+		"f-luserprompt": "login: $",
+		"f-luser":       "root",
+		"f-lpwprompt":   "Password: $",
+		"f-lwake":       "Please press Enter to activate this console",
+	} {
+		re := regexp.MustCompile(`<input id="` + id + `" data-suggest [^>]*placeholder="` + regexp.QuoteMeta(hint) + `"`)
+		if !re.MatchString(page) {
+			t.Errorf("#%s is not marked data-suggest with placeholder %q", id, hint)
+		}
+		if _, ok := zh[hint]; ok {
+			t.Errorf("%q is translated: → would fill in the translation, which no board prints", hint)
+		}
+	}
+	for _, want := range []string{
+		`document.querySelectorAll("input[data-suggest]")`,
+		`e.key !== "ArrowRight"`,
+		`!hint.startsWith(v) || f.selectionStart !== v.length || f.selectionEnd !== v.length`,
+		`f.dispatchEvent(new Event("input", { bubbles: true }));`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js lacks %s", want)
+		}
+	}
+}

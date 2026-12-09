@@ -148,7 +148,7 @@ const I18N = {"zh-CN": {
   "Type the password": "输入密码",
   "No password: just press Enter": "没有密码：只按回车",
   "Press Enter when the console shows": "当控制台显示以下内容时按回车",
-  "Leave empty if the board asks for the user name right away.": "如果板子直接询问用户名，请留空。",
+  "Leave empty if the board asks for the user name right away. In these fields, → at the end fills in the grey example.": "如果板子直接询问用户名，请留空。在这几个输入框末尾按 → 键，可以填入灰色的示例文字。",
   "Flashing over this port": "通过此串口烧录",
   "For chips that are programmed through their serial port, without a debug probe. benchhub closes the console, runs the tool, opens the console again and resets the chip. Install the tool yourself.": "适用于不用调试探针、通过串口烧写的芯片。benchhub 会关闭控制台、运行工具、重新打开控制台并复位芯片。烧录工具需要自行安装。",
   "Tool": "工具",

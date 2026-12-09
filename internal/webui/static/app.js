@@ -732,6 +732,22 @@
   };
   $("f-lnopw").onchange = syncLoginFields;
   for (const id of ["f-luser", "f-lwake"]) $(id).oninput = syncLoginFields;
+  // A field marked data-suggest has as placeholder what most boards print
+  // or want, kept in English as the board prints it. → at the end of the
+  // field, while what is typed starts it, fills in the rest, as a shell
+  // completes a suggestion; anywhere else → moves the cursor as usual.
+  document.querySelectorAll("input[data-suggest]").forEach((f) => {
+    f.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowRight" || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return;
+      const hint = f.placeholder;
+      const v = f.value;
+      if (!hint || v === hint || !hint.startsWith(v) || f.selectionStart !== v.length || f.selectionEnd !== v.length) return;
+      e.preventDefault();
+      f.value = hint;
+      f.setSelectionRange(hint.length, hint.length);
+      f.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  });
   $("f-power").onchange = syncPowerFields;
   $("f-pdriver").onchange = syncPowerFields;
   $("power-cycle").onclick = () => {

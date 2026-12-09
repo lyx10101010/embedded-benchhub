@@ -394,22 +394,22 @@
           <p class="hint">For a board that asks for a login after every reboot. benchhub types the answers when the console shows these texts, so nobody has to, and an AI agent gets its shell back by itself.</p>
           <div class="grid2">
             <label class="field"><span>When the console shows</span>
-              <input id="f-luserprompt" autocomplete="off" spellcheck="false" placeholder="login: $">
+              <input id="f-luserprompt" data-suggest autocomplete="off" spellcheck="false" placeholder="login: $">
               <small>A regular expression; <code>$</code> means "at the end of the output".</small></label>
             <label class="field"><span>Type the user name</span>
-              <input id="f-luser" autocomplete="off" spellcheck="false" placeholder="root"></label>
+              <input id="f-luser" data-suggest autocomplete="off" spellcheck="false" placeholder="root"></label>
           </div>
           <div class="grid2">
             <label class="field"><span>When the console shows</span>
-              <input id="f-lpwprompt" autocomplete="off" spellcheck="false" placeholder="Password: $">
+              <input id="f-lpwprompt" data-suggest autocomplete="off" spellcheck="false" placeholder="Password: $">
               <small>Not for <code>su</code> or <code>sudo</code>: answered only right after the user name.</small></label>
             <label class="field"><span>Type the password</span>
               <input id="f-lpw" type="password" autocomplete="new-password">
               <label class="check"><input type="checkbox" id="f-lnopw"> <span>No password: just press Enter</span></label></label>
           </div>
           <label class="field"><span>Press Enter when the console shows</span>
-            <input id="f-lwake" autocomplete="off" spellcheck="false" placeholder="Please press Enter to activate this console">
-            <small>Leave empty if the board asks for the user name right away.</small></label>
+            <input id="f-lwake" data-suggest autocomplete="off" spellcheck="false" placeholder="Please press Enter to activate this console">
+            <small>Leave empty if the board asks for the user name right away. In these fields, → at the end fills in the grey example.</small></label>
         </div>
         </details>
         <details class="advanced" id="flash-box">
