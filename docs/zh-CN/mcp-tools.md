@@ -83,7 +83,7 @@ agent 同时发出几个调用，客户端也可能一个接一个地执行。Cl
 | 工具 | 是否需要控制权 | 作用 |
 |---|---|---|
 | `probe_status` | 否 | 探针状态（`starting`、`ready`、`busy`、`error`）、CPU 状态（`running`、`halted`、`unknown`）、最近一次错误、正在使用的探针软件和烧录工具。用 OpenOCD 时，芯片自己停下（停在故障处理函数的断点或观察点上）后，CPU 状态大约一秒内也会跟着变。 |
-| `probe_flash`（烧录组） | 整块板 | 烧录固件（`.hex`、`.elf`、`.srec` 或 `.bin`），然后复位并运行。传 HTTP 上传得到的 `file_id`，或者 `content_base64` 加 `file_name`。`.bin` 需要 `address`。用 J-Link 时，装了 nrfutil 的话 Nordic 芯片走 nrfutil（文件会先转成 Intel HEX），其他芯片走 J-Link Commander；用 OpenOCD 时走 OpenOCD 的 `program`。回复的最后是烧录工具的报告：nrfutil 每个任务一行，或者 J-Link Commander、OpenOCD 输出的结尾。nrfutil 识别不出芯片（`Unknown device family`）时，benchhub 两秒后再试一次，回复里会列出两次尝试。 |
+| `probe_flash`（烧录组） | 整块板 | 烧录固件（`.hex`、`.elf`、`.srec` 或 `.bin`），然后复位并运行。传 HTTP 上传得到的 `file_id`，或者 `content_base64` 加 `file_name`。`.bin` 需要 `address`。用 J-Link 时，装了 nrfutil 的话 Nordic 芯片走 nrfutil（文件会先转成 Intel HEX），其他芯片走 J-Link Commander；J-Link 设备名以 `_NET` 结尾（nRF5340 的网络核）时，nrfutil 烧的是这个核（`--core Network`），`probe_erase` 也只擦这个核；用 OpenOCD 时走 OpenOCD 的 `program`。回复的最后是烧录工具的报告：nrfutil 每个任务一行，或者 J-Link Commander、OpenOCD 输出的结尾。nrfutil 识别不出芯片（`Unknown device family`）时，benchhub 两秒后再试一次，回复里会列出两次尝试。 |
 | `probe_erase`（烧录组） | 整块板 | 擦除整个芯片。 |
 | `probe_reset` | 整块板 | 复位。除非 `halt` 为 true，CPU 会重新运行。 |
 | `probe_halt`、`probe_go` | 整块板 | 暂停或继续运行 CPU。 |
