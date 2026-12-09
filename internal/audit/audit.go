@@ -45,6 +45,10 @@ type Log struct {
 	pending map[string][]byte
 	timers  map[string]*time.Timer
 	closed  bool
+	// following are the event logs already written to this log: a device
+	// rebuilt after a settings change keeps both, and must not add a
+	// second writer.
+	following map[*target.EventLog]bool
 }
 
 // Open prepares the session log for a target under dir/<target>/.
@@ -54,10 +58,11 @@ func Open(dir, targetName string) (*Log, error) {
 		return nil, err
 	}
 	return &Log{
-		dir:     d,
-		target:  targetName,
-		pending: make(map[string][]byte),
-		timers:  make(map[string]*time.Timer),
+		dir:       d,
+		target:    targetName,
+		pending:   make(map[string][]byte),
+		timers:    make(map[string]*time.Timer),
+		following: make(map[*target.EventLog]bool),
 	}, nil
 }
 
@@ -70,8 +75,16 @@ func (l *Log) Attach(t *target.Target) {
 	l.Follow(t.Events())
 }
 
-// Follow writes every event of events to the log.
+// Follow writes every event of events to the log. Following the same
+// event log again changes nothing.
 func (l *Log) Follow(events *target.EventLog) {
+	l.mu.Lock()
+	again := l.following[events]
+	l.following[events] = true
+	l.mu.Unlock()
+	if again {
+		return
+	}
 	events.AddSink(func(e target.Event) {
 		actor := ""
 		if e.Actor != nil {

@@ -43,3 +43,19 @@ func TestLogGroupsLinesAndRecordsActors(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestFollowingTwiceWritesEachEventOnce(t *testing.T) {
+	l, err := Open(t.TempDir(), "board")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	events := target.NewEventLog(0)
+	for range 3 {
+		l.Attach(target.New("board", "", nil, events))
+	}
+	events.Add(target.Event{Kind: "note", Detail: "once"})
+	if got, _ := l.Read(Query{}); len(got) != 1 {
+		t.Fatalf("got %d entries: %+v", len(got), got)
+	}
+}
