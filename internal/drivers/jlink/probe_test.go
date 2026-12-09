@@ -331,6 +331,49 @@ func TestFlashWithNrfutil(t *testing.T) {
 	}
 }
 
+// A profile for the nRF5340's network core flashes and erases that core:
+// nrfutil works on the application core unless it is told otherwise.
+func TestNrfutilNetworkCore(t *testing.T) {
+	fw := filepath.Join(t.TempDir(), "net.bin")
+	if err := os.WriteFile(fw, []byte("NET-CORE"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	net, ctx := startProbeWith(t, "nRF5340_xxAA_NET", func(c *Config) { c.Nrfutil = c.ToolsDir })
+	waitState(t, net, StateReady)
+	out, err := net.Flash(ctx, fw, 0x01000000)
+	if err != nil || out != "000000123: Programmed" {
+		t.Fatalf("flash the network core: %v\n%q", err, out)
+	}
+	if out, err := net.Erase(ctx); err != nil || out != "000000123: Erased" {
+		t.Fatalf("erase the network core: %v\n%q", err, out)
+	}
+	log, _ := os.ReadFile(fakejlink.LogPath())
+	for _, want := range []string{
+		"nrfutil program 1 segments options=chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE,reset=RESET_SYSTEM sn=000000123 json=true core=Network",
+		"nrfutil erase all=true sn=000000123 json=true core=Network",
+	} {
+		if !strings.Contains(string(log), want) {
+			t.Fatalf("fake log lacks %q:\n%s", want, log)
+		}
+	}
+
+	// The application core's profile leaves the choice to nrfutil, as
+	// before, so the network core's image is refused there.
+	app, ctx := startProbeWith(t, "nRF5340_xxAA_APP", func(c *Config) { c.Nrfutil = c.ToolsDir })
+	waitState(t, app, StateReady)
+	out, err = app.Flash(ctx, fw, 0x01000000)
+	if err == nil || !strings.Contains(err.Error(), "through the Application core") {
+		t.Fatalf("network-core image through the application core: %v\n%q", err, out)
+	}
+	if out, err := app.Flash(ctx, fw, 0x3000); err != nil || out != "000000123: Programmed" {
+		t.Fatalf("flash the application core: %v\n%q", err, out)
+	}
+	log, _ = os.ReadFile(fakejlink.LogPath())
+	if !strings.Contains(string(log), "sn=000000123 json=true\n") || strings.Contains(string(log), "core=") {
+		t.Fatalf("the application core's profile passed --core:\n%s", log)
+	}
+}
+
 // nrfutil sometimes cannot identify the chip on its first contact, right
 // after the GDB server let go of the probe; the same run succeeds seconds
 // later.

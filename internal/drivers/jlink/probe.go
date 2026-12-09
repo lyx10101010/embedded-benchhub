@@ -641,6 +641,7 @@ func (p *Probe) Flash(ctx context.Context, file string, addr uint64) (string, er
 		defer remove()
 		args := append([]string{"device", "program", "--firmware", hexFile,
 			"--options", "chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE,reset=RESET_SYSTEM"}, p.nrfutilSelect()...)
+		args = append(args, nrfutilCore(p.cfg.Device)...)
 		return p.offline(ctx, "flashing", RunRunning, prog, append(args, "--json"), nrfutilLog, noFamily)
 	}
 	load := fmt.Sprintf("loadfile \"%s\"", file)
@@ -658,6 +659,7 @@ func (p *Probe) Erase(ctx context.Context) (string, error) {
 	}
 	if kind == FlasherNrfutil {
 		args := append([]string{"device", "erase", "--all"}, p.nrfutilSelect()...)
+		args = append(args, nrfutilCore(p.cfg.Device)...)
 		return p.offline(ctx, "erasing", RunUnknown, prog, append(args, "--json"), nrfutilLog, noFamily)
 	}
 	return p.commander(ctx, prog, "erasing", []string{"erase", "exit"}, RunUnknown)
@@ -727,6 +729,17 @@ func (p *Probe) nrfutilSelect() []string {
 		return nil
 	}
 	return []string{"--serial-number", p.cfg.Serial}
+}
+
+// nrfutilCore picks the core nrfutil works on. Without --core it takes the
+// application core of a multi-core chip, so a profile for the nRF5340's
+// network core (J-Link device "nRF5340_xxAA_NET") would program and erase
+// the wrong core; J-Link Commander gets the core from the device name.
+func nrfutilCore(device string) []string {
+	if strings.HasSuffix(strings.ToUpper(device), "_NET") {
+		return []string{"--core", "Network"}
+	}
+	return nil
 }
 
 // commander runs a J-Link Commander script with the GDB server stopped.

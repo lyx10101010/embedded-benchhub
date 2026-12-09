@@ -48,6 +48,8 @@ const (
 	flashSize = 1 << 20
 	ramBase   = 0x20000000
 	ramSize   = 256 << 10
+	// netFlashBase is where the nRF5340's network core flash starts.
+	netFlashBase = 0x01000000
 )
 
 // Main dispatches on the program name: names containing "GDBServer" run the
@@ -237,6 +239,13 @@ func nrfutil(args []string) int {
 		}
 		return 1
 	}
+	// --core picks the core of a multi-core chip; the default is the
+	// application core.
+	core, coreNote := "Application", ""
+	if c, ok := f["core"]; ok {
+		core, coreNote = c, " core="+c
+	}
+	network := strings.EqualFold(core, "Network")
 	img := loadImage()
 	if args[1] == "program" || args[1] == "erase" {
 		if takeUnknownFamily() {
@@ -264,19 +273,32 @@ func nrfutil(args []string) int {
 			return fail(err.Error())
 		}
 		for _, sg := range segs {
-			if sg.Addr+uint64(len(sg.Data)) > flashSize {
+			end := sg.Addr + uint64(len(sg.Data))
+			// Like the real one on an nRF5340: without --core it programs
+			// through the application core, which does not reach the
+			// network core's flash.
+			if network != (sg.Addr >= netFlashBase) {
+				return fail(fmt.Sprintf("Device error: Address range 0x%08x..0x%08x is outside the memory ranges defined for programming through the %s core", sg.Addr, end, core))
+			}
+			if network {
+				// The network core's flash is not simulated.
+				continue
+			}
+			if end > flashSize {
 				return fail("data does not fit into flash")
 			}
 			copy(img[sg.Addr:], sg.Data)
 		}
-		logf("nrfutil program %d segments options=%s sn=%s json=%v", len(segs), f["options"], sn, asJSON)
+		logf("nrfutil program %d segments options=%s sn=%s json=%v%s", len(segs), f["options"], sn, asJSON, coreNote)
 		emit("task_end", map[string]any{"task": task, "result": "success", "message": "Programmed"})
 	case "erase":
 		begin("erase")
-		for i := range img {
-			img[i] = 0xff
+		if !network {
+			for i := range img {
+				img[i] = 0xff
+			}
 		}
-		logf("nrfutil erase all=%v sn=%s json=%v", hasFlag(f, "all"), sn, asJSON)
+		logf("nrfutil erase all=%v sn=%s json=%v%s", hasFlag(f, "all"), sn, asJSON, coreNote)
 		emit("task_end", map[string]any{"task": task, "result": "success", "message": "Erased"})
 	case "reset":
 		logf("nrfutil reset sn=%s", sn)
