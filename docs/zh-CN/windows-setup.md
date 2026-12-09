@@ -40,12 +40,12 @@ make windows        # → dist/benchhub-windows-amd64.exe
 
 - **Shell 提示符**（Shell prompt）预设告诉 agent 的 `console_exec` 命令什么时候结束。“Linux shell、U-Boot、Zephyr”适用于 OpenWrt、大多数 U-Boot 和 Zephyr shell（`uart:~$ `）。旧版本保存的设备会保留原来的模式，直到你打开它点一次 **保存**（Save）。
 - 适配器有 USB 序列号时，**按 USB 序列号查找这个适配器**（Find this adapter by its USB serial number）会被勾上。FTDI 的适配器有序列号；CH340 没有；很多 CP2102 都报 `0001`。勾上后 benchhub 每次连接都按序列号找适配器，COM 号变了设备照样能用。两个端口序列号相同时，以 COM 号为准。
-- **自动登录**（Automatic login）在串口控制台标签页的底部，用于每次重启后都要在串口上登录的板子。展开它，勾选**在这个控制台上自动登录**（Log in on this console automatically），填写控制台显示什么、要输入什么：默认是 `login: $` → `root`，`Password: $` → 密码（只按回车就能登录的，勾选**没有密码：只按回车**）。板子先打印“Please press Enter to activate this console”的，把这句话填进最后一栏。benchhub 一看到这些文字就输入对应的回答，所以 agent 重启板子后能自己回到 shell。它只回应设备连接期间出现的提示：连接时板子已经停在登录提示上，就手动按一次回车。一分钟内登录失败三次后它会停下，并在活动面板里说明。
+- **自动登录**（Automatic login）在串口控制台标签页的底部，用于每次重启后都要在串口上登录的板子。展开它，勾选**在这个控制台上自动登录**（Log in on this console automatically），填写控制台显示什么、要输入什么：默认是 `login: $` → `root`，`Password: $` → 密码（只按回车就能登录的，勾选**没有密码：只按回车**）。板子先打印“Please press Enter to activate this console”的，把这句话填进最后一栏：在空的输入框里按 <kbd>→</kbd> 就能填入灰色的示例文字，另外三个输入框也一样。benchhub 一看到这些文字就输入对应的回答，所以 agent 重启板子后能自己回到 shell。它只回应设备连接期间出现的提示：连接时板子已经停在登录提示上，就手动按一次回车。一分钟内登录失败三次后它会停下，并在活动面板里说明。
 - 数据位、校验位、停止位和回车键发送的内容在控制台标签页的右侧一栏。
 - 每个设备在 **设备**（Devices）下都有自己的页面（终端上方的铅笔图标也能打开），有五个标签页：**常规**（General，名称和描述）、**控制台**（Consoles）、**调试探针**（Debug probe）、**电源**（Power）和**共享**（Sharing）。每个标签页底部都有 **保存** 和 **删除**（Delete）。以后要修改或删除设备，也在这里。
 - **控制台**：一个设备可以有多个控制台，每个一个标签页。**+ SSH** 在串口控制台旁边加一个走网络的 shell，**+ 串口**（+ Serial）再加一个串口。第一个控制台（标着 `1`）是 agent 不指定时默认用的，**设为第一个控制台**（Make it the first console）可以改。终端上方每个控制台一个标签，也可以选一种布局，最多并排看四个控制台。每个窗格有自己的控制台选择框，按键发往你点过的那个窗格，控制权按控制台分别持有。控制台可以改名，历史记录和保存的密码跟着它走。
 - 如果一块板子有两个设备（比如 `router-uart` 和 `router-ssh`），把它们合成一个：在 **设备** 下打开串口那个设备的页面，进 **控制台**，点 **+ SSH**，填上另一个设备的地址、用户和密码，保存，再删掉另一个设备。
-- SSH 控制台需要板子的地址、用户，以及密码或工作台电脑上的私钥文件。板子不要密码就能登录的，两项都留空，benchhub 会请你确认。第一次连接时会保存板子的主机密钥。板子重装后，打开设备的 **控制台** 标签页，点密钥旁边的 **忘记**（Forget）。
+- SSH 控制台需要板子的地址、用户，以及密码或工作台电脑上的私钥文件。板子不要密码就能登录的，两项都留空，benchhub 会请你确认。没设私钥文件时，benchhub 会像 `ssh` 一样，在密码之后再试工作台电脑自己的密钥：Windows OpenSSH agent（`ssh-agent`）里的密钥，以及 `%USERPROFILE%\.ssh\id_ed25519`、`id_ecdsa`、`id_rsa`（有口令保护的会跳过）。老 SSH 服务器用的密钥交换和加密算法（CBC、3DES、SHA-1）它也都支持，但优先用安全的。第一次连接时会保存板子的主机密钥。板子重装后，打开设备的 **控制台** 标签页，点密钥旁边的 **忘记**（Forget）。
 
 ### 接了 J-Link 的板子
 
@@ -123,6 +123,7 @@ benchhub 启动时会在浏览器里打开网页，除非之前的标签页还�
 | 重新插拔后 COM 号变了 | 没有唯一 USB 序列号的适配器（所有 CH340、很多 CP210x），Windows 按它所在的 USB 插口命名，换个插口就换个 COM 号。插回原来的插口，或者编辑设备重新选端口；如果有 **按 USB 序列号查找这个适配器**，保持勾选。控制台和继电器的报错会说同类适配器现在在哪里（“The same kind of adapter (…, 10C4:EA60) is at COM19 now”）。要固定 COM 号，在设备管理器里设置：端口的 **属性 → 端口设置 → 高级 → COM 端口号**。 |
 | 显示 benchhub 消息的窗口不见了 | 图标出现在通知区域后，它是故意关掉的。右键图标选 **Open log file**，或者打开 `logs\benchhub.log`。 |
 | 出现乱码 | 波特率不对。 |
+| SSH 控制台显示 **未连接**，提示里说“板子只接受密钥登录”“板子要求输入密码”或“板子拒绝了密码” | 提示里写明了板子接受什么。只接受密钥的板子，把工作台电脑上某个密钥的公钥加进板子的 `~/.ssh/authorized_keys`（OpenWrt 的 root 用 `/etc/dropbear/authorized_keys`），或者把 **本机上的私钥文件**（Private key file on this machine）设成板子认的那个私钥。否则填对用户名和密码；用户设了密码的板子，不接受空密码。 |
 | 活动面板显示“automatic login stopped” | 板子一直在要求登录：设备设置里的用户名或密码不对，或者提示文字匹配到了别的内容。改好后保存，会重新尝试登录。 |
 | 按 Esc 后按键到不了板子（比如退不出 vi），并出现“按键没有发送到终端”的提示 | 带 Vim 风格快捷键的浏览器扩展（Vimium、Vimium C、Surfingkeys 等）截走了 Esc，把焦点移出了终端。在扩展里排除 benchhub 的地址，或者用页头的 **按键 → Esc**（Keys → Esc）。 |
 | <kbd>Ctrl</kbd>+<kbd>C</kbd> 发了中断而不是复制，或者 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> 打开了浏览器的开发者工具 | 先选中文字：选中文字时 <kbd>Ctrl</kbd>+<kbd>C</kbd> 复制，没选中时才中断；<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> 在终端里永远是复制。粘贴用 <kbd>Ctrl</kbd>+<kbd>V</kbd> 或 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd>。设备设置旁边的终端按钮可以关掉 <kbd>Ctrl</kbd>+<kbd>C</kbd> / <kbd>Ctrl</kbd>+<kbd>V</kbd> 的这种用法，或者打开「选中即复制」。 |

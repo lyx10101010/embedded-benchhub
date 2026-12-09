@@ -49,7 +49,7 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
 2. 运行它。Windows 上双击 `benchhub.exe`，Linux、macOS 上运行 `benchhub`。第一次启动会在程序旁边生成 `benchhub.yaml`，并打开浏览器，网页会请你作为这个 hub 的主人设一个密码（见第 3 步）。以后再启动时，只有页面还没打开才会去打开：之前开着的标签页会继续工作，更新版本后会自己重新加载。Windows 会弹出防火墙提示，允许专用网络即可。之后 benchhub 收在通知区域的图标后面，菜单里的 **Quit benchhub** 用来停止它。
 3. 在网页里选一个密码，输入两遍。一次性的**设置码**已经填好。然后打开 **添加设备**（Add device）标签页，点你的串口那张卡片，设好波特率，点 **添加设备**，再点 **连接**（Connect），控制台就出来了。
 
-   一个设备可以有多个控制台。在 **设备**（Devices）下打开这个设备的页面（终端上方的铅笔图标），进 **控制台**（Consoles）标签页，点 **+ SSH** 在串口之外再加一个走网络的 shell（填地址、用户，以及密码或密钥文件；板子不要密码的话两个都不填），或者点 **+ 串口**（+ Serial）再加一个串口。控制权按控制台分别持有；页面上每个控制台一个标签页，也可以并排显示最多四个。板子接了 SEGGER J-Link 的，打开 **调试探针**（Debug probe）标签页，勾上 **这块板有调试探针**（This board has a debug probe），填芯片名，比如 `nRF54L10_M33`（先装好 [J-Link 软件](https://www.segger.com/downloads/jlink/)）。
+   一个设备可以有多个控制台。在 **设备**（Devices）下打开这个设备的页面（终端上方的铅笔图标），进 **控制台**（Consoles）标签页，点 **+ SSH** 在串口之外再加一个走网络的 shell（填地址、用户，以及密码或密钥文件；板子不要密码的话两个都不填；benchhub 也会像 `ssh` 一样试工作台电脑自己的密钥和 SSH agent 里的密钥），或者点 **+ 串口**（+ Serial）再加一个串口。控制权按控制台分别持有；页面上每个控制台一个标签页，也可以并排显示最多四个。板子接了 SEGGER J-Link 的，打开 **调试探针**（Debug probe）标签页，勾上 **这块板有调试探针**（This board has a debug probe），填芯片名，比如 `nRF54L10_M33`（先装好 [J-Link 软件](https://www.segger.com/downloads/jlink/)）。
 
    设备默认是断开的，**连接** 和 **断开**（Disconnect）打开或关闭这个设备的全部端口（串口或 SSH 控制台、调试探针）。所以你可以给共用同一个 COM 口或 J-Link 的几块板子各建一个设备配置，用哪个连哪个；端口被占用时 benchhub 会问你要不要切换过去。想让某个设备每次 benchhub 启动后都自动连上，就在它的 **常规**（General）标签页里勾上 **benchhub 启动时连接**（Connect when benchhub starts）。
 4. 打开 **设置 → AI 工具**（Settings → AI tools），在 **新 AI 代理**（New agent）里填一个名字，点 **添加 AI 代理**（Add agent）。页面会显示这个 agent 的令牌和用它的 `claude mcp add …` 命令，只显示这一次：复制命令，到 agent 所在的机器上运行。同事想用你的板子，就让他跑一个自己的 hub，把两个 hub 连起来，再把设备共享给他的 hub（见 [hub 组网](#多个-hub-组网)）。
