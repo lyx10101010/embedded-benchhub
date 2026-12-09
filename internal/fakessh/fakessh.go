@@ -57,8 +57,11 @@ type Options struct {
 	// Keys are the public keys the board accepts for User, as in its
 	// authorized_keys.
 	Keys []ssh.PublicKey
-	// HostKey is the server's key; nil means a new one.
-	HostKey ssh.Signer
+	// HostKey is the server's key; nil means a new one. MoreHostKeys are
+	// other keys it has, as a stock OpenSSH has an RSA, an ECDSA and an
+	// Ed25519 key; the client's preference picks the one it sends.
+	HostKey      ssh.Signer
+	MoreHostKeys []ssh.Signer
 	// KeyExchanges, Ciphers and MACs, when set, are the only algorithms
 	// the server speaks, like an old server's.
 	KeyExchanges, Ciphers, MACs []string
@@ -98,6 +101,9 @@ func StartWith(o Options) (*Server, error) {
 		}
 	}
 	cfg.AddHostKey(hostKey)
+	for _, k := range o.MoreHostKeys {
+		cfg.AddHostKey(k)
+	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err

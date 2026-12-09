@@ -339,6 +339,7 @@ const I18N_SERVER = {"zh-CN": {
     "the board wants a password for %s: set it in the console's settings": "板子要求 {1} 输入密码：请在控制台设置里填写",
     "the board refused the password for %s": "板子拒绝了 {1} 的密码",
     "the board refused the key file %s": "板子拒绝了密钥文件 {1}",
+    "the board refused the key file %s and the password for %s": "板子拒绝了密钥文件 {1} 和 {2} 的密码",
     "the board accepts only keys (it offers %s) and refused the key file %s": "板子只接受密钥登录（它提供 {1}），拒绝了密钥文件 {2}",
     "the board accepts only keys (it offers %s) and refused those of the bench machine's SSH agent and ~/.ssh: set a key file whose public key is in the board's authorized_keys": "板子只接受密钥登录（它提供 {1}），拒绝了台架电脑 SSH agent 和 ~/.ssh 里的密钥：请设置一个密钥文件，并把它的公钥加进板子的 authorized_keys",
     "the board accepts only keys (it offers %s), and the bench machine has none in its SSH agent or ~/.ssh: set a key file whose public key is in the board's authorized_keys": "板子只接受密钥登录（它提供 {1}），台架电脑的 SSH agent 和 ~/.ssh 里都没有密钥：请设置一个密钥文件，并把它的公钥加进板子的 authorized_keys",

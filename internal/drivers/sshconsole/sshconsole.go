@@ -126,9 +126,8 @@ func Opener(cfg Config) (stream.Opener, error) {
 				Ciphers:      algorithms.Ciphers,
 				MACs:         algorithms.MACs,
 			},
-			HostKeyAlgorithms: algorithms.HostKeys,
-			User:              cfg.User,
-			Auth:              lg.methods,
+			User: cfg.User,
+			Auth: lg.methods,
 			// Called after every refused attempt, only to learn what the
 			// board offers; the ssh package then picks the next method.
 			AuthCallback: func(c *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
@@ -153,18 +152,20 @@ func Opener(cfg Config) (stream.Opener, error) {
 	}, nil
 }
 
-// algorithms are every algorithm the ssh package implements, the secure
-// ones first. A board's SSH server, often an old dropbear, may offer only
-// ones the package leaves out by default (CBC ciphers, 3DES, key
-// exchanges with SHA-1); a newer one agrees on the first that both have,
-// which is a secure one.
+// algorithms are every key exchange, cipher and MAC the ssh package
+// implements, the secure ones first. A board's SSH server, often an old
+// dropbear, may offer only ones the package leaves out by default (CBC
+// ciphers, 3DES, key exchanges with SHA-1); a newer one agrees on the
+// first that both have, which is a secure one. Host key algorithms keep
+// the package's default list, which has the old ones (ssh-rsa, ssh-dss)
+// already: its order decides which of a board's host keys is sent, and
+// another order would make keys pinned by earlier versions mismatch.
 var algorithms = func() ssh.Algorithms {
 	s, old := ssh.SupportedAlgorithms(), ssh.InsecureAlgorithms()
 	return ssh.Algorithms{
 		KeyExchanges: slices.Concat(s.KeyExchanges, old.KeyExchanges),
 		Ciphers:      slices.Concat(s.Ciphers, old.Ciphers),
 		MACs:         slices.Concat(s.MACs, old.MACs),
-		HostKeys:     slices.Concat(s.HostKeys, old.HostKeys),
 	}
 }()
 
@@ -177,25 +178,31 @@ var ownKeyFiles = []string{"id_ed25519", "id_ecdsa", "id_rsa"}
 type login struct {
 	cfg     Config
 	methods []ssh.AuthMethod
-	// ownKeys counts the bench machine's keys offered; agentConn is the
-	// SSH agent's connection while its keys may sign.
-	ownKeys   int
+	// own are the bench machine's keys once loaded (loaded says so), and
+	// agentConn the SSH agent's connection while its keys may sign.
+	own       []ssh.Signer
+	loaded    bool
 	agentConn io.Closer
 }
 
-// newLogin lists the methods for cfg: the key file, then the password
-// (or, with neither, an empty one: the "none" method, which the ssh
-// package tries first, and an empty password are how a board without a
-// password lets people in), then without a key file the bench machine's
-// own keys, loaded only if the board asks for a key.
+// newLogin lists the methods for cfg. Without a key file the bench
+// machine's own keys are offered too, loaded only if the board asks for a
+// key: after a password that is set, which is how the console was told to
+// log in, and before the empty password of a console with neither, as ssh
+// tries keys first. Servers end a login after a few refusals (OpenSSH
+// after six), and every refused key counts.
 func newLogin(cfg Config) (*login, error) {
 	lg := &login{cfg: cfg}
 	methods, err := authMethods(cfg)
 	if err != nil {
 		return nil, err
 	}
-	if cfg.KeyFile == "" {
+	switch {
+	case cfg.KeyFile != "":
+	case cfg.Password != "":
 		methods = append(methods, ssh.PublicKeysCallback(lg.ownSigners))
+	default:
+		methods = append([]ssh.AuthMethod{ssh.PublicKeysCallback(lg.ownSigners)}, methods...)
 	}
 	lg.methods = methods
 	return lg, nil
@@ -205,6 +212,10 @@ func newLogin(cfg Config) (*login, error) {
 // files in ~/.ssh, each key once. Keys that cannot be read, or need a
 // passphrase, are left out: a board that takes none of them says so.
 func (lg *login) ownSigners() ([]ssh.Signer, error) {
+	if lg.loaded {
+		return lg.own, nil
+	}
+	lg.loaded = true
 	var signers []ssh.Signer
 	seen := func(s ssh.Signer) bool {
 		pub := s.PublicKey().Marshal()
@@ -212,6 +223,11 @@ func (lg *login) ownSigners() ([]ssh.Signer, error) {
 	}
 	if conn, err := dialAgent(); err == nil {
 		lg.agentConn = conn
+		// An agent that hangs, or waits for someone to confirm a key,
+		// must not hold the console's connection up for ever.
+		if d, ok := conn.(interface{ SetDeadline(time.Time) error }); ok {
+			_ = d.SetDeadline(time.Now().Add(lg.cfg.DialTimeout))
+		}
 		if ss, err := agent.NewClient(conn).Signers(); err == nil {
 			signers = append(signers, ss...)
 		}
@@ -227,7 +243,7 @@ func (lg *login) ownSigners() ([]ssh.Signer, error) {
 			}
 		}
 	}
-	lg.ownKeys = len(signers)
+	lg.own = signers
 	return signers, nil
 }
 
@@ -248,17 +264,24 @@ func (lg *login) refused(err error, offered, tried []string) error {
 	cfg := lg.cfg
 	only := strings.Join(offered, ", ")
 	keys := slices.Contains(offered, "publickey")
+	passwords := slices.Contains(offered, "password") || slices.Contains(offered, "keyboard-interactive")
 	triedPassword := slices.Contains(tried, "password") || slices.Contains(tried, "keyboard-interactive")
+	triedKeyFile := cfg.KeyFile != "" && slices.Contains(tried, "publickey")
 	switch {
+	case triedPassword && triedKeyFile:
+		return fmt.Errorf("the board refused the key file %s and the password for %s", cfg.KeyFile, cfg.User)
 	case triedPassword && cfg.Password == "":
 		return fmt.Errorf("the board wants a password for %s: set it in the console's settings", cfg.User)
 	case triedPassword:
 		return fmt.Errorf("the board refused the password for %s", cfg.User)
-	case cfg.KeyFile != "" && keys && len(offered) > 1:
+	case triedKeyFile && passwords:
 		return fmt.Errorf("the board refused the key file %s", cfg.KeyFile)
-	case cfg.KeyFile != "" && keys:
+	case triedKeyFile:
 		return fmt.Errorf("the board accepts only keys (it offers %s) and refused the key file %s", only, cfg.KeyFile)
-	case keys && lg.ownKeys > 0:
+	case passwords:
+		// A key file without a password, on a board that takes no keys.
+		return fmt.Errorf("the board wants a password for %s: set it in the console's settings", cfg.User)
+	case keys && len(lg.own) > 0:
 		return fmt.Errorf("the board accepts only keys (it offers %s) and refused those of the bench machine's SSH agent and ~/.ssh: set a key file whose public key is in the board's authorized_keys", only)
 	case keys:
 		return fmt.Errorf("the board accepts only keys (it offers %s), and the bench machine has none in its SSH agent or ~/.ssh: set a key file whose public key is in the board's authorized_keys", only)

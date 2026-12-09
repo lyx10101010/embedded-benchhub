@@ -2,8 +2,11 @@ package sshconsole
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"encoding/pem"
 	"errors"
 	"net"
@@ -330,6 +333,85 @@ func TestRefusedPasswordSaysWhy(t *testing.T) {
 		open, _ := Opener(Config{Address: srv.Addr, User: "root", Password: pw, DialTimeout: 2 * time.Second})
 		if _, err := open(); err == nil || !strings.Contains(err.Error(), want) || !strings.HasPrefix(err.Error(), "ssh root@"+srv.Addr+": ") {
 			t.Errorf("password %q: %v", pw, err)
+		}
+	}
+}
+
+// TestHostKeyChoiceIsTheDefault checks that a board with several host keys
+// sends the one it sent to earlier versions, which used the ssh package's
+// default host key algorithms: the pinned key must still match.
+func TestHostKeyChoiceIsTheDefault(t *testing.T) {
+	noOwnKeys(t)
+	ed := newKey(t)
+	ec, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rk, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var more []ssh.Signer
+	for _, k := range []any{ec, rk} {
+		s, err := ssh.NewSignerFromKey(k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		more = append(more, s)
+	}
+	srv, err := fakessh.StartWith(fakessh.Options{User: "root", Password: "pw", HostKey: ed, MoreHostKeys: more})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	var want string
+	c, err := ssh.Dial("tcp", srv.Addr, &ssh.ClientConfig{User: "root", Auth: []ssh.AuthMethod{ssh.Password("pw")}, Timeout: 2 * time.Second,
+		HostKeyCallback: func(_ string, _ net.Addr, k ssh.PublicKey) error { want = ssh.FingerprintSHA256(k); return nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Close()
+	learned := make(chan string, 1)
+	open, _ := Opener(Config{Address: srv.Addr, User: "root", Password: "pw", DialTimeout: 2 * time.Second,
+		OnHostKey: func(fp string) { learned <- fp }})
+	p, err := open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = p.Close()
+	if got := <-learned; got != want {
+		t.Fatalf("pinned %s, the ssh package's defaults get %s", got, want)
+	}
+}
+
+func TestRefusedKeyFileSaysWhy(t *testing.T) {
+	noOwnKeys(t)
+	_, pub := newEd25519(t)
+	other, _ := newEd25519(t)
+	file := filepath.Join(t.TempDir(), "board_key")
+	writeKey(t, file, other)
+	both, err := fakessh.StartWith(fakessh.Options{User: "root", Password: "secret", Keys: []ssh.PublicKey{pub}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer both.Close()
+	passwordOnly, err := fakessh.Start("root", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer passwordOnly.Close()
+	for _, tc := range []struct {
+		srv      *fakessh.Server
+		password string
+		want     string
+	}{
+		{both, "", "the board refused the key file " + file},
+		{both, "nope", "the board refused the key file " + file + " and the password for root"},
+		{passwordOnly, "", "the board wants a password for root: set it in the console's settings"},
+	} {
+		open, _ := Opener(Config{Address: tc.srv.Addr, User: "root", KeyFile: file, Password: tc.password, DialTimeout: 2 * time.Second})
+		if _, err := open(); err == nil || !strings.HasSuffix(err.Error(), ": "+tc.want) {
+			t.Errorf("key file, password %q: %v, want %q", tc.password, err, tc.want)
 		}
 	}
 }
