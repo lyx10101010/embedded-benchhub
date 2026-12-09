@@ -1246,10 +1246,54 @@
 
   function renderDeviceList() {
     // Without devices the list stays empty: the console page says so. A
-    // bench that reaches no other hub lists its devices without heads.
+    // bench that reaches no other hub lists its devices without heads;
+    // under heads, each hub's boards can be folded away.
     const groups = hubGroups();
-    showNodes($("device-list"), !groups.some((g) => g.hub) ? state.targets.map((tg) => deviceButton(tg))
-      : groups.flatMap((g) => [groupHead(g, "dev-group"), ...g.boards.map((tg) => deviceButton(tg))]));
+    if (!groups.some((g) => g.hub)) {
+      showNodes($("device-list"), state.targets.map((tg) => deviceButton(tg)));
+      return;
+    }
+    const folded = foldedHubs();
+    showNodes($("device-list"), groups.flatMap((g) => folded.has(g.hub) ? [sideGroupHead(g, true)]
+      : [sideGroupHead(g, false), ...g.boards.map((tg) => deviceButton(tg))]));
+  }
+
+  // foldedHubs are the hubs whose boards the device list folds away, as
+  // this browser remembers them: their names, "" for this hub.
+  function foldedHubs() {
+    try {
+      const v = JSON.parse(recall("benchhub.side.collapsed") || "[]");
+      return new Set(Array.isArray(v) ? v.filter((h) => typeof h === "string") : []);
+    } catch (_) {
+      return new Set();
+    }
+  }
+
+  // sideGroupHead is a group's head in the device list: a button that
+  // folds the hub's boards away or shows them again. A folded head says
+  // how many boards it holds, and is marked when the open board is one of
+  // them.
+  function sideGroupHead(g, folded) {
+    const head = groupHead(g, "dev-group");
+    const holdsCurrent = folded && g.boards.some((tg) => tg.name === state.current);
+    const b = el("button", head.className + (folded ? " collapsed" : "") + (holdsCurrent ? " current" : ""));
+    b.type = "button";
+    b.dataset.hub = g.hub;
+    b.setAttribute("aria-expanded", String(!folded));
+    const chev = svgIcon("M4 6l4 4 4-4");
+    chev.classList.add("fold");
+    b.append(chev, ...head.childNodes);
+    if (folded && g.boards.length) b.append(el("span", "count", String(g.boards.length)));
+    b.title = [head.title, folded ? t("Show this hub's devices") : t("Hide this hub's devices")].filter(Boolean).join("\n");
+    b.onclick = () => {
+      const set = foldedHubs();
+      if (!set.delete(g.hub)) set.add(g.hub);
+      remember("benchhub.side.collapsed", set.size ? JSON.stringify([...set]) : null);
+      renderDeviceList();
+      // The head was drawn anew: keep the keyboard on it.
+      [...$("device-list").querySelectorAll("button.dev-group")].find((x) => x.dataset.hub === g.hub)?.focus();
+    };
+    return b;
   }
 
   // localTargets are this hub's own boards: the ones it sets up, shares

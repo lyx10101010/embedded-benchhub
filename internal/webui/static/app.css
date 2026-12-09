@@ -950,6 +950,23 @@ body:has(.page:not([hidden]) > form:not([hidden]) > .page-foot:not([hidden])) .t
 :is(.dev-group, .dev-group-row) .hops { font-weight: 500; letter-spacing: 0; white-space: nowrap; }
 :is(.dev-group, .dev-group-row).off { opacity: .55; }
 :is(.dev-group, .dev-group-row).off .hops { font-style: italic; }
+/* In the device list a head is a button that folds its hub's boards away.
+   A folded head counts them, and is marked when the open board is one. */
+button.dev-group {
+  width: 100%; text-align: left; align-items: center;
+  background: transparent; border: 0; border-radius: 6px; margin: 0;
+  font-family: inherit; cursor: pointer;
+}
+button.dev-group:hover { background: var(--hover); }
+button.dev-group:hover .hub { color: var(--fg); }
+.dev-group .fold { width: 12px; height: 12px; margin-left: -2px; color: var(--muted); transition: transform .12s; }
+.dev-group.collapsed .fold { transform: rotate(-90deg); }
+.dev-group .count {
+  margin-left: auto; padding: 0 6px; border-radius: 999px; line-height: 16px;
+  background: var(--hover); color: var(--muted); font-weight: 600; letter-spacing: 0;
+}
+.dev-group.current { box-shadow: inset 2px 0 0 var(--accent); }
+.dev-group.current .count { color: var(--accent); background: var(--accent-soft); }
 .remote-note { margin: 0 0 12px; }
 
 .chip.ok { color: var(--ok); background: var(--human-soft); }

@@ -391,6 +391,8 @@ const I18N = {"zh-CN": {
   "1 hop": "1 跳",
   "{n} hops": "{n} 跳",
   "The link to {hub} is down": "到 {hub} 的连接已断开",
+  "Hide this hub's devices": "收起这个 hub 的设备",
+  "Show this hub's devices": "展开这个 hub 的设备",
   "Link down": "连接已断开",
   "Disconnected": "未连接",
   "Port open": "端口已打开",

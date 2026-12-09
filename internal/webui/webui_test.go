@@ -2137,3 +2137,44 @@ func TestLoginFieldsSuggest(t *testing.T) {
 		}
 	}
 }
+
+// The device list's hub heads fold their boards away; the browser
+// remembers which, and a folded head still says what it holds.
+func TestSidebarFoldsHubGroups(t *testing.T) {
+	js := string(mustRead(t, "static/app.js"))
+	css := string(mustRead(t, "static/app.css"))
+	list := funcBody(t, js, "renderDeviceList")
+	for _, want := range []string{"foldedHubs()", "folded.has(g.hub) ? [sideGroupHead(g, true)]", "[sideGroupHead(g, false), ...g.boards.map("} {
+		if !strings.Contains(list, want) {
+			t.Errorf("renderDeviceList lacks %s", want)
+		}
+	}
+	if !strings.Contains(funcBody(t, js, "foldedHubs"), `recall("benchhub.side.collapsed")`) {
+		t.Error("foldedHubs does not read what this browser remembers")
+	}
+	head := funcBody(t, js, "sideGroupHead")
+	for _, want := range []string{
+		`el("button", head.className + (folded ? " collapsed" : "")`,
+		`b.type = "button";`,
+		`b.setAttribute("aria-expanded", String(!folded));`,
+		`el("span", "count", String(g.boards.length))`,
+		`tg.name === state.current`,
+		`remember("benchhub.side.collapsed",`,
+		`?.focus();`,
+	} {
+		if !strings.Contains(head, want) {
+			t.Errorf("sideGroupHead lacks %s", want)
+		}
+	}
+	zh := i18nTable(t)["zh-CN"]
+	for _, s := range []string{"Hide this hub's devices", "Show this hub's devices"} {
+		if !strings.Contains(head, `t("`+s+`")`) || zh[s] == "" {
+			t.Errorf("%q is not used or not translated", s)
+		}
+	}
+	for _, want := range []string{"button.dev-group {", ".dev-group.collapsed .fold { transform: rotate(-90deg); }", ".dev-group.current {"} {
+		if !strings.Contains(css, want) {
+			t.Errorf("app.css lacks %s", want)
+		}
+	}
+}
