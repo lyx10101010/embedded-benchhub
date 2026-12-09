@@ -458,11 +458,14 @@ func decode(r *http.Request, v any) error {
 
 func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
-	hub := ""
+	// hub_id lets the page tell the signed-in user, whom another hub's
+	// boards know with this hub's ID as origin, from that hub's own
+	// people, who have no origin there.
+	hub, hubID := "", ""
 	if s.Remote != nil {
-		hub = s.Remote.Self()
+		hub, hubID = s.Remote.Self(), s.Remote.SelfID()
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"actor": p.Actor, "owner": p.IsOwner(), "ble": p.MayUseBLE(), "version": s.Version, "hub": hub})
+	writeJSON(w, http.StatusOK, map[string]any{"actor": p.Actor, "owner": p.IsOwner(), "ble": p.MayUseBLE(), "version": s.Version, "hub": hub, "hub_id": hubID})
 }
 
 // loginRequest is the body of POST /api/v1/login.

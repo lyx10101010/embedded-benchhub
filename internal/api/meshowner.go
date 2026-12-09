@@ -45,6 +45,9 @@ type HubClaim struct {
 type Remote interface {
 	// Self is this hub's name in the mesh; empty when it is in none.
 	Self() string
+	// SelfID is this hub's ID: the origin other hubs give this hub's
+	// owner and agents on their boards.
+	SelfID() string
 	// Hubs lists the hubs this one can reach, and names in conflict.
 	Hubs() []Hub
 	// Transport carries p's requests to hub. It fails, before any I/O,

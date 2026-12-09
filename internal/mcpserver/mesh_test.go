@@ -76,6 +76,7 @@ func newFakeRemote(t *testing.T, self string, hubs []api.Hub, owners map[string]
 }
 
 func (f *fakeRemote) Self() string    { return f.self }
+func (f *fakeRemote) SelfID() string  { return "id-" + f.self }
 func (f *fakeRemote) Hubs() []api.Hub { return f.hubs }
 func (f *fakeRemote) calls(hub string) []ownerCall {
 	f.mu.Lock()

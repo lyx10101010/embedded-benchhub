@@ -72,8 +72,9 @@ func newFakeRemote(t *testing.T, self string, hubs []Hub, owners map[string]http
 	return f
 }
 
-func (f *fakeRemote) Self() string { return f.self }
-func (f *fakeRemote) Hubs() []Hub  { return f.hubs }
+func (f *fakeRemote) Self() string   { return f.self }
+func (f *fakeRemote) SelfID() string { return fakeHubID(f.self) }
+func (f *fakeRemote) Hubs() []Hub    { return f.hubs }
 
 // ownerSide is what an owner's dispatcher does before MeshHandler: it
 // records the request and builds the user's principal from the headers,
@@ -988,9 +989,10 @@ func TestWhoamiHub(t *testing.T) {
 	e := newEdge(t, nil)
 	_, b := e.do("GET", "/api/v1/whoami", aliceToken, "")
 	var who struct {
-		Hub *string `json:"hub"`
+		Hub   *string `json:"hub"`
+		HubID *string `json:"hub_id"`
 	}
-	if err := json.Unmarshal(b, &who); err != nil || who.Hub == nil || *who.Hub != "lab-a" {
+	if err := json.Unmarshal(b, &who); err != nil || who.Hub == nil || *who.Hub != "lab-a" || who.HubID == nil || *who.HubID != hubA {
 		t.Fatalf("whoami: %s", b)
 	}
 	s := meshServer(t)
@@ -999,8 +1001,8 @@ func TestWhoamiHub(t *testing.T) {
 	r.Header.Set("Authorization", "Bearer "+watcherToken)
 	w := httptest.NewRecorder()
 	s.Handler().ServeHTTP(w, r)
-	who.Hub = nil
-	if err := json.Unmarshal(w.Body.Bytes(), &who); err != nil || who.Hub == nil || *who.Hub != "" {
+	who.Hub, who.HubID = nil, nil
+	if err := json.Unmarshal(w.Body.Bytes(), &who); err != nil || who.Hub == nil || *who.Hub != "" || who.HubID == nil || *who.HubID != "" {
 		t.Fatalf("whoami without a mesh: %s", w.Body)
 	}
 }

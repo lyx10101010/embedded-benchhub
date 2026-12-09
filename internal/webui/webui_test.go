@@ -1151,6 +1151,49 @@ func TestRemoteBoardsLeaveNothingLocal(t *testing.T) {
 	}
 }
 
+// TestAnotherHubsPeopleAreNotYou checks how the page tells the signed-in
+// user from the people of a board's hub. That hub reports its own owner
+// and agents with no origin, as this hub reports its own, so on its
+// boards only an actor with this hub's ID as origin is the user.
+func TestAnotherHubsPeopleAreNotYou(t *testing.T) {
+	data, err := files.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(data)
+	isMe := funcBody(t, js, "isMe")
+	for _, want := range []string{
+		`function isMe(a, hub = currentTarget()?.hub)`,
+		`if (!hub) return sameActor(a, self);`,
+		`return !!state.hubId && sameActor(a, { ...self, origin_id: state.hubId });`,
+	} {
+		if !strings.Contains(isMe, want) {
+			t.Errorf("isMe lacks %q:\n%s", want, isMe)
+		}
+	}
+	if strings.Contains(isMe, "state.you") {
+		t.Error("isMe trusts state.you, which the last stream's hello set for whichever board")
+	}
+	if !strings.Contains(funcBody(t, js, "start"), `state.hubId = me.hub_id || "";`) {
+		t.Error("start() does not learn this hub's ID from whoami")
+	}
+	// The device list judges each board by its own hub, not the shown one.
+	for fn, want := range map[string][]string{
+		"controlText": {`isMe(holders[0], hub)`, `isMe(c.holder, hub)`},
+		"holderLabel": {`isMe(h, hub)`, `actorName(h, hub)`},
+		"actorName":   {`const origin = a.origin || (a.origin_id ? "" : hub);`},
+		"holdersOf":   {`sameActor(a, c.holder)`},
+		"ownerName":   {`isMe(a, "")`},
+	} {
+		body := funcBody(t, js, fn)
+		for _, w := range want {
+			if !strings.Contains(body, w) {
+				t.Errorf("%s lacks %q", fn, w)
+			}
+		}
+	}
+}
+
 // TestMeshPageHasNoSecret checks that links use hub IDs: neither the page
 // nor the script has an element, function or word about a shared secret.
 func TestMeshPageHasNoSecret(t *testing.T) {

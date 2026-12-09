@@ -41,7 +41,7 @@
     you: null,
     self: null, // who whoami says is signed in; you follows each stream's hello
     hub: "", // this hub's name in the mesh; "" when it is in none
-    hubId: "", // this hub's ID, once the owner's page has asked for the mesh
+    hubId: "", // this hub's ID in the mesh, from whoami
     hubs: [], // the other hubs and whether they answered, from /api/v1/mesh/hubs
     linkDown: null, // {name, hub, board}: the shown board, whose hub's link went down
     owner: false, // the hub's owner is signed in, not an agent
@@ -964,6 +964,7 @@
     state.you = me.actor;
     state.self = me.actor;
     state.hub = me.hub || "";
+    state.hubId = me.hub_id || "";
     state.owner = !!me.owner;
     state.ble.allowed = !!me.ble;
     state.version = me.version;
@@ -3239,6 +3240,7 @@
       const me = await api("GET", "/api/v1/whoami");
       state.you = me.actor;
       state.self = me.actor;
+      state.hubId = me.hub_id || state.hubId;
       renderWhoami();
     } catch (_) {}
   }
@@ -5250,13 +5252,17 @@
   // who holds a console the user may not watch.
   const SOMEONE = { kind: "", name: "" };
 
-  // isMe says actor a is the one signed in. A board of another hub knows
-  // them with this hub as origin; the stream's hello says how.
-  function isMe(a) {
-    if (!a || !a.name) return false;
+  // isMe says actor a, as the board's hub reports it, is the one signed
+  // in. hub is the board's hub, "" for this hub's own (the shown board's
+  // when left out). Another hub knows this hub's owner and agents with
+  // this hub's ID as origin, and its own owner and agents with none, just
+  // as this hub knows its own: there, an actor without origin is never
+  // the user, whatever its kind and ID.
+  function isMe(a, hub = currentTarget()?.hub) {
     const self = state.self;
-    if (self && state.hubId && a.origin_id === state.hubId && sameActor(a, { ...self, origin_id: state.hubId })) return true;
-    return sameActor(a, state.you) || sameActor(a, self);
+    if (!a || !a.name || !self) return false;
+    if (!hub) return sameActor(a, self);
+    return !!state.hubId && sameActor(a, { ...self, origin_id: state.hubId });
   }
 
   // consoleControl is console name's entry in the shown device's Control.
@@ -5321,7 +5327,7 @@
     if (whole) return [known || SOMEONE];
     const out = [];
     for (const c of cons) {
-      if (c.holder && !out.some((a) => a.name === c.holder.name && a.kind === c.holder.kind)) out.push(c.holder);
+      if (c.holder && !out.some((a) => sameActor(a, c.holder))) out.push(c.holder);
     }
     if (cons.some((c) => c.state !== "free" && !c.holder)) out.push(SOMEONE);
     return out;
@@ -5332,18 +5338,18 @@
     const holders = holdersOf(ctl);
     if (!holders.length) return t("Nobody has control");
     if (ctl.state === "human" || ctl.state === "agent") {
-      return isMe(holders[0]) ? t("You have the whole board") : t("{who} has the whole board", { who: who(holders[0], hub) });
+      return isMe(holders[0], hub) ? t("You have the whole board") : t("{who} has the whole board", { who: who(holders[0], hub) });
     }
     return (ctl.consoles || []).filter((c) => c.state !== "free")
-      .map((c) => (isMe(c.holder) ? t("You have {what}", { what: c.name }) : t("{who} has {what}", { who: who(c.holder || SOMEONE, hub), what: c.name }))).join("; ");
+      .map((c) => (isMe(c.holder, hub) ? t("You have {what}", { what: c.name }) : t("{who} has {what}", { who: who(c.holder || SOMEONE, hub), what: c.name }))).join("; ");
   }
 
   // holderLabel is the short text of a control pill: Free, You, or the
   // holder.
   function holderLabel(h, hub = currentTarget()?.hub) {
     if (!h) return t("Free");
-    if (isMe(h)) return t("You");
-    return h.kind === "agent" ? t("AI: {name}", { name: actorName(h) }) : shortName(h, hub);
+    if (isMe(h, hub)) return t("You");
+    return h.kind === "agent" ? t("AI: {name}", { name: actorName(h, hub) }) : shortName(h, hub);
   }
 
   // managesConsole says the user may take console name of the shown device
@@ -5426,17 +5432,17 @@
   function who(a, hub = currentTarget()?.hub) {
     if (!a) return t("Nobody");
     if (!a.name) return t("Someone");
-    if (a.kind === "agent") return t("AI agent \"{name}\"", { name: actorName(a) });
+    if (a.kind === "agent") return t("AI agent \"{name}\"", { name: actorName(a, hub) });
     const bench = benchOf(a, hub);
     if (bench !== null) return bench ? t("The person at {hub}'s bench machine", { hub: bench }) : t("The person at the bench machine");
-    return actorName(a);
+    return actorName(a, hub);
   }
 
   function shortName(a, hub = currentTarget()?.hub) {
     if (!a.name) return t("Someone");
     const bench = benchOf(a, hub);
     if (bench !== null) return bench ? t("Bench PC ({hub})", { hub: bench }) : t("Bench PC");
-    return actorName(a);
+    return actorName(a, hub);
   }
 
   // benchOf says whose bench machine actor a, the person on a GDB port,
@@ -5446,11 +5452,14 @@
     return a.id === "local" && !a.origin_id ? hub || "" : null;
   }
 
-  // actorName is a's name, with @hub for an owner or agent of another hub.
-  // An owner who goes by their hub's name is that hub's name alone.
-  function actorName(a) {
-    if (!a.origin) return a.name;
-    return a.kind === "human" && a.name === a.origin ? a.origin : `${a.name}@${a.origin}`;
+  // actorName is a's name, with @hub for an owner or agent of another hub:
+  // the hub a comes from, or for one without origin on a board of hub
+  // (another hub's name, "" for this hub's own), that hub. An owner who
+  // goes by their hub's name is that hub's name alone.
+  function actorName(a, hub = "") {
+    const origin = a.origin || (a.origin_id ? "" : hub);
+    if (!origin) return a.name;
+    return a.kind === "human" && a.name === origin ? origin : `${a.name}@${origin}`;
   }
 
   // browserKey says whether a key belongs to the browser rather than the
@@ -5502,7 +5511,7 @@
     const pill = $("control");
     pill.className = "pill control";
     if (h) pill.classList.add(name ? consoleControl(name).state : state.control.state);
-    pill.textContent = !h ? t("Free") : isMe(h) ? t("You have control") : h.kind === "agent" ? t("AI: {name}", { name: actorName(h) }) : t("{who} has control", { who: shortName(h) });
+    pill.textContent = !h ? t("Free") : isMe(h) ? t("You have control") : h.kind === "agent" ? t("AI: {name}", { name: actorName(h, currentTarget()?.hub) }) : t("{who} has control", { who: shortName(h) });
     pill.title = !h
       ? (name ? t("Nobody has control of {name}. Start typing to take it, or let an AI agent acquire it.", { name }) : t("Nobody has control. Start typing to take it, or let an AI agent acquire it."))
       : t("{control}.", { control: controlText(state.control) });
@@ -5602,17 +5611,20 @@
     }
   }
 
+  // addEvent adds event e to list: the shown device's timeline, whose
+  // actors its hub reports, unless another list of this hub's own is given.
   function addEvent(e, list = $("timeline")) {
-    list.appendChild(eventItem(e));
+    list.appendChild(eventItem(e, false, list.id === "timeline" ? currentTarget()?.hub || "" : ""));
     while (list.children.length > 300) list.firstChild.remove();
     list.scrollTop = list.scrollHeight;
   }
 
-  // eventItem is event e as an item of a timeline: when, who and what.
-  function eventItem(e, long) {
+  // eventItem is event e as an item of a timeline: when, who and what. hub
+  // is the hub that reported it, "" for this hub.
+  function eventItem(e, long, hub = "") {
     const li = document.createElement("li");
     if (e.actor) li.classList.add(e.actor.kind);
-    const name = e.actor ? (e.actor.kind === "agent" ? t("AI {name}", { name: actorName(e.actor) }) : shortName(e.actor)) : t("system");
+    const name = e.actor ? (e.actor.kind === "agent" ? t("AI {name}", { name: actorName(e.actor, hub) }) : shortName(e.actor, hub)) : t("system");
     const meta = el("div", "meta-line");
     const time = new Date(e.time);
     meta.append(el("span", "", long ? time.toLocaleString() : time.toLocaleTimeString()), el("span", "who", name), el("span", "", e.kind));
@@ -5723,9 +5735,11 @@
     if (state.ble.open) renderBLEDetail(state.ble.open);
   }
 
+  // ownerName names who connected a Bluetooth device: always this hub's
+  // adapter, whatever board is shown.
   function ownerName(a) {
-    if (isMe(a)) return t("you");
-    return a.kind === "agent" ? t("AI {name}", { name: a.name }) : shortName(a);
+    if (isMe(a, "")) return t("you");
+    return a.kind === "agent" ? t("AI {name}", { name: actorName(a) }) : shortName(a, "");
   }
 
   // ago says how long ago time was: "12 s", "3 min" or "1 h 5 min".
@@ -5751,7 +5765,7 @@
     for (const c of conns) {
       const row = el("div", "ble-row" + (c.address === state.ble.open ? " picked" : ""));
       const badge = el("span", "badge " + c.owner.kind, ownerName(c.owner));
-      badge.title = t("Connected by {who}", { who: who(c.owner) });
+      badge.title = t("Connected by {who}", { who: who(c.owner, "") });
       const subs = c.subscribed && c.subscribed.length ? " · " + t("notifications from {n}", { n: c.subscribed.length }) : "";
       row.append(
         el("span", "ble-name", c.name || t("(no name)")),
@@ -5764,7 +5778,7 @@
       details.type = "button";
       details.onclick = () => (c.address === state.ble.open ? closeBLEDetail() : openBLEDetail(c.address));
       actions.append(details);
-      if (!viewer && (isMe(c.owner) || (state.you && state.you.kind === "human"))) {
+      if (!viewer && (isMe(c.owner, "") || (state.self && state.self.kind === "human"))) {
         const off = el("button", "btn small danger", t("Disconnect"));
         off.type = "button";
         off.onclick = () => disconnectBLE(c);
@@ -5776,7 +5790,7 @@
   }
 
   async function disconnectBLE(c) {
-    if (!isMe(c.owner) && !confirm(t("Disconnect {device}? {who} connected to it and is told who ended it.", { device: c.name || c.address, who: who(c.owner) }))) return;
+    if (!isMe(c.owner, "") && !confirm(t("Disconnect {device}? {who} connected to it and is told who ended it.", { device: c.name || c.address, who: who(c.owner, "") }))) return;
     try {
       await api("POST", `/api/v1/ble/devices/${encodeURIComponent(c.address)}/disconnect`);
       toast(t("Disconnected"));

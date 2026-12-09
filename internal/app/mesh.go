@@ -35,6 +35,9 @@ type meshRemote struct{ n *mesh.Node }
 // Self is this hub's name in the mesh; empty when it is in none.
 func (r meshRemote) Self() string { return r.n.Self() }
 
+// SelfID is this hub's ID.
+func (r meshRemote) SelfID() string { return r.n.ID() }
+
 // Hubs lists the hubs this one can reach, and names in conflict.
 func (r meshRemote) Hubs() []api.Hub {
 	hs := r.n.Hubs()
