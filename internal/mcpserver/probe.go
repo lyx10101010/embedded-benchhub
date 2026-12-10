@@ -35,6 +35,11 @@ Boards with a debug probe (list_targets shows "probe"):
   control from you, and while it is attached every probe tool fails with
   code "debugger_attached" (probe_status shows who). Wait for the person;
   the consoles stay readable.
+- A probe can reach several cores of one chip (list_targets shows
+  "cores", for example main and net). Every probe tool takes "core";
+  leave it out for the main core. Each core's RTT is its own console
+  ("rtt-net"). Flashing or erasing one core pauses the others meanwhile;
+  on chips whose cores share one flash it also changes the others'.
 - Addresses and values are strings like "0x20000000".`
 
 // flashInstructions extend probeInstructions when agents may flash.
@@ -57,9 +62,12 @@ const noFlashInstructions = `
 
 type probeIn struct {
 	Target string `json:"target,omitempty" jsonschema:"board name, or hub/board for a board of another hub; may be omitted when this hub has only one board"`
+	Core   string `json:"core,omitempty" jsonschema:"a core of the board's probe as list_targets names it, for example net; omit for the main core"`
 }
 
-func (t *tools) probeTarget(a target.Actor, name string) (*target.Target, target.Probe, error) {
+// probeTarget finds the board and its probe, and refuses a core the probe
+// does not reach before anything else happens.
+func (t *tools) probeTarget(a target.Actor, name, core string) (*target.Target, target.Probe, error) {
 	tg, err := t.lookup(a, name)
 	if err != nil {
 		return nil, nil, err
@@ -68,7 +76,31 @@ func (t *tools) probeTarget(a target.Actor, name string) (*target.Target, target
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := tg.CheckProbeCore(core); err != nil {
+		return nil, nil, err
+	}
 	return tg, p, nil
+}
+
+// probeStatusText is the status the probe tools show: the probe's, or the
+// core's when the call named one.
+func probeStatusText(tg *target.Target, p target.Probe, a target.Actor, core string) (string, error) {
+	if core == "" {
+		return asJSON(p.Status()), nil
+	}
+	st, err := tg.ProbeCoreStatus(a, core)
+	if err != nil {
+		return "", err
+	}
+	return asJSON(st), nil
+}
+
+// onCore names a core other than the main one in a tool's answer.
+func onCore(core string) string {
+	if core == "" || core == target.MainCore {
+		return ""
+	}
+	return " on core " + core
 }
 
 func (t *tools) registerFlash(s *mcp.Server) {
@@ -115,11 +147,11 @@ func (t *tools) probeMonitor(ctx context.Context, req *mcp.CallToolRequest, in m
 	if strings.TrimSpace(in.Command) == "" {
 		return nil, nil, badArgs("command is required")
 	}
-	tg, _, err := t.probeTarget(a, in.Target)
+	tg, _, err := t.probeTarget(a, in.Target, in.Core)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	out, err := tg.ProbeMonitor(ctx, a, "", in.Command)
+	out, err := tg.ProbeMonitor(ctx, a, in.Core, in.Command)
 	if err != nil {
 		return nil, nil, toolErr(err, out)
 	}
@@ -140,11 +172,11 @@ func (t *tools) probeLog(_ context.Context, req *mcp.CallToolRequest, in probeLo
 		return nil, nil, err
 	}
 	a := who.Actor
-	tg, _, err := t.probeTarget(a, in.Target)
+	tg, _, err := t.probeTarget(a, in.Target, in.Core)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	log, err := tg.ProbeLog(a, "")
+	log, err := tg.ProbeLog(a, in.Core)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -165,14 +197,18 @@ func (t *tools) probeStatus(_ context.Context, req *mcp.CallToolRequest, in prob
 		return nil, nil, err
 	}
 	a := who.Actor
-	tg, p, err := t.probeTarget(a, in.Target)
+	tg, p, err := t.probeTarget(a, in.Target, in.Core)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
 	if err := tg.MayRead(a, ""); err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	return text(asJSON(p.Status())), nil, nil
+	out, err := probeStatusText(tg, p, a, in.Core)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	return text(out), nil, nil
 }
 
 type flashIn struct {
@@ -189,7 +225,7 @@ func (t *tools) probeFlash(ctx context.Context, req *mcp.CallToolRequest, in fla
 		return nil, nil, err
 	}
 	a := who.Actor
-	tg, _, err := t.probeTarget(a, in.Target)
+	tg, _, err := t.probeTarget(a, in.Target, in.Core)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -228,12 +264,12 @@ func (t *tools) probeFlash(ctx context.Context, req *mcp.CallToolRequest, in fla
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	log, err := tg.ProbeFlash(ctx, a, "", f.Path, addr, f.Name)
+	log, err := tg.ProbeFlash(ctx, a, in.Core, f.Path, addr, f.Name)
 	if err != nil {
 		return nil, nil, toolErr(err, log)
 	}
-	return text(fmt.Sprintf("flashed %s (%d bytes, file_id %s); the CPU was reset and runs the new firmware%s",
-		f.Name, f.Size, f.ID, flasherOutput(log, 30))), nil, nil
+	return text(fmt.Sprintf("flashed %s%s (%d bytes, file_id %s); the CPU was reset and runs the new firmware%s",
+		f.Name, onCore(in.Core), f.Size, f.ID, flasherOutput(log, 30))), nil, nil
 }
 
 func (t *tools) probeErase(ctx context.Context, req *mcp.CallToolRequest, in probeIn) (*mcp.CallToolResult, any, error) {
@@ -242,15 +278,19 @@ func (t *tools) probeErase(ctx context.Context, req *mcp.CallToolRequest, in pro
 		return nil, nil, err
 	}
 	a := who.Actor
-	tg, _, err := t.probeTarget(a, in.Target)
+	tg, _, err := t.probeTarget(a, in.Target, in.Core)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	log, err := tg.ProbeErase(ctx, a, "")
+	log, err := tg.ProbeErase(ctx, a, in.Core)
 	if err != nil {
 		return nil, nil, toolErr(err, log)
 	}
-	return text("chip erased" + flasherOutput(log, 15)), nil, nil
+	what := "chip erased"
+	if c := onCore(in.Core); c != "" {
+		what = "flash of core " + in.Core + " erased"
+	}
+	return text(what + flasherOutput(log, 15)), nil, nil
 }
 
 type resetIn struct {
@@ -259,37 +299,41 @@ type resetIn struct {
 }
 
 func (t *tools) probeReset(ctx context.Context, req *mcp.CallToolRequest, in resetIn) (*mcp.CallToolResult, any, error) {
-	return t.runControl(ctx, req, in.Target, func(tg *target.Target, a target.Actor) error {
-		return tg.ProbeReset(ctx, a, "", in.Halt)
+	return t.runControl(ctx, req, in.probeIn, func(tg *target.Target, a target.Actor) error {
+		return tg.ProbeReset(ctx, a, in.Core, in.Halt)
 	})
 }
 
 func (t *tools) probeHalt(ctx context.Context, req *mcp.CallToolRequest, in probeIn) (*mcp.CallToolResult, any, error) {
-	return t.runControl(ctx, req, in.Target, func(tg *target.Target, a target.Actor) error {
-		return tg.ProbeHalt(ctx, a, "")
+	return t.runControl(ctx, req, in, func(tg *target.Target, a target.Actor) error {
+		return tg.ProbeHalt(ctx, a, in.Core)
 	})
 }
 
 func (t *tools) probeGo(ctx context.Context, req *mcp.CallToolRequest, in probeIn) (*mcp.CallToolResult, any, error) {
-	return t.runControl(ctx, req, in.Target, func(tg *target.Target, a target.Actor) error {
-		return tg.ProbeGo(ctx, a, "")
+	return t.runControl(ctx, req, in, func(tg *target.Target, a target.Actor) error {
+		return tg.ProbeGo(ctx, a, in.Core)
 	})
 }
 
-func (t *tools) runControl(_ context.Context, req *mcp.CallToolRequest, name string, op func(*target.Target, target.Actor) error) (*mcp.CallToolResult, any, error) {
+func (t *tools) runControl(_ context.Context, req *mcp.CallToolRequest, in probeIn, op func(*target.Target, target.Actor) error) (*mcp.CallToolResult, any, error) {
 	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
 	a := who.Actor
-	tg, p, err := t.probeTarget(a, name)
+	tg, p, err := t.probeTarget(a, in.Target, in.Core)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
 	if err := op(tg, a); err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	return text(asJSON(p.Status())), nil, nil
+	out, err := probeStatusText(tg, p, a, in.Core)
+	if err != nil {
+		return nil, nil, toolErr(err, "")
+	}
+	return text(out), nil, nil
 }
 
 type readMemIn struct {
@@ -304,7 +348,7 @@ func (t *tools) probeReadMemory(ctx context.Context, req *mcp.CallToolRequest, i
 		return nil, nil, err
 	}
 	a := who.Actor
-	tg, _, err := t.probeTarget(a, in.Target)
+	tg, _, err := t.probeTarget(a, in.Target, in.Core)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -312,7 +356,7 @@ func (t *tools) probeReadMemory(ctx context.Context, req *mcp.CallToolRequest, i
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	b, err := tg.ProbeReadMemory(ctx, a, "", addr, in.Length)
+	b, err := tg.ProbeReadMemory(ctx, a, in.Core, addr, in.Length)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -331,7 +375,7 @@ func (t *tools) probeWriteMemory(ctx context.Context, req *mcp.CallToolRequest, 
 		return nil, nil, err
 	}
 	a := who.Actor
-	tg, _, err := t.probeTarget(a, in.Target)
+	tg, _, err := t.probeTarget(a, in.Target, in.Core)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -343,7 +387,7 @@ func (t *tools) probeWriteMemory(ctx context.Context, req *mcp.CallToolRequest, 
 	if err != nil {
 		return nil, nil, badArgs("data must be hex bytes, for example \"efbeadde\"")
 	}
-	if err := tg.ProbeWriteMemory(ctx, a, "", addr, data); err != nil {
+	if err := tg.ProbeWriteMemory(ctx, a, in.Core, addr, data); err != nil {
 		return nil, nil, toolErr(err, "")
 	}
 	return text(fmt.Sprintf("wrote %d bytes at 0x%08x", len(data), addr)), nil, nil
@@ -355,11 +399,11 @@ func (t *tools) probeRegisters(ctx context.Context, req *mcp.CallToolRequest, in
 		return nil, nil, err
 	}
 	a := who.Actor
-	tg, _, err := t.probeTarget(a, in.Target)
+	tg, _, err := t.probeTarget(a, in.Target, in.Core)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	regs, err := tg.ProbeRegisters(ctx, a, "")
+	regs, err := tg.ProbeRegisters(ctx, a, in.Core)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -383,7 +427,7 @@ func (t *tools) probeWriteRegister(ctx context.Context, req *mcp.CallToolRequest
 		return nil, nil, err
 	}
 	a := who.Actor
-	tg, _, err := t.probeTarget(a, in.Target)
+	tg, _, err := t.probeTarget(a, in.Target, in.Core)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -391,7 +435,7 @@ func (t *tools) probeWriteRegister(ctx context.Context, req *mcp.CallToolRequest
 	if err != nil {
 		return nil, nil, badArgs("bad value %q: give a number, like \"0x20001000\"", in.Value)
 	}
-	if err := tg.ProbeWriteRegister(ctx, a, "", in.Name, v); err != nil {
+	if err := tg.ProbeWriteRegister(ctx, a, in.Core, in.Name, v); err != nil {
 		return nil, nil, toolErr(err, "")
 	}
 	return text(fmt.Sprintf("%s = 0x%x", strings.ToLower(in.Name), v)), nil, nil

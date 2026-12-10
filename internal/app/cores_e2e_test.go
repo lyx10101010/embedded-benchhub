@@ -4,6 +4,7 @@ package app
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -304,5 +305,73 @@ func TestCoreRoutes(t *testing.T) {
 	b.json("PUT", "/api/v1/admin/targets/dk", "", device, 200)
 	if code, body := b.call("POST", p+"/cores/net/halt", agentSecret, nil); code != 403 || !strings.Contains(string(body), `"code":"forbidden"`) {
 		t.Fatalf("a viewing agent halted net: %d %s", code, body)
+	}
+}
+
+func TestMCPCoreArgument(t *testing.T) {
+	b, tg := connectedTwoCoreBoard(t, nil)
+	waitCore(t, tg, "net", "ready")
+	b.json("PATCH", "/api/v1/admin/settings", "", map[string]any{"mcp_tools_on": []string{"flash"}}, 200)
+	cs := (&bench{t: t, srv: b.srv, app: b.app}).mcp(agentSecret)
+	net := func(args map[string]any) map[string]any {
+		args["target"], args["core"] = "dk", "net"
+		return args
+	}
+	mustCall := func(tool string, args map[string]any) string {
+		t.Helper()
+		out, isErr := call(t, cs, tool, args)
+		if isErr {
+			t.Fatalf("%s %v: %s", tool, args, out)
+		}
+		return out
+	}
+	mustCall("acquire_control", map[string]any{"target": "dk"})
+	mustCall("probe_halt", net(map[string]any{}))
+	if out := mustCall("probe_status", net(map[string]any{})); !strings.Contains(out, `"run": "halted"`) || !strings.Contains(out, `"name": "net"`) {
+		t.Fatalf("probe_status of net: %s", out)
+	}
+	if out := mustCall("probe_status", map[string]any{"target": "dk"}); !strings.Contains(out, `"run": "running"`) || !strings.Contains(out, `"cores"`) {
+		t.Fatalf("probe_status of the main core: %s", out)
+	}
+	fw := base64.StdEncoding.EncodeToString([]byte("NET-FW"))
+	if out := mustCall("probe_flash", net(map[string]any{"content_base64": fw, "file_name": "net.bin", "address": "0x01000000"})); !strings.Contains(out, "flashed net.bin") {
+		t.Fatalf("probe_flash on net: %s", out)
+	}
+	waitCore(t, tg, "net", "ready")
+	if out := mustCall("probe_read_memory", net(map[string]any{"address": "0x01000000", "length": 6})); !strings.Contains(out, "|NET-FW|") {
+		t.Fatalf("probe_read_memory on net: %s", out)
+	}
+	mustCall("probe_reset", net(map[string]any{"halt": true}))
+	mustCall("probe_registers", net(map[string]any{}))
+	mustCall("probe_write_register", net(map[string]any{"name": "r3", "value": "0x1"}))
+	mustCall("probe_write_memory", net(map[string]any{"address": "0x20000000", "data": "efbeadde"}))
+	mustCall("probe_monitor", net(map[string]any{"command": "go"}))
+	if out := mustCall("probe_log", net(map[string]any{})); !strings.Contains(out, "nRF5340_xxAA_NET") {
+		t.Fatalf("probe_log of net: %s", out)
+	}
+	mustCall("probe_go", net(map[string]any{}))
+	mustCall("probe_erase", net(map[string]any{}))
+	out, isErr := call(t, cs, "probe_go", map[string]any{"target": "dk", "core": "nope"})
+	if !isErr || !strings.Contains(out, "no_such_core") || !strings.Contains(out, "its cores are: main, net") {
+		t.Fatalf("an unknown core: %v %s", isErr, out)
+	}
+	if out := mustCall("list_targets", map[string]any{}); !strings.Contains(out, `rtt-net`) || !strings.Contains(out, `"cores"`) {
+		t.Fatalf("list_targets: %s", out)
+	}
+}
+
+func TestMCPSingleCoreStatusHasNoCores(t *testing.T) {
+	tools := fakeJLink(t)
+	b := newEmptyBench(t)
+	b.json("POST", "/api/v1/admin/targets", "", map[string]any{"name": "nrf-01", "consoles": []any{},
+		"probe": map[string]any{"device": "nRF54L10_M33", "tools_dir": tools}}, 201)
+	tg, _ := b.app.Registry.Get("nrf-01")
+	b.json("POST", "/api/v1/targets/nrf-01/connect", "", nil, 200)
+	waitProbe(t, tg, "ready")
+	cs := (&bench{t: t, srv: b.srv, app: b.app}).mcp(agentSecret)
+	for _, tool := range []string{"probe_status", "list_targets"} {
+		if out, _ := call(t, cs, tool, map[string]any{"target": "nrf-01"}); strings.Contains(out, `"cores"`) {
+			t.Fatalf("%s shows cores for a single-core probe: %s", tool, out)
+		}
 	}
 }
