@@ -493,6 +493,13 @@
             <option value="STM32F103C8"><option value="STM32F407VG"><option value="STM32L476RG"><option value="STM32H743ZI">
             <option value="ESP32-C3"><option value="RP2040_M0_0"><option value="ATSAMD21G18">
           </datalist>
+          <fieldset class="cores jl-only" id="f-cores">
+            <legend>Other cores on this probe</legend>
+            <small>For a chip with more cores on the same J-Link, such as the nRF5340's network core. The cores take turns on the J-Link, and only the main core above shows RTT.</small>
+            <div id="f-cores-rows"></div>
+            <button type="button" class="btn small" id="f-core-add">Add a core</button>
+          </fieldset>
+          <datalist id="core-devices"><option value="nRF5340_xxAA_NET"></datalist>
           <details class="advanced" id="probe-advanced">
             <summary>Advanced</summary>
             <div class="grid2">

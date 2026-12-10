@@ -668,6 +668,7 @@
   document.querySelectorAll('input[name="driver"]').forEach((r) => (r.onchange = () => setDriver(currentDriver())));
   $("f-probe").onchange = syncProbeFields;
   $("f-pkind").onchange = syncProbeFields;
+  $("f-core-add").onclick = () => addCoreRow().querySelector(".core-name").focus();
   $("f-otarget").addEventListener("input", syncRTTField);
   $("f-oadapter").onchange = syncProbeFields;
   $("f-jspeed").onchange = () => ($("f-jspeed-custom").hidden = $("f-jspeed").value !== "custom");
@@ -2307,6 +2308,8 @@
     $("f-jflasher").value = (p && p.flasher) || "";
     $("f-nrfutil").value = (p && p.nrfutil) || "";
     $("f-jgdb").value = (p && p.gdb_port) || "";
+    $("f-cores-rows").replaceChildren();
+    for (const c of (p && p.cores) || []) addCoreRow(c);
     const ocd = !!p && p.driver === "openocd";
     $("f-pkind").value = ocd ? "openocd" : "jlink";
     const adapter = ocd ? p.adapter || "" : "interface/stlink.cfg";
@@ -2702,6 +2705,42 @@
     if (on && !first.value) first.focus();
   }
 
+  // addCoreRow adds a row for another core of the probe's chip to the
+  // device editor, filled from c (a config.ProbeCore).
+  function addCoreRow(c = {}) {
+    const field = (label, input, hint) => {
+      const l = el("label", "field");
+      l.append(el("span", "", label), input);
+      if (hint) l.append(el("small", "", hint));
+      return l;
+    };
+    const input = (cls, value, placeholder) => {
+      const n = el("input", cls);
+      Object.assign(n, { value, placeholder, autocomplete: "off", spellcheck: false });
+      return n;
+    };
+    const name = input("core-name", c.name || "", "net");
+    const device = input("core-device", c.device || "", "nRF5340_xxAA_NET");
+    device.setAttribute("list", "core-devices");
+    const gdb = input("core-gdb", c.gdb_port || "", t("Automatic"));
+    Object.assign(gdb, { type: "number", min: -1, max: 65535, inputMode: "numeric" });
+    const grid = el("div", "grid2");
+    grid.append(field(t("Core name"), name, t("Tools and the API call the core by it.")),
+      field(t("Target chip"), device, t("The core's name in J-Link's device list.")));
+    const adv = el("details", "advanced");
+    adv.append(el("summary", "", t("Advanced")),
+      field(t("GDB port for people"), gdb, t("Where your own GDB attaches to this core. -1 turns it off.")));
+    const remove = el("button", "btn small", t("Remove core"));
+    remove.type = "button";
+    const actions = el("div", "core-row-actions");
+    actions.append(remove);
+    const row = el("div", "core-row");
+    remove.onclick = () => row.remove();
+    row.append(grid, adv, actions);
+    $("f-cores-rows").append(row);
+    return row;
+  }
+
   // syncRTTField hides the RTT setting for an ESP32 through OpenOCD, which
   // has none (config.Probe.RTTEnabled).
   function syncRTTField() {
@@ -2844,6 +2883,13 @@
         flasher: $("f-jflasher").value,
         nrfutil: $("f-nrfutil").value.trim(),
         gdb_port: Number($("f-jgdb").value) || 0,
+        cores: [...$("f-cores-rows").querySelectorAll(".core-row")]
+          .map((r) => ({
+            name: r.querySelector(".core-name").value.trim(),
+            device: r.querySelector(".core-device").value.trim(),
+            gdb_port: Number(r.querySelector(".core-gdb").value) || 0,
+          }))
+          .filter((c) => c.name || c.device),
       };
       if (!body.probe.device) return deviceError("probe", t("Enter the target chip's J-Link name, for example nRF54L10_M33."));
       if (!(speed > 0)) return deviceError("probe", t("Enter the J-Link speed in kHz."));

@@ -2178,3 +2178,47 @@ func TestSidebarFoldsHubGroups(t *testing.T) {
 		}
 	}
 }
+
+// TestProbeCoresEditor checks that the device editor edits a J-Link's
+// other cores and sends them with the probe, so saving a device keeps them.
+func TestProbeCoresEditor(t *testing.T) {
+	data, err := files.ReadFile("static/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	editor := pageSection(t, string(data), "devices")
+	start := strings.Index(editor, `id="d-probe"`)
+	if start < 0 {
+		t.Fatal("the device editor has no probe panel")
+	}
+	probe := editor[start:]
+	if end := strings.Index(probe, `<section class="d-panel"`); end >= 0 {
+		probe = probe[:end]
+	}
+	for _, id := range []string{"f-cores", "f-cores-rows", "f-core-add", "core-devices"} {
+		if !strings.Contains(probe, `id="`+id+`"`) {
+			t.Errorf("the probe panel lacks #%s", id)
+		}
+	}
+	list := regexp.MustCompile(`(?s)<datalist id="core-devices">(.*?)</datalist>`).FindStringSubmatch(probe)
+	if list == nil {
+		t.Fatal("no core-devices datalist")
+	}
+	opts := regexp.MustCompile(`<option value="([^"]+)"`).FindAllStringSubmatch(list[1], -1)
+	if len(opts) != 1 || opts[0][1] != "nRF5340_xxAA_NET" {
+		t.Errorf("core-devices lists %v, want only nRF5340_xxAA_NET", opts)
+	}
+	js, err := files.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(js)
+	i := strings.Index(s, `driver: "jlink",`)
+	if i < 0 {
+		t.Fatal("app.js builds no J-Link probe body")
+	}
+	body := s[i : i+strings.Index(s[i:], "};")]
+	if !strings.Contains(body, "cores:") {
+		t.Error("the J-Link probe body sent on save has no cores")
+	}
+}
