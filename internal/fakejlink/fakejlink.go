@@ -454,7 +454,14 @@ func nrfutil(args []string) int {
 		logf("nrfutil recover sn=%s json=%v%s", sn, asJSON, coreNote)
 		emit("task_end", map[string]any{"task": task, "result": "success", "message": "Recovered"})
 	case "reset":
-		logf("nrfutil reset sn=%s", sn)
+		if refuseOverlap() {
+			return 1
+		}
+		if err := os.Remove(failResetPath()); err == nil {
+			begin("reset")
+			return fail("Failed to reset the device")
+		}
+		logf("nrfutil reset sn=%s%s", sn, coreNote)
 	default:
 		fmt.Fprintln(os.Stderr, "Error: unknown subcommand", args[1])
 		return 2
@@ -485,6 +492,11 @@ func isProtected(core string) bool {
 	_, err := os.Stat(protectedPath(core))
 	return err == nil
 }
+
+// FailReset makes the next "nrfutil device reset" fail.
+func FailReset() error { return os.WriteFile(failResetPath(), nil, 0o644) }
+
+func failResetPath() string { return filepath.Join(stateDir(), "fail-reset") }
 
 // FailNrfutil makes the next n runs of the fake nrfutil fail the way the real
 // one does when it cannot identify the chip.

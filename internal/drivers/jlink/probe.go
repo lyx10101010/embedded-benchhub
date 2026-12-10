@@ -749,8 +749,17 @@ func (p *Probe) Flash(ctx context.Context, file string, addr uint64) (string, er
 		defer remove()
 		args := append([]string{"device", "program", "--firmware", hexFile,
 			"--options", "chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE,reset=RESET_SYSTEM"}, p.nrfutilSelect()...)
-		args = append(args, nrfutilCore(p.cfg.Device)...)
-		log, err := p.offline(ctx, "flashing", RunRunning, prog, append(args, "--json"), nrfutilLog, noFamily, nil)
+		core := nrfutilCore(p.cfg.Device)
+		job := flasherJob{prog: prog, args: append(append(args, core...), "--json"), format: nrfutilLog, again: noFamily}
+		if len(core) > 0 {
+			// The application's firmware talks to this core (on the
+			// nRF5340 its Bluetooth host to the controller here), and
+			// would stay connected to the core's old run: restart it
+			// too, the way west flash ends with a reset of the chip.
+			job.then = [][]string{append(append([]string{"device", "reset"}, p.nrfutilSelect()...), "--json")}
+			job.thenWhat = "restarting the application core"
+		}
+		log, err := p.offline(ctx, "flashing", RunRunning, job)
 		if err != nil && protectedRE.MatchString(log) {
 			// Flashing never recovers on its own: on the nRF5340 that
 			// would erase the other core too.
@@ -778,7 +787,8 @@ func (p *Probe) Erase(ctx context.Context) (string, error) {
 	if kind == FlasherNrfutil {
 		args := append([]string{"device", "erase", "--all"}, p.nrfutilSelect()...)
 		args = append(args, nrfutilCore(p.cfg.Device)...)
-		return p.offline(ctx, "erasing", RunUnknown, prog, append(args, "--json"), nrfutilLog, noFamily, p.recoverProtected)
+		return p.offline(ctx, "erasing", RunUnknown, flasherJob{prog: prog, args: append(args, "--json"), format: nrfutilLog,
+			again: noFamily, instead: p.recoverProtected})
 	}
 	return p.commander(ctx, prog, "erasing", []string{"erase", "exit"}, RunUnknown)
 }
@@ -903,7 +913,7 @@ func (p *Probe) commander(ctx context.Context, prog, what string, script []strin
 		args = append(args, "-USB", sn)
 	}
 	args = append(args, "-CommandFile", f.Name())
-	log, err := p.offline(ctx, what, after, prog, args, cleanLog, nil, nil)
+	log, err := p.offline(ctx, what, after, flasherJob{prog: prog, args: args, format: cleanLog})
 	if err != nil && unknownDevice(log) {
 		return log, p.unknownDeviceErr(p.Status().Software)
 	}
@@ -922,15 +932,29 @@ var noFamilyRE = regexp.MustCompile(`(?i)unable to recognize the device|unknown 
 // board fails the second time too.
 func noFamily(log string) bool { return noFamilyRE.MatchString(log) }
 
-// offline stops the GDB server of every core on the probe, runs prog and
-// starts the servers again; it waits only for this core's server. The
-// output comes back through format, and is kept for Log. When prog fails and
-// again says so about its output, it is run once more after a short wait;
-// the output then holds both attempts. When prog still fails and instead
-// gives other runs for its output, those run in its place, in order, until
-// one fails; the output then holds every run and, last, instead's note.
-func (p *Probe) offline(ctx context.Context, what, after, prog string, args []string, format func(string) string,
-	again func(log string) bool, instead func(log string) (note string, runs [][]string)) (string, error) {
+// flasherJob is what offline runs: prog, first with args.
+type flasherJob struct {
+	prog string
+	args []string
+	// format turns prog's output into the log.
+	format func(string) string
+	// again tells from the log of a failed run that it is worth one more
+	// try after a short wait; nil for never.
+	again func(log string) bool
+	// instead gives, for a run that still failed, other runs to make in
+	// its place, in order until one fails, and a note for the log.
+	instead func(log string) (note string, runs [][]string)
+	// then are runs after a run that worked, in order until one fails;
+	// thenWhat names them in an error.
+	then     [][]string
+	thenWhat string
+}
+
+// offline stops the GDB server of every core on the probe, runs the job
+// and gives the probe back to the main core; it waits for the main core's
+// server. The output, every run's, is kept for Log.
+func (p *Probe) offline(ctx context.Context, what, after string, job flasherJob) (string, error) {
+	prog, args, format, again, instead := job.prog, job.args, job.format, job.again, job.instead
 	l := p.link
 	l.turnMu.Lock()
 	defer l.turnMu.Unlock()
@@ -1022,6 +1046,20 @@ func (p *Probe) offline(ctx context.Context, what, after, prog string, args []st
 			log += "\n\n" + note
 		}
 	}
+	var thenErr error
+	if runErr == nil {
+		for _, a := range job.then {
+			args = a
+			var out string
+			out, thenErr = run()
+			if out != "" {
+				log += "\n\n" + out
+			}
+			if thenErr != nil {
+				break
+			}
+		}
+	}
 	p.setRun(after)
 	// The main core gets the probe back; the others stand by until they
 	// are used. No server connects to them now, right after the flasher
@@ -1041,6 +1079,9 @@ func (p *Probe) offline(ctx context.Context, what, after, prog string, args []st
 	resumeErr := main.resume(ctx)
 	if runErr != nil {
 		return log, fmt.Errorf("%s failed%s (%v): %s", what, attempts, runErr, proc.LastLines(log, 4))
+	}
+	if thenErr != nil {
+		return log, fmt.Errorf("%s done, but %s failed (%v): %s", what, job.thenWhat, thenErr, proc.LastLines(log, 4))
 	}
 	if resumeErr != nil {
 		return log, fmt.Errorf("%s done, but the J-Link did not reconnect: %w", what, resumeErr)

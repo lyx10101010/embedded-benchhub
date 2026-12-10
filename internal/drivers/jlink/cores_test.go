@@ -417,3 +417,42 @@ func writeBin(t *testing.T, data string) string {
 	}
 	return path
 }
+
+// The main core's firmware talks to the other cores (on the nRF5340 the
+// Bluetooth host to the controller on the network core): flashing another
+// core restarts the main core after it, the way west flash ends with a
+// reset of the whole chip. Flashing the main core restarts only it; its
+// firmware starts the others.
+func TestFlashingACoreRestartsTheMainOne(t *testing.T) {
+	ps, ctx, _, _ := startCores(t, "000000123", nil, netCore)
+	waitState(t, ps[0], StateReady)
+	if _, err := ps[1].Flash(ctx, writeBin(t, "NET"), 0x01000000); err != nil {
+		t.Fatal(err)
+	}
+	fl := fakeLog(t)
+	prog, reset := strings.Index(fl, "nrfutil program"), strings.Index(fl, "nrfutil reset sn=000000123\n")
+	if prog < 0 || reset < prog || !strings.Contains(fl[prog:reset], "core=Network") {
+		t.Fatalf("program the network core, then reset the application core:\n%s", fl)
+	}
+	waitState(t, ps[0], StateReady)
+	before := strings.Count(fakeLog(t), "nrfutil reset")
+	if _, err := ps[0].Flash(ctx, writeBin(t, "APP"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(fakeLog(t), "nrfutil reset"); n != before {
+		t.Fatalf("flashing the main core ran %d more resets", n-before)
+	}
+}
+
+func TestFlashingACoreReportsAFailedRestart(t *testing.T) {
+	ps, ctx, _, _ := startCores(t, "000000123", nil, netCore)
+	waitState(t, ps[0], StateReady)
+	if err := fakejlink.FailReset(); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ps[1].Flash(ctx, writeBin(t, "NET"), 0x01000000)
+	if err == nil || !strings.Contains(err.Error(), "flashing done, but restarting the application core failed") {
+		t.Fatalf("flash with a failed restart: %v", err)
+	}
+	waitState(t, ps[0], StateReady)
+}
