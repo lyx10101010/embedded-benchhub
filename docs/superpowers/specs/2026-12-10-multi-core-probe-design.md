@@ -269,12 +269,18 @@ hubs read it as before. It gains:
   `probe/cores/{core}/flash`, so it would forward an agent's call even with
   its flash switch off. That would break `docs/mesh.md`'s promise that an
   owner who keeps flashing off keeps it off for every hub's agents.
-  - Newer hubs add the core paths to `agentGroup`.
-  - The board's hub also enforces the calling hub's switch, on every flash
-    and erase route, old and new: an agent caller from a hub whose announced
-    `Groups` lack `flash` is refused with `tool_off`.
-  - That refuses nothing that is allowed today, and it keeps the promise
-    whatever the edge's version. (My call.)
+  - Newer hubs add the core paths to `agentGroup`, so they enforce their own
+    switch for them as for `probe/flash`.
+  - The board's hub refuses an agent of another hub on the core flash and
+    erase routes when that agent's own hub (`Actor.OriginID`) announces a
+    version older than the first release with cores, or one that is not a
+    release version: such a hub may have forwarded the call without checking
+    its switch. The refusal is `tool_off` with "hub X is too old to apply its
+    flash setting to cores; update it".
+  - Not the announced `Groups`: a hub without probe hardware does not
+    announce `flash` even when its owner lets agents flash, so checking it
+    would refuse calls that are allowed. (My call, after reading
+    `localGroups`.)
 - **MCP towards an older hub.** An older hub's MCP rejects the undeclared
   `core` argument, so nothing runs; the reply is a `bad_request`, which the
   newer hub turns into `no_such_core` with "hub X does not support cores;
@@ -317,9 +323,11 @@ hubs read it as before. It gains:
 - **mesh e2e**:
   - a secondary-core call to a hub that does not know the route comes back
     as `no_such_core`, and nothing runs on its main core;
-  - an agent of a hub with flashing off is refused `tool_off` on a core
-    flash route by the board's hub, also when the edge forwarded it;
-  - the same for the existing `probe/flash` route.
+  - an agent whose hub announces an older version is refused `tool_off` on
+    a core flash or erase route by the board's hub, even though that hub
+    forwarded it;
+  - an agent of a current hub with flashing off is refused by its own hub
+    on a core flash route, as for `probe/flash`.
 - **web**: the editor round-trips `cores`; the i18n tables have every new
   message.
 - **SSH**: `gdb-<core>` forwarding, and the refusal for an unknown core.
