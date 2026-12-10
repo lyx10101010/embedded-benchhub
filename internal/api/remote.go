@@ -188,7 +188,7 @@ func noCores(resp *http.Response, hub string) {
 	if resp.StatusCode != http.StatusNotFound || strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
 		return
 	}
-	b, _ := json.Marshal(ErrorBody{Error: "hub " + hub + " does not support cores; update it", Code: "no_such_core"})
+	b, _ := json.Marshal(ErrorBody{Error: fmt.Sprintf("hub %s does not support cores; update it", hub), Code: "no_such_core"})
 	_ = resp.Body.Close()
 	resp.Body = io.NopCloser(bytes.NewReader(b))
 	resp.ContentLength = int64(len(b))

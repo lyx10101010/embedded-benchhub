@@ -1748,7 +1748,7 @@ var tVariables = map[string]bool{
 	"SIGNED_OUT":          true,
 	"NOT_WATCHABLE":       true,
 	"b.dataset.title":     true, // a button's title as index.html wrote it (staticAttr)
-	"PROBE_BUSY[p.busy]":  true,
+	"PROBE_BUSY[busy]":    true,
 	"LEVEL_WORDS[l]":      true,
 	"why":                 true, // showAgentToken: tKey literals
 	"l.label":             true, // LAYOUTS: tKey literals
@@ -2220,5 +2220,39 @@ func TestProbeCoresEditor(t *testing.T) {
 	body := s[i : i+strings.Index(s[i:], "};")]
 	if !strings.Contains(body, "cores:") {
 		t.Error("the J-Link probe body sent on save has no cores")
+	}
+}
+
+// TestProbeCoreSwitcher checks that the probe panel switches between a
+// probe's cores, and that every probe call goes to the chosen core.
+func TestProbeCoreSwitcher(t *testing.T) {
+	page := string(mustRead(t, "static/index.html"))
+	box := page[strings.Index(page, `id="probe-box"`):]
+	box = box[:strings.Index(box, `id="power-box"`)]
+	if !strings.Contains(box, `id="probe-cores"`) {
+		t.Error("#probe-box has no #probe-cores")
+	}
+	js := string(mustRead(t, "static/app.js"))
+	start := strings.Index(js, "function probePath(tg, rest")
+	if start < 0 {
+		t.Fatal("app.js has no probePath(tg, rest, …)")
+	}
+	body := js[start : start+strings.Index(js[start:], "\n  }\n")]
+	if !strings.Contains(body, `"/cores/" + encodeURIComponent(core)`) {
+		t.Errorf("probePath does not add the core:\n%s", body)
+	}
+	if n, in := strings.Count(js, "/probe"), strings.Count(body, "/probe"); n != in {
+		t.Errorf("app.js names a probe path %d times outside probePath", n-in)
+	}
+	zh := i18nTable(t)["zh-CN"]
+	for _, key := range []string{
+		"Erase core {core} of {name}? Its firmware will be gone until you flash it again. A read-back protected core is recovered, and recovering the nRF5340's network core erases the application core too.",
+		"Erase the whole chip of {name}? The firmware will be gone until you flash it again. On the nRF5340 this erases the network core too.",
+		"Flash {file} to core {core} of {name}? The main core restarts with it.",
+		"Standby",
+	} {
+		if _, ok := zh[key]; !ok {
+			t.Errorf("i18n.js has no zh-CN for %q", key)
+		}
 	}
 }

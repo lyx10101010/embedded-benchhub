@@ -763,11 +763,11 @@ func (p *Probe) Flash(ctx context.Context, file string, addr uint64) (string, er
 		if err != nil && protectedRE.MatchString(log) {
 			// Flashing never recovers on its own: on the nRF5340 that
 			// would erase the other core too.
-			both := ""
 			if len(nrfutilCore(p.cfg.Device)) > 0 {
-				both = " (for the nRF5340's network core that erases both cores)"
+				err = fmt.Errorf("%w; the core is read-back protected (APPROTECT): erasing the core recovers it (for the nRF5340's network core that erases both cores)", err)
+			} else {
+				err = fmt.Errorf("%w; the core is read-back protected (APPROTECT): erasing the core recovers it", err)
 			}
-			err = fmt.Errorf("%w; the core is read-back protected (APPROTECT): erasing the core recovers it%s", err, both)
 		}
 		return log, err
 	}

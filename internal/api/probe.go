@@ -120,7 +120,7 @@ const firstCoresRelease = "0.11.0"
 type staleHub struct{ hub string }
 
 func (e staleHub) Error() string {
-	return "hub " + e.hub + " is too old to apply its flash setting to cores; update it"
+	return fmt.Sprintf("hub %s is too old to apply its flash setting to cores; update it", e.hub)
 }
 
 func (e staleHub) Unwrap() error { return ErrToolOff }

@@ -37,6 +37,7 @@
   };
 
   const state = {
+    probeCore: {}, // board name → the core its probe panel shows, when not main
     token: "", // the session or personal token every request carries
     you: null,
     self: null, // who whoami says is signed in; you follows each stream's hello
@@ -684,9 +685,20 @@
   $("probe-go").onclick = () => probeAction("go", undefined, t("Running"));
   $("probe-erase").onclick = () => {
     const tg = currentTarget();
-    if (tg && confirm(t("Erase the whole chip of {name}? The firmware will be gone until you flash it again.", { name: tg.name }))) {
-      probeAction("erase", undefined, t("Chip erased"), tKey("Erasing…"));
+    if (!tg || !tg.probe) return;
+    const core = probeCore(tg);
+    if (core !== "main") {
+      if (confirm(t("Erase core {core} of {name}? Its firmware will be gone until you flash it again. A read-back protected core is recovered, and recovering the nRF5340's network core erases the application core too.", { core, name: tg.name }))) {
+        probeAction("erase", undefined, t("Core {core} erased", { core }), tKey("Erasing…"));
+      }
+      return;
     }
+    // On the nRF5340, erasing the application core erases the network
+    // core too.
+    const ask = /^nrf5340/i.test(tg.probe.device || "")
+      ? t("Erase the whole chip of {name}? The firmware will be gone until you flash it again. On the nRF5340 this erases the network core too.", { name: tg.name })
+      : t("Erase the whole chip of {name}? The firmware will be gone until you flash it again.", { name: tg.name });
+    if (confirm(ask)) probeAction("erase", undefined, t("Chip erased"), tKey("Erasing…"));
   };
   $("send-file").onclick = () => openSend();
   $("flash-chip").onclick = openFlash;
@@ -1687,45 +1699,102 @@
     return p.driver === "openocd" ? "OpenOCD" : "J-Link";
   }
 
-  function renderProbe(tg, p) {
+  // probeBusyText says what a probe or core is busy with, from the
+  // server's words.
+  function probeBusyText(busy) {
+    let m;
+    if ((m = /^(flashing|erasing) \(core (.+)\)$/.exec(busy))) {
+      return m[1] === "flashing" ? t("Flashing core {core}…", { core: m[2] }) : t("Erasing core {core}…", { core: m[2] });
+    }
+    if ((m = /^the J-Link is working on core (.+)$/.exec(busy))) return t("J-Link on {core}", { core: m[1] });
+    return PROBE_BUSY[busy] ? t(PROBE_BUSY[busy]) : busy.charAt(0).toUpperCase() + busy.slice(1) + "…";
+  }
+
+  // onTurn tells whether a core waits only because another core of its
+  // probe has the J-Link: a call on it takes the J-Link back.
+  const onTurn = (p) => /^the J-Link is working on core /.test(p.busy || "");
+
+  // probePill is the state pill of a probe or one of its cores; mine
+  // tells whether this page's own work (state.probeBusy) is on it.
+  function probePill(tg, p, mine) {
+    if (mine && state.probeBusy) return { text: t(state.probeBusy), cls: "busy", title: "" };
+    if (onTurn(p)) {
+      const core = p.busy.replace(/^the J-Link is working on core /, "");
+      return { text: probeBusyText(p.busy), cls: "busy", title: t("The J-Link is working on core {core}; using this core takes it back.", { core }) };
+    }
+    if (p.busy) return { text: probeBusyText(p.busy), cls: "busy", title: "" };
+    if (p.debugger) return { text: t("Debugging"), cls: "halted", title: t("{who} has a debugger attached.", { who: p.debugger }) };
+    if (!tg.connected || p.state === "disconnected") {
+      return { text: t("Disconnected"), cls: "", title: t("Connect the device to use the probe. While disconnected, other programs may use it.") };
+    }
+    if (p.state === "standby") {
+      return { text: t("Standby"), cls: "", title: t("Waits for its turn on the J-Link: using this core takes the J-Link from the main core until this core has been idle for a while.") };
+    }
+    if (p.state === "ready") {
+      return { text: p.run === "halted" ? t("Halted") : p.run === "running" ? t("Running") : t("Connected"), cls: p.run === "halted" ? "halted" : "ok", title: "" };
+    }
+    if (p.state === "error") return { text: t("Not connected"), cls: "bad", title: p.last_error || "" };
+    return { text: t("Connecting…"), cls: "busy", title: "" };
+  }
+
+  // probeCore is the core board tg's probe panel shows: the one chosen in
+  // its switcher, or main.
+  function probeCore(tg) {
+    const c = state.probeCore[tg.name];
+    return c && (tg.probe?.cores || []).some((x) => x.name === c) ? c : "main";
+  }
+
+  // renderProbeCores draws the switcher of a probe that reaches several
+  // cores: a tab per core with its state.
+  function renderProbeCores(tg, p) {
+    const box = $("probe-cores");
+    const cores = p.cores || [];
+    box.hidden = !cores.length;
+    const chosen = probeCore(tg);
+    box.replaceChildren(...cores.map((c) => {
+      const pill = probePill(tg, c, c.name === chosen);
+      const b = el("button", "btn small core-tab");
+      b.type = "button";
+      b.setAttribute("role", "tab");
+      b.setAttribute("aria-selected", String(c.name === chosen));
+      b.title = [c.device, pill.title].filter(Boolean).join(" · ");
+      b.append(el("span", "", c.name), el("span", "pill " + pill.cls, pill.text));
+      b.onclick = () => {
+        state.probeCore[tg.name] = c.name;
+        renderProbe(tg, tg.probe);
+      };
+      return b;
+    }));
+  }
+
+  function renderProbe(tg, probe) {
+    renderProbeCores(tg, probe);
+    const core = probeCore(tg);
+    // The panel shows the chosen core: the probe's own status for the
+    // main core, otherwise the core's over the probe's.
+    const p = core === "main" ? probe
+      : { ...probe, busy: "", debugger: "", last_error: "", gdb_port: 0, ...probe.cores.find((c) => c.name === core) };
     const label = $("probe-label");
     label.replaceChildren(probeName(p) + " ", el("b", "", p.device));
     label.title = [p.interface, p.serial && t("S/N {serial}", { serial: p.serial }), p.software, p.flasher && t("Flashes with {flasher}", { flasher: p.flasher })]
       .filter(Boolean).join(" · ");
     const pill = $("probe-state");
-    let text, cls, title = "";
-    if (state.probeBusy || p.busy) {
-      text = state.probeBusy ? t(state.probeBusy) : (PROBE_BUSY[p.busy] ? t(PROBE_BUSY[p.busy]) : p.busy.charAt(0).toUpperCase() + p.busy.slice(1) + "…");
-      cls = "busy";
-    } else if (p.debugger) {
-      text = t("Debugging");
-      cls = "halted";
-      title = t("{who} has a debugger attached.", { who: p.debugger });
-    } else if (!tg.connected || p.state === "disconnected") {
-      text = t("Disconnected");
-      cls = "";
-      title = t("Connect the device to use the probe. While disconnected, other programs may use it.");
-    } else if (p.state === "ready") {
-      text = p.run === "halted" ? t("Halted") : p.run === "running" ? t("Running") : t("Connected");
-      cls = p.run === "halted" ? "halted" : "ok";
-    } else if (p.state === "error") {
-      text = t("Not connected");
-      cls = "bad";
-      title = p.last_error || "";
-    } else {
-      text = t("Connecting…");
-      cls = "busy";
-    }
+    const { text, cls, title } = probePill(tg, p, true);
     pill.className = "pill " + cls;
     pill.textContent = text;
     pill.title = title;
+    // With several cores, their tabs show each one's state.
+    pill.hidden = !!probe.cores?.length;
     $("probe-error").hidden = p.state !== "error" || !p.last_error;
     $("probe-error").textContent = p.last_error || "";
     $("probe-error").title = p.last_error || "";
     const viewer = readOnly(tg);
     $("probe-actions").hidden = viewer;
     const blocked = othersText();
-    const ready = p.state === "ready" && !state.probeBusy && !p.busy && !p.debugger;
+    // A core in standby, or waiting while another core has the J-Link,
+    // takes the J-Link when used.
+    const usable = p.state === "ready" || p.state === "standby" || onTurn(p);
+    const ready = usable && !state.probeBusy && (!p.busy || onTurn(p)) && !p.debugger;
     for (const id of ["probe-flash", "probe-reset", "probe-halt", "probe-go", "probe-erase"]) {
       const b = $(id);
       b.disabled = !ready || !!blocked;
@@ -1735,7 +1804,7 @@
     $("probe-halt").hidden = p.run === "halted";
     $("probe-go").hidden = p.run !== "halted";
     offerBoard($("probe-take"), tg);
-    $("probe-memory").disabled = p.state !== "ready" || !!p.debugger;
+    $("probe-memory").disabled = !usable || !!p.debugger;
     // A person's own GDB attaches to this port; clicking copies the command.
     const gdb = $("probe-gdb");
     // GDB attaches on the probe's own PC: the port of another hub's board
@@ -1746,14 +1815,18 @@
       gdb.title = p.debugger
         ? t("{who} has a debugger attached. benchhub and agents get the probe back when it disconnects.", { who: p.debugger })
         : sentences(t("Attach your own GDB: target remote localhost:{port} (click to copy).", { port: p.gdb_port }),
-          t("From another computer, tunnel through benchhub's SSH server first: {command}.", { command: `ssh -p <ssh port> -N -L ${p.gdb_port}:gdb:1 ${tg.name}@<this PC>` }),
+          t("From another computer, tunnel through benchhub's SSH server first: {command}.", { command: `ssh -p <ssh port> -N -L ${p.gdb_port}:${core === "main" ? "gdb" : "gdb-" + core}:1 ${tg.name}@<this PC>` }),
           t("Attaching takes the whole board, and is refused while anyone else holds part of it; agents cannot use the probe meanwhile."));
       gdb.onclick = () => copy(`target remote localhost:${p.gdb_port}`, gdb);
     }
   }
 
-  function probePath(tg) {
-    return `/api/v1/targets/${encodeURIComponent(tg.name)}/probe`;
+  // probePath is the URL of a probe call on board tg: rest after the
+  // probe's path, on core, which is the core the panel shows unless the
+  // call is the probe's own (an upload): pass "main" then.
+  function probePath(tg, rest = "", core = probeCore(tg)) {
+    const base = `/api/v1/targets/${encodeURIComponent(tg.name)}/probe`;
+    return core === "main" ? base + rest : base + "/cores/" + encodeURIComponent(core) + rest;
   }
 
   // probeAction runs a probe operation. It needs the whole board, which
@@ -1764,7 +1837,7 @@
     state.probeBusy = busy || tKey("Working…");
     renderProbe(tg, tg.probe);
     try {
-      await api("POST", `${probePath(tg)}/${op}`, body);
+      await api("POST", probePath(tg, "/" + op), body);
       toast(done);
     } catch (err) {
       toast(err.message, "error");
@@ -1812,8 +1885,11 @@
       if (!file || !tg || !tg.probe) return;
       if (!FIRMWARE.test(file.name)) return toast(t("{file} is not a firmware file (.hex, .elf, .bin or .srec)", { file: file.name }), "error");
       if ($("probe-flash").disabled) return toast($("probe-flash").title, "error");
-      if (!confirm(t("Flash {file} to {name}?", { file: file.name, name: tg.name }))) return;
-      flashFile(file);
+      const core = probeCore(tg);
+      const ask = core === "main" ? t("Flash {file} to {name}?", { file: file.name, name: tg.name })
+        : t("Flash {file} to core {core} of {name}? The main core restarts with it.", { file: file.name, core, name: tg.name });
+      if (!confirm(ask)) return;
+      flashFile(file, true);
     });
   }
 
@@ -1975,7 +2051,7 @@
     $("memory-error").hidden = true;
     const q = new URLSearchParams({ address: $("m-address").value.trim(), length: $("m-length").value });
     try {
-      const r = await api("GET", `${probePath(tg)}/memory?${q}`);
+      const r = await api("GET", probePath(tg, "/memory?" + q));
       $("m-dump").textContent = r.dump;
       $("m-dump").hidden = false;
     } catch (err) {
@@ -1983,9 +2059,14 @@
     }
   }
 
-  async function flashFile(file) {
+  // flashFile flashes file to the core the probe panel shows. Flashing
+  // another core than main restarts main too, so that is confirmed unless
+  // confirmed already says so.
+  async function flashFile(file, confirmed) {
     const tg = currentTarget();
     if (!tg || !tg.probe) return;
+    const core = probeCore(tg);
+    if (core !== "main" && !confirmed && !confirm(t("Flash {file} to core {core} of {name}? The main core restarts with it.", { file: file.name, core, name: tg.name }))) return;
     let address;
     if (/\.bin$/i.test(file.name)) {
       address = prompt(t("{file} is a raw binary. Load address:", { file: file.name }), "0x0");
@@ -1995,10 +2076,10 @@
     state.probeBusy = tKey("Uploading…");
     renderProbe(tg, tg.probe);
     try {
-      const up = await api("POST", `${probePath(tg)}/files?name=${encodeURIComponent(file.name)}`, file);
+      const up = await api("POST", probePath(tg, "/files?name=" + encodeURIComponent(file.name), "main"), file);
       state.probeBusy = tKey("Flashing…");
       renderProbe(tg, tg.probe);
-      await api("POST", `${probePath(tg)}/flash`, { file_id: up.id, address });
+      await api("POST", probePath(tg, "/flash", core), { file_id: up.id, address });
       toast(t("Flashed {file}", { file: file.name }));
     } catch (err) {
       toast(err.message, "error");

@@ -181,7 +181,7 @@ func (p *Probe) take(ctx context.Context) error {
 	cur.pause()
 	if cur == main {
 		cur.mu.Lock()
-		cur.state, cur.busy = StateBusy, "the J-Link is working on core "+p.name()
+		cur.state, cur.busy = StateBusy, fmt.Sprintf("the J-Link is working on core %s", p.name())
 		cur.mu.Unlock()
 	} else {
 		cur.park()
