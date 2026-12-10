@@ -214,8 +214,18 @@ func (s *Server) current(p auth.Principal) (target.Actor, bool) {
 }
 
 // GDBHost is the only destination the server forwards to: the debug probe
-// of the device the SSH user names.
+// of the device the SSH user names. GDBHost-<core> is one of its cores.
 const GDBHost = "gdb"
+
+// gdbCore is the probe core a forward's host names: "" for GDBHost, the
+// core for GDBHost-<core>. ok is false for any other host.
+func gdbCore(host string) (core string, ok bool) {
+	if host == GDBHost {
+		return "", true
+	}
+	core, ok = strings.CutPrefix(host, GDBHost+"-")
+	return core, ok && core != ""
+}
 
 // forward handles a port forward ("ssh -L"). It is not a way into the
 // bench's network: the one destination is the GDB server of the device
@@ -233,8 +243,10 @@ func (s *Server) forward(ctx context.Context, nc ssh.NewChannel, device string, 
 		OriginHost string
 		OriginPort uint32
 	}
-	if err := ssh.Unmarshal(nc.ExtraData(), &dest); err != nil || dest.Host != GDBHost {
-		_ = nc.Reject(ssh.Prohibited, "benchhub forwards only to a device's debugger: use -L <port>:gdb:1 and log in as <device>")
+	err := ssh.Unmarshal(nc.ExtraData(), &dest)
+	core, ok := gdbCore(dest.Host)
+	if err != nil || !ok {
+		_ = nc.Reject(ssh.Prohibited, "benchhub forwards only to a device's debugger: use -L <port>:gdb:1 (or gdb-<core>:1) and log in as <device>")
 		return
 	}
 	name, _, _ := strings.Cut(device, "/")
@@ -253,6 +265,10 @@ func (s *Server) forward(ctx context.Context, nc ssh.NewChannel, device string, 
 		_ = nc.Reject(ssh.ConnectionFailed, err.Error())
 		return
 	}
+	if err := t.CheckProbeCore(core); err != nil {
+		_ = nc.Reject(ssh.ConnectionFailed, err.Error())
+		return
+	}
 	if !t.Connected() {
 		_ = nc.Reject(ssh.ConnectionFailed, target.ErrDisconnected.Error())
 		return
@@ -262,8 +278,8 @@ func (s *Server) forward(ctx context.Context, nc ssh.NewChannel, device string, 
 		return
 	}
 	go ssh.DiscardRequests(reqs)
-	if err := t.ServeDebugger(ctx, actor, "", ch); err != nil && s.Logger != nil {
-		s.Logger.Info("a debugger over SSH was turned away", "device", name, "actor", actor.String(), "reason", err)
+	if err := t.ServeDebugger(ctx, actor, core, ch); err != nil && s.Logger != nil {
+		s.Logger.Info("a debugger over SSH was turned away", "device", name, "core", core, "actor", actor.String(), "reason", err)
 	}
 }
 

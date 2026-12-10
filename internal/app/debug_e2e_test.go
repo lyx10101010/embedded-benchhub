@@ -256,6 +256,60 @@ func TestGDBThroughTheSSHServer(t *testing.T) {
 	_ = conn.Close()
 }
 
+// Host gdb-<core> leads to that core's debugger; plain gdb is the main
+// core's.
+func TestGDBThroughTheSSHServerToACore(t *testing.T) {
+	tools := fakeJLink(t)
+	b := newServedBench(t, "127.0.0.1:0", "")
+	web := b.app.Settings().Port
+	sshPort := freePort(t)
+	if code, _, body := b.admin(web, "PATCH", "/api/v1/admin/settings", map[string]any{"ssh": true, "ssh_port": sshPort}); code != 200 {
+		t.Fatalf("ssh on: %d %s", code, body)
+	}
+	if code, _, body := b.admin(web, "POST", "/api/v1/admin/targets", twoCoreDevice(tools)); code != 201 {
+		t.Fatalf("add: %d %s", code, body)
+	}
+	b.admin(web, "POST", "/api/v1/targets/dk/connect", nil)
+	b.admin(web, "POST", "/api/v1/targets/dk/control/release", nil)
+	tg, _ := b.app.Registry.Get("dk")
+	waitProbe(t, tg, "ready")
+	waitCore(t, tg, "net", "ready")
+	person, err := ssh.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", sshPort), &ssh.ClientConfig{
+		User: "dk", Auth: []ssh.AuthMethod{ssh.Password(humanSecret)}, HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = person.Close() })
+
+	_, err = person.Dial("tcp", "gdb-nope:1")
+	if err == nil || !strings.Contains(err.Error(), "its cores are: main, net") {
+		t.Fatalf("host gdb-nope: %v", err)
+	}
+	conn, err := person.Dial("tcp", "gdb-net:1")
+	if err != nil {
+		t.Fatalf("tunnel to net: %v", err)
+	}
+	if got, err := newGDB(t, conn).ask("?"); err != nil || got == "" {
+		t.Fatalf("the debugger on net asked ?: %q, %v", got, err)
+	}
+	if st := waitCore(t, tg, "net", "ready"); st.Debugger == "" || tg.Status().Probe.Debugger != "" {
+		t.Fatalf("debuggers: net %q, main %q", st.Debugger, tg.Status().Probe.Debugger)
+	}
+	_ = conn.Close()
+	conn, err = person.Dial("tcp", "gdb:1")
+	if err != nil {
+		t.Fatalf("tunnel to main: %v", err)
+	}
+	defer conn.Close()
+	if got, err := newGDB(t, conn).ask("m20000000,4"); err != nil || len(got) != 8 {
+		t.Fatalf("the debugger on main read %q, %v", got, err)
+	}
+	if tg.Status().Probe.Debugger == "" {
+		t.Fatal("host gdb did not reach the main core")
+	}
+}
+
 // The loopback GDB port is the one place the person at this machine needs
 // no login, as before: GDB cannot sign in, and only this machine can
 // reach the port.
