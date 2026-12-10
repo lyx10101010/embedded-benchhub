@@ -292,6 +292,8 @@
       sendEstimate();
     }
     if ($("flash-dialog").open) setFlashing(!!state.flashAbort);
+    if ($("put-dialog").open) setPutting(!!state.putAbort);
+    if ($("get-dialog").open) setGetting(!!state.getAbort);
     if (state.page === "devices" || state.page === "add") {
       if (state.editor) renderDeviceEditor();
       else if (state.page === "devices") renderDeviceRows();
@@ -700,7 +702,7 @@
       : t("Erase the whole chip of {name}? The firmware will be gone until you flash it again.", { name: tg.name });
     if (confirm(ask)) probeAction("erase", undefined, t("Chip erased"), tKey("Erasing…"));
   };
-  $("send-file").onclick = () => openSend();
+  $("send-file").onclick = () => (sshConsole() ? openPut() : openSend());
   $("flash-chip").onclick = openFlash;
   $("flash-form").addEventListener("submit", onFlash);
   $("fl-cancel").onclick = () => {
@@ -721,6 +723,31 @@
   $("send-dialog").addEventListener("cancel", (e) => {
     // Esc must not hide a transfer that keeps running.
     if (state.sendAbort) e.preventDefault();
+  });
+  $("put-form").addEventListener("submit", onPutFile);
+  $("pf-file").onchange = () => {
+    const file = $("pf-file").files[0];
+    // The path follows the file until it is typed in.
+    if (file && (!$("pf-path").value || $("pf-path").dataset.auto)) {
+      $("pf-path").value = "/tmp/" + file.name;
+      $("pf-path").dataset.auto = "1";
+    }
+  };
+  $("pf-path").oninput = () => delete $("pf-path").dataset.auto;
+  $("pf-cancel").onclick = () => {
+    if (state.putAbort) state.putAbort.abort();
+    else $("put-dialog").close();
+  };
+  $("put-dialog").addEventListener("cancel", (e) => {
+    if (state.putAbort) e.preventDefault();
+  });
+  $("get-form").addEventListener("submit", onGetFile);
+  $("gf-cancel").onclick = () => {
+    if (state.getAbort) state.getAbort.abort();
+    else $("get-dialog").close();
+  };
+  $("get-dialog").addEventListener("cancel", (e) => {
+    if (state.getAbort) e.preventDefault();
   });
   for (const id of ["login", "setup"]) {
     // Esc would leave an empty page with no way back but a reload: the
@@ -1570,7 +1597,13 @@
     // Several panes show their ports' states themselves.
     $("port-state").hidden = !tg.consoles.length || !tg.connected || state.panes.length > 1;
     $("break").hidden = c.driver === "rtt";
-    $("send-file").hidden = c.driver !== "serial";
+    // A serial console sends a file to a bootloader; an SSH console copies
+    // it to a path on the board.
+    $("send-file").hidden = c.driver !== "serial" && c.driver !== "ssh";
+    $("send-file").textContent = c.driver === "ssh" ? t("Copy file…") : t("Send file…");
+    $("send-file").title = c.driver === "ssh"
+      ? t("Copy a file to a path on the board over SSH, beside the shell")
+      : t("Send a file to the bootloader over this serial line (Kermit or YMODEM)");
     $("flash-chip").hidden = !c.flasher;
     if (tg.consoles.length) setPort(c);
     renderConnection(tg);
@@ -1864,15 +1897,20 @@
     const hint = $("drop-hint");
     // A board with a debug probe is flashed; one with only a serial console
     // gets the file through its bootloader.
+    // An SSH console copies it to a path on the board, whatever else the
+    // board has.
     const serialOnly = (tg) => !tg.probe && (currentConsole(tg) || {}).driver === "serial";
     $("stage").addEventListener("dragover", (e) => {
       const tg = currentTarget();
-      if (!tg || !(tg.probe || serialOnly(tg)) || readOnly(tg) || !e.dataTransfer.types.includes("Files")) return;
+      const ssh = sshConsole();
+      if (!tg || !(ssh || tg.probe || serialOnly(tg)) || readOnly(tg) || !e.dataTransfer.types.includes("Files")) return;
       e.preventDefault();
       e.dataTransfer.dropEffect = "copy";
-      hint.textContent = tg.probe
-        ? t("Drop the firmware to flash it (.hex, .elf, .bin or .srec)")
-        : t("Drop the file to send it to the bootloader over this console");
+      hint.textContent = ssh
+        ? t("Drop the file to copy it to the board over SSH")
+        : tg.probe
+          ? t("Drop the firmware to flash it (.hex, .elf, .bin or .srec)")
+          : t("Drop the file to send it to the bootloader over this console");
       hint.hidden = false;
     });
     hint.addEventListener("dragleave", () => (hint.hidden = true));
@@ -1881,6 +1919,7 @@
       hint.hidden = true;
       const file = e.dataTransfer.files[0];
       const tg = currentTarget();
+      if (file && sshConsole()) return openPut(e.dataTransfer.files);
       if (file && tg && serialOnly(tg)) return openSend(e.dataTransfer.files);
       if (!file || !tg || !tg.probe) return;
       if (!FIRMWARE.test(file.name)) return toast(t("{file} is not a firmware file (.hex, .elf, .bin or .srec)", { file: file.name }), "error");
@@ -1971,6 +2010,113 @@
       state.sendAbort = null;
       setSending(false);
       focusTerm();
+    }
+  }
+
+  // sshConsole is the console shown in the pane clicked last, if it is an
+  // SSH console: files are copied over those.
+  function sshConsole() {
+    const c = currentConsole(currentTarget());
+    return c && c.driver === "ssh" ? c : null;
+  }
+
+  // openPut shows the dialog that copies a file to a path on the board.
+  // files is set when a file was dropped on the terminal.
+  function openPut(files) {
+    if (state.putAbort) return $("put-dialog").showModal();
+    $("put-error").hidden = true;
+    $("pf-status").hidden = true;
+    $("pf-file").value = "";
+    if (files) {
+      $("pf-file").files = files;
+      $("pf-file").onchange();
+    }
+    setPutting(false);
+    $("put-dialog").showModal();
+  }
+
+  function setPutting(on) {
+    for (const id of ["pf-file", "pf-path", "pf-exec", "pf-go"]) $(id).disabled = on;
+    $("pf-cancel").textContent = on ? t("Stop") : t("Close");
+  }
+
+  async function onPutFile(e) {
+    e.preventDefault();
+    const tg = currentTarget();
+    const c = sshConsole();
+    const file = $("pf-file").files[0];
+    const path = $("pf-path").value.trim();
+    if (!tg || !c || !file || !path || state.putAbort) return;
+    $("put-error").hidden = true;
+    const abort = (state.putAbort = new AbortController());
+    setPutting(true);
+    const status = $("pf-status");
+    status.hidden = false;
+    status.textContent = t("Uploading to benchhub…");
+    const base = `/api/v1/targets/${encodeURIComponent(tg.name)}`;
+    try {
+      const up = await api("POST", `${base}/files?name=${encodeURIComponent(file.name)}`, file, abort.signal);
+      status.textContent = t("Copying to the board…");
+      const r = await api("POST", `${base}/consoles/${encodeURIComponent(c.name)}/put`,
+        { file_id: up.id, path, mode: $("pf-exec").checked ? "755" : "" }, abort.signal);
+      status.textContent = r.checked === "md5"
+        ? t("Copied {bytes} bytes to {path}; the board's copy has the same md5 ({md5}).", { bytes: r.bytes.toLocaleString(), path: r.path, md5: r.md5 })
+        : t("Copied {bytes} bytes to {path}; the board has no md5sum, so only the size was checked.", { bytes: r.bytes.toLocaleString(), path: r.path });
+      toast(t("Copied {file} to {path}", { file: file.name, path: r.path }));
+    } catch (err) {
+      status.hidden = true;
+      formError("put-error", err.name === "AbortError" ? t("Stopped. The file on the board was left as it was.") : err.message);
+    } finally {
+      state.putAbort = null;
+      setPutting(false);
+    }
+  }
+
+  // openGet shows the dialog that downloads a file of the board.
+  function openGet() {
+    if (state.getAbort) return $("get-dialog").showModal();
+    $("get-error").hidden = true;
+    $("gf-status").hidden = true;
+    setGetting(false);
+    $("get-dialog").showModal();
+    $("gf-path").focus();
+  }
+
+  function setGetting(on) {
+    for (const id of ["gf-path", "gf-go"]) $(id).disabled = on;
+    $("gf-cancel").textContent = on ? t("Stop") : t("Close");
+  }
+
+  async function onGetFile(e) {
+    e.preventDefault();
+    const tg = currentTarget();
+    const c = sshConsole();
+    const path = $("gf-path").value.trim();
+    if (!tg || !c || !path || state.getAbort) return;
+    $("get-error").hidden = true;
+    const abort = (state.getAbort = new AbortController());
+    setGetting(true);
+    const status = $("gf-status");
+    status.hidden = false;
+    status.textContent = t("Reading the file on the board…");
+    try {
+      const r = await apiFile(`/api/v1/targets/${encodeURIComponent(tg.name)}/consoles/${encodeURIComponent(c.name)}/get`, { path }, abort.signal);
+      const name = path.split("/").pop() || "file";
+      const url = URL.createObjectURL(r.blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      status.textContent = t("Downloaded {path}: {bytes} bytes, md5 {md5}.", { path, bytes: r.blob.size.toLocaleString(), md5: r.md5 || "?" });
+    } catch (err) {
+      status.hidden = true;
+      formError("get-error", err.name === "AbortError" ? t("Stopped.") : err.message);
+    } finally {
+      state.getAbort = null;
+      setGetting(false);
     }
   }
 
@@ -3644,6 +3790,7 @@
   const TOOL_GROUPS = {
     line: tKey("Serial line: break, DTR/RTS, baud rate"),
     transfer: tKey("Send files to a bootloader over the console"),
+    files: tKey("Copy files to and from Linux boards over SSH"),
     serial_flash: tKey("Flash over the serial port (esptool)"),
     probe: tKey("Debug probe: reset, halt, memory, registers"),
     flash: tKey("Flash through the debug probe: program and erase"),
@@ -4792,6 +4939,10 @@
     $("t-font-size").value = String(termSettings.fontSize);
     const p = focusedPane();
     $("t-search").disabled = $("t-save").disabled = $("t-clear").disabled = !p || !p.console;
+    const tg = currentTarget();
+    const c = p && tg ? tg.consoles.find((x) => x.name === p.console) : null;
+    $("t-get").hidden = !c || c.driver !== "ssh";
+    $("t-get").disabled = readOnly(tg);
   }
   $("term-btn").onclick = () => showTermMenu($("term-menu").hidden);
   document.addEventListener("pointerdown", (e) => {
@@ -4836,6 +4987,10 @@
     if (!p || !p.console) return;
     saveOutput(p);
     p.term.focus();
+  };
+  $("t-get").onclick = () => {
+    showTermMenu(false);
+    openGet();
   };
   $("t-clear").onclick = () => {
     showTermMenu(false);
@@ -6163,6 +6318,30 @@
       throw err;
     }
     return data;
+  }
+
+  // apiFile is api for a POST whose answer is a file, not JSON.
+  async function apiFile(path, body, signal) {
+    const headers = { "Content-Type": "application/json" };
+    if (state.token) headers.Authorization = "Bearer " + state.token;
+    state.inflight++;
+    let res;
+    try {
+      res = await fetch(path, { method: "POST", headers, signal, body: JSON.stringify(body) });
+    } finally {
+      state.inflight--;
+    }
+    if (!res.ok) {
+      let data = null;
+      try {
+        data = await res.json();
+      } catch (_) {}
+      const err = new Error(tServer((data && data.error) || res.statusText, data && data.code));
+      err.status = res.status;
+      err.code = data && data.code;
+      throw err;
+    }
+    return { blob: await res.blob(), md5: res.headers.get("Benchhub-Md5") };
   }
 
   function el(tag, cls, text) {

@@ -141,6 +141,7 @@
                 <button id="t-search" type="button" class="btn small" title="Find text in the console's output (Ctrl+Shift+F)">Search…</button>
                 <button id="t-save" type="button" class="btn small" title="Download what this page holds of the console's output as a text file">Save output</button>
                 <button id="t-clear" type="button" class="btn small" title="Clears only this page's copy of the output; nothing is sent to the board">Clear screen</button>
+                <button id="t-get" type="button" class="btn small" title="Download a file of the board over this SSH console" hidden>Download a file…</button>
               </div>
               <small>For the console you clicked last. Saving keeps the last 10,000 lines this page holds; the bench PC keeps the whole session log.</small>
               <h4>Copy and paste</h4>
@@ -961,6 +962,42 @@
         <p id="send-error" class="form-error" hidden></p>
       </div>
       <footer><div class="spacer"></div><button id="s-cancel" type="button" class="btn">Close</button><button id="s-go" type="submit" class="btn primary">Send</button></footer>
+    </form>
+  </dialog>
+
+  <!-- Copy a file to a Linux board over SSH -->
+  <dialog id="put-dialog" class="dialog">
+    <form id="put-form" method="dialog">
+      <header><h2>Copy a file to the board</h2></header>
+      <div class="dialog-body">
+        <p class="hint">Goes over the console's SSH connection, beside the shell: nothing is typed. A file that is there already is replaced only when the copy is complete, so a running program can be replaced too.</p>
+        <label class="field"><span>File</span>
+          <input id="pf-file" type="file" required></label>
+        <label class="field"><span>Path on the board</span>
+          <input id="pf-path" autocomplete="off" spellcheck="false" required placeholder="/tmp/app"></label>
+        <div class="field">
+          <label class="check"><input type="checkbox" id="pf-exec"> <span>Make it executable (mode 755)</span></label>
+          <small>Otherwise a file it replaces keeps its mode.</small>
+        </div>
+        <p id="pf-status" class="hint" hidden></p>
+        <p id="put-error" class="form-error" hidden></p>
+      </div>
+      <footer><div class="spacer"></div><button id="pf-cancel" type="button" class="btn">Close</button><button id="pf-go" type="submit" class="btn primary">Copy</button></footer>
+    </form>
+  </dialog>
+
+  <!-- Download a file of a Linux board over SSH -->
+  <dialog id="get-dialog" class="dialog">
+    <form id="get-form" method="dialog">
+      <header><h2>Download a file from the board</h2></header>
+      <div class="dialog-body">
+        <p class="hint">Read over the console's SSH connection, beside the shell: nothing is typed.</p>
+        <label class="field"><span>Path on the board</span>
+          <input id="gf-path" autocomplete="off" spellcheck="false" required placeholder="/var/log/messages"></label>
+        <p id="gf-status" class="hint" hidden></p>
+        <p id="get-error" class="form-error" hidden></p>
+      </div>
+      <footer><div class="spacer"></div><button id="gf-cancel" type="button" class="btn">Close</button><button id="gf-go" type="submit" class="btn primary">Download</button></footer>
     </form>
   </dialog>
 

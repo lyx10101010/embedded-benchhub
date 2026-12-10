@@ -666,7 +666,7 @@ func TestDialogsBecamePages(t *testing.T) {
 	for _, m := range regexp.MustCompile(`<dialog id="([a-z-]+)"`).FindAllStringSubmatch(page, -1) {
 		dialogs = append(dialogs, m[1])
 	}
-	if got, want := strings.Join(dialogs, " "), "memory-dialog send-dialog flash-dialog setup login mesh-add-dialog mesh-accept-dialog"; got != want {
+	if got, want := strings.Join(dialogs, " "), "memory-dialog send-dialog put-dialog get-dialog flash-dialog setup login mesh-add-dialog mesh-accept-dialog"; got != want {
 		t.Errorf("dialogs are %q, want %q", got, want)
 	}
 	connect := pageSection(t, page, "connect")
@@ -1485,6 +1485,7 @@ var untranslated = map[string]bool{
 	"claude-laptop": true, "lab-a": true, "host:7300": true,
 	"Kermit (U-Boot loadb)": true, "YMODEM (U-Boot loady)": true, "0x0": true, "0x8000": true, "0x10000": true,
 	"ABCD-EFGH-JKMN": true, "bh_…": true, "3f9c-0e12-…": true, "ID": true, "Shell": true,
+	"/tmp/app": true, "/var/log/messages": true,
 }
 
 // jsToken is a token of app.js as the i18n tests see it: a string or
