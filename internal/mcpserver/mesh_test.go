@@ -513,6 +513,48 @@ func TestListTargetsMergesRemote(t *testing.T) {
 	}
 }
 
+// list_targets can be narrowed, and asks only the hubs it needs; brief
+// gives one line per board.
+func TestListTargetsFilters(t *testing.T) {
+	srv, remote := meshEdge(t, nil)
+	out, isErr := callTool(t, srv.URL, claudeToken, "list_targets", map[string]any{"local": true})
+	if isErr || !strings.Contains(out, `"name": "board-01"`) || strings.Contains(out, "lab-c/board") || strings.Contains(out, "unreachable") {
+		t.Fatalf("local: %s", out)
+	}
+	if n := len(remote.calls("lab-c")); n != 0 {
+		t.Fatalf("a local listing asked lab-c %d times", n)
+	}
+	out, isErr = callTool(t, srv.URL, claudeToken, "list_targets", map[string]any{"hub": "lab-c"})
+	if isErr || strings.Contains(out, `"name": "board-01"`) || !strings.Contains(out, `"name": "lab-c/board"`) || strings.Contains(out, "lab-d") {
+		t.Fatalf("hub lab-c: %s", out)
+	}
+	// The hub that does not answer is named when it was asked.
+	out, _ = callTool(t, srv.URL, claudeToken, "list_targets", map[string]any{"hub": "lab-d"})
+	if !strings.HasSuffix(out, "unreachable hubs: lab-d (no_answer)") {
+		t.Fatalf("hub lab-d: %s", out)
+	}
+	out, _ = callTool(t, srv.URL, claudeToken, "list_targets", map[string]any{"match": "LAB-C"})
+	if strings.Contains(out, `"name": "board-01"`) || !strings.Contains(out, "lab-c/board") {
+		t.Fatalf("match: %s", out)
+	}
+
+	if out, isErr := callTool(t, srv.URL, claudeToken, "acquire_control", map[string]any{"target": "board-01"}); isErr {
+		t.Fatal(out)
+	}
+	out, isErr = callTool(t, srv.URL, claudeToken, "list_targets", map[string]any{"brief": true})
+	if isErr {
+		t.Fatal(out)
+	}
+	// The fixture's console never opens its port, and the line says so.
+	lines := strings.Split(out, "\n")
+	if len(lines) != 4 || lines[0] != "you are agent:claude" ||
+		lines[1] != "board-01: connected, operate; consoles uart (closed, held by you)" ||
+		!strings.HasPrefix(lines[2], "lab-c/board: ") ||
+		lines[3] != "unreachable hubs: lab-d (no_answer)" {
+		t.Fatalf("brief:\n%s", out)
+	}
+}
+
 // The owner names its boards hub/board in what it prints.
 func TestOwnerQualifiesNames(t *testing.T) {
 	srv := httptest.NewServer(withPrincipal(Handler(ownerOptions()), remoteClaude()))

@@ -69,6 +69,7 @@ func (c *cli) run(cmd string, args []string) int {
 	token := fs.String("token", "", "access token (better: $BENCHHUB_TOKEN, which other users of this machine cannot see)")
 	asJSON := fs.Bool("json", false, "print the server's reply as JSON")
 	console := fs.String("console", "", "console name (default: the device's first console)")
+	var filter client.Filter
 	var (
 		timeout   = new(time.Duration)
 		interrupt = new(bool) // also -take-over of connect
@@ -84,6 +85,11 @@ func (c *cli) run(cmd string, args []string) int {
 		prompt = fs.String("prompt", "", "prompt regexp (default: the console's configured one)")
 	case "connect":
 		interrupt = fs.Bool("take-over", false, "disconnect the device that uses the same port first")
+	case "list":
+		fs.StringVar(&filter.Match, "match", "", "only devices whose name or description contains this")
+		fs.StringVar(&filter.Hub, "hub", "", "only the devices of this hub")
+		fs.BoolVar(&filter.Local, "local", false, "only this hub's own devices")
+		fs.BoolVar(&filter.Connected, "connected", false, "only devices whose ports are open")
 	case "put":
 		prompt = fs.String("mode", "", "octal mode of the file on the device, like 755 (default: that of the file it replaces)")
 	case "send":
@@ -135,7 +141,7 @@ func (c *cli) run(cmd string, args []string) int {
 
 	switch cmd {
 	case "list":
-		ts, err := cl.Targets(ctx)
+		ts, err := cl.TargetsWhere(ctx, filter)
 		if err != nil {
 			return c.fail(err)
 		}

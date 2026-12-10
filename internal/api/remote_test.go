@@ -785,6 +785,60 @@ func TestListFanout(t *testing.T) {
 	}
 }
 
+// A listing can be narrowed: to this hub's boards (asking no other hub),
+// to one hub's (asking only that one), to connected boards, or to boards
+// whose name or description has some text.
+func TestListFilters(t *testing.T) {
+	owner, _ := ownerServer(t)
+	labE := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, []target.Status{{Name: "lab-e/gateway", Description: "BLE gateway", Connected: true}, {Name: "lab-e/node"}})
+	})
+	e := newEdge(t, map[string]http.Handler{"lab-c": owner.MeshHandler(), "lab-e": labE},
+		labC, Hub{Name: "lab-e", Path: []string{"lab-b", "lab-e"}})
+	const listing = "GET /api/v1/targets"
+	asks := func() (int, int) { return e.remote.count("lab-c", listing), e.remote.count("lab-e", listing) }
+	list := func(query string) []string {
+		t.Helper()
+		resp, b := e.do("GET", "/api/v1/targets"+query, aliceToken, "")
+		var out []Board
+		if err := json.Unmarshal(b, &out); err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("list %s: %d %s", query, resp.StatusCode, b)
+		}
+		return names(out)
+	}
+	if l := list("?local=1"); !slices.Equal(l, []string{"board-01"}) {
+		t.Fatalf("local: %v", l)
+	}
+	if c, le := asks(); c+le != 0 {
+		t.Fatalf("a local listing asked other hubs: lab-c %d, lab-e %d", c, le)
+	}
+	// This hub's own name is the same as local.
+	if l := list("?hub=lab-a"); !slices.Equal(l, []string{"board-01"}) {
+		t.Fatalf("hub=lab-a: %v", l)
+	}
+	if l := list("?hub=lab-e"); !slices.Equal(l, []string{"lab-e/gateway", "lab-e/node"}) {
+		t.Fatalf("hub=lab-e: %v", l)
+	}
+	if c, le := asks(); c != 0 || le != 1 {
+		t.Fatalf("hub=lab-e asked lab-c %d, lab-e %d times", c, le)
+	}
+	if l := list("?hub=lab-x"); len(l) != 0 {
+		t.Fatalf("an unknown hub: %v", l)
+	}
+	if l := list("?connected=1"); slices.Contains(l, "lab-e/node") || !slices.Contains(l, "lab-e/gateway") {
+		t.Fatalf("connected: %v", l)
+	}
+	if l := list("?match=GATEWAY"); !slices.Equal(l, []string{"lab-e/gateway"}) {
+		t.Fatalf("match by name: %v", l)
+	}
+	if l := list("?match=ble"); !slices.Equal(l, []string{"lab-e/gateway"}) {
+		t.Fatalf("match by description: %v", l)
+	}
+	if resp, b := e.do("GET", "/api/v1/targets?connected=maybe", aliceToken, ""); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("a bad flag: %d %s", resp.StatusCode, b)
+	}
+}
+
 // A hub that refuses the user (403: its link does not let this hub speak
 // for them) logs each refusal; its answer is kept for a minute, not 2 s,
 // so a page polling every 3 s does not ask it again and again.

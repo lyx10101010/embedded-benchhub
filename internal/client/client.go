@@ -241,8 +241,44 @@ func consolePath(target, console string) string {
 
 // Targets lists the devices.
 func (c *Client) Targets(ctx context.Context) ([]Target, error) {
+	return c.TargetsWhere(ctx, Filter{})
+}
+
+// Filter narrows a list of devices. Hubs whose devices it leaves out are
+// not asked.
+type Filter struct {
+	// Match keeps the devices whose name or description contains it,
+	// ignoring case.
+	Match string
+	// Hub keeps the devices of that hub.
+	Hub string
+	// Local keeps the server's own devices.
+	Local bool
+	// Connected keeps the devices whose ports are open.
+	Connected bool
+}
+
+// TargetsWhere lists the devices that pass f.
+func (c *Client) TargetsWhere(ctx context.Context, f Filter) ([]Target, error) {
+	q := url.Values{}
+	if f.Match != "" {
+		q.Set("match", f.Match)
+	}
+	if f.Hub != "" {
+		q.Set("hub", f.Hub)
+	}
+	if f.Local {
+		q.Set("local", "1")
+	}
+	if f.Connected {
+		q.Set("connected", "1")
+	}
+	path := "/api/v1/targets"
+	if len(q) > 0 {
+		path += "?" + q.Encode()
+	}
 	var out []Target
-	return out, c.do(ctx, "GET", "/api/v1/targets", nil, &out)
+	return out, c.do(ctx, "GET", path, nil, &out)
 }
 
 // Target returns the status of one device.

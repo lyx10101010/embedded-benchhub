@@ -607,15 +607,27 @@ func (s *Server) wsTicket(w http.ResponseWriter, r *http.Request) {
 // listTargets lists the boards the caller may see: this hub's, then
 // those of the other hubs. A request that came over the mesh gets this
 // hub's boards only, so a listing never travels on from hub to hub.
+//
+// The query narrows the list (see FilterFrom); a listing that keeps no
+// board of a hub does not ask that hub.
 func (s *Server) listTargets(w http.ResponseWriter, r *http.Request) {
+	filter, err := FilterFrom(r.URL.Query())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	mesh := s.Fanout != nil && servedHub(r.Context()) == ""
+	if mesh {
+		filter = filter.For(s.Fanout.Self())
+	}
 	out := []Board{}
 	for _, t := range s.Registry.Visible(actor(r)) {
 		out = append(out, Board{Status: s.statusFor(r, t)})
 	}
-	if s.Fanout != nil && servedHub(r.Context()) == "" {
-		out = append(out, s.Fanout.Boards(r.Context(), principal(r))...)
+	if mesh {
+		out = append(out, s.Fanout.BoardsFor(r.Context(), principal(r), filter)...)
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, filter.Filter(out))
 }
 
 func (s *Server) getTarget(w http.ResponseWriter, r *http.Request) {

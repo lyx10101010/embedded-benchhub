@@ -76,7 +76,8 @@ per address in the benchhub folder of your user configuration directory
                                      standard input). The password is not
                                      kept, only a session.
   benchhub logout [-url URL]         end the session and forget the sign-in
-  benchhub list                      list the devices
+  benchhub list                      list the devices (-match TEXT, -hub NAME,
+                                     -local, -connected)
   benchhub status DEVICE             a device's consoles and who holds control
   benchhub read DEVICE               print the newest console output
   benchhub exec DEVICE COMMAND...    run a command and print its output

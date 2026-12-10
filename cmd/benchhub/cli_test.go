@@ -640,6 +640,27 @@ func TestUsageClientCommandsAreDispatched(t *testing.T) {
 	}
 }
 
+// list's flags become the listing's query, which the server filters by.
+func TestListFilterFlags(t *testing.T) {
+	var query string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `[]`)
+	}))
+	defer srv.Close()
+	var out, errOut syncBuffer
+	c := &cli{stdin: strings.NewReader(""), stdout: &out, stderr: &errOut, getenv: func(k string) string {
+		return map[string]string{"BENCHHUB_URL": srv.URL}[k]
+	}}
+	if code := c.run("list", []string{"-match", "router gw", "-hub", "lab-c", "-local", "-connected"}); code != exitOK {
+		t.Fatalf("list: %d %q", code, errOut.String())
+	}
+	if query != "connected=1&hub=lab-c&local=1&match=router+gw" {
+		t.Fatalf("query %q", query)
+	}
+}
+
 func TestListGroupsByHub(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/targets" {

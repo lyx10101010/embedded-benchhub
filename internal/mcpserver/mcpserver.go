@@ -31,7 +31,9 @@ const Instructions = `benchhub gives you a seat at a hardware bench that a human
 Each target is a board; each console is one of its serial lines.
 
 How to work:
-1. Call list_targets to see boards, consoles and who has control. A board
+1. Call list_targets to see boards, consoles and who has control: with
+   brief: true for one line per board, then with match (or hub, local,
+   connected) for the full details of the boards you use. A board
    with "connected": false has its ports closed: nothing reaches it and its
    consoles only show old output. To use it, acquire_control, then call
    connect. Several boards may share a serial port or a probe (different
@@ -394,7 +396,7 @@ func rw() *mcp.ToolAnnotations {
 
 func (t *tools) register(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "list_targets", Annotations: ro(),
-		Description: "List boards: connected or not, their consoles (port open?, output offsets) and who controls each console."}, t.listTargets)
+		Description: "List boards: connected or not, their consoles (port open?, output offsets) and who controls each console. brief gives one line per board; match, hub, local and connected narrow the list."}, t.listTargets)
 	mcp.AddTool(s, &mcp.Tool{Name: "status", Annotations: ro(),
 		Description: "Show one board: control holder and console state."}, t.status)
 	mcp.AddTool(s, &mcp.Tool{Name: "acquire_control",
@@ -435,26 +437,50 @@ func (t *tools) registerLog(s *mcp.Server) {
 
 type empty struct{}
 
-func (t *tools) listTargets(ctx context.Context, req *mcp.CallToolRequest, _ empty) (*mcp.CallToolResult, any, error) {
+// listIn narrows list_targets. None of its fields is called target: a
+// tool with one is a board tool, sent to the board's hub.
+type listIn struct {
+	Match     string `json:"match,omitempty" jsonschema:"only boards whose name or description contains this text, ignoring case"`
+	Hub       string `json:"hub,omitempty" jsonschema:"only the boards of this hub; no other hub is asked"`
+	Local     bool   `json:"local,omitempty" jsonschema:"only this hub's own boards; no other hub is asked"`
+	Connected bool   `json:"connected,omitempty" jsonschema:"only boards whose ports are open"`
+	Brief     bool   `json:"brief,omitempty" jsonschema:"one line per board instead of JSON"`
+}
+
+func (t *tools) listTargets(ctx context.Context, req *mcp.CallToolRequest, in listIn) (*mcp.CallToolResult, any, error) {
 	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
 	}
 	a := who.Actor
+	filter := api.BoardFilter{Match: in.Match, Hub: in.Hub, Local: in.Local, Connected: in.Connected}
+	// A caller of another hub is shown this hub's boards only.
+	mesh := t.opts.Fanout != nil && who.OriginID == ""
+	if mesh {
+		filter = filter.For(t.opts.Fanout.Self())
+	}
 	out := []api.Board{}
 	for _, tg := range t.opts.Registry.Visible(a) {
 		out = append(out, api.Board{Status: t.statusFor(a, tg)})
 	}
-	// A caller of another hub is shown this hub's boards only.
-	mesh := t.opts.Fanout != nil && who.OriginID == ""
 	if mesh {
-		out = append(out, t.opts.Fanout.Boards(ctx, who)...)
+		out = append(out, t.opts.Fanout.BoardsFor(ctx, who, filter)...)
 	}
-	msg := fmt.Sprintf("you are %s\n%s", a, asJSON(out))
+	out = filter.Filter(out)
+	msg := fmt.Sprintf("you are %s\n", a)
+	if in.Brief {
+		lines := make([]string, len(out))
+		for i, b := range out {
+			lines[i] = briefBoard(b, a)
+		}
+		msg += strings.Join(lines, "\n")
+	} else {
+		msg += asJSON(out)
+	}
 	if mesh {
 		var down []string
 		for _, h := range t.opts.Fanout.States(who.IsOwner()) {
-			if h.State != "ok" {
+			if h.State != "ok" && filter.Asks(h.Name) {
 				down = append(down, fmt.Sprintf("%s (%s)", h.Name, h.State))
 			}
 		}
@@ -463,6 +489,80 @@ func (t *tools) listTargets(ctx context.Context, req *mcp.CallToolRequest, _ emp
 		}
 	}
 	return text(msg), nil, nil
+}
+
+// briefDescription is the most of a board's description a brief line
+// shows.
+const briefDescription = 60
+
+// briefBoard is one line about b for list_targets brief, as a sees it:
+// what an agent needs to pick a board and to know what it may do there.
+func briefBoard(b api.Board, a target.Actor) string {
+	var sb strings.Builder
+	sb.WriteString(b.Name + ": ")
+	if b.Connected {
+		sb.WriteString("connected")
+	} else {
+		sb.WriteString("disconnected")
+	}
+	if b.YourLevel != "" {
+		sb.WriteString(", " + b.YourLevel)
+	}
+	holders := map[string]*target.Actor{}
+	for _, cc := range b.Control.Consoles {
+		holders[cc.Name] = cc.Holder
+	}
+	var cons []string
+	for _, c := range b.Consoles {
+		var d []string
+		if c.Driver != "" {
+			d = append(d, c.Driver)
+		}
+		if b.Connected && c.State != "" && c.State != stream.StateOpen {
+			d = append(d, c.State)
+		}
+		switch h := holders[c.Name]; {
+		case h == nil:
+			d = append(d, "free")
+		case h.Same(a):
+			d = append(d, "held by you")
+		default:
+			d = append(d, "held by "+h.String())
+		}
+		if c.AutoLogin {
+			d = append(d, "auto_login")
+		}
+		if c.Flasher != "" {
+			d = append(d, "flasher "+c.Flasher)
+		}
+		cons = append(cons, c.Name+" ("+strings.Join(d, ", ")+")")
+	}
+	if len(cons) > 0 {
+		sb.WriteString("; consoles " + strings.Join(cons, ", "))
+	}
+	if p := b.Probe; p != nil {
+		fmt.Fprintf(&sb, "; probe %s %s %s", p.Driver, p.Device, p.State)
+		if p.Run != "" && p.Run != "unknown" {
+			sb.WriteString(", " + p.Run)
+		}
+		if len(p.Cores) > 0 {
+			var names []string
+			for _, c := range p.Cores {
+				names = append(names, c.Name)
+			}
+			sb.WriteString(" (cores " + strings.Join(names, ", ") + ")")
+		}
+	}
+	if p := b.Power; p != nil {
+		sb.WriteString("; power " + p.State)
+	}
+	if d := []rune(strings.TrimSpace(b.Description)); len(d) > 0 {
+		if len(d) > briefDescription {
+			d = append(d[:briefDescription], '…')
+		}
+		sb.WriteString(" — " + string(d))
+	}
+	return sb.String()
 }
 
 type statusIn struct {
