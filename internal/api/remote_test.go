@@ -1006,3 +1006,95 @@ func TestWhoamiHub(t *testing.T) {
 		t.Fatalf("whoami without a mesh: %s", w.Body)
 	}
 }
+
+func TestAgentGroupCores(t *testing.T) {
+	for tail, want := range map[string]string{
+		"/probe/cores/net/flash":     groupFlash,
+		"/probe/cores/net/erase":     groupFlash,
+		"/probe/cores/net%2Fx/flash": groupFlash,
+		"/probe/cores/net/halt":      "",
+		"/probe/cores/net":           "",
+	} {
+		got, _ := agentGroup(tail)
+		if got != want {
+			t.Errorf("agentGroup(%q) = %q, want %q", tail, got, want)
+		}
+	}
+}
+
+func TestEdgeFlashSwitchCoversCores(t *testing.T) {
+	owner, _ := ownerServer(t)
+	e := newEdge(t, map[string]http.Handler{"lab-c": owner.MeshHandler()})
+	e.agentsMayFlash.Store(false)
+	for _, path := range []string{"probe/cores/net/flash", "probe/cores/net/erase", "probe/cores/%6Eet/flash"} {
+		resp, b := e.do("POST", "/api/v1/targets/lab-c%2Fboard/"+path, agentToken, `{"file_id":"x"}`)
+		if resp.StatusCode != http.StatusForbidden || bodyError(t, b).Code != "tool_off" {
+			t.Fatalf("agent %s with the edge refusing: %d %s", path, resp.StatusCode, b)
+		}
+	}
+	if n := e.remote.total(); n != 0 {
+		t.Fatalf("the owner got %d requests", n)
+	}
+}
+
+func TestOlderHubAnswersCoreRoutes(t *testing.T) {
+	// An older hub has no core routes: its router answers 404 in plain
+	// text. A JSON 404 is a current hub's answer and passes as it is.
+	older := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/json/") {
+			writeJSON(w, http.StatusNotFound, ErrorBody{Error: "no such thing", Code: "not_found"})
+			return
+		}
+		http.NotFound(w, r)
+	})
+	e := newEdge(t, map[string]http.Handler{"lab-c": older})
+	resp, b := e.do("POST", "/api/v1/targets/lab-c%2Fboard/probe/cores/net/halt", aliceToken, "")
+	body := bodyError(t, b)
+	if resp.StatusCode != http.StatusNotFound || body.Code != "no_such_core" || body.Error != "hub lab-c does not support cores; update it" {
+		t.Fatalf("a core route on an older hub: %d %s", resp.StatusCode, b)
+	}
+	resp, b = e.do("GET", "/api/v1/targets/lab-c%2Fboard/probe/cores/json/log", aliceToken, "")
+	if resp.StatusCode != http.StatusNotFound || bodyError(t, b).Code != "not_found" {
+		t.Fatalf("a JSON 404 on a core route: %d %s", resp.StatusCode, b)
+	}
+	// Other routes keep the owner's answer.
+	resp, b = e.do("GET", "/api/v1/targets/lab-c%2Fboard/nothing", aliceToken, "")
+	if resp.StatusCode != http.StatusNotFound || strings.Contains(string(b), "no_such_core") {
+		t.Fatalf("another route: %d %s", resp.StatusCode, b)
+	}
+}
+
+// coresProbe is a stub probe with the core "net".
+type coresProbe struct{ stubProbe }
+
+func (coresProbe) Core(name string) (target.Probe, bool) { return stubProbe{}, name == "net" }
+func (coresProbe) CoreNames() []string                   { return []string{target.MainCore, "net"} }
+
+func TestStaleHubAgentRefusedOnCoreFlash(t *testing.T) {
+	for _, tc := range []struct {
+		version, path string
+		refused       bool
+	}{
+		{"v0.10.1", "probe/cores/net/flash", true},
+		{"v0.10.1", "probe/cores/net/erase", true},
+		{"dev", "probe/cores/main/flash", true},
+		{"v0.11.0", "probe/cores/net/flash", false},
+		{"v0.10.1", "probe/flash", false},
+	} {
+		owner, _ := ownerServer(t)
+		board, _ := owner.Registry.Get("board")
+		board.SetProbe(coresProbe{})
+		owner.Remote = &fakeRemote{self: "lab-c", hubs: []Hub{{Name: "lab-a", ID: hubA, Path: []string{"lab-a"}, Version: tc.version}}}
+		e := newEdge(t, map[string]http.Handler{"lab-c": owner.MeshHandler()})
+		resp, b := e.do("POST", "/api/v1/targets/lab-c%2Fboard/"+tc.path, agentToken, `{"file_id":"x"}`)
+		body := bodyError(t, b)
+		refused := body.Code == "tool_off" && strings.Contains(body.Error, "hub lab-a is too old to apply its flash setting to cores; update it")
+		if refused != tc.refused || resp.StatusCode == http.StatusForbidden && !refused {
+			t.Errorf("%s from a hub at %s: %d %s", tc.path, tc.version, resp.StatusCode, b)
+		}
+		// A person of that hub is not an agent: the setting is about agents.
+		if resp, b := e.do("POST", "/api/v1/targets/lab-c%2Fboard/"+tc.path, aliceToken, `{"file_id":"x"}`); bodyError(t, b).Code == "tool_off" {
+			t.Errorf("a person was refused %s: %d %s", tc.path, resp.StatusCode, b)
+		}
+	}
+}

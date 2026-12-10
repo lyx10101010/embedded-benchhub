@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -117,7 +119,7 @@ func (s *Server) forward(next http.Handler) http.Handler {
 			writeErr(w, err)
 			return
 		}
-		s.proxy(w, r, hub, rt, targetsPrefix+board+plainTail, targetsPrefix+url.PathEscape(board)+tail)
+		s.proxy(w, r, hub, rt, targetsPrefix+board+plainTail, targetsPrefix+url.PathEscape(board)+tail, isCoreRoute(tail))
 	})
 }
 
@@ -146,20 +148,52 @@ func withPath(r *http.Request, path, raw string) *http.Request {
 // the path and unescapes each segment, as the owner's router matches
 // it: a console name may hold an escaped "/".
 func agentGroup(escTail string) (string, bool) {
-	segs := strings.Split(strings.TrimPrefix(escTail, "/"), "/")
-	for i, seg := range segs {
-		var err error
-		if segs[i], err = url.PathUnescape(seg); err != nil {
-			return "", false
-		}
+	segs, ok := tailSegments(escTail)
+	if !ok {
+		return "", false
 	}
 	switch {
 	case len(segs) == 2 && segs[0] == "probe" && (segs[1] == "flash" || segs[1] == "erase"):
+		return groupFlash, true
+	case len(segs) == 4 && segs[0] == "probe" && segs[1] == "cores" && (segs[3] == "flash" || segs[3] == "erase"):
 		return groupFlash, true
 	case len(segs) == 3 && segs[0] == "consoles" && segs[2] == "flash":
 		return groupSerialFlash, true
 	}
 	return "", false
+}
+
+// tailSegments splits what follows a board's name in a path, as it is
+// escaped, and unescapes each segment, as the owner's router matches it.
+func tailSegments(escTail string) ([]string, bool) {
+	segs := strings.Split(strings.TrimPrefix(escTail, "/"), "/")
+	for i, seg := range segs {
+		var err error
+		if segs[i], err = url.PathUnescape(seg); err != nil {
+			return nil, false
+		}
+	}
+	return segs, true
+}
+
+// isCoreRoute tells whether a board route is one of a probe core's.
+func isCoreRoute(escTail string) bool {
+	segs, ok := tailSegments(escTail)
+	return ok && len(segs) >= 3 && segs[0] == "probe" && segs[1] == "cores"
+}
+
+// noCores is the answer to a core route of a hub from before cores, whose
+// router answers it with a plain 404. A current hub answers 404 in JSON.
+func noCores(resp *http.Response, hub string) {
+	if resp.StatusCode != http.StatusNotFound || strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
+		return
+	}
+	b, _ := json.Marshal(ErrorBody{Error: "hub " + hub + " does not support cores; update it", Code: "no_such_core"})
+	_ = resp.Body.Close()
+	resp.Body = io.NopCloser(bytes.NewReader(b))
+	resp.ContentLength = int64(len(b))
+	resp.Header.Set("Content-Type", "application/json")
+	resp.Header.Set("Content-Length", strconv.Itoa(len(b)))
 }
 
 // edgeHeaders are the headers the edge sets on every reply. The owner's
@@ -172,8 +206,9 @@ var edgeHeaders = []string{VersionHeader, "X-Content-Type-Options", "X-Frame-Opt
 var discardLog = log.New(io.Discard, "", 0)
 
 // proxy sends r to hub through rt with the given path, and copies the
-// reply back as it comes.
-func (s *Server) proxy(w http.ResponseWriter, r *http.Request, hub string, rt http.RoundTripper, path, raw string) {
+// reply back as it comes. coreRoute marks a route of a probe core, which
+// a hub from before cores does not know.
+func (s *Server) proxy(w http.ResponseWriter, r *http.Request, hub string, rt http.RoundTripper, path, raw string, coreRoute bool) {
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme = "http"
@@ -191,6 +226,9 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, hub string, rt ht
 		ModifyResponse: func(resp *http.Response) error {
 			for _, k := range edgeHeaders {
 				resp.Header.Del(k)
+			}
+			if coreRoute {
+				noCores(resp, hub)
 			}
 			return nil
 		},

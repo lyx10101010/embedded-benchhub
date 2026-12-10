@@ -347,6 +347,23 @@ func digits(s, set string) bool {
 	return s != "" && strings.Trim(s, set) == ""
 }
 
+// AtLeast reports whether v is release ("0.11.0" or "v0.11.0") or a later
+// one; a build made from a release counts as that release. Other
+// development builds are not.
+func AtLeast(v, release string) bool {
+	r, ok1 := parse("v" + strings.TrimPrefix(release, "v"))
+	c, ok2 := releaseOf(v)
+	if !ok1 || !ok2 {
+		return false
+	}
+	for i := range r {
+		if c[i] != r[i] {
+			return c[i] > r[i]
+		}
+	}
+	return true
+}
+
 // Newer reports whether latest is a later release than current. A build
 // made from a release counts as that release, so the next release replaces
 // it; other development builds are never older.

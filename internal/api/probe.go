@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
+	"github.com/lyx10101010/embedded-benchhub/internal/update"
 	"github.com/lyx10101010/embedded-benchhub/internal/uploads"
 )
 
@@ -107,6 +109,42 @@ func (s *Server) probeRoutes(mux router) {
 // coreOf is the core a probe route names; "" on the routes of the main
 // core.
 func coreOf(r *http.Request) string { return r.PathValue("core") }
+
+// firstCoresRelease is the first release with the core routes. A hub that
+// is older does not know them, so it may have forwarded an agent's flash
+// on a core without applying its owner's flash setting.
+const firstCoresRelease = "0.11.0"
+
+// staleHub refuses an agent of a hub too old to apply its flash setting
+// to the core routes.
+type staleHub struct{ hub string }
+
+func (e staleHub) Error() string {
+	return "hub " + e.hub + " is too old to apply its flash setting to cores; update it"
+}
+
+func (e staleHub) Unwrap() error { return ErrToolOff }
+
+// originChecksCores refuses an agent of another hub on a core's flash or
+// erase route unless its hub is new enough to have applied its owner's
+// flash setting (agentGroup) before forwarding it. The hub's announced
+// tool groups cannot tell: a hub without a probe of its own does not
+// announce flashing even when its owner lets agents flash.
+func (s *Server) originChecksCores(w http.ResponseWriter, r *http.Request) bool {
+	a := actor(r)
+	if coreOf(r) == "" || a.Kind != target.KindAgent || a.OriginID == "" {
+		return true
+	}
+	if s.Remote != nil {
+		for _, h := range s.Remote.Hubs() {
+			if h.ID == a.OriginID && update.AtLeast(h.Version, firstCoresRelease) {
+				return true
+			}
+		}
+	}
+	writeErr(w, staleHub{cmp.Or(a.Origin, a.OriginID)})
+	return false
+}
 
 func (s *Server) probeCoreStatus(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.probeTarget(w, r)
@@ -228,7 +266,7 @@ func (s *Server) probeFlash(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.agentMayUse(w, r, groupFlash) {
+	if !s.agentMayUse(w, r, groupFlash) || !s.originChecksCores(w, r) {
 		return
 	}
 	var req FlashRequest
@@ -265,7 +303,7 @@ func (s *Server) probeErase(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.agentMayUse(w, r, groupFlash) {
+	if !s.agentMayUse(w, r, groupFlash) || !s.originChecksCores(w, r) {
 		return
 	}
 	log, err := t.ProbeErase(r.Context(), actor(r), coreOf(r))

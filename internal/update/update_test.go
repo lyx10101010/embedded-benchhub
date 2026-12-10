@@ -177,3 +177,26 @@ func TestReplaceKeepsTheOldProgramUntilTheNextStart(t *testing.T) {
 		t.Errorf("after a failed Replace the program is %q", read(exe))
 	}
 }
+
+func TestAtLeast(t *testing.T) {
+	for _, tc := range []struct {
+		v    string
+		want bool
+	}{
+		{"v0.11.0", true},
+		{"v0.11.0-3-gabc123", true},
+		{"v0.11.0-dirty", true},
+		{"v0.12.0", true},
+		{"v1.0.0", true},
+		{"v0.10.1", false},
+		{"v0.10.1-30-gabc123", false},
+		{"dev", false},
+		{"", false},
+	} {
+		for _, release := range []string{"v0.11.0", "0.11.0"} {
+			if got := update.AtLeast(tc.v, release); got != tc.want {
+				t.Errorf("AtLeast(%q, %q) = %v, want %v", tc.v, release, got, tc.want)
+			}
+		}
+	}
+}

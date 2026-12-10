@@ -779,3 +779,36 @@ func TestBoardToolsAreThoseWithATarget(t *testing.T) {
 		}
 	}
 }
+
+// olderHub is the MCP of a hub from before cores: its probe_halt takes no
+// core, and ran tells whether it ever ran.
+func olderHub(ran *atomic.Bool) http.Handler {
+	s := mcp.NewServer(&mcp.Implementation{Name: "benchhub", Version: "v0.10.1"}, nil)
+	type haltIn struct {
+		Target string `json:"target,omitempty"`
+	}
+	mcp.AddTool(s, &mcp.Tool{Name: "probe_halt"}, func(context.Context, *mcp.CallToolRequest, haltIn) (*mcp.CallToolResult, any, error) {
+		ran.Store(true)
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "halted the main core"}}}, nil, nil
+	})
+	mux := http.NewServeMux()
+	mux.Handle("/mcp", mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s },
+		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, DisableLocalhostProtection: true}))
+	return mux
+}
+
+func TestForwardedCoreToOlderHub(t *testing.T) {
+	var ran atomic.Bool
+	srv, _ := meshEdge(t, map[string]http.Handler{"lab-old": olderHub(&ran)})
+	out, isErr := callTool(t, srv.URL, claudeToken, "probe_halt", map[string]any{"target": "lab-old/dk", "core": "net"})
+	if !isErr || out != "[no_such_core] lab-old does not support cores; update it" {
+		t.Fatalf("a core on an older hub: %v %q", isErr, out)
+	}
+	if ran.Load() {
+		t.Fatal("the older hub ran the call on its main core")
+	}
+	// Without a core the call is the older hub's to answer.
+	if out, isErr := callTool(t, srv.URL, claudeToken, "probe_halt", map[string]any{"target": "lab-old/dk"}); isErr || !ran.Load() {
+		t.Fatalf("a main-core call to an older hub: %v %q", isErr, out)
+	}
+}

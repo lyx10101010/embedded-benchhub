@@ -191,8 +191,28 @@ func (t *tools) forward(next mcp.MethodHandler) mcp.MethodHandler {
 		if err != nil {
 			return toolErrResult(err), nil
 		}
-		return t.send(ctx, who, hub, tool, raw), nil
+		res := t.send(ctx, who, hub, tool, raw)
+		if _, core := args["core"]; core && refusedCore(res) {
+			// A hub from before cores refuses the argument it does not
+			// know, so nothing ran there.
+			return errorResult("no_such_core", hub+" does not support cores; update it"), nil
+		}
+		return res, nil
 	}
+}
+
+// refusedCore tells whether a hub refused a call for its core argument,
+// as one from before cores does.
+func refusedCore(res *mcp.CallToolResult) bool {
+	if res == nil || !res.IsError {
+		return false
+	}
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok && strings.Contains(tc.Text, "additional properties") && strings.Contains(tc.Text, `"core"`) {
+			return true
+		}
+	}
+	return false
 }
 
 // targetArg finds the target argument in a call's raw arguments: the
