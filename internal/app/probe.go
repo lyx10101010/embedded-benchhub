@@ -44,7 +44,8 @@ type probe struct {
 	rttWhere string
 	// name is the core's name; "" for the main core.
 	name string
-	// rtt is the core's RTT console, or "" when it has none.
+	// rtt is the core's RTT console, or "" when it has none: only the
+	// main core has one, since a J-Link carries RTT for one session.
 	rtt string
 	// cores are the chip's other cores on the same probe (J-Link only).
 	cores []*probe
@@ -85,7 +86,7 @@ func (a *App) newProbe(tc config.Target) (*probe, []rttConsole, error) {
 	} else {
 		var extra []jlink.Core
 		for _, c := range pc.Cores {
-			extra = append(extra, jlink.Core{Name: c.Name, Device: c.Device, RTTAddress: c.RTTAddress})
+			extra = append(extra, jlink.Core{Name: c.Name, Device: c.Device})
 		}
 		devs, err := jlink.NewCores(jlink.Config{
 			ToolsDir: pc.ToolsDir, Device: pc.Device, Interface: pc.Interface, Speed: pc.Speed,
@@ -96,11 +97,7 @@ func (a *App) newProbe(tc config.Target) (*probe, []rttConsole, error) {
 		}
 		p = jlinkCore(devs[0], "")
 		for i, c := range pc.Cores {
-			cp := jlinkCore(devs[i+1], c.Name)
-			if c.RTTEnabled() {
-				cp.rtt = config.CoreRTTConsole(c.Name)
-			}
-			p.cores = append(p.cores, cp)
+			p.cores = append(p.cores, jlinkCore(devs[i+1], c.Name))
 		}
 	}
 	if pc.RTTEnabled() {
@@ -140,7 +137,7 @@ func mapProbeErr(err error) error {
 	switch {
 	case err == nil:
 		return nil
-	case errors.Is(err, jlink.ErrNotReady), errors.Is(err, openocd.ErrNotReady):
+	case errors.Is(err, jlink.ErrNotReady), errors.Is(err, jlink.ErrHeldOff), errors.Is(err, openocd.ErrNotReady):
 		return probeErr{err, target.ErrProbeNotReady}
 	case errors.Is(err, jlink.ErrDebugger), errors.Is(err, openocd.ErrDebugger):
 		return probeErr{err, target.ErrDebugger}

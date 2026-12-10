@@ -363,17 +363,35 @@ func TestProbeCoresAccepted(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := tg.Probe.Cores[0]
-	if c.Device != "nRF5340_xxAA_NET" || !c.RTTEnabled() {
+	if c.Device != "nRF5340_xxAA_NET" {
 		t.Fatalf("core after normalizing: %+v", c)
 	}
-	on := true
-	tg.Probe.Cores[0].RTT = &on
 	cfg := &Config{Targets: []Target{tg}}
 	cl := cfg.Clone()
 	cl.Targets[0].Probe.Cores[0].Name = "other"
-	*cl.Targets[0].Probe.Cores[0].RTT = false
-	if c := cfg.Targets[0].Probe.Cores[0]; c.Name != "net" || !*c.RTT {
+	if c := cfg.Targets[0].Probe.Cores[0]; c.Name != "net" {
 		t.Fatalf("Clone shares the cores: %+v", c)
+	}
+}
+
+// A J-Link carries RTT for one session, and the cores take turns: only the
+// main core has an RTT console, so a core has no RTT settings, and its
+// name leaves every console name free.
+func TestProbeCoresHaveNoRTT(t *testing.T) {
+	tg := nrf5340(ProbeCore{Name: "net", Device: "x"})
+	tg.Consoles = []Console{{Name: "rtt-net", Port: "COM3"}}
+	if err := NormalizeTarget(&tg); err != nil {
+		t.Fatalf("a console named rtt-net next to core net: %v", err)
+	}
+	for _, field := range []string{"rtt: true", `rtt_address: "0x20000000"`} {
+		body := "targets:\n  - name: dk\n    probe:\n      device: nRF5340_xxAA_APP\n      cores:\n        - name: net\n          device: nRF5340_xxAA_NET\n          " + field + "\n"
+		path := filepath.Join(t.TempDir(), "c.yaml")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(path); err == nil || !strings.Contains(err.Error(), strings.SplitN(field, ":", 2)[0]) {
+			t.Errorf("a core with %s: %v", field, err)
+		}
 	}
 }
 
@@ -398,32 +416,12 @@ func TestProbeCoresRefused(t *testing.T) {
 		{"duplicate", nrf5340(ProbeCore{Name: "net", Device: "x"}, ProbeCore{Name: "net", Device: "y"}), `duplicate core "net"`},
 		{"no device", nrf5340(net(ProbeCore{Device: " "})), `core "net": the J-Link device name is required`},
 		{"gdb port", nrf5340(net(ProbeCore{Device: "x", GDBPort: 80})), "the GDB port must be 1024 to 65535"},
-		{"rtt address", nrf5340(net(ProbeCore{Device: "x", RTTAddress: "zz"})), `RTT address "zz" is not a number`},
 	}
-	clash := nrf5340(ProbeCore{Name: "net", Device: "x"})
-	clash.Consoles = []Console{{Name: "rtt-net", Port: "COM3"}}
-	cases = append(cases, struct {
-		name   string
-		target Target
-		want   string
-	}{"console clash", clash, `the console name "rtt-net" is taken by the RTT console of core "net"`})
 	for _, c := range cases {
 		err := NormalizeTarget(&c.target)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: got %v, want an error containing %q", c.name, err, c.want)
 		}
-	}
-}
-
-func TestProbeCoresRTTOffFreesTheConsoleName(t *testing.T) {
-	off := false
-	tg := nrf5340(ProbeCore{Name: "net", Device: "x", RTT: &off})
-	tg.Consoles = []Console{{Name: "rtt-net", Port: "COM3"}}
-	if err := NormalizeTarget(&tg); err != nil {
-		t.Fatal(err)
-	}
-	if CoreRTTConsole("net") != "rtt-net" {
-		t.Fatalf("CoreRTTConsole(net) = %q", CoreRTTConsole("net"))
 	}
 }
 

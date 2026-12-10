@@ -37,9 +37,13 @@ Boards with a debug probe (list_targets shows "probe"):
   the consoles stay readable.
 - A probe can reach several cores of one chip (list_targets shows
   "cores", for example main and net). Every probe tool takes "core";
-  leave it out for the main core. Each core's RTT is its own console
-  ("rtt-net"). Flashing or erasing one core pauses the others meanwhile;
-  on chips whose cores share one flash it also changes the others'.
+  leave it out for the main core. The cores take turns on the J-Link:
+  the main core has it, and a tool on another core takes it until that
+  core has been idle for a while; meanwhile the main core shows "busy"
+  and its RTT console pauses. Only the main core has RTT. Flashing or
+  erasing a core needs no turn. On the nRF5340 the network core can be
+  used only while the application's firmware runs it, and erasing the
+  application core erases the network core too.
 - Addresses and values are strings like "0x20000000".`
 
 // flashInstructions extend probeInstructions when agents may flash.

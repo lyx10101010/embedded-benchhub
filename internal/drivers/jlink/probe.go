@@ -68,6 +68,10 @@ const (
 	StateReady        = "ready"
 	StateBusy         = "busy"
 	StateError        = "error"
+	// StateStandby is another core's session while the probe works on
+	// the main core: no server runs for it, and the first operation on it
+	// starts one (see NewCores).
+	StateStandby = "standby"
 )
 
 // Run states of the target CPU, as far as benchhub knows.
@@ -104,6 +108,9 @@ var (
 	ErrRunning  = errors.New("the target is running; halt it first")
 	// ErrDebugger means a person's debugger has the GDB Server.
 	ErrDebugger = errors.New("a debugger is attached to the probe; it has the chip until it disconnects")
+	// ErrHeldOff means the core is held off by the firmware of the main
+	// core, so no session can reach it.
+	ErrHeldOff = errors.New("the core is held off")
 	// ErrNoNrfutil means nrfutil was asked for but not found.
 	ErrNoNrfutil = errors.New("nrfutil not found: install it from nordicsemi.com and run \"nrfutil install device\", or set its path in the device settings")
 )
@@ -194,9 +201,29 @@ func (p *Probe) logInfo(msg string, args ...any) {
 // Run keeps the GDB server running until ctx is cancelled, restarting it
 // after failures and while flashing is not in progress.
 func (p *Probe) Run(ctx context.Context) {
+	l := p.link
+	if p.core == "" {
+		// A new connection starts with the main core, whichever core had
+		// the probe before.
+		l.mu.Lock()
+		l.active = p
+		l.mu.Unlock()
+	}
 	p.mu.Lock()
-	p.state, p.lastErr, p.paused = StateStarting, "", false
+	// Another core's session stands by until it gets the probe.
+	p.state, p.lastErr, p.paused = StateStarting, "", p.core != ""
+	if p.paused {
+		p.state = StateStandby
+	}
 	p.mu.Unlock()
+	if p.core == "" && len(l.members) > 1 {
+		gave := make(chan struct{})
+		go func() {
+			l.giveBack(ctx)
+			close(gave)
+		}()
+		defer func() { <-gave }()
+	}
 	defer func() {
 		p.mu.Lock()
 		p.state, p.lastErr, p.run, p.client = StateDisconnected, "", RunUnknown, nil
@@ -388,6 +415,11 @@ func (p *Probe) letGo() {
 // every other operation fails with ErrDebugger until release is called.
 // The returned connection speaks the GDB remote protocol.
 func (p *Probe) Attach(ctx context.Context) (conn net.Conn, release func(), err error) {
+	done, err := p.use(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer done()
 	p.opMu.Lock()
 	defer p.opMu.Unlock()
 	c, err := p.ready()
@@ -408,6 +440,8 @@ func (p *Probe) Attach(ctx context.Context) (conn net.Conn, release func(), err 
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
+		// The core keeps the probe for coreIdle after its debugger left.
+		p.link.used()
 		p.mu.Lock()
 		p.debugger = false
 		if p.state == StateReady {
@@ -500,17 +534,29 @@ func (p *Probe) unpause() {
 	}
 }
 
-// resume lets Run start the server again and waits until it is ready.
+// resume lets Run start the server again and waits until it is ready. A
+// server that fails once may just have found the J-Link still taken by the
+// program before it, so Run's next try is waited for; a second failure is
+// reported.
 func (p *Probe) resume(ctx context.Context) error {
 	p.unpause()
 	deadline := time.Now().Add(25 * time.Second)
+	failed, inError := 0, false
 	for {
 		st := p.Status()
 		if st.State == StateReady {
 			return nil
 		}
 		if st.State == StateError && st.LastError != "" {
-			return errors.New(st.LastError)
+			if !inError {
+				failed++
+				inError = true
+			}
+			if failed >= 2 {
+				return errors.New(st.LastError)
+			}
+		} else {
+			inError = false
 		}
 		if st.State == StateDisconnected {
 			return errors.New("the device was disconnected")
@@ -549,6 +595,11 @@ func (p *Probe) setRun(r string) {
 
 // Halt stops the CPU.
 func (p *Probe) Halt(ctx context.Context) error {
+	done, err := p.use(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
 	p.opMu.Lock()
 	defer p.opMu.Unlock()
 	c, err := p.ready()
@@ -564,6 +615,11 @@ func (p *Probe) Halt(ctx context.Context) error {
 
 // Go resumes the CPU.
 func (p *Probe) Go(ctx context.Context) error {
+	done, err := p.use(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
 	p.opMu.Lock()
 	defer p.opMu.Unlock()
 	c, err := p.ready()
@@ -580,6 +636,11 @@ func (p *Probe) Go(ctx context.Context) error {
 // Reset resets the CPU and leaves it halted at the reset vector when halt is
 // set, otherwise running.
 func (p *Probe) Reset(ctx context.Context, halt bool) error {
+	done, err := p.use(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
 	p.opMu.Lock()
 	defer p.opMu.Unlock()
 	c, err := p.ready()
@@ -603,6 +664,11 @@ func (p *Probe) Reset(ctx context.Context, halt bool) error {
 // ReadMemory reads n bytes at addr. On Cortex-M, J-Link reads memory in the
 // background, so the CPU keeps running.
 func (p *Probe) ReadMemory(ctx context.Context, addr uint64, n int) ([]byte, error) {
+	done, err := p.use(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	p.opMu.Lock()
 	defer p.opMu.Unlock()
 	c, err := p.ready()
@@ -615,6 +681,11 @@ func (p *Probe) ReadMemory(ctx context.Context, addr uint64, n int) ([]byte, err
 // WriteMemory writes data at addr (RAM or peripherals; flash is written by
 // Flash).
 func (p *Probe) WriteMemory(ctx context.Context, addr uint64, data []byte) error {
+	done, err := p.use(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
 	p.opMu.Lock()
 	defer p.opMu.Unlock()
 	c, err := p.ready()
@@ -626,6 +697,11 @@ func (p *Probe) WriteMemory(ctx context.Context, addr uint64, data []byte) error
 
 // Registers reads the CPU registers; the target must be halted.
 func (p *Probe) Registers(ctx context.Context) ([]Register, error) {
+	done, err := p.use(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	p.opMu.Lock()
 	defer p.opMu.Unlock()
 	c, err := p.ready()
@@ -640,6 +716,11 @@ func (p *Probe) Registers(ctx context.Context) ([]Register, error) {
 
 // WriteRegister sets a CPU register; the target must be halted.
 func (p *Probe) WriteRegister(ctx context.Context, name string, value uint64) error {
+	done, err := p.use(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
 	p.opMu.Lock()
 	defer p.opMu.Unlock()
 	c, err := p.ready()
@@ -811,6 +892,8 @@ func noFamily(log string) bool { return noFamilyRE.MatchString(log) }
 // the output then holds both attempts.
 func (p *Probe) offline(ctx context.Context, what, after, prog string, args []string, format func(string) string, again func(log string) bool) (string, error) {
 	l := p.link
+	l.turnMu.Lock()
+	defer l.turnMu.Unlock()
 	l.flashMu.Lock()
 	defer l.flashMu.Unlock()
 	// The only place that holds more than one opMu; always in the same
@@ -884,16 +967,22 @@ func (p *Probe) offline(ctx context.Context, what, after, prog string, args []st
 		}
 	}
 	p.setRun(after)
-	// The other cores come back on their own; one that cannot be reached
-	// (the nRF5340's network core after the application was erased) must
-	// not make this flash slow or failed. Their servers resume the CPU.
-	for _, m := range l.members {
-		if m != p {
-			m.setRun(RunUnknown)
-			m.unpause()
-		}
+	// The main core gets the probe back; the others stand by until they
+	// are used. No server connects to them now, right after the flasher
+	// reset the chip: a core whose firmware has not opened its debug port
+	// yet, or that has none, would make J-Link unlock it by erasing the
+	// chip.
+	main := l.members[0]
+	for _, m := range l.members[1:] {
+		m.park()
 	}
-	resumeErr := p.resume(ctx)
+	if p != main {
+		main.setRun(RunUnknown)
+	}
+	l.mu.Lock()
+	l.active, l.lastUse = main, time.Now()
+	l.mu.Unlock()
+	resumeErr := main.resume(ctx)
 	if runErr != nil {
 		return log, fmt.Errorf("%s failed%s (%v): %s", what, attempts, runErr, proc.LastLines(log, 4))
 	}
@@ -984,6 +1073,11 @@ func nrfutilLog(raw string) string {
 // Monitor runs a J-Link GDB Server monitor command, such as "regs" or
 // "memU32 0x20000000", and returns its output.
 func (p *Probe) Monitor(ctx context.Context, command string) (string, error) {
+	done, err := p.use(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer done()
 	p.opMu.Lock()
 	defer p.opMu.Unlock()
 	c, err := p.ready()

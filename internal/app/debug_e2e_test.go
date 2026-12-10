@@ -273,7 +273,7 @@ func TestGDBThroughTheSSHServerToACore(t *testing.T) {
 	b.admin(web, "POST", "/api/v1/targets/dk/control/release", nil)
 	tg, _ := b.app.Registry.Get("dk")
 	waitProbe(t, tg, "ready")
-	waitCore(t, tg, "net", "ready")
+	waitCore(t, tg, "net", "standby")
 	person, err := ssh.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", sshPort), &ssh.ClientConfig{
 		User: "dk", Auth: []ssh.AuthMethod{ssh.Password(humanSecret)}, HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second,
 	})
@@ -297,6 +297,13 @@ func TestGDBThroughTheSSHServerToACore(t *testing.T) {
 		t.Fatalf("debuggers: net %q, main %q", st.Debugger, tg.Status().Probe.Debugger)
 	}
 	_ = conn.Close()
+	// The network core keeps the probe while its debugger is attached.
+	for deadline := time.Now().Add(10 * time.Second); waitCore(t, tg, "net", "ready").Debugger != ""; {
+		if time.Now().After(deadline) {
+			t.Fatal("the network core's debugger never left")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	conn, err = person.Dial("tcp", "gdb:1")
 	if err != nil {
 		t.Fatalf("tunnel to main: %v", err)

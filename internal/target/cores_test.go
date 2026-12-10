@@ -78,7 +78,7 @@ func newFakeCores() *fakeCores {
 func (p *fakeCores) Status() ProbeStatus {
 	return ProbeStatus{State: "ready", Run: "running", Cores: []CoreStatus{
 		{Name: "main", State: "ready", Run: "running", RTT: "rtt"},
-		{Name: "net", State: "ready", Run: "running", RTT: "rtt-net"},
+		{Name: "net", State: "standby", Run: "unknown"},
 	}}
 }
 
@@ -139,7 +139,7 @@ func TestProbeCoreDenials(t *testing.T) {
 	if _, err := viewing.ProbeReadMemory(ctx, agentX, "net", 0x1000, 4); err != nil {
 		t.Fatalf("a viewer may read: %v", err)
 	}
-	if st, err := viewing.ProbeCoreStatus(agentX, "net"); err != nil || st.Name != "net" || st.RTT != "rtt-net" {
+	if st, err := viewing.ProbeCoreStatus(agentX, "net"); err != nil || st.Name != "net" || st.State != "standby" {
 		t.Fatalf("a viewer's core status: %+v %v", st, err)
 	}
 

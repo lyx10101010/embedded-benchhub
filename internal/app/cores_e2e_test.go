@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -97,23 +98,35 @@ func TestTwoCoreBoard(t *testing.T) {
 	if saved.Probe == nil || len(saved.Probe.Cores) != 1 || saved.Probe.Cores[0].Name != "net" {
 		t.Fatalf("saved probe: %+v", saved.Probe)
 	}
-	waitCore(t, tg, "net", "ready")
+	// The network core stands by until something needs it.
+	waitCore(t, tg, "net", "standby")
 	cores := tg.Status().Probe.Cores
-	if len(cores) != 2 || cores[0].Name != "main" || cores[1].Name != "net" || cores[0].RTT != "rtt" || cores[1].RTT != "rtt-net" ||
+	if len(cores) != 2 || cores[0].Name != "main" || cores[1].Name != "net" || cores[0].RTT != "rtt" || cores[1].RTT != "" ||
 		cores[0].Device != "nRF5340_xxAA_APP" || cores[1].Device != "nRF5340_xxAA_NET" {
 		t.Fatalf("cores: %+v", cores)
 	}
 	if cores[0].GDBPort == 0 || cores[1].GDBPort == 0 || cores[0].GDBPort == cores[1].GDBPort {
 		t.Fatalf("GDB ports: %d %d", cores[0].GDBPort, cores[1].GDBPort)
 	}
-	if got := consoleNames(tg); got != "rtt rtt-net" {
+	if got := consoleNames(tg); got != "rtt" {
 		t.Fatalf("consoles: %s", got)
 	}
 	expectOn(t, tg, "rtt", 0, `app: tick \d+`)
-	expectOn(t, tg, "rtt-net", 0, `net: tick \d+`)
 	if _, err := tg.ProbeReadMemory(context.Background(), benchPerson, "net", 0x01000000, 4); err != nil {
 		t.Fatalf("read the network core's flash: %v", err)
 	}
+	// During the network core's turn the main core waits for the probe.
+	if st := tg.Status().Probe; st.State != "busy" || !strings.Contains(st.Busy, "core net") {
+		t.Fatalf("the main core during the network core's turn: %+v", st)
+	}
+	// The main core takes it back for its own work.
+	if _, err := tg.ProbeReadMemory(context.Background(), benchPerson, "", 0, 4); err != nil {
+		t.Fatalf("read the main core after the network core's turn: %v", err)
+	}
+	waitCore(t, tg, "net", "standby")
+	c, _ := tg.Console("rtt")
+	_, end := c.Ring().Bounds()
+	expectOn(t, tg, "rtt", end, `app: tick \d+`)
 }
 
 func TestHeldOffNetCoreLeavesMainWorking(t *testing.T) {
@@ -122,26 +135,18 @@ func TestHeldOffNetCoreLeavesMainWorking(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	nc := waitCore(t, tg, "net", "error")
-	if !strings.Contains(nc.LastError, "Could not connect to target") {
-		t.Fatalf("the held-off core: %+v", nc)
-	}
-	expectOn(t, tg, "rtt", 0, `app: tick \d+`)
-	time.Sleep(4 * time.Second) // past a retry of the network core
-	c, _ := tg.Console("rtt")
-	_, end := c.Ring().Bounds()
-	expectOn(t, tg, "rtt", end, `app: tick \d+`)
-	if st := tg.Status().Probe; st.State != "ready" {
-		t.Fatalf("the main core: %+v", st)
-	}
-	for _, cs := range tg.Status().Consoles {
-		if cs.Name == "rtt-net" && cs.Connected {
-			t.Fatalf("rtt-net connected to a core that cannot be reached: %+v", cs)
-		}
-	}
+	waitCore(t, tg, "net", "standby")
 	owner := benchPerson
 	if _, err := tg.Acquire(owner, nil); err != nil {
 		t.Fatal(err)
+	}
+	err := tg.ProbeHalt(context.Background(), owner, "net")
+	if !errors.Is(err, target.ErrProbeNotReady) || !strings.Contains(err.Error(), "FORCEOFF") {
+		t.Fatalf("halt the held-off network core: %v", err)
+	}
+	expectOn(t, tg, "rtt", 0, `app: tick \d+`)
+	if st := tg.Status().Probe; st.State != "ready" {
+		t.Fatalf("the main core: %+v", st)
 	}
 	if err := tg.ProbeHalt(context.Background(), owner, ""); err != nil {
 		t.Fatalf("halt the main core: %v", err)
@@ -150,7 +155,7 @@ func TestHeldOffNetCoreLeavesMainWorking(t *testing.T) {
 
 func TestRemovingCoresRebuildsTheDevice(t *testing.T) {
 	b, tg := connectedTwoCoreBoard(t, nil)
-	waitCore(t, tg, "net", "ready")
+	waitCore(t, tg, "net", "standby")
 	device := b.withRev("dk", b.json("GET", "/api/v1/admin/targets/dk", "", nil, 200))
 	delete(device["probe"].(map[string]any), "cores")
 	b.json("PUT", "/api/v1/admin/targets/dk", "", device, 200)
@@ -188,7 +193,7 @@ func TestSingleCoreStatusHasNoCores(t *testing.T) {
 
 func TestGDBPortPerCore(t *testing.T) {
 	_, tg := connectedTwoCoreBoard(t, nil)
-	nc := waitCore(t, tg, "net", "ready")
+	nc := waitCore(t, tg, "net", "standby")
 	conn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", nc.GDBPort))
 	if err != nil {
 		t.Fatal(err)
@@ -199,8 +204,8 @@ func TestGDBPortPerCore(t *testing.T) {
 		t.Fatalf("the debugger on net read %q, %v", got, err)
 	}
 	st := waitCore(t, tg, "net", "ready")
-	if st.Debugger == "" || tg.Status().Probe.Debugger != "" {
-		t.Fatalf("debuggers: net %q, main %q", st.Debugger, tg.Status().Probe.Debugger)
+	if main := tg.Status().Probe; st.Debugger == "" || main.Debugger != "" || main.State != "busy" {
+		t.Fatalf("net %+v, main %+v", st, main)
 	}
 }
 
@@ -225,7 +230,7 @@ func (b *emptyBench) uploadFile(board, name, content string) string {
 
 func TestCoreRoutes(t *testing.T) {
 	b, tg := connectedTwoCoreBoard(t, nil)
-	waitCore(t, tg, "net", "ready")
+	waitCore(t, tg, "net", "standby")
 	const p = "/api/v1/targets/dk/probe"
 	b.json("POST", "/api/v1/targets/dk/control/acquire", "", nil, 200)
 
@@ -240,7 +245,9 @@ func TestCoreRoutes(t *testing.T) {
 
 	id := b.uploadFile("dk", "net.bin", "NET-FW")
 	b.json("POST", p+"/cores/net/flash", "", map[string]any{"file_id": id, "address": "0x01000000"}, 200)
-	waitCore(t, tg, "net", "ready")
+	// After its flash the core stands by, and the main core has the probe.
+	waitCore(t, tg, "main", "ready")
+	waitCore(t, tg, "net", "standby")
 	if mem := b.json("GET", p+"/cores/net/memory?address=0x01000000&length=6", "", nil, 200); !strings.Contains(mem["dump"].(string), "|NET-FW|") {
 		t.Fatalf("the network core's flash: %v", mem)
 	}
@@ -259,7 +266,6 @@ func TestCoreRoutes(t *testing.T) {
 	}
 
 	// Every other mirrored route, once on the network core.
-	waitCore(t, tg, "net", "ready")
 	for _, c := range []struct {
 		method, path string
 		body         any
@@ -291,15 +297,13 @@ func TestCoreRoutes(t *testing.T) {
 		t.Fatalf("an unknown core reached the main core: %v", st)
 	}
 
-	// Denials: an agent holding only a console may not erase a core, an
-	// agent that may only view may not halt one.
+	// Denials: an agent without control may not erase a core, an agent
+	// that may only view may not halt one.
 	b.json("POST", "/api/v1/targets/dk/control/release", "", nil, 200)
 	b.json("PATCH", "/api/v1/admin/settings", "", map[string]any{"mcp_tools_on": []string{"flash"}}, 200)
-	b.json("POST", "/api/v1/targets/dk/control/acquire", agentSecret, map[string]any{"consoles": []string{"rtt"}}, 200)
 	if code, body := b.call("POST", p+"/cores/net/erase", agentSecret, nil); code != 409 || !strings.Contains(string(body), `"code":"not_holder"`) {
-		t.Fatalf("erase on net holding one console: %d %s", code, body)
+		t.Fatalf("erase on net without control: %d %s", code, body)
 	}
-	b.json("POST", "/api/v1/targets/dk/control/release", agentSecret, nil, 200)
 	device := b.withRev("dk", b.json("GET", "/api/v1/admin/targets/dk", "", nil, 200))
 	device["agents"] = "view"
 	b.json("PUT", "/api/v1/admin/targets/dk", "", device, 200)
@@ -310,7 +314,7 @@ func TestCoreRoutes(t *testing.T) {
 
 func TestMCPCoreArgument(t *testing.T) {
 	b, tg := connectedTwoCoreBoard(t, nil)
-	waitCore(t, tg, "net", "ready")
+	waitCore(t, tg, "net", "standby")
 	b.json("PATCH", "/api/v1/admin/settings", "", map[string]any{"mcp_tools_on": []string{"flash"}}, 200)
 	cs := (&bench{t: t, srv: b.srv, app: b.app}).mcp(agentSecret)
 	net := func(args map[string]any) map[string]any {
@@ -337,7 +341,7 @@ func TestMCPCoreArgument(t *testing.T) {
 	if out := mustCall("probe_flash", net(map[string]any{"content_base64": fw, "file_name": "net.bin", "address": "0x01000000"})); !strings.Contains(out, "flashed net.bin") {
 		t.Fatalf("probe_flash on net: %s", out)
 	}
-	waitCore(t, tg, "net", "ready")
+	waitCore(t, tg, "main", "ready")
 	if out := mustCall("probe_read_memory", net(map[string]any{"address": "0x01000000", "length": 6})); !strings.Contains(out, "|NET-FW|") {
 		t.Fatalf("probe_read_memory on net: %s", out)
 	}
@@ -355,7 +359,7 @@ func TestMCPCoreArgument(t *testing.T) {
 	if !isErr || !strings.Contains(out, "no_such_core") || !strings.Contains(out, "its cores are: main, net") {
 		t.Fatalf("an unknown core: %v %s", isErr, out)
 	}
-	if out := mustCall("list_targets", map[string]any{}); !strings.Contains(out, `rtt-net`) || !strings.Contains(out, `"cores"`) {
+	if out := mustCall("list_targets", map[string]any{}); strings.Contains(out, `rtt-net`) || !strings.Contains(out, `"cores"`) {
 		t.Fatalf("list_targets: %s", out)
 	}
 }

@@ -60,9 +60,18 @@ const (
 // the GDB server's output.
 const Serial = "000000123"
 
-// OverlapMark starts the log line a fake flasher writes when it finds a
-// GDB server still using the probe: flashing must stop every server first.
+// OverlapMark starts the log line the fake writes when a flasher finds a
+// GDB server still using the probe, or a GDB server starts while another
+// runs: flashing must stop every server first, and the cores of one
+// J-Link take turns. The real J-Link lets two servers share it, but then
+// RTT works in one of them only, and one connecting to a locked nRF5340
+// core erases the whole chip.
 const OverlapMark = "overlap:"
+
+// ForceOffAddr is the nRF5340 application core's RESET.NETWORK.FORCEOFF
+// register; the fake's main core reads 1 there while HoldOff holds the
+// network core off.
+const ForceOffAddr = 0x50005614
 
 // coreOf names the core of an nRF5340 that a J-Link device name selects:
 // "net" for the network core, "main" for any other device.
@@ -448,6 +457,26 @@ func takeUnknownFamily() bool {
 	return true
 }
 
+func failServersPath() string { return filepath.Join(stateDir(), "fail-servers") }
+
+// FailServers makes the next n GDB server starts fail the way the real one
+// does when another program has the J-Link at that moment.
+func FailServers(n int) error {
+	return os.WriteFile(failServersPath(), []byte(strconv.Itoa(n)), 0o644)
+}
+
+// takeServerFailure tells whether this server start should fail, and
+// counts it.
+func takeServerFailure() bool {
+	b, err := os.ReadFile(failServersPath())
+	n, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || n <= 0 {
+		return false
+	}
+	_ = FailServers(n - 1)
+	return true
+}
+
 // ---- J-Link GDB Server -----------------------------------------------------
 
 type cpu struct {
@@ -472,6 +501,8 @@ type cpu struct {
 	ticks     int
 	// tickName starts the RTT tick lines: "app", or the core's name.
 	tickName string
+	// core is the core the server works on: "main", or another's name.
+	core string
 
 	// OpenOCD's RTT: where the firmware keeps its control block (-1: it
 	// has none), where OpenOCD last found it (-1: not searched or not
@@ -514,13 +545,20 @@ func gdbServer(args []string) int {
 		return 1
 	}
 	core := coreOf(f["device"])
+	if takeServerFailure() {
+		fmt.Println("Connecting to J-Link...\nConnecting to J-Link failed. Connected correctly?")
+		return 1
+	}
+	if other, ok := runningServer(); ok {
+		logf("%s server for %s started while the one for %s runs", OverlapMark, f["device"], other)
+	}
 	fmt.Printf("J-Link is connected.\nS/N: %s\n", Serial)
 	if _, err := os.Stat(heldOffPath(core)); f["device"] == "NO_TARGET" || err == nil {
 		fmt.Println("Connecting to target...ERROR: Could not connect to target.")
 		return 1
 	}
 	base, _ := flashOf(core)
-	c := &cpu{running: !hasFlag(f, "halt"), flash: loadImageOf(core), flashBase: base, ram: make([]byte, ramSize)}
+	c := &cpu{running: !hasFlag(f, "halt"), flash: loadImageOf(core), flashBase: base, ram: make([]byte, ramSize), core: core}
 	if core != "main" {
 		c.tickName = core
 	}
@@ -977,6 +1015,12 @@ func (c *cpu) mem(addr uint64, n int) ([]byte, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
+	case c.core == "main" && addr == ForceOffAddr && n == 4:
+		b := []byte{0, 0, 0, 0}
+		if _, err := os.Stat(heldOffPath("net")); err == nil {
+			b[0] = 1
+		}
+		return b, true
 	case addr >= c.flashBase && addr-c.flashBase+uint64(n) <= uint64(len(c.flash)):
 		o := addr - c.flashBase
 		return append([]byte(nil), c.flash[o:o+uint64(n)]...), true

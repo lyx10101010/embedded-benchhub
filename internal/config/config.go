@@ -230,27 +230,18 @@ type Probe struct {
 
 // ProbeCore is one more core of the chip, reached through the probe's
 // J-Link with its own J-Link device name. Interface, speed, serial number,
-// flasher and tools are the probe's.
+// flasher and tools are the probe's. The cores take turns on the J-Link,
+// and RTT is the main core's only: a J-Link carries RTT for one session.
 type ProbeCore struct {
-	// Name names the core in the API, the MCP tools and its console
-	// ("rtt-<name>"), for example "net".
+	// Name names the core in the API and the MCP tools, for example
+	// "net".
 	Name string `yaml:"name" json:"name"`
 	// Device is the core's J-Link device name, for example
 	// "nRF5340_xxAA_NET".
 	Device string `yaml:"device" json:"device"`
-	// RTT, RTTAddress and GDBPort mean what the probe's own fields mean,
-	// for this core.
-	RTT        *bool  `yaml:"rtt,omitempty" json:"rtt,omitempty"`
-	RTTAddress string `yaml:"rtt_address,omitempty" json:"rtt_address,omitempty"`
-	GDBPort    int    `yaml:"gdb_port,omitempty" json:"gdb_port,omitempty"`
+	// GDBPort means what the probe's own field means, for this core.
+	GDBPort int `yaml:"gdb_port,omitempty" json:"gdb_port,omitempty"`
 }
-
-// RTTEnabled tells whether the core's RTT channel 0 is a console (the
-// default).
-func (c *ProbeCore) RTTEnabled() bool { return c.RTT == nil || *c.RTT }
-
-// CoreRTTConsole is the name of the console a core's RTT channel becomes.
-func CoreRTTConsole(core string) string { return RTTConsole + "-" + core }
 
 // mainCore names the probe's own device where a core name is needed; it
 // is target.MainCore, which this package cannot import.
@@ -258,9 +249,8 @@ const mainCore = "main"
 
 var coreName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,15}$`)
 
-// normalizeCores checks the probe's other cores and registers their RTT
-// consoles in names, noting in rttOwner which core each belongs to.
-func normalizeCores(t *Target, names map[string]bool, rttOwner map[string]string) error {
+// normalizeCores checks the probe's other cores.
+func normalizeCores(t *Target) error {
 	p := t.Probe
 	if len(p.Cores) == 0 {
 		p.Cores = nil
@@ -274,7 +264,6 @@ func normalizeCores(t *Target, names map[string]bool, rttOwner map[string]string
 		c := &p.Cores[i]
 		c.Name = strings.TrimSpace(c.Name)
 		c.Device = strings.TrimSpace(c.Device)
-		c.RTTAddress = strings.TrimSpace(c.RTTAddress)
 		switch {
 		case c.Name == mainCore:
 			return fmt.Errorf("target %q: the core name %q is reserved for the probe's own device", t.Name, mainCore)
@@ -287,16 +276,7 @@ func normalizeCores(t *Target, names map[string]bool, rttOwner map[string]string
 		case c.GDBPort < -1 || c.GDBPort > 65535 || (c.GDBPort > 0 && c.GDBPort < 1024):
 			return fmt.Errorf("target %q: core %q: the GDB port must be 1024 to 65535, 0 for a free one, or -1 for none", t.Name, c.Name)
 		}
-		if c.RTTAddress != "" {
-			if _, err := strconv.ParseUint(c.RTTAddress, 0, 64); err != nil {
-				return fmt.Errorf("target %q: core %q: RTT address %q is not a number", t.Name, c.Name, c.RTTAddress)
-			}
-		}
 		seen[c.Name] = true
-		if c.RTTEnabled() {
-			con := CoreRTTConsole(c.Name)
-			names[con], rttOwner[con] = true, c.Name
-		}
 	}
 	return nil
 }
@@ -671,7 +651,6 @@ func NormalizeTarget(t *Target) error {
 		return fmt.Errorf("target %q has no consoles", t.Name)
 	}
 	names := map[string]bool{}
-	rttOwner := map[string]string{} // console name → core, for the cores' RTT consoles
 	if t.Probe != nil {
 		p := t.Probe
 		if p.Driver == "" {
@@ -738,7 +717,7 @@ func NormalizeTarget(t *Target) error {
 		if p.RTTEnabled() {
 			names[RTTConsole] = true
 		}
-		if err := normalizeCores(t, names, rttOwner); err != nil {
+		if err := normalizeCores(t); err != nil {
 			return err
 		}
 	}
@@ -761,9 +740,6 @@ func NormalizeTarget(t *Target) error {
 		if names[con.Name] {
 			if con.Name == RTTConsole && t.Probe != nil {
 				return fmt.Errorf("target %q: the console name %q is taken by the probe's RTT console", t.Name, con.Name)
-			}
-			if core, ok := rttOwner[con.Name]; ok {
-				return fmt.Errorf("target %q: the console name %q is taken by the RTT console of core %q", t.Name, con.Name, core)
 			}
 			return fmt.Errorf("target %q: duplicate console %q", t.Name, con.Name)
 		}
@@ -946,12 +922,6 @@ func (c *Config) Clone() *Config {
 				p.RTT = &v
 			}
 			p.Cores = append([]ProbeCore(nil), p.Cores...)
-			for j := range p.Cores {
-				if r := p.Cores[j].RTT; r != nil {
-					v := *r
-					p.Cores[j].RTT = &v
-				}
-			}
 			t.Probe = &p
 		}
 		t.Share = t.Share.Clone()
