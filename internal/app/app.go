@@ -288,13 +288,13 @@ func (a *App) build(tc config.Target, events *target.EventLog, lg *audit.Log, ri
 		consoles = append(consoles, spec.Console)
 	}
 	if tc.Probe != nil {
-		p, rtt, err := a.newProbe(tc)
+		p, rtts, err := a.newProbe(tc)
 		if err != nil {
 			return nil, err
 		}
 		probe = p
-		if rtt != nil {
-			spec, err := a.newConsole(tc.Name, *rtt, lg, events, rings[rtt.Name], p)
+		for _, r := range rtts {
+			spec, err := a.newConsole(tc.Name, r.spec, lg, events, rings[r.spec.Name], r.core)
 			if err != nil {
 				return nil, err
 			}
@@ -457,11 +457,13 @@ func (a *App) startTargetLocked(name string) {
 	ctx, cancel := context.WithCancel(a.ctx)
 	r := &runner{cancel: cancel}
 	if p := a.probes[name]; p != nil {
-		r.wg.Add(1)
-		go func() {
-			defer r.wg.Done()
-			p.dev.Run(ctx)
-		}()
+		for _, c := range p.all() {
+			r.wg.Add(1)
+			go func() {
+				defer r.wg.Done()
+				c.dev.Run(ctx)
+			}()
+		}
 	}
 	for _, c := range a.consoles[name] {
 		r.wg.Add(1)
@@ -482,20 +484,36 @@ func (a *App) startTargetLocked(name string) {
 			t.RunLogin(ctx)
 		}()
 		if a.probes[name] != nil {
-			want := 0
-			if tc, ok := a.targetConfigLocked(name); ok && tc.Probe != nil {
-				want = tc.Probe.GDBPort
+			// One port per core, the main core's first.
+			type gdbPort struct {
+				core string
+				want int
 			}
-			if want >= 0 {
-				if ln, err := listenGDB(want); err != nil {
-					t.Events().Add(target.Event{Kind: "probe", Detail: fmt.Sprintf("no GDB port for people: %v", err)})
-				} else {
-					r.wg.Add(1)
-					go func() {
-						defer r.wg.Done()
-						a.serveGDB(ctx, t, ln)
-					}()
+			ports := []gdbPort{{"", 0}}
+			if tc, ok := a.targetConfigLocked(name); ok && tc.Probe != nil {
+				ports[0].want = tc.Probe.GDBPort
+				for _, c := range tc.Probe.Cores {
+					ports = append(ports, gdbPort{c.Name, c.GDBPort})
 				}
+			}
+			for _, gp := range ports {
+				if gp.want < 0 {
+					continue
+				}
+				ln, err := listenGDB(gp.want)
+				if err != nil {
+					where := ""
+					if gp.core != "" {
+						where = " on core " + gp.core
+					}
+					t.Events().Add(target.Event{Kind: "probe", Detail: fmt.Sprintf("no GDB port for people%s: %v", where, err)})
+					continue
+				}
+				r.wg.Add(1)
+				go func() {
+					defer r.wg.Done()
+					a.serveGDB(ctx, t, gp.core, ln)
+				}()
 			}
 		}
 	}

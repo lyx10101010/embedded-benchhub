@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -34,17 +35,35 @@ type probeDev interface {
 	Attach(ctx context.Context) (net.Conn, func(), error)
 }
 
-// probe is a device's debug probe: the driver, and how it shows itself.
+// probe is a device's debug probe: the driver of one core, and how it
+// shows itself. The main core's probe holds the chip's other cores.
 type probe struct {
 	dev    probeDev
 	status func() target.ProbeStatus
 	// rttWhere names the RTT console's "port" in listings.
 	rttWhere string
+	// name is the core's name; "" for the main core.
+	name string
+	// rtt is the core's RTT console, or "" when it has none.
+	rtt string
+	// cores are the chip's other cores on the same probe (J-Link only).
+	cores []*probe
 }
 
-// newProbe creates the probe of a target and, when RTT is on, the console
-// spec for its RTT channel. The probe does not start until Run.
-func (a *App) newProbe(tc config.Target) (*probe, *config.Console, error) {
+// rttConsole is the console of one core's RTT channel and the core it
+// belongs to.
+type rttConsole struct {
+	spec config.Console
+	core *probe
+}
+
+// all is the main core and the other cores.
+func (p *probe) all() []*probe { return append([]*probe{p}, p.cores...) }
+
+// newProbe creates the probe of a target and the console specs of the
+// cores' RTT channels that are on, the main core's first. The probe does
+// not start until Run.
+func (a *App) newProbe(tc config.Target) (*probe, []rttConsole, error) {
 	pc := tc.Probe
 	var p *probe
 	if pc.Driver == config.ProbeOpenOCD {
@@ -64,25 +83,47 @@ func (a *App) newProbe(tc config.Target) (*probe, *config.Console, error) {
 			}
 		}}
 	} else {
-		d, err := jlink.New(jlink.Config{
+		var extra []jlink.Core
+		for _, c := range pc.Cores {
+			extra = append(extra, jlink.Core{Name: c.Name, Device: c.Device, RTTAddress: c.RTTAddress})
+		}
+		devs, err := jlink.NewCores(jlink.Config{
 			ToolsDir: pc.ToolsDir, Device: pc.Device, Interface: pc.Interface, Speed: pc.Speed,
 			Serial: pc.Serial, RTTAddress: pc.RTTAddress, Flasher: pc.Flasher, Nrfutil: pc.Nrfutil, Logger: a.logger,
-		})
+		}, extra)
 		if err != nil {
 			return nil, nil, fmt.Errorf("device %s probe: %w", tc.Name, err)
 		}
-		p = &probe{dev: d, rttWhere: "J-Link RTT (" + pc.Device + ")", status: func() target.ProbeStatus {
-			st := d.Status()
-			return target.ProbeStatus{
-				Driver: st.Driver, Device: st.Device, Interface: st.Interface, Serial: st.Serial, State: st.State, Run: st.Run,
-				Busy: st.Busy, LastError: st.LastError, Software: st.Software, Flasher: st.Flasher,
+		p = jlinkCore(devs[0], "")
+		for i, c := range pc.Cores {
+			cp := jlinkCore(devs[i+1], c.Name)
+			if c.RTTEnabled() {
+				cp.rtt = config.CoreRTTConsole(c.Name)
 			}
-		}}
+			p.cores = append(p.cores, cp)
+		}
 	}
-	if !pc.RTTEnabled() {
-		return p, nil, nil
+	if pc.RTTEnabled() {
+		p.rtt = config.RTTConsole
 	}
-	return p, &config.Console{Name: config.RTTConsole, Driver: driverRTT, Newline: `\r`}, nil
+	var rtts []rttConsole
+	for _, c := range p.all() {
+		if c.rtt != "" {
+			rtts = append(rtts, rttConsole{spec: config.Console{Name: c.rtt, Driver: driverRTT, Newline: `\r`}, core: c})
+		}
+	}
+	return p, rtts, nil
+}
+
+// jlinkCore is the probe of one core of a J-Link.
+func jlinkCore(d *jlink.Probe, name string) *probe {
+	return &probe{dev: d, name: name, rttWhere: "J-Link RTT (" + d.Status().Device + ")", status: func() target.ProbeStatus {
+		st := d.Status()
+		return target.ProbeStatus{
+			Driver: st.Driver, Device: st.Device, Interface: st.Interface, Serial: st.Serial, State: st.State, Run: st.Run,
+			Busy: st.Busy, LastError: st.LastError, Software: st.Software, Flasher: st.Flasher,
+		}
+	}}
 }
 
 // driverRTT is the driver name shown for a probe's RTT console.
@@ -111,7 +152,42 @@ func mapProbeErr(err error) error {
 
 // The methods below make probe a target.Probe.
 
-func (p *probe) Status() target.ProbeStatus { return p.status() }
+// Status is the core's status; the main core's lists every core when the
+// probe has more than one.
+func (p *probe) Status() target.ProbeStatus {
+	st := p.status()
+	if len(p.cores) == 0 {
+		return st
+	}
+	for _, c := range p.all() {
+		cs := st
+		if c != p {
+			cs = c.status()
+		}
+		st.Cores = append(st.Cores, target.CoreStatus{Name: cmp.Or(c.name, target.MainCore), Device: cs.Device,
+			State: cs.State, Run: cs.Run, Busy: cs.Busy, LastError: cs.LastError, RTT: c.rtt})
+	}
+	return st
+}
+
+// Core returns another core of the chip; it makes probe a target.MultiCore.
+func (p *probe) Core(name string) (target.Probe, bool) {
+	for _, c := range p.cores {
+		if c.name == name {
+			return c, true
+		}
+	}
+	return nil, false
+}
+
+// CoreNames lists the cores, the main one first.
+func (p *probe) CoreNames() []string {
+	names := []string{target.MainCore}
+	for _, c := range p.cores {
+		names = append(names, c.name)
+	}
+	return names
+}
 
 func (p *probe) Attach(ctx context.Context) (io.ReadWriteCloser, func(), error) {
 	conn, release, err := p.dev.Attach(ctx)
