@@ -97,6 +97,9 @@ const (
 	GroupLine = "line"
 	// GroupTransfer sends files to a bootloader over a serial console.
 	GroupTransfer = "transfer"
+	// GroupFiles copies files to and from a Linux board over an SSH
+	// console.
+	GroupFiles = "files"
 	// GroupProbe is the debug probe, without what GroupFlash holds.
 	GroupProbe = "probe"
 	// GroupFlash rewrites a chip's flash through the debug probe:
@@ -115,7 +118,7 @@ const (
 )
 
 // Groups lists the tool groups in the order they are shown.
-var Groups = []string{GroupLine, GroupTransfer, GroupSerialFlash, GroupProbe, GroupFlash, GroupPower, GroupBLE, GroupLog}
+var Groups = []string{GroupLine, GroupTransfer, GroupFiles, GroupSerialFlash, GroupProbe, GroupFlash, GroupPower, GroupBLE, GroupLog}
 
 // DefaultOff lists the groups an agent gets only after the bench's owner
 // turned them on: what flashing does to a board is not undone by a reset,
@@ -126,6 +129,7 @@ var DefaultOff = []string{GroupFlash, GroupSerialFlash, GroupBLE}
 var GroupTools = map[string][]string{
 	GroupLine:     {"console_break", "console_set_lines", "console_config"},
 	GroupTransfer: {"console_send_file"},
+	GroupFiles:    {"console_put_file", "console_get_file"},
 	GroupProbe: {"probe_status", "probe_reset", "probe_halt", "probe_go", "probe_read_memory",
 		"probe_write_memory", "probe_registers", "probe_write_register", "probe_monitor", "probe_log"},
 	GroupFlash:       {"probe_flash", "probe_erase"},
@@ -270,6 +274,9 @@ func NewServer(opts Options, groups ...string) *mcp.Server {
 	if on(GroupTransfer) {
 		instructions += transferInstructions
 	}
+	if on(GroupFiles) {
+		instructions += filesInstructions
+	}
 	if on(GroupSerialFlash) {
 		instructions += serialFlashInstructions
 	}
@@ -291,6 +298,9 @@ func NewServer(opts Options, groups ...string) *mcp.Server {
 	}
 	if on(GroupTransfer) {
 		t.registerTransfer(s)
+	}
+	if on(GroupFiles) {
+		t.registerFiles(s)
 	}
 	if on(GroupProbe) {
 		t.registerProbe(s)

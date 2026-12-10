@@ -287,6 +287,9 @@ func Classify(err error) (int, ErrorBody) {
 	case errors.Is(err, xfer.ErrRefused), errors.Is(err, xfer.ErrTooManyRetries):
 		body.Code = "transfer_failed"
 		return http.StatusConflict, body
+	case errors.As(err, new(*target.FileError)):
+		body.Code = "file_failed"
+		return http.StatusConflict, body
 	case errors.Is(err, ErrShareChanged), errors.Is(err, ErrShareRevisionMissing):
 		body.Code = "conflict"
 		return http.StatusConflict, body
