@@ -210,6 +210,10 @@ targets:
 - **SSH 控制台登录。** `ssh -p 7322 imx@<lab-b 的电脑>` 在 `lab-b` 本身上可以用，给 `lab-b` 的主人和 agent 用；别的 hub 不转交 SSH 登录。
 - **管理。** 另一个 hub 的设备及其共享、agent、设置、更新、串口和继电器列表。每个主人管理自己的 hub；`/api/v1/admin/…` 永远不转发。
 
+## 其他 hub 上的探针内核
+
+其他 hub 的板子，如果它的 J-Link 能连到多个内核（`list_targets` 里有 `cores`），探针工具照样可以传 `core`，和本地板子一样；REST 里内核是路径 `…/probe/cores/<core>/…`。早于 0.11.0 的 hub 不认识内核：你的 hub 会直接回答 `no_such_core`（"hub lab-b does not support cores; update it"），不让调用落到那块板的主核上。反过来，如果 agent 所在的 hub 早于 0.11.0，hub 会拒绝它对内核的烧录或擦除（`tool_off`），因为那个 hub 可能没有对内核路由检查它的主人的烧录设置。请把两边的 hub 都更新。
+
 ## 出错时
 
 | 代码 | HTTP | 含义 |

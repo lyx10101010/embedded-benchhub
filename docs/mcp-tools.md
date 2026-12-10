@@ -78,13 +78,13 @@ A client may run tools one after another even when the agent calls them together
 
 ### Debug probe tools
 
-For boards with a debug probe, a J-Link or one driven through OpenOCD (`list_targets` shows `probe`). They take `target` only. Addresses and values are strings such as `"0x20000000"`.
+For boards with a debug probe, a J-Link or one driven through OpenOCD (`list_targets` shows `probe`). They take `target`, and `core` for a J-Link that reaches several cores of one chip (`list_targets` shows `cores`, for example `main` and `net`); leave `core` out for the main core. The cores take turns on the J-Link: a tool on another core takes it from the main core until that core has been idle for 15 seconds ([debugging.md](debugging.md#chips-with-several-cores)). Addresses and values are strings such as `"0x20000000"`.
 
 | Tool | Needs control | What it does |
 |---|---|---|
-| `probe_status` | no | Probe state (`starting`, `ready`, `busy`, `error`), CPU state (`running`, `halted`, `unknown`), the last error, the probe software in use and the flasher. With OpenOCD the CPU state also follows a chip that stopped by itself, at a fault handler's breakpoint or a watchpoint, within about a second. |
-| `probe_flash` (Flash group) | the whole board | Program firmware (`.hex`, `.elf`, `.srec` or `.bin`), then reset and run it. Pass `file_id` from an HTTP upload, or `content_base64` with `file_name`. A `.bin` needs `address`. With a J-Link, Nordic chips go through nrfutil when it is installed (files are converted to Intel HEX for it) and other chips through J-Link Commander; a J-Link device name that ends in `_NET` (the nRF5340's network core) makes nrfutil program that core (`--core Network`), and `probe_erase` erases only it; with OpenOCD, through OpenOCD's `program`. The reply ends with what the flasher reported: one line per nrfutil task, or the end of J-Link Commander's or OpenOCD's output. When nrfutil cannot identify the chip (`Unknown device family`), benchhub runs it once more after two seconds, and the reply shows both attempts. |
-| `probe_erase` (Flash group) | the whole board | Erase the whole chip. |
+| `probe_status` | no | Probe state (`starting`, `ready`, `busy`, `error`; `standby` for a core waiting for its turn), CPU state (`running`, `halted`, `unknown`), the last error, the probe software in use and the flasher. With OpenOCD the CPU state also follows a chip that stopped by itself, at a fault handler's breakpoint or a watchpoint, within about a second. |
+| `probe_flash` (Flash group) | the whole board | Program firmware (`.hex`, `.elf`, `.srec` or `.bin`), then reset and run it. Pass `file_id` from an HTTP upload, or `content_base64` with `file_name`. A `.bin` needs `address`. With a J-Link, Nordic chips go through nrfutil when it is installed (files are converted to Intel HEX for it) and other chips through J-Link Commander; a J-Link device name that ends in `_NET` (the nRF5340's network core) makes nrfutil program that core (`--core Network`), and `probe_erase` erases only it; with OpenOCD, through OpenOCD's `program`. The reply ends with what the flasher reported: one line per nrfutil task, or the end of J-Link Commander's or OpenOCD's output. When nrfutil cannot identify the chip (`Unknown device family`), benchhub runs it once more after two seconds, and the reply shows both attempts. Flashing another core than the main one restarts the main core too, since its firmware talks to the other cores. A read-back protected core is refused with a message saying that `probe_erase` recovers it. |
+| `probe_erase` (Flash group) | the whole board | Erase the whole chip, or with `core` that core. On the nRF5340, erasing the main (application) core erases the network core too. A Nordic core that is read-back protected is recovered instead (`nrfutil device recover`), and the reply says so; recovering the nRF5340's network core erases both cores, and the application core is recovered after it. |
 | `probe_reset` | the whole board | Reset. The CPU runs again unless `halt` is true. |
 | `probe_halt`, `probe_go` | the whole board | Halt or resume the CPU. |
 | `probe_read_memory` | no | `address` and `length` (up to 64 KiB). Returns a hex dump. benchhub does not halt the CPU for it: an Arm chip is read while it runs, an ESP32 only while halted. Memory the probe cannot read is an error, never zeros; with OpenOCD the error carries OpenOCD's reason (`Failed to read memory at 0x60000000`), and `probe_log` has the rest. |
@@ -94,7 +94,7 @@ For boards with a debug probe, a J-Link or one driven through OpenOCD (`list_tar
 | `probe_monitor` | the whole board | `command`: a J-Link GDB Server monitor command (`regs`, `memU32 0x20000000`, `reset 0`, …), or with OpenOCD an OpenOCD command (`reset init`, `mdw 0x20000000 4`, `wp 0x20000100 4 w`, …). Returns its output. |
 | `probe_log` | no | The recent output of the J-Link GDB Server and of each flash or erase run (nrfutil or J-Link Commander) with their command lines, or OpenOCD's output; `lines` sets how many (default 60). The server logs each request and why one failed. |
 
-If the board's firmware uses SEGGER RTT, its channel 0 is a console named `rtt`. Use `console_read`, `console_write` and `console_exec` on it as on a serial port.
+If the board's firmware uses SEGGER RTT, its channel 0 is a console named `rtt`. Use `console_read`, `console_write` and `console_exec` on it as on a serial port. On a probe with several cores only the main core has RTT, and `rtt` pauses while another core has the J-Link.
 
 Upload a large image first, so that it stays out of the agent's context:
 
@@ -170,6 +170,7 @@ When the bench's hub is linked to other hubs ([mesh.md](mesh.md)), the agent use
 | `removed` | The device was removed or reconfigured while the call ran. | Check `list_targets` and start again. |
 | `bad_request` | The call itself is wrong: a missing or malformed argument, or a Bluetooth tool given another hub's board. | Fix the call. |
 | `no_probe` | The board has no debug probe. | — |
+| `no_such_core` | The board's probe has no core of that name; the message lists its cores. Also for a board of a hub too old to know cores ("hub lab-b does not support cores; update it"): the call never reaches that board's main core. HTTP 404. | Check `cores` in `list_targets`; leave `core` out for the main core. |
 | `tool_off` | Over REST: the owner has not turned on flashing or Bluetooth LE for agents (over MCP such tools are not offered at all). For a board of another hub, over MCP too: the group is off on this hub, or the board's hub does not offer it to agents; the message names the hub. | Ask that hub's owner to turn it on under **Settings → AI tools**. |
 | `no_flasher` | `serial_flash`: the console has no flashing tool. | Use a console that `list_targets` shows with `flasher`, or ask the human to set one up. |
 | `tool_missing` | `serial_flash`: the flashing tool (esptool) cannot run on the board's hub, for example because it is not installed. The port and the chip were left alone. HTTP 503. | Ask the human to install it on that hub or set its path in the device's settings, then call again. |
@@ -184,8 +185,8 @@ When the bench's hub is linked to other hubs ([mesh.md](mesh.md)), the agent use
 | `ble_failed` | The request reached the device, and the device or the adapter failed it: for example a characteristic that needs pairing, or a device going out of range. The message has the adapter's words. | Retry; check on its console that the device still runs. |
 | `ble_unsupported` | benchhub has no Bluetooth support on this system (macOS). | — |
 | `no_power` | The board has no power switch. | Reboot it another way (`reboot`, `probe_reset`), or ask the human. |
-| `probe_not_ready` | The probe is not connected (yet). The message has the reason: for example the J-Link software or OpenOCD is missing, the board is off, or benchhub lost its connection to OpenOCD and is starting it again. | Check `probe_status`; ask the human. |
-| `debugger_attached` | A person's own debugger (GDB) has the probe. | Wait for the person; `probe_status` shows who. Consoles still work. |
+| `probe_not_ready` | The probe is not connected (yet). The message has the reason: for example the J-Link software or OpenOCD is missing, the board is off, benchhub lost its connection to OpenOCD and is starting it again, or the nRF5340's application holds the network core off (`RESET.NETWORK.FORCEOFF`). | Check `probe_status`; ask the human. |
+| `debugger_attached` | A person's own debugger (GDB) has the probe, or another core of it (the message names the core). | Wait for the person; `probe_status` shows who. Consoles still work. |
 | `target_running` | Registers need a halted CPU. | `probe_halt` first. |
 | `mesh_unreachable` | A board of another hub: there is no route to that hub, or the link to it broke during the call. HTTP 502. | Wait and retry; do not look for the board elsewhere. Control you held there is kept for a while. |
 | `mesh_conflict` | Two hubs claim that hub's name, so benchhub uses neither. HTTP 409. | Ask the humans to rename one of the hubs. |

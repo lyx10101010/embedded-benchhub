@@ -210,6 +210,10 @@ These work only on the hub the hardware is plugged into. Sign in to that hub dir
 - **SSH console logins.** `ssh -p 7322 imx@<lab-b's PC>` works on `lab-b` itself, for `lab-b`'s owner and agents; another hub does not pass SSH logins on.
 - **Administration.** Devices and their sharing, agents, settings, updates, serial port and relay listings of another hub. Each owner administers their own hub; `/api/v1/admin/…` is never forwarded.
 
+## Probe cores on other hubs
+
+A board of another hub whose J-Link reaches several cores (`cores` in `list_targets`) takes `core` on the probe tools like a local one; over REST a core is a path, `…/probe/cores/<core>/…`. A hub older than 0.11.0 does not know cores: your hub answers `no_such_core` ("hub lab-b does not support cores; update it") instead of letting the call reach that board's main core. The other way round, a hub refuses an agent's flash or erase on a core when the agent's own hub is older than 0.11.0 (`tool_off`), because that hub may not have checked its owner's flash setting for the core routes. Update both hubs.
+
 ## When things go wrong
 
 | Code | HTTP | Meaning |

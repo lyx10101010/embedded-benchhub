@@ -118,7 +118,7 @@ agent 只会看到它用得上的工具：有设备带调试探针或电源开�
 
 ### 调试探针（J-Link，或 OpenOCD）
 
-benchhub 调用你自己安装的 SEGGER J-Link 软件：为探针常驻一个 J-Link GDB Server，烧录和擦除走 J-Link Commander。Nordic 的 nRF 芯片，装了 Nordic 的 [nrfutil](https://www.nordicsemi.com/Products/Development-tools/nRF-Util) 就用它来烧，老一些、自己烧不了 nRF54L 的 J-Link 也能用。J-Link 设备名以 `_NET` 结尾的设备，比如 nRF5340 的网络核（`nRF5340_xxAA_NET`），用 nrfutil 的 `--core Network` 烧录和擦除，所以同一个探针上，芯片的每个核都可以各是一个设备。固件的 RTT 输出变成一个叫 `rtt` 的控制台，你和 agent 都能像串口一样读。agent 用 `probe_flash` 发固件（小文件直接放在调用里，大文件先经 HTTP 上传）。在网页上，把文件拖到终端上就能烧录，也能在网页上读内存。烧录、擦除、暂停、写寄存器和敲键一样，都要先拿到控制权。
+benchhub 调用你自己安装的 SEGGER J-Link 软件：为探针常驻一个 J-Link GDB Server，烧录和擦除走 J-Link Commander。Nordic 的 nRF 芯片，装了 Nordic 的 [nrfutil](https://www.nordicsemi.com/Products/Development-tools/nRF-Util) 就用它来烧，老一些、自己烧不了 nRF54L 的 J-Link 也能用。一个 J-Link 上有多个内核的芯片，比如 nRF5340 的应用核和网络核，只要一个设备：在 `cores` 下列出其他内核，探针工具接受 `core`（各内核轮流使用 J-Link，见 [docs/zh-CN/debugging.md](docs/zh-CN/debugging.md#多核芯片)）。固件的 RTT 输出变成一个叫 `rtt` 的控制台，你和 agent 都能像串口一样读。agent 用 `probe_flash` 发固件（小文件直接放在调用里，大文件先经 HTTP 上传）。在网页上，把文件拖到终端上就能烧录，也能在网页上读内存。烧录、擦除、暂停、写寄存器和敲键一样，都要先拿到控制权。
 
 其它探针走 [OpenOCD](https://openocd.org/)，同样需要你自己安装：ST-Link、CMSIS-DAP / DAPLink、ESP32-C3 和 -S3 内置的 JTAG（要用乐鑫的 OpenOCD），以及 OpenOCD 有脚本的其它探针。在设备的 **调试探针** 标签页里选 **OpenOCD**，填适配器和芯片的脚本，例如 `target/stm32f4x.cfg`。工具、按钮和 RTT 都和 J-Link 一样。这个驱动是新写的：在真实硬件上，它已经通过 CMSIS-DAP 探针跑过 RP2350，通过板载 ST-Link 跑过 STM32F401，通过 ESP32-S3 自带的 USB JTAG 跑过 ESP32-S3；其它探针和芯片目前只对着模拟的 OpenOCD 跑过。详见 [docs/zh-CN/openocd.md](docs/zh-CN/openocd.md)。
 

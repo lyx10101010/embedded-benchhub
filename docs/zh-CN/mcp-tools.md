@@ -78,13 +78,13 @@ agent 同时发出几个调用，客户端也可能一个接一个地执行。Cl
 
 ### 调试探针工具
 
-用于带调试探针的板子，J-Link 或通过 OpenOCD 驱动的探针都可以（`list_targets` 里显示 `probe`）。这些工具只接受 `target`。地址和数值是字符串，例如 `"0x20000000"`。
+用于带调试探针的板子，J-Link 或通过 OpenOCD 驱动的探针都可以（`list_targets` 里显示 `probe`）。这些工具接受 `target`；J-Link 能连到一块芯片的多个内核时（`list_targets` 显示 `cores`，例如 `main` 和 `net`），还接受 `core`，主核不用传 `core`。各内核轮流使用 J-Link：对其他内核调用工具，会从主核借走 J-Link，直到这个内核空闲 15 秒（见 [debugging.md](debugging.md#多核芯片)）。地址和数值是字符串，例如 `"0x20000000"`。
 
 | 工具 | 是否需要控制权 | 作用 |
 |---|---|---|
-| `probe_status` | 否 | 探针状态（`starting`、`ready`、`busy`、`error`）、CPU 状态（`running`、`halted`、`unknown`）、最近一次错误、正在使用的探针软件和烧录工具。用 OpenOCD 时，芯片自己停下（停在故障处理函数的断点或观察点上）后，CPU 状态大约一秒内也会跟着变。 |
-| `probe_flash`（烧录组） | 整块板 | 烧录固件（`.hex`、`.elf`、`.srec` 或 `.bin`），然后复位并运行。传 HTTP 上传得到的 `file_id`，或者 `content_base64` 加 `file_name`。`.bin` 需要 `address`。用 J-Link 时，装了 nrfutil 的话 Nordic 芯片走 nrfutil（文件会先转成 Intel HEX），其他芯片走 J-Link Commander；J-Link 设备名以 `_NET` 结尾（nRF5340 的网络核）时，nrfutil 烧的是这个核（`--core Network`），`probe_erase` 也只擦这个核；用 OpenOCD 时走 OpenOCD 的 `program`。回复的最后是烧录工具的报告：nrfutil 每个任务一行，或者 J-Link Commander、OpenOCD 输出的结尾。nrfutil 识别不出芯片（`Unknown device family`）时，benchhub 两秒后再试一次，回复里会列出两次尝试。 |
-| `probe_erase`（烧录组） | 整块板 | 擦除整个芯片。 |
+| `probe_status` | 否 | 探针状态（`starting`、`ready`、`busy`、`error`；等待轮到的内核是 `standby`）、CPU 状态（`running`、`halted`、`unknown`）、最近一次错误、正在使用的探针软件和烧录工具。用 OpenOCD 时，芯片自己停下（停在故障处理函数的断点或观察点上）后，CPU 状态大约一秒内也会跟着变。 |
+| `probe_flash`（烧录组） | 整块板 | 烧录固件（`.hex`、`.elf`、`.srec` 或 `.bin`），然后复位并运行。传 HTTP 上传得到的 `file_id`，或者 `content_base64` 加 `file_name`。`.bin` 需要 `address`。用 J-Link 时，装了 nrfutil 的话 Nordic 芯片走 nrfutil（文件会先转成 Intel HEX），其他芯片走 J-Link Commander；J-Link 设备名以 `_NET` 结尾（nRF5340 的网络核）时，nrfutil 烧的是这个核（`--core Network`），`probe_erase` 也只擦这个核；用 OpenOCD 时走 OpenOCD 的 `program`。回复的最后是烧录工具的报告：nrfutil 每个任务一行，或者 J-Link Commander、OpenOCD 输出的结尾。nrfutil 识别不出芯片（`Unknown device family`）时，benchhub 两秒后再试一次，回复里会列出两次尝试。烧录主核以外的内核时，主核也会跟着重启，因为它的固件要和其他内核通信。受读保护的内核会被拒绝，消息会说明用 `probe_erase` 可以恢复它。 |
+| `probe_erase`（烧录组） | 整块板 | 擦除整个芯片；带 `core` 时擦除那个内核。在 nRF5340 上，擦除主核（应用核）也会擦除网络核。受读保护的 Nordic 内核会改为恢复（`nrfutil device recover`），回复里会说明；恢复 nRF5340 的网络核会擦除两个内核，之后会接着恢复应用核。 |
 | `probe_reset` | 整块板 | 复位。除非 `halt` 为 true，CPU 会重新运行。 |
 | `probe_halt`、`probe_go` | 整块板 | 暂停或继续运行 CPU。 |
 | `probe_read_memory` | 否 | `address` 和 `length`（最多 64 KiB），返回十六进制转储。benchhub 不会为此暂停 CPU：Arm 芯片在运行时就能读，ESP32 只能在暂停时读。探针读不了的内存会报错，不会返回零；用 OpenOCD 时错误里带有 OpenOCD 给的原因（`Failed to read memory at 0x60000000`），其余内容在 `probe_log` 里。 |
@@ -94,7 +94,7 @@ agent 同时发出几个调用，客户端也可能一个接一个地执行。Cl
 | `probe_monitor` | 整块板 | `command`：J-Link GDB Server 的 monitor 命令（`regs`、`memU32 0x20000000`、`reset 0` 等），用 OpenOCD 时是 OpenOCD 命令（`reset init`、`mdw 0x20000000 4`、`wp 0x20000100 4 w` 等）。返回命令输出。 |
 | `probe_log` | 否 | J-Link GDB Server 以及每次烧录或擦除（nrfutil 或 J-Link Commander）的近期输出和命令行，或者 OpenOCD 的输出；`lines` 设定行数（默认 60）。服务端会记录每个请求以及失败原因。 |
 
-板子固件用 SEGGER RTT 时，它的通道 0 是一个名为 `rtt` 的控制台。像用串口一样对它调用 `console_read`、`console_write` 和 `console_exec`。
+板子固件用 SEGGER RTT 时，它的通道 0 是一个名为 `rtt` 的控制台。像用串口一样对它调用 `console_read`、`console_write` 和 `console_exec`。探针有多个内核时，只有主核有 RTT，其他内核占用 J-Link 期间 `rtt` 会暂停。
 
 大的镜像先上传，这样它不会占用 agent 的上下文：
 
@@ -170,6 +170,7 @@ curl -H "Authorization: Bearer <agent token>" --data-binary @build/zephyr/zephyr
 | `removed` | 调用进行期间，设备被删除或重新配置了。 | 查看 `list_targets`，重新开始。 |
 | `bad_request` | 调用本身有误：缺少参数或参数格式不对，或者对另一个 hub 的板子调用了蓝牙工具。 | 改正调用。 |
 | `no_probe` | 板子没有调试探针。 | — |
+| `no_such_core` | 板子的探针没有这个名字的内核；消息里列出了它有哪些内核。对方 hub 版本太旧、不认识内核时也返回这个代码（"hub lab-b does not support cores; update it"），调用不会落到那块板的主核上。HTTP 404。 | 查看 `list_targets` 里的 `cores`；主核不用传 `core`。 |
 | `tool_off` | REST：主人没有对 agent 打开烧录或低功耗蓝牙（通过 MCP 时这些工具根本不会提供）。对另一个 hub 的板子，MCP 也会返回这个代码：这个组在本 hub 上关着，或者板子所在的 hub 不对 agent 提供它；消息里写明是哪个 hub。 | 请那个 hub 的主人在 **设置 → AI 工具** 里打开。 |
 | `no_flasher` | `serial_flash`：这个控制台没有配置烧录工具。 | 用 `list_targets` 里带 `flasher` 的控制台，或者请人配置一个。 |
 | `tool_missing` | `serial_flash`：板子所在的 hub 上运行不了烧录工具（esptool），比如没有安装。串口和芯片都没有动。HTTP 503。 | 请人在那个 hub 上安装它，或在设备设置里填它的路径，然后再调用。 |
@@ -184,8 +185,8 @@ curl -H "Authorization: Bearer <agent token>" --data-binary @build/zephyr/zephyr
 | `ble_failed` | 请求到达了设备，但设备或适配器让它失败了：例如特征值需要配对，或者设备走出了范围。消息里有适配器的原话。 | 重试；在设备的控制台上看它是否还在运行。 |
 | `ble_unsupported` | benchhub 在这个系统上不支持蓝牙（macOS）。 | — |
 | `no_power` | 板子没有电源开关。 | 换别的办法重启（`reboot`、`probe_reset`），或者问人。 |
-| `probe_not_ready` | 探针还没连上。消息里有原因，例如没装 J-Link 软件或 OpenOCD、板子没通电，或者 benchhub 和 OpenOCD 的连接断了，正在重启 OpenOCD。 | 查看 `probe_status`；问人。 |
-| `debugger_attached` | 有人用自己的调试器（GDB）占着探针。 | 等那个人用完；`probe_status` 显示是谁。控制台照常可用。 |
+| `probe_not_ready` | 探针还没连上。消息里有原因，例如没装 J-Link 软件或 OpenOCD、板子没通电、benchhub 和 OpenOCD 的连接断了正在重启 OpenOCD，或者 nRF5340 的应用程序把网络核关着（`RESET.NETWORK.FORCEOFF`）。 | 查看 `probe_status`；问人。 |
+| `debugger_attached` | 有人用自己的调试器（GDB）占着探针，或者占着它的另一个内核（消息里会写明是哪个内核）。 | 等那个人用完；`probe_status` 显示是谁。控制台照常可用。 |
 | `target_running` | 读写寄存器需要 CPU 处于暂停状态。 | 先 `probe_halt`。 |
 | `mesh_unreachable` | 另一个 hub 的板子：到那个 hub 没有路由，或者调用期间连接断了。HTTP 502。 | 等一会儿重试，不要去别处找这块板。你在那里持有的控制权会保留一段时间。 |
 | `mesh_conflict` | 两个 hub 用了同一个名字，benchhub 两个都不用。HTTP 409。 | 请人给其中一个 hub 改名。 |

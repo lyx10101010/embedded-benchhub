@@ -1,0 +1,17 @@
+# An nRF5340 DK: one J-Link reaches both cores. The application core is the
+# probe's own device; the network core is another core of the same probe.
+# Copy the target into benchhub.yaml (or add the device in the web UI).
+targets:
+  - name: nrf5340-dk
+    description: nRF5340 DK
+    probe:
+      driver: jlink
+      device: nRF5340_xxAA_APP     # the main core; its RTT is the console "rtt"
+      interface: SWD
+      speed: 4000                  # kHz
+      # serial: "001050012345"     # needed only with several J-Links attached
+      # flasher: nrfutil           # by default nrfutil for nRF chips when installed
+      cores:
+        - name: net                # tools, the API and the page call it "net"
+          device: nRF5340_xxAA_NET
+          # gdb_port: 3340         # where your own GDB attaches to this core

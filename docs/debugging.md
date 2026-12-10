@@ -59,6 +59,39 @@ When you disconnect, benchhub takes the probe back within a second. You keep con
 
 The timeline records who attached and detached, and every refused attach with the reason. Disconnecting the device, or someone else taking any part of the board, ends the debug session.
 
+## Chips with several cores
+
+Some chips have more than one core behind one J-Link, each with its own J-Link device name: the nRF5340 has an application core (`nRF5340_xxAA_APP`) and a network core (`nRF5340_xxAA_NET`). One device covers them all. The probe's own device is the main core, and `cores` names the others:
+
+```yaml
+probe:
+  driver: jlink
+  device: nRF5340_xxAA_APP     # the main core
+  cores:
+    - name: net                # how the tools, the API and the page call it
+      device: nRF5340_xxAA_NET
+      # gdb_port: 3340         # optional, like the probe's own
+```
+
+In the page, the device's **Debug probe** tab has **Other cores on this probe**. [examples/targets/nrf5340dk-jlink.yaml](../examples/targets/nrf5340dk-jlink.yaml) is a whole board.
+
+**The cores take turns on the J-Link.** Two GDB server sessions on one J-Link fight over it while they start, and a J-Link carries RTT for one session only. So benchhub keeps the main core's session running, and the console `rtt` is the main core's RTT; the other cores have none. Another core stands by (`standby`) until something uses it: a halt, a memory or register read, your own debugger. benchhub then stops the main core's session and starts that core's. Meanwhile the main core shows `busy` ("J-Link on net") and `rtt` pauses. When that core has been idle for 15 seconds, the J-Link goes back to the main core and `rtt` resumes. Using the main core in the meantime takes the J-Link back at once. A debugger attached to a core keeps the J-Link until it disconnects. In the page the probe bar has a tab per core with its state, and its buttons act on the chosen core.
+
+**Flashing and erasing need no turn.** nrfutil (`--core Network` for the network core) or J-Link Commander runs with every session stopped, and the J-Link goes back to the main core afterwards.
+
+- Flashing another core than the main one restarts the main core too. Its firmware talks to the other cores, like the nRF5340's Bluetooth host to the controller on the network core, and would keep talking to the core's old run: the next Bluetooth command would time out.
+- On the nRF5340, erasing the application core erases the network core too.
+- A Nordic core that is read-back protected (APPROTECT) cannot be flashed. Erasing it recovers it (`nrfutil device recover`). Recovering the nRF5340's network core erases both cores, so benchhub recovers the application core after it, in the order Nordic gives. Then flash the network core first and the application second.
+- On a chip whose cores share one flash, flashing or erasing one core's image changes what the others run.
+
+**A core that is held off.** The nRF5340's application decides whether the network core runs (`RESET.NETWORK.FORCEOFF`). With firmware that does not start it (a blank chip, factory firmware, an application without Bluetooth) the network core cannot be reached. Before its turn benchhub reads that register through the main core and refuses with `probe_not_ready` and the reason. Flashing the network core works anyway.
+
+**Why another core's session never starts by itself.** When J-Link connects to a core whose debug port is locked, as a blank or just-reset nRF5340 network core's is, it may unlock the core by mass-erasing the whole chip: both cores' flash, RAM and UICR. It does that without asking when an earlier answer is stored in its settings. So a core's session starts only when the core is used, never on connect or right after a flash. Using a core that is read-back protected while its firmware runs still lets J-Link do this; erase (recover) such a core on purpose instead.
+
+**Your own GDB on a core.** Each core has its own GDB port for people; the page's **GDB** button shows the chosen core's. Over SSH, forward to `gdb-<core>:1`, for example `ssh -p 7322 -N -L 3332:gdb-net:1 <device>@<bench-pc>`. Attaching gives that core the J-Link until you disconnect.
+
+**From two devices to one.** Earlier versions needed a device per core on the same J-Link, for example `nrf5340-dk` and `nrf5340-dk.net`. To move, add `cores` to the application core's device, connect it, check that the page or `probe_status` lists both cores and that a read of the network core's flash works (`probe_read_memory` with `core: "net"`), then delete the `.net` device. Agents pass `core: "net"` instead of the other device's name.
+
 ## When it does not work
 
 | Symptom | Cause |
@@ -66,6 +99,6 @@ The timeline records who attached and detached, and every refused attach with th
 | No **GDB** button | The device has no debug probe, is disconnected, or its GDB port is set to `-1`. The button is also hidden for a board of another hub and for anyone who may only view the board. |
 | `Connection refused` on the bench PC | The device is disconnected, or another program took the port; the timeline then says "no GDB port for people". |
 | GDB connects and is closed at once | Another debugger is attached, the device was disconnected a moment ago, or someone else holds a console or the probe. The **Activity** panel shows "debugger refused" with the reason and who holds what. Take the whole board first, or wait until it is released. |
-| `ssh: … administratively prohibited` | The forward is not to `gdb:1`, you logged in with an agent's token, the agent was removed, or the token you logged in with was replaced. |
-| `ssh: … connect failed` | The device name is unknown, the device has no probe, or it is disconnected. |
+| `ssh: … administratively prohibited` | The forward is not to `gdb:1` or `gdb-<core>:1`, you logged in with an agent's token, the agent was removed, or the token you logged in with was replaced. |
+| `ssh: … connect failed` | The device name is unknown, the device has no probe or no such core, or it is disconnected. |
 | "Remote 'g' packet reply is too long", or wrong registers | The GDB is for another architecture. Use `arm-none-eabi-gdb` or `gdb-multiarch`, and load the firmware's ELF file first. |

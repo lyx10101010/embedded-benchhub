@@ -111,9 +111,12 @@ J-Link 驱动（`internal/drivers/jlink`）运行用户安装的 SEGGER 程序�
 - **每个探针一个 J-Link GDB Server**，只要设备存在就一直运行，启动参数是 `-nohalt -localhostonly` 和空闲的本机端口。benchhub 用 GDB 远程协议和它通信：运行控制用 `monitor halt/go/reset`，内存用 `m`/`M` 包，寄存器用 `g`（其余用 `p`）和 `P`（名字和顺序来自服务器的目标描述）。读内存不会让 CPU 暂停。服务器和烧录程序的输出会保留（64 KiB），供 `probe_log` 使用，`probe_monitor` 透传 monitor 命令。服务器退出时（探针被拔掉、板子断电），每隔几秒重启一次；错误显示在页面上。
 - **这个服务器的 RTT telnet 端口**是一个名为 `rtt` 的控制台。J-Link 每次连接都打印的横幅会被去掉。输入每次发 8 个字节，因为固件的 RTT 下行缓冲区只有 15 个字节，放不下的部分 J-Link 会丢掉。新连接一秒之后才接受输入：J-Link 在找到固件的控制块之前就接受了连接，在那之前写入的内容都会被丢掉。
 - **烧录和擦除**会停掉 GDB 服务器，运行烧录程序，再启动服务器。烧录程序是 J-Link Commander（一个脚本：`r`、`h`、`loadfile`、`r`、`g`；或者 `erase`），对 Nordic 芯片，如果装了 Nordic 的 nrfutil 就用它（`device program` 加 `chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE,reset=RESET_SYSTEM`，或者 `device erase --all`）。通过管道运行时，nrfutil 不加 `--json` 什么也不打印；benchhub 会加上这个参数，并把每个完成的任务转成一行，例如 `<probe serial number>: Programmed`（nrfutil 用探针给任务命名），失败时则是任务的错误。nrfutil 只接受 Intel HEX，所以 `internal/firmware` 会转换 `.bin`、ELF 和 S-record 文件。旧 J-Link（2021 年固件的 V9）烧录 nRF54L 时 J-Link Commander 的 flash loader 会超时，nrfutil 则可以。人收回控制权时，烧录不会被取消：中途停下会让芯片只写了一半。
+- **多内核**（`probe.cores`，仅 J-Link）：每个 J-Link 一个 `link`（`internal/drivers/jlink/cores.go`），每个内核一个 `Probe`。在实际工作台上，一个 J-Link 同时跑两个 GDB server 会话效果很差：两个同时启动会抢探针，J-Link 只能给一个会话提供 RTT，而且会话遇到被锁住的 nRF5340 网络核时，J-Link 会通过擦除整片芯片来解锁。所以各内核轮流使用 J-Link。主核的会话一直运行，它的 RTT 就是控制台 `rtt`。其他内核在 `standby` 状态等待，直到对它的操作取得轮次（`link.use`，在 `turnMu` 下）：先通过主核读 `RESET.NETWORK.FORCEOFF`，网络核被关着就以 `ErrHeldOff` 拒绝；然后暂停主核的会话（显示为 busy），启动这个内核的会话。`giveBack` 在 `coreIdle`（15 秒）没有使用后把 J-Link 还给主核，接着调试器时轮次不交还。其他内核的会话从不自己启动，连接时和烧录后都不会。烧录和擦除持有 `flashMu` 和每个内核的 `opMu`，停掉所有会话，完成后把 J-Link 还给主核。用 nrfutil 烧录其他内核之后，`nrfutil device reset` 会重启应用核，因为它的固件要和那个内核通信。nrfutil 因读保护拒绝擦除时，改为 `device recover`（网络核先恢复，再恢复应用核）。
 - **固件文件**通过 `POST …/probe/files` 上传，或者在 `probe_flash` 里内联提供。它们按内容哈希存放在配置文件旁的 `uploads/` 下，保留最近的 30 个。
 
 调试探针操作需要整块板：agent 必须持有整块板；当所有资源都空闲或已归自己时，人会顺手拿到；只有 `view` 级别的调用方只能读内存、寄存器和状态。每次改动（烧录、擦除、暂停、写寄存器和写内存）都会进入时间线。
+
+内核的操作是路径（`…/probe/cores/{core}/…`），不是参数：不认识内核的 hub 对未知路径回答 404，而不是去操作它的主核；把内核调用转给这种 hub 的 hub 会自己回答 `no_such_core`（"hub lab-b does not support cores; update it"）。如果转发 agent 内核烧录或擦除请求的 hub 早于 0.11.0，hub 会拒绝（`tool_off`）：那个 hub 可能没有对内核路由应用它的主人的烧录设置。SSH 转发到 `gdb-<core>` 时接到那个内核。
 
 ### OpenOCD
 
