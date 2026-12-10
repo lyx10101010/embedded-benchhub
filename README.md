@@ -102,6 +102,7 @@ Each pane's header shows who holds its console (**Free**, **You**, or the holder
 | `console_write` | Send raw keys: `\r`, `\x03` (Ctrl-C), … |
 | `console_break`, `console_set_lines`, `console_config` | Line break, DTR/RTS, baud rate. |
 | `console_send_file` | Send a file to a bootloader over the serial line: Kermit (U-Boot `loadb`) or YMODEM (`loady`). |
+| `console_put_file`, `console_get_file` | Copy a file to or from a Linux board over its SSH console, beside the shell. A file is replaced only once the copy is complete and checked, so a running program can be replaced too. |
 | `acquire_control`, `release_control`, `list_targets`, `status`, `get_log` | Control and inspection. `acquire_control` with `consoles: ["shell"]` takes only that console; without `consoles` it takes the whole board, which `connect`, `disconnect`, power, probe and `serial_flash` need. `list_targets` shows who holds each console. |
 | `connect`, `disconnect` | Open or close a board's ports (it starts disconnected unless its owner set it to connect at start); `take_over` switches a shared port from another board. |
 | `probe_flash`, `probe_erase` | Program a `.hex`, `.elf`, `.bin` or `.srec`, then reset and run it; erase the chip. Off until you turn them on in **Settings → AI tools**. |
@@ -137,6 +138,10 @@ A board that hangs, or whose network is gone, needs its plug pulled. Wire a chea
 ### Files for a bootloader without network
 
 When a board's network is gone, its bootloader can still take a new image over the serial line. **Send file…** in the header (or dropping a file on the terminal) sends it with Kermit for U-Boot's `loadb` or YMODEM for `loady`; agents use `console_send_file`, scripts `benchhub send`. It is slow, about 5 KB/s at 57600 baud, and it only loads the file into the board's memory. Details: [docs/file-transfer.md](docs/file-transfer.md).
+
+### Files on a Linux board
+
+A board that runs Linux and has an SSH console takes files over that SSH connection, beside its shell: nothing is typed and nothing shows in its output. On an SSH console the header button is **Copy file…** (or drop the file on the terminal), and the terminal menu has **Download a file…**; agents use `console_put_file` and `console_get_file`, scripts `benchhub put` and `benchhub get`. A file is written next to its target and renamed over it once its size and md5 are checked, so a failed copy leaves the old file alone and a running program can be replaced. Details: [docs/file-transfer.md](docs/file-transfer.md#files-on-a-linux-board).
 
 ### ESP32 boards without a debug probe
 
@@ -174,6 +179,8 @@ benchhub exec router-01 uname -a      # run a command, print its output
 benchhub read router-01               # the newest console output
 benchhub attach router-01             # the console in this terminal; Ctrl+] then t takes it, w the whole board, r releases, q quits
 benchhub send -command loadb router-01 uImage.bin   # a file to the bootloader, over the console
+benchhub put -mode 755 router-01 build/app /usr/bin/app   # a file to a Linux board, over its SSH console
+benchhub get router-01 /var/log/messages            # and one back, into ./messages
 benchhub power router-01 cycle        # pull the plug and put it back (with a USB relay)
 benchhub ble scan                     # Bluetooth LE devices advertising near the bench
 benchhub release router-01
@@ -231,7 +238,7 @@ benchhub can run on a Linux machine without a screen, start with it, and be admi
 
 ## Roadmap
 
-- **Done**: serial and SSH consoles, serial ports found by USB serial number, automatic login on serial consoles, a command-line client, a tray icon on Windows, an SSH server for your own terminal, power control with USB relays, Kermit and YMODEM file transfer to bootloaders, GDB access for people, other probes through OpenOCD (new), flashing ESP32 boards over the serial port with esptool, Bluetooth LE through the PC's adapter, for any device in range (experimental), SEGGER J-Link (flash, erase, reset, halt, memory, registers, RTT console), control per console and handover, web terminal, MCP and REST, one owner and named agents per hub with per-board levels, a mesh of linked hubs whose boards are used as `hub/board`, a systemd service setup.
+- **Done**: serial and SSH consoles, serial ports found by USB serial number, automatic login on serial consoles, a command-line client, a tray icon on Windows, an SSH server for your own terminal, power control with USB relays, Kermit and YMODEM file transfer to bootloaders, copying files to and from Linux boards over SSH, GDB access for people, other probes through OpenOCD (new), flashing ESP32 boards over the serial port with esptool, Bluetooth LE through the PC's adapter, for any device in range (experimental), SEGGER J-Link (flash, erase, reset, halt, memory, registers, RTT console), control per console and handover, web terminal, MCP and REST, one owner and named agents per hub with per-board levels, a mesh of linked hubs whose boards are used as `hub/board`, a systemd service setup.
 - **P3**: OpenOCD with more probes and chips on real hardware. esptool flashing on more boards. Bluetooth LE connections on real hardware.
 
 ## License

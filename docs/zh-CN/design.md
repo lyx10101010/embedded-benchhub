@@ -104,6 +104,17 @@ MCP 服务器是无状态的，`mcpserver.Handler` 为每个请求挑选服务�
 
 接收端（`ReceiveKermit`、`ReceiveYmodem`）的行为和 U-Boot 一样，为模拟板子的 `loadb` 和 `loady` 服务。
 
+## Linux 板子上的文件
+
+`target.PutFile` 和 `target.GetFile` 通过 SSH 控制台复制文件；用法和限制见 [file-transfer.md](file-transfer.md#linux-板子上的文件)。
+
+- **在 shell 旁边。** `stream.Commander` 是端口的可选接口，和 `Breaker` 一样：SSH 端口在已登录的客户端上另开一个会话，在那里执行命令，命令的 stdin 和 stdout 就是文件内容。shell、环形缓冲区和会话日志里发送的字节都不受影响，所以看控制台的人和 agent 的 `console_exec` 都不会被打扰。没有这个接口的端口（串口、RTT）回答 `ErrUnsupported`。
+- **板子上只用 POSIX。** 脚本只用 `sh`、`cat`、`cp`、`mv`、`chmod`、`wc`、`rm`，有 `md5sum` 时也用它，所以 BusyBox 板子也能用。路径用单引号括起来（`shellQuote`），必须是绝对路径，不能有 NUL 或换行。
+- **原子替换。** 上传先在目标旁边写 `.<名字>.benchhub`：目标已存在时先用 `cp -p` 复制一份，权限和属主就带过来了；再用 `cat` 填入内容，核对大小和 md5，最后 `mv -f` 改名覆盖目标。失败或被停止的上传不会留下写了一半的目标，替换正在运行的可执行文件也不会遇到 `ETXTBSY`。
+- **下载先读大小**（`[ -f ]`、`wc -c`），超过上限的文件在发送前就拒绝，然后最多读上限那么多；md5 在电脑上按收到的内容计算。
+- **控制权和打字一样。** 它经过 `Target.Session`，所以需要 operate 权限和这个控制台的控制权；控制台空闲时人会顺手拿到；把控制台拿回去会以 `ErrRevoked` 取消复制。耗时长的复制算作在用，持有者不会因为空闲被释放。
+- **错误。** 失败时板子打印的内容和退出码变成 `target.FileError`，错误码 `file_failed`。时间线记一条 `transfer` 事件，写明路径、大小和 md5，或者失败原因。
+
 ## 调试探针
 
 J-Link 驱动（`internal/drivers/jlink`）运行用户安装的 SEGGER 程序；benchhub 不附带任何 SEGGER 文件。程序从配置的文件夹、`PATH` 或常见的安装文件夹里找（新版本优先）。

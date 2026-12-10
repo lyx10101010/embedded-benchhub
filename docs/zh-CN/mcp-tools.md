@@ -21,13 +21,14 @@ hub 的主人在每块板子的 **共享**（Sharing）标签页上决定本 hub
 
 ## agent 能拿到哪些工具
 
-agent 拿到的每个工具都占它的上下文，用不用都一样。41 个工具全开大约 7000 个 token，说明文字另占约 2500。所以 benchhub 只提供工作台用得上的工具：
+agent 拿到的每个工具都占它的上下文，用不用都一样。43 个工具全开大约 7500 个 token，说明文字另占约 2800。所以 benchhub 只提供工作台用得上的工具：
 
 | 分组 | 工具 | 何时提供 |
 |---|---|---|
 | 基础 | `list_targets`、`status`、`acquire_control`、`release_control`、`connect`、`disconnect`、`console_read`、`console_write`、`console_expect`、`console_expect_send`、`console_exec` | 总是 |
 | 串口线路 | `console_break`、`console_set_lines`、`console_config` | 有设备带串口控制台 |
 | 文件传输 | `console_send_file` | 有设备带串口控制台 |
+| 文件 | `console_put_file`、`console_get_file` | 有设备带 SSH 控制台 |
 | 串口烧录 | `serial_flash` | 有串口控制台配置了烧录工具，并且主人打开了这一组 |
 | 调试探针 | 不改写 flash 的 10 个 `probe_*` 工具 | 有设备带调试探针 |
 | 烧录 | `probe_flash`、`probe_erase` | 有设备带调试探针，并且主人打开了这一组 |
@@ -39,7 +40,7 @@ agent 拿到的每个工具都占它的上下文，用不用都一样。41 个�
 
 烧录、串口烧录和低功耗蓝牙三组默认关闭，要主人手动打开：烧录工具写进芯片的东西复位也撤销不了，蓝牙能碰到范围内的所有设备，不只是工作台上的板子。这几组关着的时候，REST API 也会拒绝 agent 令牌的相应请求，返回 `tool_off`，否则只藏起工具还留着一条绕过去的路。除此之外，这些开关不影响 REST API 和网页；人随时可以在网页上或用自己的令牌烧录。
 
-在 `benchhub.yaml` 里，这两个设置是分组名的列表，例如 `mcp_tools_off: [probe, log]` 和 `mcp_tools_on: [flash, serial_flash]`。分组名有 `line`、`transfer`、`serial_flash`、`probe`、`flash`、`power`、`ble` 和 `log`。
+在 `benchhub.yaml` 里，这两个设置是分组名的列表，例如 `mcp_tools_off: [probe, log]` 和 `mcp_tools_on: [flash, serial_flash]`。分组名有 `line`、`transfer`、`files`、`serial_flash`、`probe`、`flash`、`power`、`ble` 和 `log`。
 
 ## 工具
 
@@ -62,6 +63,8 @@ agent 拿到的每个工具都占它的上下文，用不用都一样。41 个�
 | `console_set_lines` | 该控制台 | 设置 DTR 和/或 RTS。 |
 | `console_config` | 该控制台 | 修改波特率。 |
 | `console_send_file` | 该控制台 | 通过串口把文件发给 bootloader。`protocol` 是 `kermit`（U-Boot `loadb`）或 `ymodem`（U-Boot `loady`）；先输入 `command` 启动接收端。文件用上传到 `POST /api/v1/targets/<target>/files?name=…` 得到的 `file_id`，或者用 `content_base64` 加 `file_name`。传输多久，调用就持续多久。见 [file-transfer.md](file-transfer.md)。 |
+| `console_put_file` | 该控制台 | 通过 SSH 控制台把文件复制到 Linux 板子的 `path`（`console` 默认是板子的第一个 SSH 控制台），走 shell 旁边的通道，不往 shell 里敲任何东西。文件用 `content`（文本）、`content_base64`，或上传得到的 `file_id`。复制完整、核对过大小（板子有 `md5sum` 时还有 md5）以后才替换文件，所以正在运行的程序也能替换；被替换的文件保留原来的权限，除非给了 `mode`（`755`）。见 [file-transfer.md](file-transfer.md#linux-板子上的文件)。 |
+| `console_get_file` | 该控制台 | 通过 SSH 控制台读 Linux 板子上 `path` 处的文件：文本按文本返回，其他按 base64 返回，附带大小和 md5。最多 `max_bytes`（默认 64 KiB，最多 1 MiB）；更大的文件走 REST。 |
 | `serial_flash`（串口烧录组） | 整块板 | 用控制台配置的烧录工具（ESP32 用 esptool）通过串口烧录芯片，然后复位。`files` 最多 16 个文件，每个带 `file_id`（或 `content_base64` 和 `file_name`）和 flash 偏移 `address`；`erase_all` 先擦除整个 flash，不给文件时只擦除。工具运行期间控制台关闭。结果里给出新固件输出的起始位置。见 [esp32.md](esp32.md)。 |
 | `get_log` | 否 | 某一天的会话日志：输出、谁发了哪些按键、控制权变化。回复最多 `max_bytes` 字节（默认 16384），保留最新的，并说明前面省略了多少条：一条输出记录可能包含好几分钟的输出。`skip_output` 不要输出，只看按键、控制权变化和串口事件。 |
 
@@ -165,7 +168,7 @@ curl -H "Authorization: Bearer <agent token>" --data-binary @build/zephyr/zephyr
 | `continuation_prompt` | shell 显示 `>`：它有一行没输完（引号没闭合，或者一行超过约 500 个字符被截断），会把新的输入当作这一行的剩余部分。 | 发 `\x03`，或者传 `interrupt: true`；缩短或改正命令。如果设备自己的提示符就是 `>`，把控制台的提示符设成与之匹配，或者传 `prompt`。 |
 | `not_connected` | 板子已连接，但这个控制台的端口是关着的（被拔掉，或者被别的程序占用）。板子正在断开时开始的烧录或擦除，也会以这个代码被拒绝。 | 在 `list_targets` 里看控制台的 `state` 和 `last_error`；`connecting` 和 `reconnecting` 几秒内就会有结果。 |
 | `not_taking_input` | 设备几秒内什么都没收，写入被放弃。典型情况是固件只往这个 USB 串口输出、从不读取，例如 ESP-IDF 在 ESP32 的 USB-Serial-JTAG 口上的副控制台。HTTP 504。 | 在固件读取的那个控制台上输入（通常是 UART），或者改固件让它读这个口。 |
-| `unsupported` | 端口不支持这个功能（例如 break）。 | — |
+| `unsupported` | 端口不支持这个功能：例如在 SSH 控制台上发 break，在串口控制台上复制文件（文件只能通过 SSH 控制台传），或者板子的 SSH 服务不执行命令。 | — |
 | `not_found` | 板子或控制台不存在，板子对你不可见（权限 `none`），或者上传 id 不存在。 | 查看 `list_targets`；重新上传文件。 |
 | `removed` | 调用进行期间，设备被删除或重新配置了。 | 查看 `list_targets`，重新开始。 |
 | `bad_request` | 调用本身有误：缺少参数或参数格式不对，或者对另一个 hub 的板子调用了蓝牙工具。 | 改正调用。 |
@@ -179,6 +182,7 @@ curl -H "Authorization: Bearer <agent token>" --data-binary @build/zephyr/zephyr
 | `transfer_running` | 这个控制台正在传文件，传完之前不能输入别的。 | 等它结束。 |
 | `no_receiver` | `console_send_file`：设备一直没有应答。 | 先停在 bootloader，把它的接收命令作为 `command` 传入。 |
 | `transfer_failed` | `console_send_file`：重试次数太多，或者设备取消了传输。 | 读控制台；试试更低的波特率。 |
+| `file_failed` | `console_put_file`、`console_get_file`：板子上的命令失败了。消息里是板子的原话，例如 `No such file or directory`、`Permission denied`、`No space left on device`，或者说明大小、md5 对不上。HTTP 409。 | 改正路径或者腾出空间；确认目录存在。 |
 | `ble_not_connected` | 没有到这个设备的蓝牙连接：从来没连过、设备复位了、有人断开了它，或者 10 分钟没用。消息会说明是哪种。 | `ble_connect` 后重试。 |
 | `ble_in_use` | 这个蓝牙连接是别人打开的，`holder` 给出是谁。 | 只读，或者去问人。 |
 | `ble_too_many` | 已经连了四个蓝牙设备。 | 断开一个你自己的（看 `ble_connections`）。 |
@@ -239,6 +243,8 @@ release_control
 | `POST …/consoles/{console}/lines` | `{"dtr": false, "rts": true}` |
 | `POST …/consoles/{console}/config` | `{"baud": 115200}` |
 | `POST …/files?name=uImage.bin`（请求体是文件本身）、`POST …/consoles/{console}/send` | `{"protocol": "kermit", "file_id": "…", "command": "loadb"}` → `{"bytes", "seconds", "next"}` |
+| `POST …/consoles/{console}/put` | `{"file_id": "…", "path": "/usr/bin/app", "mode": "755"}` → `{"path", "bytes", "md5", "checked", "seconds"}`；文件先用 `POST …/files` 上传。`checked` 是 `md5`，板子没有 `md5sum` 时是 `size` |
+| `POST …/consoles/{console}/get` | `{"path": "/var/log/app.log", "max_bytes": 0}` → 文件本身（`application/octet-stream`），md5 在 `Benchhub-Md5` 头里；`max_bytes` 为 0 表示 64 MiB |
 | `POST …/consoles/{console}/flash` | `{"files": [{"file_id": "…", "address": "0x10000"}], "erase_all": false}` → `{"log", "reset", "reset_note", "next"}`；文件用 `POST …/files` 上传 |
 | `GET …/power`、`POST …/power/on`、`POST …/power/off`、`POST …/power/cycle` | `{"off_ms": 2000}`（cycle 可选）→ 开关的状态 |
 | `GET /api/v1/ble/scan?seconds=5&name=&service=` | → 正在广播的设备。蓝牙接口属于工作台，不在某个 target 下。 |

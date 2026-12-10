@@ -102,6 +102,7 @@ benchhub 里的一切都要先登录，工作台电脑上的网页也不例外�
 | `console_write` | 发原始按键：`\r`、`\x03`（Ctrl-C）…… |
 | `console_break`、`console_set_lines`、`console_config` | Break、DTR/RTS、波特率。 |
 | `console_send_file` | 通过串口把文件发给 bootloader：Kermit（U-Boot 的 `loadb`）或 YMODEM（`loady`）。 |
+| `console_put_file`、`console_get_file` | 通过 Linux 板子的 SSH 控制台复制文件过去或取回来，走 shell 旁边的通道。复制完整并核对过以后才替换文件，所以正在运行的程序也能替换。 |
 | `acquire_control`、`release_control`、`list_targets`、`status`、`get_log` | 控制权和查看状态。`acquire_control` 带 `consoles: ["shell"]` 只拿那个控制台，不带 `consoles` 就拿整块板子；`connect`、`disconnect`、电源、调试探针和 `serial_flash` 需要整块板子。`list_targets` 显示每个控制台由谁持有。 |
 | `connect`、`disconnect` | 打开或关闭板子的端口（默认断开，除非主人设了启动时连接）；`take_over` 把共用的端口从另一块板子切过来。 |
 | `probe_flash`、`probe_erase` | 烧录 `.hex`、`.elf`、`.bin` 或 `.srec`，烧完复位运行；整片擦除。默认关闭，在 **设置 → AI 工具**（Settings → AI tools）里打开。 |
@@ -137,6 +138,10 @@ benchhub 调用你自己安装的 SEGGER J-Link 软件：为探针常驻一个 J
 ### 没有网络时给 bootloader 传文件
 
 板子的网络不通了，bootloader 还能从串口收新镜像。点标题栏的 **发送文件…**（Send file…）或把文件拖到终端上，就会用 Kermit（对应 U-Boot 的 `loadb`）或 YMODEM（对应 `loady`）发过去；agent 用 `console_send_file`，脚本用 `benchhub send`。这很慢，57600 波特率下大约每秒 5 KB，而且文件只是载入板子的内存。详见 [docs/zh-CN/file-transfer.md](docs/zh-CN/file-transfer.md)。
+
+### Linux 板子上的文件
+
+跑 Linux、带 SSH 控制台的板子，可以通过这条 SSH 连接收发文件，走 shell 旁边的通道：不往 shell 里敲任何东西，它的输出里也看不到。在 SSH 控制台上，标题栏的按钮是 **复制文件…**（Copy file…，也可以把文件拖到终端上），终端菜单里有 **下载文件…**（Download a file…）；agent 用 `console_put_file` 和 `console_get_file`，脚本用 `benchhub put` 和 `benchhub get`。文件先写在目标旁边，核对过大小和 md5 以后再改名覆盖，所以复制失败时旧文件不受影响，正在运行的程序也能替换。详见 [docs/zh-CN/file-transfer.md](docs/zh-CN/file-transfer.md#linux-板子上的文件)。
 
 ### 没有调试探针的 ESP32 板
 
@@ -174,6 +179,8 @@ benchhub exec router-01 uname -a      # 执行一条命令，打印输出
 benchhub read router-01               # 控制台最新的输出
 benchhub attach router-01             # 在当前终端里打开控制台；Ctrl+] 再按 t 拿它、w 拿整块板子、r 交出、q 退出
 benchhub send -command loadb router-01 uImage.bin   # 通过控制台把文件发给 bootloader
+benchhub put -mode 755 router-01 build/app /usr/bin/app   # 通过 SSH 控制台把文件复制到 Linux 板子上
+benchhub get router-01 /var/log/messages            # 再取一个回来，存到 ./messages
 benchhub power router-01 cycle        # 断电再上电（需要 USB 继电器）
 benchhub ble scan                     # 工作台附近正在广播的低功耗蓝牙设备
 benchhub release router-01
@@ -231,7 +238,7 @@ benchhub 可以跑在没有屏幕的 Linux 机器上，随开机启动，再从�
 
 ## 路线图
 
-- **已完成**：串口和 SSH 控制台，按 USB 序列号认串口，串口控制台自动登录，命令行客户端，Windows 托盘图标，给自己的终端用的 SSH 服务，USB 继电器电源控制，给 bootloader 传文件（Kermit、YMODEM），给人用的 GDB 接入，通过 OpenOCD 支持其它探针（新），用 esptool 通过串口烧录 ESP32，用电脑自带的蓝牙适配器访问范围内任何低功耗蓝牙设备（实验性），SEGGER J-Link（烧录、擦除、复位、暂停、读写内存和寄存器、RTT 控制台），按控制台的控制权和交接，网页终端，MCP 和 REST，每个 hub 一个主人加若干有名字的 agent、每块板子各自的级别，多个 hub 组网（以 `hub/board` 使用其它 hub 的板子），systemd 服务部署。
+- **已完成**：串口和 SSH 控制台，按 USB 序列号认串口，串口控制台自动登录，命令行客户端，Windows 托盘图标，给自己的终端用的 SSH 服务，USB 继电器电源控制，给 bootloader 传文件（Kermit、YMODEM），通过 SSH 与 Linux 板子互传文件，给人用的 GDB 接入，通过 OpenOCD 支持其它探针（新），用 esptool 通过串口烧录 ESP32，用电脑自带的蓝牙适配器访问范围内任何低功耗蓝牙设备（实验性），SEGGER J-Link（烧录、擦除、复位、暂停、读写内存和寄存器、RTT 控制台），按控制台的控制权和交接，网页终端，MCP 和 REST，每个 hub 一个主人加若干有名字的 agent、每块板子各自的级别，多个 hub 组网（以 `hub/board` 使用其它 hub 的板子），systemd 服务部署。
 - **P3**：OpenOCD 在真实硬件上验证更多探针和芯片。esptool 烧录在更多板子上验证。低功耗蓝牙连接在真实硬件上验证。
 
 ## 许可证

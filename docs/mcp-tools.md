@@ -21,13 +21,14 @@ Every tool takes `target` and `console`. Both can be left out when this hub has 
 
 ## Which tools an agent is offered
 
-Every tool an agent is offered takes room in its context, used or not. All 41 tools take about 7000 tokens, and the instructions about 2500 more. So benchhub offers only what the bench can use:
+Every tool an agent is offered takes room in its context, used or not. All 43 tools take about 7500 tokens, and the instructions about 2800 more. So benchhub offers only what the bench can use:
 
 | Group | Tools | Offered when |
 |---|---|---|
 | Basic | `list_targets`, `status`, `acquire_control`, `release_control`, `connect`, `disconnect`, `console_read`, `console_write`, `console_expect`, `console_expect_send`, `console_exec` | always |
 | Serial line | `console_break`, `console_set_lines`, `console_config` | a device has a serial console |
 | File transfer | `console_send_file` | a device has a serial console |
+| Files | `console_put_file`, `console_get_file` | a device has an SSH console |
 | Serial flash | `serial_flash` | a serial console has a flashing tool, and the owner turned the group on |
 | Debug probe | the ten `probe_*` tools that do not rewrite flash | a device has a debug probe |
 | Flash | `probe_flash`, `probe_erase` | a device has a debug probe, and the owner turned the group on |
@@ -39,7 +40,7 @@ The bench's owner can turn off every group except the basic one under **Settings
 
 Flash, Serial flash and Bluetooth LE are off until the owner turns them on: what the flash tools write to a chip is not undone by a reset, and Bluetooth reaches every device in range, not only the bench's boards. While one of these is off, the REST API refuses an agent's token for it as well, with `tool_off`, since hiding the tools alone would leave a way around them. The REST API and the web UI are otherwise not affected, and people can always flash from the web UI or with their own token.
 
-In `benchhub.yaml` the settings are lists of group names, for example `mcp_tools_off: [probe, log]` and `mcp_tools_on: [flash, serial_flash]`. The names are `line`, `transfer`, `serial_flash`, `probe`, `flash`, `power`, `ble` and `log`.
+In `benchhub.yaml` the settings are lists of group names, for example `mcp_tools_off: [probe, log]` and `mcp_tools_on: [flash, serial_flash]`. The names are `line`, `transfer`, `files`, `serial_flash`, `probe`, `flash`, `power`, `ble` and `log`.
 
 ## Tools
 
@@ -62,6 +63,8 @@ Control is held per console. A tool that writes to a console needs that console.
 | `console_set_lines` | its console | Set DTR and/or RTS. |
 | `console_config` | its console | Change the baud rate. |
 | `console_send_file` | its console | Send a file to a bootloader over the serial line. `protocol` is `kermit` (U-Boot `loadb`) or `ymodem` (U-Boot `loady`); `command` is typed first to start the receiver. The file is `file_id` from an upload to `POST /api/v1/targets/<target>/files?name=…`, or `content_base64` with `file_name`. The call lasts as long as the transfer. See [file-transfer.md](file-transfer.md). |
+| `console_put_file` | its console | Copy a file to `path` on a Linux board over an SSH console (`console` defaults to the board's first SSH console), beside the shell: nothing is typed. The file is `content` (text), `content_base64`, or `file_id` from an upload. It replaces a file only when the copy is complete and its size (and md5, with `md5sum` on the board) is checked, so a running program can be replaced; a replaced file keeps its mode unless `mode` (`755`) is given. See [file-transfer.md](file-transfer.md#files-on-a-linux-board). |
+| `console_get_file` | its console | Read the file at `path` of a Linux board over an SSH console: text as text, anything else as base64, with its size and md5. At most `max_bytes` (64 KiB by default, 1 MiB at most); larger files over REST. |
 | `serial_flash` (Serial flash group) | the whole board | Program a chip through its serial console with the console's flashing tool (esptool for ESP32), then reset it. `files` lists up to 16 files, each with `file_id` (or `content_base64` and `file_name`) and its flash offset `address`; `erase_all` wipes the flash first, or with no files only erases. The console is closed while the tool runs. The result says where the new firmware's output starts. See [esp32.md](esp32.md). |
 | `get_log` | no | The session log of a day: output, keys sent and by whom, control changes. The reply holds at most `max_bytes` (16384 by default), newest kept, and says how many earlier entries it left out: one output entry can hold minutes of output. `skip_output` leaves the output out, to see only keys, control changes and port events. |
 
@@ -165,7 +168,7 @@ When the bench's hub is linked to other hubs ([mesh.md](mesh.md)), the agent use
 | `continuation_prompt` | The shell shows `>`: it holds an unfinished line (an unclosed quote, or a line it cut at about 500 characters) and would take new input as the rest of it. | Send `\x03`, or pass `interrupt: true`; shorten or fix the command. On a device whose own prompt is `>`, set the console's prompt to match it, or pass `prompt`. |
 | `not_connected` | The board is connected but this console's port is closed (unplugged, or in use by another program). A flash or erase started while the board is being disconnected is refused with this code too. | Check the console's `state` and `last_error` in `list_targets`; `connecting` and `reconnecting` resolve within seconds. |
 | `not_taking_input` | The device took nothing written to it for a few seconds, and the write was given up. Typically a USB serial port that the firmware only prints to and never reads, such as ESP-IDF's secondary console on an ESP32's USB-Serial-JTAG port. HTTP 504. | Type on the console the firmware reads (often the UART), or change the firmware to read this port. |
-| `unsupported` | The port lacks the feature (for example break). | — |
+| `unsupported` | The port lacks the feature: for example a break on an SSH console, or a file copied over a serial console (files go over SSH consoles only), or a board whose SSH server does not run commands. | — |
 | `not_found` | Unknown board or console, a board hidden from you (access `none`), or an unknown upload id. | Check `list_targets`; upload the file again. |
 | `removed` | The device was removed or reconfigured while the call ran. | Check `list_targets` and start again. |
 | `bad_request` | The call itself is wrong: a missing or malformed argument, or a Bluetooth tool given another hub's board. | Fix the call. |
@@ -179,6 +182,7 @@ When the bench's hub is linked to other hubs ([mesh.md](mesh.md)), the agent use
 | `transfer_running` | A file is being sent on this console; nothing else can be typed until it ends. | Wait for it. |
 | `no_receiver` | `console_send_file`: the device never answered. | Stop in the bootloader and pass its receive command as `command`. |
 | `transfer_failed` | `console_send_file`: too many retries, or the device cancelled. | Read the console; try a lower baud rate. |
+| `file_failed` | `console_put_file`, `console_get_file`: a command on the board failed. The message has the board's words, such as `No such file or directory`, `Permission denied` or `No space left on device`, or says that the size or md5 did not match. HTTP 409. | Fix the path or make room; check the folder exists. |
 | `ble_not_connected` | No Bluetooth connection to the device is open: it was never opened, the device reset, someone disconnected it, or it was unused for 10 minutes. The message says which. | `ble_connect`, then retry. |
 | `ble_in_use` | Someone else opened this Bluetooth connection; `holder` names them. | Only read, or ask the human. |
 | `ble_too_many` | Four Bluetooth devices are connected already. | Disconnect one of yours (`ble_connections`). |
@@ -239,6 +243,8 @@ Every tool has a REST endpoint under `/api/v1/targets/{target}`. For a board of 
 | `POST …/consoles/{console}/lines` | `{"dtr": false, "rts": true}` |
 | `POST …/consoles/{console}/config` | `{"baud": 115200}` |
 | `POST …/files?name=uImage.bin` (body: the file), `POST …/consoles/{console}/send` | `{"protocol": "kermit", "file_id": "…", "command": "loadb"}` → `{"bytes", "seconds", "next"}` |
+| `POST …/consoles/{console}/put` | `{"file_id": "…", "path": "/usr/bin/app", "mode": "755"}` → `{"path", "bytes", "md5", "checked", "seconds"}`; upload the file with `POST …/files` first. `checked` is `md5`, or `size` on a board without `md5sum` |
+| `POST …/consoles/{console}/get` | `{"path": "/var/log/app.log", "max_bytes": 0}` → the file itself (`application/octet-stream`), with its md5 in the `Benchhub-Md5` header; `max_bytes` 0 means 64 MiB |
 | `POST …/consoles/{console}/flash` | `{"files": [{"file_id": "…", "address": "0x10000"}], "erase_all": false}` → `{"log", "reset", "reset_note", "next"}`; upload the files with `POST …/files` |
 | `GET …/power`, `POST …/power/on`, `POST …/power/off`, `POST …/power/cycle` | `{"off_ms": 2000}` (cycle, optional) → the switch's state |
 | `GET /api/v1/ble/scan?seconds=5&name=&service=` | → the advertising devices. The Bluetooth endpoints belong to the bench, not to a target. |

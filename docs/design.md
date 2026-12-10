@@ -104,6 +104,17 @@ Chips that are programmed through their UART (Espressif's, with esptool) have no
 
 The receiving sides (`ReceiveKermit`, `ReceiveYmodem`) behave like U-Boot's and serve the simulated board's `loadb` and `loady`.
 
+## Files on a Linux board
+
+`target.PutFile` and `target.GetFile` copy a file over an SSH console; use and limits are in [file-transfer.md](file-transfer.md#files-on-a-linux-board).
+
+- **Beside the shell.** `stream.Commander` is an optional port interface, like `Breaker`: the SSH port opens a second session on its logged-in client and runs a command there, its stdin and stdout the file's bytes. Nothing reaches the shell, the ring buffer or the session log's sent bytes, so a person watching the console and an agent's `console_exec` are not disturbed. A port without it (serial, RTT) answers `ErrUnsupported`.
+- **Plain POSIX on the board.** The scripts use `sh`, `cat`, `cp`, `mv`, `chmod`, `wc`, `rm` and, when present, `md5sum`, so BusyBox boards work. Paths are single-quoted (`shellQuote`) and must be absolute, without NUL or line breaks.
+- **Atomic replace.** A put writes `.<name>.benchhub` beside the target, first as a `cp -p` copy of the target when there is one, so the mode and owner carry over; then `cat` fills it, the size and md5 are checked, and `mv -f` renames it over the target. A put that fails or is stopped never leaves a half-written target, and a running executable is replaced without `ETXTBSY`.
+- **A get reads the size first** (`[ -f ]`, `wc -c`) and refuses a file over the limit before sending it, then reads at most the limit; the md5 is computed on the PC, from what arrived.
+- **Control as for typing.** It goes through `Target.Session`, so it needs operate and the console's control, a person takes a free console on the fly, and taking the console back cancels the copy with `ErrRevoked`. A long copy counts as use, so the holder's idle release does not end it.
+- **Errors.** What the board printed on a failure, with the exit status, becomes a `target.FileError`: code `file_failed`. The timeline gets a `transfer` event with the path, size and md5, or the failure.
+
 ## Debug probes
 
 The J-Link driver (`internal/drivers/jlink`) runs the SEGGER programs the user installed; benchhub ships no SEGGER files. They are found in the configured folder, on `PATH`, or in the usual install folders (newest version first).
