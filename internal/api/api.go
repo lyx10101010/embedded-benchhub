@@ -329,6 +329,9 @@ func Classify(err error) (int, ErrorBody) {
 	case errors.Is(err, target.ErrNoPower):
 		body.Code = "no_power"
 		return http.StatusNotFound, body
+	case errors.Is(err, target.ErrNoSuchCore):
+		body.Code = "no_such_core"
+		return http.StatusNotFound, body
 	case errors.Is(err, target.ErrNoProbe):
 		body.Code = "no_probe"
 		return http.StatusNotFound, body

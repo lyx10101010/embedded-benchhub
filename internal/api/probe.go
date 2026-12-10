@@ -85,6 +85,40 @@ func (s *Server) probeRoutes(mux router) {
 	mux.HandleFunc("POST "+p+"/registers", s.probeWriteRegister)
 	mux.HandleFunc("POST "+p+"/monitor", s.probeMonitor)
 	mux.HandleFunc("GET "+p+"/log", s.probeLog)
+	// The same operations on one core of a probe that reaches several,
+	// as a path: an older hub answers an unknown path with 404 instead of
+	// ignoring a parameter and acting on its main core. Uploads are the
+	// probe's, not a core's.
+	c := p + "/cores/{core}"
+	mux.HandleFunc("GET "+c, s.probeCoreStatus)
+	mux.HandleFunc("POST "+c+"/flash", s.probeFlash)
+	mux.HandleFunc("POST "+c+"/erase", s.probeErase)
+	mux.HandleFunc("POST "+c+"/reset", s.probeReset)
+	mux.HandleFunc("POST "+c+"/halt", s.probeHalt)
+	mux.HandleFunc("POST "+c+"/go", s.probeGo)
+	mux.HandleFunc("GET "+c+"/memory", s.probeReadMemory)
+	mux.HandleFunc("POST "+c+"/memory", s.probeWriteMemory)
+	mux.HandleFunc("GET "+c+"/registers", s.probeRegisters)
+	mux.HandleFunc("POST "+c+"/registers", s.probeWriteRegister)
+	mux.HandleFunc("POST "+c+"/monitor", s.probeMonitor)
+	mux.HandleFunc("GET "+c+"/log", s.probeLog)
+}
+
+// coreOf is the core a probe route names; "" on the routes of the main
+// core.
+func coreOf(r *http.Request) string { return r.PathValue("core") }
+
+func (s *Server) probeCoreStatus(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.probeTarget(w, r)
+	if !ok {
+		return
+	}
+	st, err := t.ProbeCoreStatus(actor(r), coreOf(r))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
 }
 
 func (s *Server) probeMonitor(w http.ResponseWriter, r *http.Request) {
@@ -103,7 +137,7 @@ func (s *Server) probeMonitor(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, errors.New("give the command, for example {\"command\": \"regs\"}"))
 		return
 	}
-	out, err := t.ProbeMonitor(r.Context(), actor(r), "", req.Command)
+	out, err := t.ProbeMonitor(r.Context(), actor(r), coreOf(r), req.Command)
 	if err != nil {
 		status, body := Classify(err)
 		body.Partial = out
@@ -118,7 +152,7 @@ func (s *Server) probeLog(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	log, err := t.ProbeLog(actor(r), "")
+	log, err := t.ProbeLog(actor(r), coreOf(r))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -132,7 +166,8 @@ func (s *Server) probeTarget(w http.ResponseWriter, r *http.Request) (*target.Ta
 		writeErr(w, err)
 		return nil, false
 	}
-	if _, err := t.Probe(); err != nil {
+	// An unknown core is refused before anything else happens.
+	if err := t.CheckProbeCore(coreOf(r)); err != nil {
 		writeErr(w, err)
 		return nil, false
 	}
@@ -215,7 +250,7 @@ func (s *Server) probeFlash(w http.ResponseWriter, r *http.Request) {
 		v := uint64(*req.Address)
 		addr = &v
 	}
-	log, err := t.ProbeFlash(r.Context(), actor(r), "", f.Path, addr, f.Name)
+	log, err := t.ProbeFlash(r.Context(), actor(r), coreOf(r), f.Path, addr, f.Name)
 	if err != nil {
 		status, body := Classify(err)
 		body.Partial = log
@@ -233,7 +268,7 @@ func (s *Server) probeErase(w http.ResponseWriter, r *http.Request) {
 	if !s.agentMayUse(w, r, groupFlash) {
 		return
 	}
-	log, err := t.ProbeErase(r.Context(), actor(r), "")
+	log, err := t.ProbeErase(r.Context(), actor(r), coreOf(r))
 	if err != nil {
 		status, body := Classify(err)
 		body.Partial = log
@@ -257,24 +292,35 @@ func (s *Server) probeReset(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.probeDone(w, t, t.ProbeReset(r.Context(), actor(r), "", req.Halt))
+	s.probeDone(w, r, t, t.ProbeReset(r.Context(), actor(r), coreOf(r), req.Halt))
 }
 
 func (s *Server) probeHalt(w http.ResponseWriter, r *http.Request) {
 	if t, ok := s.probeTarget(w, r); ok {
-		s.probeDone(w, t, t.ProbeHalt(r.Context(), actor(r), ""))
+		s.probeDone(w, r, t, t.ProbeHalt(r.Context(), actor(r), coreOf(r)))
 	}
 }
 
 func (s *Server) probeGo(w http.ResponseWriter, r *http.Request) {
 	if t, ok := s.probeTarget(w, r); ok {
-		s.probeDone(w, t, t.ProbeGo(r.Context(), actor(r), ""))
+		s.probeDone(w, r, t, t.ProbeGo(r.Context(), actor(r), coreOf(r)))
 	}
 }
 
-func (s *Server) probeDone(w http.ResponseWriter, t *target.Target, err error) {
+// probeDone answers a run-control route with the probe's status, or the
+// core's on a core route.
+func (s *Server) probeDone(w http.ResponseWriter, r *http.Request, t *target.Target, err error) {
 	if err != nil {
 		writeErr(w, err)
+		return
+	}
+	if core := coreOf(r); core != "" {
+		st, err := t.ProbeCoreStatus(actor(r), core)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, st)
 		return
 	}
 	p, _ := t.Probe()
@@ -304,7 +350,7 @@ func (s *Server) probeReadMemory(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, errors.New("length must be a number of bytes"))
 		return
 	}
-	b, err := t.ProbeReadMemory(r.Context(), actor(r), "", addr, n)
+	b, err := t.ProbeReadMemory(r.Context(), actor(r), coreOf(r), addr, n)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -330,7 +376,7 @@ func (s *Server) probeWriteMemory(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, errors.New("data must be hex bytes, for example \"deadbeef\""))
 		return
 	}
-	if err := t.ProbeWriteMemory(r.Context(), actor(r), "", uint64(req.Address), b); err != nil {
+	if err := t.ProbeWriteMemory(r.Context(), actor(r), coreOf(r), uint64(req.Address), b); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -342,7 +388,7 @@ func (s *Server) probeRegisters(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	regs, err := t.ProbeRegisters(r.Context(), actor(r), "")
+	regs, err := t.ProbeRegisters(r.Context(), actor(r), coreOf(r))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -363,7 +409,7 @@ func (s *Server) probeWriteRegister(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if err := t.ProbeWriteRegister(r.Context(), actor(r), "", req.Name, uint64(req.Value)); err != nil {
+	if err := t.ProbeWriteRegister(r.Context(), actor(r), coreOf(r), req.Name, uint64(req.Value)); err != nil {
 		writeErr(w, err)
 		return
 	}

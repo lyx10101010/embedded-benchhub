@@ -4,8 +4,10 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
 	"regexp"
 	"strings"
 	"testing"
@@ -198,5 +200,109 @@ func TestGDBPortPerCore(t *testing.T) {
 	st := waitCore(t, tg, "net", "ready")
 	if st.Debugger == "" || tg.Status().Probe.Debugger != "" {
 		t.Fatalf("debuggers: net %q, main %q", st.Debugger, tg.Status().Probe.Debugger)
+	}
+}
+
+// uploadFile stores a firmware file for the probe and returns its id.
+func (b *emptyBench) uploadFile(board, name, content string) string {
+	b.t.Helper()
+	req, _ := http.NewRequest("POST", b.srv.URL+"/api/v1/targets/"+board+"/probe/files?name="+name, strings.NewReader(content))
+	req.Header.Set("Authorization", "Bearer "+adminSecret)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var f struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&f); err != nil || resp.StatusCode != 201 || f.ID == "" {
+		b.t.Fatalf("upload: %d %v %+v", resp.StatusCode, err, f)
+	}
+	return f.ID
+}
+
+func TestCoreRoutes(t *testing.T) {
+	b, tg := connectedTwoCoreBoard(t, nil)
+	waitCore(t, tg, "net", "ready")
+	const p = "/api/v1/targets/dk/probe"
+	b.json("POST", "/api/v1/targets/dk/control/acquire", "", nil, 200)
+
+	b.json("POST", p+"/cores/net/halt", "", nil, 200)
+	if st := b.json("GET", p+"/cores/net", "", nil, 200); st["run"] != "halted" || st["name"] != "net" {
+		t.Fatalf("net after halting it: %v", st)
+	}
+	if st := b.json("GET", p, "", nil, 200); st["run"] != "running" {
+		t.Fatalf("main after halting net: %v", st)
+	}
+	b.json("POST", p+"/cores/net/go", "", nil, 200)
+
+	id := b.uploadFile("dk", "net.bin", "NET-FW")
+	b.json("POST", p+"/cores/net/flash", "", map[string]any{"file_id": id, "address": "0x01000000"}, 200)
+	waitCore(t, tg, "net", "ready")
+	if mem := b.json("GET", p+"/cores/net/memory?address=0x01000000&length=6", "", nil, 200); !strings.Contains(mem["dump"].(string), "|NET-FW|") {
+		t.Fatalf("the network core's flash: %v", mem)
+	}
+	if main, err := tg.ProbeReadMemory(context.Background(), benchPerson, "", 0x01000000, 4); err == nil {
+		t.Fatalf("the main core reads the network core's flash: %x", main)
+	}
+	mainLog := b.json("GET", p+"/log", "", nil, 200)["log"]
+	if got := b.json("GET", p+"/cores/main/log", "", nil, 200)["log"]; got != mainLog {
+		t.Fatal("cores/main/log is not the main core's log")
+	}
+	if netLog := b.json("GET", p+"/cores/net/log", "", nil, 200)["log"]; netLog == mainLog || !strings.Contains(netLog.(string), "nRF5340_xxAA_NET") {
+		t.Fatalf("net's log: %v", netLog)
+	}
+	if _, ev := b.call("GET", "/api/v1/targets/dk/events", "", nil); !regexp.MustCompile(`flashed net\.bin in [^"]* on core net`).Match(ev) {
+		t.Fatalf("the timeline does not name the core: %s", ev)
+	}
+
+	// Every other mirrored route, once on the network core.
+	waitCore(t, tg, "net", "ready")
+	for _, c := range []struct {
+		method, path string
+		body         any
+	}{
+		{"POST", "/reset", map[string]any{"halt": true}},
+		{"GET", "/registers", nil},
+		{"POST", "/registers", map[string]any{"name": "r3", "value": "0x1"}},
+		{"POST", "/memory", map[string]any{"address": "0x20000000", "data": "efbeadde"}},
+		{"POST", "/monitor", map[string]any{"command": "go"}},
+		{"POST", "/erase", nil},
+	} {
+		if code, body := b.call(c.method, p+"/cores/net"+c.path, "", c.body); code != 200 {
+			t.Fatalf("%s cores/net%s: %d %s", c.method, c.path, code, body)
+		}
+	}
+
+	// Core names are exact, and an unknown one never reaches the main core.
+	for _, path := range []string{p + "/cores/NET/halt", p + "/cores/net%2F../halt", p + "/cores/nope"} {
+		method := "POST"
+		if strings.HasSuffix(path, "nope") {
+			method = "GET"
+		}
+		code, body := b.call(method, path, "", nil)
+		if code != 404 || !strings.Contains(string(body), `"code":"no_such_core"`) {
+			t.Fatalf("%s %s: %d %s", method, path, code, body)
+		}
+	}
+	if st := b.json("GET", p, "", nil, 200); st["run"] != "running" {
+		t.Fatalf("an unknown core reached the main core: %v", st)
+	}
+
+	// Denials: an agent holding only a console may not erase a core, an
+	// agent that may only view may not halt one.
+	b.json("POST", "/api/v1/targets/dk/control/release", "", nil, 200)
+	b.json("PATCH", "/api/v1/admin/settings", "", map[string]any{"mcp_tools_on": []string{"flash"}}, 200)
+	b.json("POST", "/api/v1/targets/dk/control/acquire", agentSecret, map[string]any{"consoles": []string{"rtt"}}, 200)
+	if code, body := b.call("POST", p+"/cores/net/erase", agentSecret, nil); code != 409 || !strings.Contains(string(body), `"code":"not_holder"`) {
+		t.Fatalf("erase on net holding one console: %d %s", code, body)
+	}
+	b.json("POST", "/api/v1/targets/dk/control/release", agentSecret, nil, 200)
+	device := b.withRev("dk", b.json("GET", "/api/v1/admin/targets/dk", "", nil, 200))
+	device["agents"] = "view"
+	b.json("PUT", "/api/v1/admin/targets/dk", "", device, 200)
+	if code, body := b.call("POST", p+"/cores/net/halt", agentSecret, nil); code != 403 || !strings.Contains(string(body), `"code":"forbidden"`) {
+		t.Fatalf("a viewing agent halted net: %d %s", code, body)
 	}
 }
