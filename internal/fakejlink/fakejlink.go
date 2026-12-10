@@ -20,6 +20,7 @@ package fakejlink
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -31,6 +32,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/firmware"
@@ -48,9 +50,116 @@ const (
 	flashSize = 1 << 20
 	ramBase   = 0x20000000
 	ramSize   = 256 << 10
-	// netFlashBase is where the nRF5340's network core flash starts.
+	// netFlashBase is where the nRF5340's network core flash starts, and
+	// netFlashSize its size.
 	netFlashBase = 0x01000000
+	netFlashSize = 256 << 10
 )
+
+// Serial is the serial number the fake J-Link reports, as "S/N: …" in
+// the GDB server's output.
+const Serial = "000000123"
+
+// OverlapMark starts the log line a fake flasher writes when it finds a
+// GDB server still using the probe: flashing must stop every server first.
+const OverlapMark = "overlap:"
+
+// coreOf names the core of an nRF5340 that a J-Link device name selects:
+// "net" for the network core, "main" for any other device.
+func coreOf(device string) string {
+	if strings.HasSuffix(strings.ToUpper(device), "_NET") {
+		return "net"
+	}
+	return "main"
+}
+
+// imagePathOf is the flash image of a core; the main core's is the one
+// every other fake tool uses.
+func imagePathOf(core string) string {
+	if core == "net" {
+		return filepath.Join(stateDir(), "flash-net.bin")
+	}
+	return imagePath()
+}
+
+// flashOf returns where a core's flash starts and how big it is.
+func flashOf(core string) (base uint64, size int) {
+	if core == "net" {
+		return netFlashBase, netFlashSize
+	}
+	return 0, flashSize
+}
+
+func loadImageOf(core string) []byte {
+	_, size := flashOf(core)
+	img, err := os.ReadFile(imagePathOf(core))
+	if err != nil || len(img) != size {
+		img = make([]byte, size)
+		for i := range img {
+			img[i] = 0xff
+		}
+	}
+	return img
+}
+
+func heldOffPath(core string) string { return filepath.Join(stateDir(), "held-off-"+core) }
+
+// HoldOff makes the core that device selects unreachable, as the nRF5340's
+// network core is while the application core holds it off: its GDB server
+// cannot connect and exits. off false makes it reachable again.
+func HoldOff(device string, off bool) error {
+	p := heldOffPath(coreOf(device))
+	if !off {
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	return os.WriteFile(p, nil, 0o644)
+}
+
+func serversDir() string { return filepath.Join(stateDir(), "servers") }
+
+// registerServer notes a running GDB server, for runningServer; the
+// returned function removes the note.
+func registerServer(device string) func() {
+	_ = os.MkdirAll(serversDir(), 0o755)
+	p := filepath.Join(serversDir(), strconv.Itoa(os.Getpid()))
+	_ = os.WriteFile(p, []byte(device), 0o644)
+	return func() { _ = os.Remove(p) }
+}
+
+// runningServer returns the device of a GDB server that is still running,
+// if any. A server that was killed leaves its note behind, so the process
+// is checked too.
+func runningServer() (string, bool) {
+	entries, _ := os.ReadDir(serversDir())
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		proc, err := os.FindProcess(pid)
+		if err != nil || proc.Signal(syscall.Signal(0)) != nil {
+			continue
+		}
+		device, _ := os.ReadFile(filepath.Join(serversDir(), e.Name()))
+		return string(device), true
+	}
+	return "", false
+}
+
+// refuseOverlap fails a flasher, as the real J-Link software would, while a
+// GDB server has the probe.
+func refuseOverlap() bool {
+	device, ok := runningServer()
+	if !ok {
+		return false
+	}
+	logf("%s %s", OverlapMark, device)
+	fmt.Printf("ERROR: Cannot connect to J-Link: in use by J-Link GDB Server (%s)\n", device)
+	return true
+}
 
 // Main dispatches on the program name: names containing "GDBServer" run the
 // J-Link GDB server, "openocd" runs OpenOCD, "nrfutil" runs nrfutil, other
@@ -141,13 +250,19 @@ func commander(args []string) int {
 		fmt.Println("ERROR: Unknown device")
 		return 1
 	}
+	if refuseOverlap() {
+		return 1
+	}
+	core := coreOf(f["device"])
+	base, size := flashOf(core)
+	logf("commander device=%s usb=%s", f["device"], f["usb"])
 	fmt.Printf("Device \"%s\" selected.\nConnecting to target via %s\nConnected to target\n", strings.ToUpper(f["device"]), f["if"])
 	script, err := os.ReadFile(f["commandfile"])
 	if err != nil {
 		fmt.Println("ERROR: cannot open command file")
 		return 1
 	}
-	img := loadImage()
+	img := loadImageOf(core)
 	for _, line := range strings.Split(string(script), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -177,19 +292,19 @@ func commander(args []string) int {
 				fmt.Printf("ERROR: Could not open file %s\n", path)
 				return 1
 			}
-			addr := uint64(0)
+			addr := base
 			if strings.EqualFold(filepath.Ext(path), ".bin") && len(fields) > 2 {
 				addr, _ = strconv.ParseUint(strings.TrimPrefix(fields[2], "0x"), 16, 32)
 			}
-			if addr+uint64(len(data)) > flashSize {
+			if addr < base || addr-base+uint64(len(data)) > uint64(size) {
 				fmt.Println("ERROR: data does not fit into flash")
 				return 1
 			}
-			copy(img[addr:], data)
+			copy(img[addr-base:], data)
 			logf("commander loadfile %s at 0x%x (%d bytes)", filepath.Base(path), addr, len(data))
 			fmt.Printf("Downloading file [%s]...\nO.K.\n", path)
 		case "exit", "q":
-			if err := os.WriteFile(imagePath(), img, 0o644); err != nil {
+			if err := os.WriteFile(imagePathOf(core), img, 0o644); err != nil {
 				fmt.Println("ERROR:", err)
 				return 1
 			}
@@ -200,7 +315,7 @@ func commander(args []string) int {
 			return 1
 		}
 	}
-	_ = os.WriteFile(imagePath(), img, 0o644)
+	_ = os.WriteFile(imagePathOf(core), img, 0o644)
 	return 0
 }
 
@@ -246,7 +361,15 @@ func nrfutil(args []string) int {
 		core, coreNote = c, " core="+c
 	}
 	network := strings.EqualFold(core, "Network")
-	img := loadImage()
+	image := "main"
+	if network {
+		image = "net"
+	}
+	base, size := flashOf(image)
+	img := loadImageOf(image)
+	if (args[1] == "program" || args[1] == "erase") && refuseOverlap() {
+		return 1
+	}
 	if args[1] == "program" || args[1] == "erase" {
 		if takeUnknownFamily() {
 			// What the real nrfutil prints when its first contact with the
@@ -280,23 +403,17 @@ func nrfutil(args []string) int {
 			if network != (sg.Addr >= netFlashBase) {
 				return fail(fmt.Sprintf("Device error: Address range 0x%08x..0x%08x is outside the memory ranges defined for programming through the %s core", sg.Addr, end, core))
 			}
-			if network {
-				// The network core's flash is not simulated.
-				continue
-			}
-			if end > flashSize {
+			if end-base > uint64(size) {
 				return fail("data does not fit into flash")
 			}
-			copy(img[sg.Addr:], sg.Data)
+			copy(img[sg.Addr-base:], sg.Data)
 		}
 		logf("nrfutil program %d segments options=%s sn=%s json=%v%s", len(segs), f["options"], sn, asJSON, coreNote)
 		emit("task_end", map[string]any{"task": task, "result": "success", "message": "Programmed"})
 	case "erase":
 		begin("erase")
-		if !network {
-			for i := range img {
-				img[i] = 0xff
-			}
+		for i := range img {
+			img[i] = 0xff
 		}
 		logf("nrfutil erase all=%v sn=%s json=%v%s", hasFlag(f, "all"), sn, asJSON, coreNote)
 		emit("task_end", map[string]any{"task": task, "result": "success", "message": "Erased"})
@@ -306,7 +423,7 @@ func nrfutil(args []string) int {
 		fmt.Fprintln(os.Stderr, "Error: unknown subcommand", args[1])
 		return 2
 	}
-	if err := os.WriteFile(imagePath(), img, 0o644); err != nil {
+	if err := os.WriteFile(imagePathOf(image), img, 0o644); err != nil {
 		return fail(err.Error())
 	}
 	return 0
@@ -349,8 +466,12 @@ type cpu struct {
 	// OpenOCD the system registers after it (see sysRegs).
 	regs  [26 + len(sysRegs)]uint32
 	flash []byte
-	ram   []byte
-	ticks int
+	// flashBase is where flash starts: 0, or the nRF5340 network core's.
+	flashBase uint64
+	ram       []byte
+	ticks     int
+	// tickName starts the RTT tick lines: "app", or the core's name.
+	tickName string
 
 	// OpenOCD's RTT: where the firmware keeps its control block (-1: it
 	// has none), where OpenOCD last found it (-1: not searched or not
@@ -392,11 +513,17 @@ func gdbServer(args []string) int {
 		fmt.Println("ERROR: Unknown device")
 		return 1
 	}
-	if f["device"] == "NO_TARGET" {
+	core := coreOf(f["device"])
+	fmt.Printf("J-Link is connected.\nS/N: %s\n", Serial)
+	if _, err := os.Stat(heldOffPath(core)); f["device"] == "NO_TARGET" || err == nil {
 		fmt.Println("Connecting to target...ERROR: Could not connect to target.")
 		return 1
 	}
-	c := &cpu{running: !hasFlag(f, "halt"), flash: loadImage(), ram: make([]byte, ramSize)}
+	base, _ := flashOf(core)
+	c := &cpu{running: !hasFlag(f, "halt"), flash: loadImageOf(core), flashBase: base, ram: make([]byte, ramSize)}
+	if core != "main" {
+		c.tickName = core
+	}
 	for i := range c.regs {
 		c.regs[i] = uint32(i)
 	}
@@ -417,6 +544,7 @@ func gdbServer(args []string) int {
 		return 1
 	}
 	logf("gdbserver start device=%s if=%s speed=%s usb=%s", f["device"], f["if"], f["speed"], usb)
+	defer registerServer(f["device"])()
 	fmt.Printf("Connected to target\nWaiting for GDB connection...\n")
 	go func() {
 		for {
@@ -527,7 +655,7 @@ func (c *cpu) serveRTT(conn net.Conn) {
 			n := c.ticks
 			c.mu.Unlock()
 			if running {
-				if _, err := fmt.Fprintf(conn, "app: tick %d\r\n", n); err != nil {
+				if _, err := fmt.Fprintf(conn, "%s: tick %d\r\n", cmp.Or(c.tickName, "app"), n); err != nil {
 					return
 				}
 			}
@@ -849,8 +977,9 @@ func (c *cpu) mem(addr uint64, n int) ([]byte, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
-	case addr+uint64(n) <= flashSize:
-		return append([]byte(nil), c.flash[addr:addr+uint64(n)]...), true
+	case addr >= c.flashBase && addr-c.flashBase+uint64(n) <= uint64(len(c.flash)):
+		o := addr - c.flashBase
+		return append([]byte(nil), c.flash[o:o+uint64(n)]...), true
 	case addr >= ramBase && addr+uint64(n) <= ramBase+ramSize:
 		o := addr - ramBase
 		return append([]byte(nil), c.ram[o:o+uint64(n)]...), true

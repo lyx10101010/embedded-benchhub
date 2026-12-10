@@ -108,10 +108,13 @@ var (
 	ErrNoNrfutil = errors.New("nrfutil not found: install it from nordicsemi.com and run \"nrfutil install device\", or set its path in the device settings")
 )
 
-// Probe keeps a J-Link GDB Server running for one probe and performs
-// operations through it.
+// Probe keeps a J-Link GDB Server running for one core of the chip behind
+// a probe and performs operations through it. The sessions of one chip's
+// cores share their link (see NewCores).
 type Probe struct {
 	cfg      Config
+	core     string // "" for the main core
+	link     *link
 	gdbPort  int
 	rttPort  int
 	auxPorts [2]int
@@ -136,8 +139,17 @@ type Probe struct {
 	wake     chan struct{}
 }
 
-// New prepares a probe; call Run to start it.
+// New prepares a probe for a single core; call Run to start it.
 func New(cfg Config) (*Probe, error) {
+	ps, err := NewCores(cfg, nil)
+	if err != nil {
+		return nil, err
+	}
+	return ps[0], nil
+}
+
+// newSession prepares the session of one core.
+func newSession(cfg Config, core string, l *link) (*Probe, error) {
 	if strings.TrimSpace(cfg.Device) == "" {
 		return nil, errors.New("jlink: the device name is required, for example nRF54L10_M33")
 	}
@@ -159,7 +171,7 @@ func New(cfg Config) (*Probe, error) {
 	idle := make(chan struct{})
 	close(idle)
 	return &Probe{
-		cfg: cfg, gdbPort: ports[0], rttPort: ports[1], auxPorts: [2]int{ports[2], ports[3]},
+		cfg: cfg, core: core, link: l, gdbPort: ports[0], rttPort: ports[1], auxPorts: [2]int{ports[2], ports[3]},
 		state: StateDisconnected, run: RunUnknown, log: &proc.Tail{Max: 64 << 10},
 		idle: idle, stop: make(chan struct{}, 1), wake: make(chan struct{}, 1),
 	}, nil
@@ -175,7 +187,7 @@ func (p *Probe) Status() Status {
 
 func (p *Probe) logInfo(msg string, args ...any) {
 	if p.cfg.Logger != nil {
-		p.cfg.Logger.Info(msg, append([]any{"device", p.cfg.Device}, args...)...)
+		p.cfg.Logger.Info(msg, append([]any{"device", p.cfg.Device, "core", p.name()}, args...)...)
 	}
 }
 
@@ -191,8 +203,16 @@ func (p *Probe) Run(ctx context.Context) {
 		p.mu.Unlock()
 	}()
 	for ctx.Err() == nil {
+		// One hold of p.mu for both, so that pause either finds the new
+		// idle channel or makes this loop wait: a server must never
+		// start while a flasher has the probe.
 		p.mu.Lock()
 		paused := p.paused
+		var idle chan struct{}
+		if !paused {
+			idle = make(chan struct{})
+			p.idle = idle
+		}
 		p.mu.Unlock()
 		if paused {
 			select {
@@ -202,10 +222,6 @@ func (p *Probe) Run(ctx context.Context) {
 				continue
 			}
 		}
-		p.mu.Lock()
-		idle := make(chan struct{})
-		p.idle = idle
-		p.mu.Unlock()
 		err := p.serveOnce(ctx)
 		close(idle)
 		if ctx.Err() != nil {
@@ -236,8 +252,8 @@ func (p *Probe) serverArgs() []string {
 		"-telnetport", strconv.Itoa(p.auxPorts[1]), "-RTTTelnetPort", strconv.Itoa(p.rttPort),
 		"-nogui", "-noir", "-nohalt", "-LocalhostOnly", "1",
 	}
-	if p.cfg.Serial != "" {
-		args = append(args, "-select", "USB="+p.cfg.Serial)
+	if sn := p.probeSerial(); sn != "" {
+		args = append(args, "-select", "USB="+sn)
 	}
 	return args
 }
@@ -250,6 +266,9 @@ func (p *Probe) serveOnce(ctx context.Context) error {
 		return err
 	}
 	p.noteFlasher()
+	if err := p.waitSerial(ctx); err != nil {
+		return nil // stopped or cancelled; nothing failed
+	}
 	out := &proc.Tail{Max: 8 << 10} // this run's output, to explain failures
 	args := p.serverArgs()
 	fmt.Fprintf(p.log, "\n--- %s %s %s\n", time.Now().Format("2006-01-02 15:04:05"), tools.GDBServer, strings.Join(args, " "))
@@ -283,6 +302,9 @@ func (p *Probe) serveOnce(ctx context.Context) error {
 
 	client, err := p.connect(ctx, exited, func() error { return waitErr }, out)
 	sw := p.noteSoftware(tools, out.String())
+	// The server reports the probe's serial number before it connects to
+	// the target, so a core that cannot be reached still tells it.
+	p.noteSerial(out.String())
 	if err != nil {
 		stopServer()
 		if unknownDevice(out.String()) {
@@ -307,7 +329,7 @@ func (p *Probe) serveOnce(ctx context.Context) error {
 		p.run = RunRunning
 	}
 	p.mu.Unlock()
-	p.logInfo("J-Link connected", "serial", p.cfg.Serial)
+	p.logInfo("J-Link connected", "serial", p.probeSerial())
 
 	var result error
 	select {
@@ -463,8 +485,8 @@ func (p *Probe) pause() {
 	}
 }
 
-// resume lets Run start the server again and waits until it is ready.
-func (p *Probe) resume(ctx context.Context) error {
+// unpause lets Run start the server again.
+func (p *Probe) unpause() {
 	p.mu.Lock()
 	p.paused = false
 	p.mu.Unlock()
@@ -476,6 +498,11 @@ func (p *Probe) resume(ctx context.Context) error {
 	case p.wake <- struct{}{}:
 	default:
 	}
+}
+
+// resume lets Run start the server again and waits until it is ready.
+func (p *Probe) resume(ctx context.Context) error {
+	p.unpause()
 	deadline := time.Now().Add(25 * time.Second)
 	for {
 		st := p.Status()
@@ -723,12 +750,13 @@ func findNrfutil(path string) (string, error) {
 	return prog, nil
 }
 
-// nrfutilSelect picks the probe by serial number when one is configured.
+// nrfutilSelect picks the probe by serial number when one is known.
 func (p *Probe) nrfutilSelect() []string {
-	if p.cfg.Serial == "" {
+	sn := p.probeSerial()
+	if sn == "" {
 		return nil
 	}
-	return []string{"--serial-number", p.cfg.Serial}
+	return []string{"--serial-number", sn}
 }
 
 // nrfutilCore picks the core nrfutil works on. Without --core it takes the
@@ -753,8 +781,8 @@ func (p *Probe) commander(ctx context.Context, prog, what string, script []strin
 	_ = f.Close()
 	args := []string{"-device", p.cfg.Device, "-if", p.cfg.Interface, "-speed", strconv.Itoa(p.cfg.Speed),
 		"-autoconnect", "1", "-ExitOnError", "1", "-NoGui", "1"}
-	if p.cfg.Serial != "" {
-		args = append(args, "-USB", p.cfg.Serial)
+	if sn := p.probeSerial(); sn != "" {
+		args = append(args, "-USB", sn)
 	}
 	args = append(args, "-CommandFile", f.Name())
 	log, err := p.offline(ctx, what, after, prog, args, cleanLog, nil)
@@ -776,26 +804,55 @@ var noFamilyRE = regexp.MustCompile(`(?i)unable to recognize the device|unknown 
 // board fails the second time too.
 func noFamily(log string) bool { return noFamilyRE.MatchString(log) }
 
-// offline stops the GDB server, runs prog and starts the server again. The
+// offline stops the GDB server of every core on the probe, runs prog and
+// starts the servers again; it waits only for this core's server. The
 // output comes back through format, and is kept for Log. When prog fails and
 // again says so about its output, it is run once more after a short wait;
 // the output then holds both attempts.
 func (p *Probe) offline(ctx context.Context, what, after, prog string, args []string, format func(string) string, again func(log string) bool) (string, error) {
-	p.opMu.Lock()
-	defer p.opMu.Unlock()
-	p.mu.Lock()
-	if p.debugger {
-		p.mu.Unlock()
-		return "", ErrDebugger
+	l := p.link
+	l.flashMu.Lock()
+	defer l.flashMu.Unlock()
+	// The only place that holds more than one opMu; always in the same
+	// order, under flashMu.
+	for _, m := range l.members {
+		m.opMu.Lock()
 	}
-	p.busy, p.state = what, StateBusy
-	p.mu.Unlock()
 	defer func() {
-		p.mu.Lock()
-		p.busy = ""
-		p.mu.Unlock()
+		for _, m := range l.members {
+			m.opMu.Unlock()
+		}
 	}()
-	p.pause()
+	for _, m := range l.members {
+		m.mu.Lock()
+		dbg := m.debugger
+		m.mu.Unlock()
+		if dbg {
+			// Pausing would cut the person's debugger off.
+			return "", ErrDebugger
+		}
+	}
+	for _, m := range l.members {
+		busy := what
+		if m != p {
+			busy = what + " (core " + p.name() + ")"
+		}
+		m.mu.Lock()
+		m.busy, m.state = busy, StateBusy
+		m.mu.Unlock()
+	}
+	defer func() {
+		for _, m := range l.members {
+			m.mu.Lock()
+			m.busy = ""
+			m.mu.Unlock()
+		}
+	}()
+	var paused sync.WaitGroup
+	for _, m := range l.members {
+		paused.Go(m.pause)
+	}
+	paused.Wait()
 
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
@@ -827,6 +884,15 @@ func (p *Probe) offline(ctx context.Context, what, after, prog string, args []st
 		}
 	}
 	p.setRun(after)
+	// The other cores come back on their own; one that cannot be reached
+	// (the nRF5340's network core after the application was erased) must
+	// not make this flash slow or failed. Their servers resume the CPU.
+	for _, m := range l.members {
+		if m != p {
+			m.setRun(RunUnknown)
+			m.unpause()
+		}
+	}
 	resumeErr := p.resume(ctx)
 	if runErr != nil {
 		return log, fmt.Errorf("%s failed%s (%v): %s", what, attempts, runErr, proc.LastLines(log, 4))
