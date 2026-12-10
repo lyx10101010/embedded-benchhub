@@ -78,7 +78,7 @@ A client may run tools one after another even when the agent calls them together
 
 ### Debug probe tools
 
-For boards with a debug probe, a J-Link or one driven through OpenOCD (`list_targets` shows `probe`). They take `target`, and `core` for a J-Link that reaches several cores of one chip (`list_targets` shows `cores`, for example `main` and `net`); leave `core` out for the main core. The cores take turns on the J-Link: a tool on another core takes it from the main core until that core has been idle for 15 seconds ([debugging.md](debugging.md#chips-with-several-cores)). Addresses and values are strings such as `"0x20000000"`.
+For boards with a debug probe, a J-Link or one driven through OpenOCD (`list_targets` shows `probe`). They take `target`, and `core` for a J-Link that reaches several cores of one chip (`list_targets` shows `cores`, for example `main` and `net`); leave `core` out for the main core. The cores take turns on the J-Link: a tool on another core takes it from the main core until that core has been idle for 15 seconds, or longer while it is halted ([debugging.md](debugging.md#chips-with-several-cores)). Taking the J-Link needs control, so a read of a core that does not have it needs control too. Addresses and values are strings such as `"0x20000000"`.
 
 | Tool | Needs control | What it does |
 |---|---|---|
@@ -185,9 +185,10 @@ When the bench's hub is linked to other hubs ([mesh.md](mesh.md)), the agent use
 | `ble_failed` | The request reached the device, and the device or the adapter failed it: for example a characteristic that needs pairing, or a device going out of range. The message has the adapter's words. | Retry; check on its console that the device still runs. |
 | `ble_unsupported` | benchhub has no Bluetooth support on this system (macOS). | — |
 | `no_power` | The board has no power switch. | Reboot it another way (`reboot`, `probe_reset`), or ask the human. |
-| `probe_not_ready` | The probe is not connected (yet). The message has the reason: for example the J-Link software or OpenOCD is missing, the board is off, benchhub lost its connection to OpenOCD and is starting it again, or the nRF5340's application holds the network core off (`RESET.NETWORK.FORCEOFF`). | Check `probe_status`; ask the human. |
+| `probe_not_ready` | The probe is not connected (yet). The message has the reason: for example the J-Link software or OpenOCD is missing, the board is off, benchhub lost its connection to OpenOCD and is starting it again, or the nRF5340's application holds the network core off (`RESET.NETWORK.FORCEOFF`), or benchhub erased the core and it has not been flashed since. | Check `probe_status`; ask the human. |
 | `debugger_attached` | A person's own debugger (GDB) has the probe, or another core of it (the message names the core). | Wait for the person; `probe_status` shows who. Consoles still work. |
 | `target_running` | Registers need a halted CPU. | `probe_halt` first. |
+| `core_halted` | Another core of the chip is halted, and it keeps the J-Link until it runs again. The message names it. HTTP 409. | `probe_go` on that core, then try again. |
 | `mesh_unreachable` | A board of another hub: there is no route to that hub, or the link to it broke during the call. HTTP 502. | Wait and retry; do not look for the board elsewhere. Control you held there is kept for a while. |
 | `mesh_conflict` | Two hubs claim that hub's name, so benchhub uses neither. HTTP 409. | Ask the humans to rename one of the hubs. |
 | `mesh_busy` | Too many requests at once on the link to that hub. HTTP 503. | Retry shortly. |

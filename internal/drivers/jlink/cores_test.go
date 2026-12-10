@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -138,8 +140,9 @@ func TestACoreTakesTheProbeInTurn(t *testing.T) {
 	waitState(t, ps[0], StateReady)
 	waitState(t, ps[1], StateStandby)
 	expectRTT(t, ctx, ps[0], `app: tick \d+`)
-	// The main core takes it back at once when it needs it.
-	if err := ps[1].Halt(ctx); err != nil {
+	// The main core takes it back at once when it needs it (a halted
+	// core would keep it: TestAHaltedCoreKeepsTheJLink).
+	if _, err := ps[1].ReadMemory(ctx, 0x01000000, 4); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ps[0].ReadMemory(ctx, 0, 4); err != nil {
@@ -455,4 +458,230 @@ func TestFlashingACoreReportsAFailedRestart(t *testing.T) {
 		t.Fatalf("flash with a failed restart: %v", err)
 	}
 	waitState(t, ps[0], StateReady)
+}
+
+// runCores runs every session until the returned stop is called, like a
+// device that is connected, for tests that connect it more than once.
+func runCores(ps []*Probe) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	left := make(chan struct{}, len(ps))
+	for _, p := range ps {
+		go func() { p.Run(ctx); left <- struct{}{} }()
+	}
+	return ctx, func() {
+		cancel()
+		for range ps {
+			<-left
+		}
+	}
+}
+
+// killServer kills the fake GDB servers of device, as a crash would.
+func killServer(t *testing.T, device string) {
+	t.Helper()
+	dir := filepath.Join(os.Getenv(fakejlink.EnvState), "servers")
+	entries, _ := os.ReadDir(dir)
+	killed := false
+	for _, e := range entries {
+		b, _ := os.ReadFile(filepath.Join(dir, e.Name()))
+		pid, err := strconv.Atoi(e.Name())
+		if string(b) != device || err != nil {
+			continue
+		}
+		if syscall.Kill(pid, syscall.SIGKILL) == nil {
+			killed = true
+		}
+	}
+	if !killed {
+		t.Fatalf("no server of %s to kill", device)
+	}
+}
+
+// A halted core keeps the J-Link: its turn does not end while it idles,
+// and no other core takes the J-Link from it, which would let it run.
+func TestAHaltedCoreKeepsTheJLink(t *testing.T) {
+	quickTurns(t)
+	ps, ctx, _, _ := startCores(t, "000000123", nil, netCore)
+	waitState(t, ps[0], StateReady)
+	if err := ps[1].Halt(ctx); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(4 * coreIdle)
+	if st := ps[1].Status(); st.State != StateReady || st.Run != RunHalted {
+		t.Fatalf("the halted network core after idling: %+v", st)
+	}
+	if _, err := ps[1].Registers(ctx); err != nil {
+		t.Fatalf("the registers of the halted network core: %v", err)
+	}
+	_, err := ps[0].ReadMemory(ctx, 0, 4)
+	if !errors.Is(err, ErrCoreHalted) || !strings.Contains(err.Error(), "core net") {
+		t.Fatalf("the main core while the network core is halted: %v", err)
+	}
+	if err := ps[1].Go(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, ps[0], StateReady)
+	waitState(t, ps[1], StateStandby)
+}
+
+func TestAHaltedMainCoreKeepsTheJLink(t *testing.T) {
+	ps, ctx, _, _ := startCores(t, "000000123", nil, netCore)
+	waitState(t, ps[0], StateReady)
+	if err := ps[0].Halt(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ps[1].ReadMemory(ctx, 0x01000000, 4)
+	if !errors.Is(err, ErrCoreHalted) || !strings.Contains(err.Error(), "core main") {
+		t.Fatalf("the network core while the main core is halted: %v", err)
+	}
+	if n := serverStarts(t, netDevice); n != 0 {
+		t.Fatalf("%d servers started for the network core", n)
+	}
+	if _, err := ps[0].Registers(ctx); err != nil {
+		t.Fatalf("the registers of the halted main core: %v", err)
+	}
+}
+
+// When another core's server stops by itself, that core's turn ends: the
+// main core gets the J-Link back at once, and no server starts on the
+// core until an operation asks for one. The core may have just reset,
+// and a server meeting it locked makes J-Link erase the chip.
+func TestACoreWhoseServerStopsGivesTheJLinkBack(t *testing.T) {
+	ps, ctx, _, _ := startCores(t, "000000123", nil, netCore)
+	waitState(t, ps[0], StateReady)
+	if _, err := ps[1].ReadMemory(ctx, 0x01000000, 4); err != nil {
+		t.Fatal(err)
+	}
+	killServer(t, netDevice)
+	waitState(t, ps[0], StateReady)
+	waitState(t, ps[1], StateStandby)
+	time.Sleep(4 * time.Second) // longer than a session waits to try again
+	if n := serverStarts(t, netDevice); n != 1 {
+		t.Fatalf("%d servers started for the network core, one asked for:\n%s", n, fakeLog(t))
+	}
+	if st := ps[0].Status(); st.Busy != "" {
+		t.Fatalf("the main core after the network core's turn: %+v", st)
+	}
+}
+
+// A core's server that hangs connecting is stopped as soon as its turn is
+// given up, before the main core's server starts again.
+func TestAHangingCoreServerIsStoppedFirst(t *testing.T) {
+	old := turnWait
+	turnWait = time.Second
+	t.Cleanup(func() { turnWait = old })
+	ps, ctx, _, _ := startCores(t, "000000123", nil, netCore)
+	waitState(t, ps[0], StateReady)
+	if err := fakejlink.HangConnecting(netDevice, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ps[1].ReadMemory(ctx, 0x01000000, 4); err == nil {
+		t.Fatal("read a core whose server hangs")
+	}
+	failed := time.Now()
+	waitState(t, ps[0], StateReady)
+	if d := time.Since(failed); d > 5*time.Second {
+		t.Fatalf("the main core came back %v after the turn failed", d)
+	}
+	if log := fakeLog(t); strings.Contains(log, fakejlink.OverlapMark) {
+		t.Fatalf("two servers had the J-Link:\n%s", log)
+	}
+}
+
+// A board disconnected during another core's turn shows no turn when it
+// connects again.
+func TestReconnectClearsTheTurn(t *testing.T) {
+	dir := fakeTools(t)
+	ps, err := NewCores(Config{ToolsDir: dir, Device: appDevice, Serial: "000000123", Nrfutil: dir}, []Core{netCore})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := runCores(ps)
+	waitState(t, ps[0], StateReady)
+	if _, err := ps[1].ReadMemory(ctx, 0x01000000, 4); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	_, stop = runCores(ps)
+	defer stop()
+	if st := waitState(t, ps[0], StateReady); st.Busy != "" {
+		t.Fatalf("the main core after reconnecting: %+v", st)
+	}
+}
+
+// A core benchhub erased has no firmware until it is flashed again; no
+// server connects to it meanwhile, since J-Link would find it locked and
+// unlock it by erasing the whole chip.
+func TestAnErasedCoreWaitsForItsFirmware(t *testing.T) {
+	ps, ctx, _, _ := startCores(t, "000000123", nil, netCore)
+	waitState(t, ps[0], StateReady)
+	if _, err := ps[1].Erase(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ps[1].ReadMemory(ctx, 0x01000000, 4)
+	if !errors.Is(err, ErrNoFirmware) || !strings.Contains(err.Error(), "flash it") {
+		t.Fatalf("read the erased network core: %v", err)
+	}
+	if n := serverStarts(t, netDevice); n != 0 {
+		t.Fatalf("%d servers started for the erased network core", n)
+	}
+	if _, err := ps[1].Flash(ctx, writeBin(t, "NET"), 0x01000000); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ps[1].ReadMemory(ctx, 0x01000000, 4); err != nil {
+		t.Fatalf("read the network core after flashing it: %v", err)
+	}
+}
+
+// On the nRF5340, erasing the application core erased the network core
+// too: flashing the application again does not make the network core
+// usable.
+func TestErasingTheMainCoreErasesTheNetworkCore(t *testing.T) {
+	ps, ctx, _, _ := startCores(t, "000000123", nil, netCore)
+	waitState(t, ps[0], StateReady)
+	if _, err := ps[0].Erase(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ps[0].Flash(ctx, writeBin(t, "APP"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ps[1].ReadMemory(ctx, 0x01000000, 4); !errors.Is(err, ErrNoFirmware) {
+		t.Fatalf("read the network core after the main core was erased: %v", err)
+	}
+	if _, err := ps[1].Flash(ctx, writeBin(t, "NET"), 0x01000000); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ps[1].ReadMemory(ctx, 0x01000000, 4); err != nil {
+		t.Fatalf("read the network core after flashing it: %v", err)
+	}
+}
+
+// A probe swapped for another while no serial number is configured: the
+// one learned from the old probe is forgotten when the device connects
+// again, so the main core's server finds the new probe and the other
+// cores select it.
+func TestASwappedProbeIsFoundAfterReconnecting(t *testing.T) {
+	dir := fakeTools(t)
+	ps, err := NewCores(Config{ToolsDir: dir, Device: appDevice, Nrfutil: dir}, []Core{netCore})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := runCores(ps)
+	waitState(t, ps[0], StateReady)
+	if _, err := ps[1].ReadMemory(ctx, 0x01000000, 4); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	if err := fakejlink.SetSerial("000000456"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop = runCores(ps)
+	defer stop()
+	waitState(t, ps[0], StateReady)
+	if _, err := ps[1].ReadMemory(ctx, 0x01000000, 4); err != nil {
+		t.Fatalf("read the network core on the new probe: %v", err)
+	}
+	if log := fakeLog(t); !strings.Contains(log, "device="+netDevice+" if=SWD speed=4000 usb=000000456") {
+		t.Fatalf("the network core's server did not select the new probe:\n%s", log)
+	}
 }

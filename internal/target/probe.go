@@ -126,6 +126,12 @@ var (
 	ErrDebugger = errors.New("a debugger is attached to the probe; it has the chip until it disconnects")
 	// ErrTargetRunning means the operation needs a halted CPU.
 	ErrTargetRunning = errors.New("the CPU is running; halt it first")
+	// ErrCoreHalted means another core of the chip is halted and keeps the
+	// probe until it runs again.
+	ErrCoreHalted = errors.New("the probe stays with a halted core")
+	// ErrOtherCore means a Passive operation found the probe working on
+	// another core of the chip.
+	ErrOtherCore = errors.New("the probe is working on another core")
 	// ErrNoSuchCore means a probe operation named a core the probe does
 	// not reach; the error is a *NoSuchCoreError, which lists the cores.
 	ErrNoSuchCore = errors.New("the probe has no such core")
@@ -267,22 +273,54 @@ func (t *Target) ProbeReset(ctx context.Context, a Actor, core string, halt bool
 	return nil
 }
 
-// ProbeReadMemory reads memory. a needs view access to the whole board.
-func (t *Target) ProbeReadMemory(ctx context.Context, a Actor, core string, addr uint64, n int) ([]byte, error) {
+type passiveKey struct{}
+
+// Passive marks ctx for a probe operation that must not change what the
+// probe works on: on a chip whose cores take turns on the probe, it fails
+// with ErrOtherCore on a core that does not have the probe now.
+func Passive(ctx context.Context) context.Context {
+	return context.WithValue(ctx, passiveKey{}, true)
+}
+
+// IsPassive tells whether ctx was marked by Passive.
+func IsPassive(ctx context.Context) bool { return ctx.Value(passiveKey{}) != nil }
+
+// probeRead runs a read on a core. It needs view access to the whole
+// board, unless the read would move the probe to that core from another:
+// that pauses the other core's session (and the main core's RTT), so it
+// needs the board, like an operation.
+func probeRead[T any](t *Target, ctx context.Context, a Actor, core string, read func(Probe, context.Context) (T, error)) (T, error) {
+	var none T
 	if err := t.MayRead(a, ""); err != nil {
-		return nil, err
+		return none, err
 	}
 	p, _, err := t.probeCore(core)
 	if err != nil {
-		return nil, err
-	}
-	if n <= 0 || n > MaxMemoryRead {
-		return nil, fmt.Errorf("length must be 1 to %d bytes", MaxMemoryRead)
+		return none, err
 	}
 	if err := t.live(); err != nil {
-		return nil, err
+		return none, err
 	}
-	return p.ReadMemory(ctx, addr, n)
+	v, err := read(p, Passive(ctx))
+	if !errors.Is(err, ErrOtherCore) {
+		return v, err
+	}
+	p, _, sctx, done, serr := t.probeSession(ctx, a, core)
+	if serr != nil {
+		return none, fmt.Errorf("%w, since reading the core moves the J-Link: %v", serr, err)
+	}
+	defer done()
+	return read(p, sctx)
+}
+
+// ProbeReadMemory reads memory (see probeRead for who may).
+func (t *Target) ProbeReadMemory(ctx context.Context, a Actor, core string, addr uint64, n int) ([]byte, error) {
+	return probeRead(t, ctx, a, core, func(p Probe, ctx context.Context) ([]byte, error) {
+		if n <= 0 || n > MaxMemoryRead {
+			return nil, fmt.Errorf("length must be 1 to %d bytes", MaxMemoryRead)
+		}
+		return p.ReadMemory(ctx, addr, n)
+	})
 }
 
 // ProbeWriteMemory writes memory.
@@ -302,20 +340,12 @@ func (t *Target) ProbeWriteMemory(ctx context.Context, a Actor, core string, add
 	return nil
 }
 
-// ProbeRegisters reads the CPU registers (the CPU must be halted). a
-// needs view access to the whole board.
+// ProbeRegisters reads the CPU registers (the CPU must be halted; see
+// probeRead for who may).
 func (t *Target) ProbeRegisters(ctx context.Context, a Actor, core string) ([]Register, error) {
-	if err := t.MayRead(a, ""); err != nil {
-		return nil, err
-	}
-	p, _, err := t.probeCore(core)
-	if err != nil {
-		return nil, err
-	}
-	if err := t.live(); err != nil {
-		return nil, err
-	}
-	return p.Registers(ctx)
+	return probeRead(t, ctx, a, core, func(p Probe, ctx context.Context) ([]Register, error) {
+		return p.Registers(ctx)
+	})
 }
 
 // ProbeWriteRegister sets a CPU register (the CPU must be halted).

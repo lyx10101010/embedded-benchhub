@@ -344,6 +344,9 @@ func Classify(err error) (int, ErrorBody) {
 	case errors.Is(err, target.ErrTargetRunning):
 		body.Code = "target_running"
 		return http.StatusConflict, body
+	case errors.Is(err, target.ErrCoreHalted):
+		body.Code = "core_halted"
+		return http.StatusConflict, body
 	case errors.Is(err, uploads.ErrNotFound):
 		body.Code = "not_found"
 		return http.StatusNotFound, body

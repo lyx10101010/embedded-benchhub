@@ -78,7 +78,7 @@ agent 同时发出几个调用，客户端也可能一个接一个地执行。Cl
 
 ### 调试探针工具
 
-用于带调试探针的板子，J-Link 或通过 OpenOCD 驱动的探针都可以（`list_targets` 里显示 `probe`）。这些工具接受 `target`；J-Link 能连到一块芯片的多个内核时（`list_targets` 显示 `cores`，例如 `main` 和 `net`），还接受 `core`，主核不用传 `core`。各内核轮流使用 J-Link：对其他内核调用工具，会从主核借走 J-Link，直到这个内核空闲 15 秒（见 [debugging.md](debugging.md#多核芯片)）。地址和数值是字符串，例如 `"0x20000000"`。
+用于带调试探针的板子，J-Link 或通过 OpenOCD 驱动的探针都可以（`list_targets` 里显示 `probe`）。这些工具接受 `target`；J-Link 能连到一块芯片的多个内核时（`list_targets` 显示 `cores`，例如 `main` 和 `net`），还接受 `core`，主核不用传 `core`。各内核轮流使用 J-Link：对其他内核调用工具，会从主核借走 J-Link，直到这个内核空闲 15 秒，内核处于暂停状态时会更久（见 [debugging.md](debugging.md#多核芯片)）。拿走 J-Link 需要控制权，所以读一个没占着 J-Link 的内核也需要控制权。地址和数值是字符串，例如 `"0x20000000"`。
 
 | 工具 | 是否需要控制权 | 作用 |
 |---|---|---|
@@ -185,9 +185,10 @@ curl -H "Authorization: Bearer <agent token>" --data-binary @build/zephyr/zephyr
 | `ble_failed` | 请求到达了设备，但设备或适配器让它失败了：例如特征值需要配对，或者设备走出了范围。消息里有适配器的原话。 | 重试；在设备的控制台上看它是否还在运行。 |
 | `ble_unsupported` | benchhub 在这个系统上不支持蓝牙（macOS）。 | — |
 | `no_power` | 板子没有电源开关。 | 换别的办法重启（`reboot`、`probe_reset`），或者问人。 |
-| `probe_not_ready` | 探针还没连上。消息里有原因，例如没装 J-Link 软件或 OpenOCD、板子没通电、benchhub 和 OpenOCD 的连接断了正在重启 OpenOCD，或者 nRF5340 的应用程序把网络核关着（`RESET.NETWORK.FORCEOFF`）。 | 查看 `probe_status`；问人。 |
+| `probe_not_ready` | 探针还没连上。消息里有原因，例如没装 J-Link 软件或 OpenOCD、板子没通电、benchhub 和 OpenOCD 的连接断了正在重启 OpenOCD，或者 nRF5340 的应用程序把网络核关着（`RESET.NETWORK.FORCEOFF`），或者 benchhub 擦除过这个内核、之后还没有烧录。 | 查看 `probe_status`；问人。 |
 | `debugger_attached` | 有人用自己的调试器（GDB）占着探针，或者占着它的另一个内核（消息里会写明是哪个内核）。 | 等那个人用完；`probe_status` 显示是谁。控制台照常可用。 |
 | `target_running` | 读写寄存器需要 CPU 处于暂停状态。 | 先 `probe_halt`。 |
+| `core_halted` | 芯片的另一个内核处于暂停状态，在它恢复运行之前一直占着 J-Link。消息里写明是哪个内核。HTTP 409。 | 对那个内核调用 `probe_go`，然后重试。 |
 | `mesh_unreachable` | 另一个 hub 的板子：到那个 hub 没有路由，或者调用期间连接断了。HTTP 502。 | 等一会儿重试，不要去别处找这块板。你在那里持有的控制权会保留一段时间。 |
 | `mesh_conflict` | 两个 hub 用了同一个名字，benchhub 两个都不用。HTTP 409。 | 请人给其中一个 hub 改名。 |
 | `mesh_busy` | 到那个 hub 的连接上同时有太多请求。HTTP 503。 | 稍后重试。 |

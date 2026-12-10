@@ -122,10 +122,24 @@ func (p *Probe) noteSerial(output string) {
 // operation before the main core gets it back.
 var coreIdle = 15 * time.Second
 
+type passiveKey struct{}
+
+// Passive marks ctx for an operation that must not move the J-Link from
+// one core to another, such as a read by someone who may only watch the
+// board: on a core that does not have the J-Link it fails with
+// ErrOtherCore.
+func Passive(ctx context.Context) context.Context {
+	return context.WithValue(ctx, passiveKey{}, true)
+}
+
 // use gives the probe to p for an operation; call done when it is over.
 func (p *Probe) use(ctx context.Context) (done func(), err error) {
 	l := p.link
 	l.turnMu.Lock()
+	if cur := l.current(); cur != p && ctx.Value(passiveKey{}) != nil {
+		l.turnMu.Unlock()
+		return nil, fmt.Errorf("%w: core %s has it, and using core %s would take it from that core", ErrOtherCore, cur.name(), p.name())
+	}
 	if err := p.take(ctx); err != nil {
 		l.turnMu.Unlock()
 		return nil, err
@@ -162,6 +176,10 @@ func (p *Probe) take(ctx context.Context) error {
 	if cur.hasDebugger() {
 		return fmt.Errorf("%w (on core %s)", ErrDebugger, cur.name())
 	}
+	if cur.Status().Run == RunHalted {
+		// Stopping its session would let it run.
+		return fmt.Errorf("%w: core %s is halted; resume it before using core %s", ErrCoreHalted, cur.name(), p.name())
+	}
 	if p != main && cur != main {
 		// From one other core to another, by way of the main core, which
 		// checks that the next one can be reached.
@@ -171,6 +189,12 @@ func (p *Probe) take(ctx context.Context) error {
 		cur = main
 	}
 	if p != main {
+		p.mu.Lock()
+		why := p.noFirmware
+		p.mu.Unlock()
+		if why != "" {
+			return fmt.Errorf("%w: %s, and it has not been flashed since; flash it first. J-Link connecting to a core without firmware could find it locked and unlock it by erasing the whole chip", ErrNoFirmware, why)
+		}
 		if p.probeSerial() == "" {
 			return fmt.Errorf("%w: the probe's serial number is not known yet; the main core's session reports it once it reaches the J-Link", ErrNotReady)
 		}
@@ -194,18 +218,60 @@ func (p *Probe) take(ctx context.Context) error {
 	p.mu.Unlock()
 	err := p.resume(ctx)
 	if err != nil && p != main {
-		// The main core gets the probe back; its own retries bring it up.
 		p.park()
-		l.mu.Lock()
-		l.active = main
-		l.mu.Unlock()
-		main.mu.Lock()
-		main.busy = ""
-		main.mu.Unlock()
-		main.unpause()
+		l.backToMain()
 		return fmt.Errorf("core %s: %w", p.name(), err)
 	}
 	return err
+}
+
+// backToMain gives the probe back to the main core, whose session starts
+// its server again; the session that had the probe is parked already.
+func (l *link) backToMain() {
+	main := l.members[0]
+	l.mu.Lock()
+	l.active = main
+	l.mu.Unlock()
+	main.mu.Lock()
+	main.busy = ""
+	main.mu.Unlock()
+	main.unpause()
+}
+
+// endTurn ends the turn of another core whose server ended without being
+// asked to: the main core gets the probe back.
+func (l *link) endTurn(p *Probe) {
+	l.turnMu.Lock()
+	defer l.turnMu.Unlock()
+	if l.current() != p {
+		return // a turn change or a flash parked it already
+	}
+	p.park()
+	l.backToMain()
+}
+
+// erased notes that an erase through p left cores without firmware: p,
+// and with the main core of an nRF5340 its network core, which nrfutil
+// erased with it on the bench.
+func (p *Probe) erased() {
+	l := p.link
+	main := l.members[0]
+	for _, m := range l.members {
+		why := ""
+		switch {
+		case m == p:
+			why = fmt.Sprintf("benchhub erased core %s", m.name())
+		case p == main:
+			if _, ok := forceOffRegister(main.cfg.Device, m.cfg.Device); ok {
+				why = fmt.Sprintf("benchhub erased the main core, which erases core %s too", m.name())
+			}
+		}
+		if why != "" {
+			m.mu.Lock()
+			m.noFirmware = why
+			m.mu.Unlock()
+		}
+	}
 }
 
 // park stops a session of another core that does not have the probe.
@@ -239,7 +305,9 @@ func (l *link) giveBack(ctx context.Context) {
 		idle := l.active != main && time.Since(l.lastUse) >= coreIdle
 		cur := l.active
 		l.mu.Unlock()
-		if idle && !cur.hasDebugger() {
+		// A debugger keeps the turn, and so does a halted core: stopping
+		// its session would let it run.
+		if idle && !cur.hasDebugger() && cur.Status().Run != RunHalted {
 			if err := main.take(ctx); err != nil {
 				main.logInfo("could not take the probe back", "error", err)
 			}
@@ -292,8 +360,11 @@ func (p *Probe) waitSerial(ctx context.Context) error {
 	if p.core == "" || p.cfg.Serial != "" {
 		return nil
 	}
+	p.link.mu.Lock()
+	known := p.link.serialKnown
+	p.link.mu.Unlock()
 	select {
-	case <-p.link.serialKnown:
+	case <-known:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()

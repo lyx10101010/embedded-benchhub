@@ -137,8 +137,12 @@ func mapProbeErr(err error) error {
 	switch {
 	case err == nil:
 		return nil
-	case errors.Is(err, jlink.ErrNotReady), errors.Is(err, jlink.ErrHeldOff), errors.Is(err, openocd.ErrNotReady):
+	case errors.Is(err, jlink.ErrNotReady), errors.Is(err, jlink.ErrHeldOff), errors.Is(err, jlink.ErrNoFirmware), errors.Is(err, openocd.ErrNotReady):
 		return probeErr{err, target.ErrProbeNotReady}
+	case errors.Is(err, jlink.ErrCoreHalted):
+		return probeErr{err, target.ErrCoreHalted}
+	case errors.Is(err, jlink.ErrOtherCore):
+		return probeErr{err, target.ErrOtherCore}
 	case errors.Is(err, jlink.ErrDebugger), errors.Is(err, openocd.ErrDebugger):
 		return probeErr{err, target.ErrDebugger}
 	case errors.Is(err, jlink.ErrRunning), errors.Is(err, openocd.ErrRunning):
@@ -202,8 +206,17 @@ func (p *probe) Reset(ctx context.Context, halt bool) error {
 	return mapProbeErr(p.dev.Reset(ctx, halt))
 }
 
+// passive passes target.Passive on to the J-Link driver, whose cores take
+// turns on the probe.
+func passive(ctx context.Context) context.Context {
+	if target.IsPassive(ctx) {
+		return jlink.Passive(ctx)
+	}
+	return ctx
+}
+
 func (p *probe) ReadMemory(ctx context.Context, addr uint64, n int) ([]byte, error) {
-	b, err := p.dev.ReadMemory(ctx, addr, n)
+	b, err := p.dev.ReadMemory(passive(ctx), addr, n)
 	return b, mapProbeErr(err)
 }
 
@@ -212,7 +225,7 @@ func (p *probe) WriteMemory(ctx context.Context, addr uint64, data []byte) error
 }
 
 func (p *probe) Registers(ctx context.Context) ([]target.Register, error) {
-	regs, err := p.dev.Registers(ctx)
+	regs, err := p.dev.Registers(passive(ctx))
 	if err != nil {
 		return nil, mapProbeErr(err)
 	}

@@ -57,8 +57,39 @@ const (
 )
 
 // Serial is the serial number the fake J-Link reports, as "S/N: …" in
-// the GDB server's output.
+// the GDB server's output, until SetSerial changes it.
 const Serial = "000000123"
+
+func serialPath() string { return filepath.Join(stateDir(), "serial") }
+
+// SetSerial makes the fake J-Link report sn from now on, as if another
+// probe had been plugged in. A server told to select another probe
+// (-select USB=…) then fails, as the real one does.
+func SetSerial(sn string) error { return os.WriteFile(serialPath(), []byte(sn), 0o644) }
+
+// serial is the serial number the fake J-Link reports now.
+func serial() string {
+	if b, err := os.ReadFile(serialPath()); err == nil {
+		return string(b)
+	}
+	return Serial
+}
+
+func hangPath(core string) string { return filepath.Join(stateDir(), "hang-"+core) }
+
+// HangConnecting makes the GDB servers of the core that device selects
+// stop at "Connecting to target..." until they are interrupted, the way
+// the real one hangs on a core that does not answer. off false ends that.
+func HangConnecting(device string, on bool) error {
+	p := hangPath(coreOf(device))
+	if !on {
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	return os.WriteFile(p, nil, 0o644)
+}
 
 // OverlapMark starts the log line the fake writes when a flasher finds a
 // GDB server still using the probe, or a GDB server starts while another
@@ -435,6 +466,11 @@ func nrfutil(args []string) int {
 		for i := range img {
 			img[i] = 0xff
 		}
+		if !network {
+			// As on the bench: erasing an nRF5340's application core
+			// with nrfutil erased its network core too.
+			_ = os.Remove(imagePathOf("net"))
+		}
 		logf("nrfutil erase all=%v sn=%s json=%v%s", hasFlag(f, "all"), sn, asJSON, coreNote)
 		emit("task_end", map[string]any{"task": task, "result": "success", "message": "Erased"})
 	case "recover":
@@ -612,7 +648,21 @@ func gdbServer(args []string) int {
 	if other, ok := runningServer(); ok {
 		logf("%s server for %s started while the one for %s runs", OverlapMark, f["device"], other)
 	}
-	fmt.Printf("J-Link is connected.\nS/N: %s\n", Serial)
+	usb := strings.TrimPrefix(strings.ToUpper(f["select"]), "USB=")
+	if usb != "" && usb != serial() {
+		fmt.Printf("Connecting to J-Link via USB...FAILED: No J-Link with S/N %s found\n", usb)
+		return 1
+	}
+	fmt.Printf("J-Link is connected.\nS/N: %s\n", serial())
+	if _, err := os.Stat(hangPath(core)); err == nil {
+		defer registerServer(f["device"])()
+		logf("gdbserver hangs connecting device=%s usb=%s", f["device"], usb)
+		fmt.Println("Connecting to target...")
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, os.Interrupt)
+		<-sig
+		return 1
+	}
 	if _, err := os.Stat(heldOffPath(core)); f["device"] == "NO_TARGET" || err == nil {
 		fmt.Println("Connecting to target...ERROR: Could not connect to target.")
 		return 1
@@ -636,7 +686,6 @@ func gdbServer(args []string) int {
 		fmt.Println("ERROR: Failed to open RTT port", err)
 		return 1
 	}
-	usb := strings.TrimPrefix(strings.ToUpper(f["select"]), "USB=")
 	if f["localhostonly"] != "1" {
 		fmt.Println("ERROR: expected -LocalhostOnly 1")
 		return 1

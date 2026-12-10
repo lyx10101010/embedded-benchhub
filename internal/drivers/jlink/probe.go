@@ -111,6 +111,15 @@ var (
 	// ErrHeldOff means the core is held off by the firmware of the main
 	// core, so no session can reach it.
 	ErrHeldOff = errors.New("the core is held off")
+	// ErrCoreHalted means another core of the chip is halted: it keeps the
+	// J-Link until it runs again, so that its halt is not lost.
+	ErrCoreHalted = errors.New("the J-Link stays with a halted core")
+	// ErrOtherCore means an operation marked Passive found the J-Link on
+	// another core of the chip.
+	ErrOtherCore = errors.New("the J-Link is working on another core")
+	// ErrNoFirmware means benchhub erased the core and it has not been
+	// flashed since, so no session may connect to it.
+	ErrNoFirmware = errors.New("the core has no firmware")
 	// ErrNoNrfutil means nrfutil was asked for but not found.
 	ErrNoNrfutil = errors.New("nrfutil not found: install it from nordicsemi.com and run \"nrfutil install device\", or set its path in the device settings")
 )
@@ -141,9 +150,12 @@ type Probe struct {
 	// instead of client.
 	debugger bool
 	paused   bool
-	idle     chan struct{} // closed while no server is running
-	stop     chan struct{}
-	wake     chan struct{}
+	// noFirmware says why the core has no firmware, when benchhub erased
+	// it and has not flashed it since; "" otherwise.
+	noFirmware string
+	idle       chan struct{} // closed while no server is running
+	stop       chan struct{}
+	wake       chan struct{}
 }
 
 // New prepares a probe for a single core; call Run to start it.
@@ -204,14 +216,18 @@ func (p *Probe) Run(ctx context.Context) {
 	l := p.link
 	if p.core == "" {
 		// A new connection starts with the main core, whichever core had
-		// the probe before.
+		// the probe before, and learns the probe's serial number again:
+		// it may be another probe now.
 		l.mu.Lock()
 		l.active = p
+		if p.cfg.Serial == "" && l.serial != "" {
+			l.serial, l.serialKnown = "", make(chan struct{})
+		}
 		l.mu.Unlock()
 	}
 	p.mu.Lock()
 	// Another core's session stands by until it gets the probe.
-	p.state, p.lastErr, p.paused = StateStarting, "", p.core != ""
+	p.state, p.lastErr, p.busy, p.paused = StateStarting, "", "", p.core != ""
 	if p.paused {
 		p.state = StateStandby
 	}
@@ -226,7 +242,7 @@ func (p *Probe) Run(ctx context.Context) {
 	}
 	defer func() {
 		p.mu.Lock()
-		p.state, p.lastErr, p.run, p.client = StateDisconnected, "", RunUnknown, nil
+		p.state, p.lastErr, p.busy, p.run, p.client = StateDisconnected, "", "", RunUnknown, nil
 		p.mu.Unlock()
 	}()
 	for ctx.Err() == nil {
@@ -249,7 +265,7 @@ func (p *Probe) Run(ctx context.Context) {
 				continue
 			}
 		}
-		err := p.serveOnce(ctx)
+		wasReady, err := p.serveOnce(ctx)
 		close(idle)
 		if ctx.Err() != nil {
 			return
@@ -261,6 +277,14 @@ func (p *Probe) Run(ctx context.Context) {
 		}
 		p.mu.Unlock()
 		if paused {
+			continue
+		}
+		if p.core != "" && wasReady {
+			// Another core's server ended by itself, or its debugger left
+			// and it could not be reached again. No new one starts without
+			// an operation asking for it: the core may have just reset, and
+			// J-Link would find it locked.
+			l.endTurn(p)
 			continue
 		}
 		select {
@@ -279,22 +303,28 @@ func (p *Probe) serverArgs() []string {
 		"-telnetport", strconv.Itoa(p.auxPorts[1]), "-RTTTelnetPort", strconv.Itoa(p.rttPort),
 		"-nogui", "-noir", "-nohalt", "-LocalhostOnly", "1",
 	}
-	if sn := p.probeSerial(); sn != "" {
+	sn := p.cfg.Serial
+	if p.core != "" {
+		// The probe the main core's server found.
+		sn = p.probeSerial()
+	}
+	if sn != "" {
 		args = append(args, "-select", "USB="+sn)
 	}
 	return args
 }
 
 // serveOnce starts the GDB server, connects to it and waits until it exits,
-// ctx ends or a pause is requested.
-func (p *Probe) serveOnce(ctx context.Context) error {
+// ctx ends or a pause is requested. wasReady tells whether the server got
+// ready.
+func (p *Probe) serveOnce(ctx context.Context) (wasReady bool, err error) {
 	tools, err := FindTools(p.cfg.ToolsDir)
 	if err != nil {
-		return err
+		return false, err
 	}
 	p.noteFlasher()
 	if err := p.waitSerial(ctx); err != nil {
-		return nil // stopped or cancelled; nothing failed
+		return false, nil // stopped or cancelled; nothing failed
 	}
 	out := &proc.Tail{Max: 8 << 10} // this run's output, to explain failures
 	args := p.serverArgs()
@@ -307,7 +337,7 @@ func (p *Probe) serveOnce(ctx context.Context) error {
 	p.state = StateStarting
 	p.mu.Unlock()
 	if err := proc.Start(cmd); err != nil {
-		return fmt.Errorf("start J-Link GDB Server: %w", err)
+		return false, fmt.Errorf("start J-Link GDB Server: %w", err)
 	}
 	// exited is closed when the server exits; waitErr holds why. A closed
 	// channel can be waited on any number of times.
@@ -334,10 +364,13 @@ func (p *Probe) serveOnce(ctx context.Context) error {
 	p.noteSerial(out.String())
 	if err != nil {
 		stopServer()
-		if unknownDevice(out.String()) {
-			return p.unknownDeviceErr(sw)
+		if errors.Is(err, errStopped) {
+			return false, nil
 		}
-		return err
+		if unknownDevice(out.String()) {
+			return false, p.unknownDeviceErr(sw)
+		}
+		return false, err
 	}
 	if p.cfg.RTTAddress != "" {
 		if _, err := client.Monitor("exec SetRTTAddr " + p.cfg.RTTAddress); err != nil {
@@ -348,7 +381,7 @@ func (p *Probe) serveOnce(ctx context.Context) error {
 	if _, err := client.Monitor("go"); err != nil {
 		_ = client.Close()
 		stopServer()
-		return fmt.Errorf("resume target: %w", err)
+		return false, fmt.Errorf("resume target: %w", err)
 	}
 	p.mu.Lock()
 	p.client, p.state, p.lastErr = client, StateReady, ""
@@ -380,7 +413,7 @@ func (p *Probe) serveOnce(ctx context.Context) error {
 	if client != nil {
 		_ = client.Close()
 	}
-	return result
+	return true, result
 }
 
 // letGo leaves the target the way it would be without a debugger before
@@ -490,6 +523,10 @@ func (p *Probe) connect(ctx context.Context, exited <-chan struct{}, waitErr fun
 			return nil, fmt.Errorf("J-Link GDB Server exited (%v): %s", waitErr(), out.LastLines(3))
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		case <-p.stop:
+			// Paused while the server still connects to the target, which
+			// can take long on a core that does not answer.
+			return nil, errStopped
 		default:
 		}
 		c, err := gdbrsp.Dial(addr, time.Second)
@@ -503,7 +540,9 @@ func (p *Probe) connect(ctx context.Context, exited <-chan struct{}, waitErr fun
 	}
 }
 
-// pause stops the server (for flashing) and waits until it is gone.
+// pause stops the server (for flashing, or for another core's turn) and
+// waits until it is gone: two programs must never have the J-Link at once.
+// Every step of stopping a server is bounded, the last one by killing it.
 func (p *Probe) pause() {
 	p.mu.Lock()
 	p.paused = true
@@ -516,6 +555,8 @@ func (p *Probe) pause() {
 	select {
 	case <-idle:
 	case <-time.After(10 * time.Second):
+		p.logInfo("still waiting for the J-Link GDB Server to stop")
+		<-idle
 	}
 }
 
@@ -534,13 +575,16 @@ func (p *Probe) unpause() {
 	}
 }
 
+// turnWait is how long resume waits for a server to be ready.
+var turnWait = 25 * time.Second
+
 // resume lets Run start the server again and waits until it is ready. A
 // server that fails once may just have found the J-Link still taken by the
 // program before it, so Run's next try is waited for; a second failure is
 // reported.
 func (p *Probe) resume(ctx context.Context) error {
 	p.unpause()
-	deadline := time.Now().Add(25 * time.Second)
+	deadline := time.Now().Add(turnWait)
 	failed, inError := 0, false
 	for {
 		st := p.Status()
@@ -750,7 +794,7 @@ func (p *Probe) Flash(ctx context.Context, file string, addr uint64) (string, er
 		args := append([]string{"device", "program", "--firmware", hexFile,
 			"--options", "chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE,reset=RESET_SYSTEM"}, p.nrfutilSelect()...)
 		core := nrfutilCore(p.cfg.Device)
-		job := flasherJob{prog: prog, args: append(append(args, core...), "--json"), format: nrfutilLog, again: noFamily}
+		job := flasherJob{prog: prog, args: append(append(args, core...), "--json"), format: nrfutilLog, again: noFamily, ran: p.flashed}
 		if len(core) > 0 {
 			// The application's firmware talks to this core (on the
 			// nRF5340 its Bluetooth host to the controller here), and
@@ -775,7 +819,16 @@ func (p *Probe) Flash(ctx context.Context, file string, addr uint64) (string, er
 	if strings.EqualFold(filepath.Ext(file), ".bin") {
 		load += fmt.Sprintf(" 0x%x", addr)
 	}
-	return p.commander(ctx, prog, "flashing", []string{"r", "h", load, "r", "g", "exit"}, RunRunning)
+	return p.commander(ctx, prog, "flashing", []string{"r", "h", load, "r", "g", "exit"}, RunRunning, p.flashed)
+}
+
+// flashed notes, after a flash that worked, that the core has firmware.
+func (p *Probe) flashed(ok bool) {
+	if ok {
+		p.mu.Lock()
+		p.noFirmware = ""
+		p.mu.Unlock()
+	}
 }
 
 // Erase erases the whole chip.
@@ -787,10 +840,11 @@ func (p *Probe) Erase(ctx context.Context) (string, error) {
 	if kind == FlasherNrfutil {
 		args := append([]string{"device", "erase", "--all"}, p.nrfutilSelect()...)
 		args = append(args, nrfutilCore(p.cfg.Device)...)
+		// Even an erase that failed may have erased some of it.
 		return p.offline(ctx, "erasing", RunUnknown, flasherJob{prog: prog, args: append(args, "--json"), format: nrfutilLog,
-			again: noFamily, instead: p.recoverProtected})
+			again: noFamily, instead: p.recoverProtected, ran: func(bool) { p.erased() }})
 	}
-	return p.commander(ctx, prog, "erasing", []string{"erase", "exit"}, RunUnknown)
+	return p.commander(ctx, prog, "erasing", []string{"erase", "exit"}, RunUnknown, func(bool) { p.erased() })
 }
 
 // protectedRE matches nrfutil refusing a core whose access port is
@@ -899,7 +953,7 @@ func nrfutilCore(device string) []string {
 }
 
 // commander runs a J-Link Commander script with the GDB server stopped.
-func (p *Probe) commander(ctx context.Context, prog, what string, script []string, after string) (string, error) {
+func (p *Probe) commander(ctx context.Context, prog, what string, script []string, after string, ran func(ok bool)) (string, error) {
 	f, err := os.CreateTemp("", "benchhub-*.jlink")
 	if err != nil {
 		return "", err
@@ -913,7 +967,7 @@ func (p *Probe) commander(ctx context.Context, prog, what string, script []strin
 		args = append(args, "-USB", sn)
 	}
 	args = append(args, "-CommandFile", f.Name())
-	log, err := p.offline(ctx, what, after, flasherJob{prog: prog, args: args, format: cleanLog})
+	log, err := p.offline(ctx, what, after, flasherJob{prog: prog, args: args, format: cleanLog, ran: ran})
 	if err != nil && unknownDevice(log) {
 		return log, p.unknownDeviceErr(p.Status().Software)
 	}
@@ -944,6 +998,9 @@ type flasherJob struct {
 	// instead gives, for a run that still failed, other runs to make in
 	// its place, in order until one fails, and a note for the log.
 	instead func(log string) (note string, runs [][]string)
+	// ran, if set, is told whether the run (and those instead of it)
+	// worked, before the runs in then.
+	ran func(ok bool)
 	// then are runs after a run that worked, in order until one fails;
 	// thenWhat names them in an error.
 	then     [][]string
@@ -1045,6 +1102,9 @@ func (p *Probe) offline(ctx context.Context, what, after string, job flasherJob)
 			// Last, where a caller showing the output's tail sees it.
 			log += "\n\n" + note
 		}
+	}
+	if job.ran != nil {
+		job.ran(runErr == nil)
 	}
 	var thenErr error
 	if runErr == nil {

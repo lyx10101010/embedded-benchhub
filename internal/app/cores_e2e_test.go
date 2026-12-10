@@ -379,3 +379,52 @@ func TestMCPSingleCoreStatusHasNoCores(t *testing.T) {
 		}
 	}
 }
+
+// Someone who may only watch the board never moves the J-Link: a read of a
+// core that does not have it would pause the main core's session and its
+// RTT, so it needs the board like an operation. The core that has the
+// J-Link can still be read.
+func TestAViewerNeverTakesTheJLink(t *testing.T) {
+	b, tg := connectedTwoCoreBoard(t, nil)
+	waitCore(t, tg, "net", "standby")
+	device := b.withRev("dk", b.json("GET", "/api/v1/admin/targets/dk", "", nil, 200))
+	device["agents"] = "view"
+	b.json("PUT", "/api/v1/admin/targets/dk", "", device, 200)
+	tg, _ = b.app.Registry.Get("dk")
+	waitProbe(t, tg, "ready")
+	waitCore(t, tg, "net", "standby")
+	const p = "/api/v1/targets/dk/probe"
+	for _, path := range []string{p + "/cores/net/memory?address=0x01000000&length=4", p + "/cores/net/registers"} {
+		code, body := b.call("GET", path, agentSecret, nil)
+		if code != 403 || !strings.Contains(string(body), `"code":"forbidden"`) || !strings.Contains(string(body), "core net") {
+			t.Fatalf("a viewer's GET %s: %d %s", path, code, body)
+		}
+	}
+	if st := tg.Status().Probe; st.State != "ready" || st.Busy != "" {
+		t.Fatalf("the main core after a viewer's reads: %+v", st)
+	}
+	if code, body := b.call("GET", p+"/memory?address=0&length=4", agentSecret, nil); code != 200 {
+		t.Fatalf("a viewer's read of the main core: %d %s", code, body)
+	}
+	// A person who may operate the board takes it on the fly, as for
+	// any operation, and so the J-Link.
+	if mem := b.json("GET", p+"/cores/net/memory?address=0x01000000&length=4", "", nil, 200); mem["dump"] == nil {
+		t.Fatalf("a person's read of the network core: %v", mem)
+	}
+}
+
+// A halted core keeps the J-Link; using another core says so with its own
+// code.
+func TestAHaltedCoreKeepsTheJLinkOverREST(t *testing.T) {
+	b, tg := connectedTwoCoreBoard(t, nil)
+	waitCore(t, tg, "net", "standby")
+	const p = "/api/v1/targets/dk/probe"
+	b.json("POST", "/api/v1/targets/dk/control/acquire", "", nil, 200)
+	b.json("POST", p+"/cores/net/halt", "", nil, 200)
+	code, body := b.call("GET", p+"/memory?address=0&length=4", "", nil)
+	if code != 409 || !strings.Contains(string(body), `"code":"core_halted"`) || !strings.Contains(string(body), "core net is halted") {
+		t.Fatalf("the main core while net is halted: %d %s", code, body)
+	}
+	b.json("POST", p+"/cores/net/go", "", nil, 200)
+	b.json("GET", p+"/memory?address=0&length=4", "", nil, 200)
+}

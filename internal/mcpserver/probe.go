@@ -19,7 +19,8 @@ const probeInstructions = `
 
 Boards with a debug probe (list_targets shows "probe"):
 - The probe needs control like a console write; reading memory, registers
-  and probe_status does not.
+  and probe_status does not, except on a core that does not have the
+  J-Link now (see cores below).
 - If the board has an "rtt" console, it is the firmware's RTT channel 0:
   read and write it like any console.
 - probe_registers and probe_write_register need a halted CPU: call
@@ -40,10 +41,14 @@ Boards with a debug probe (list_targets shows "probe"):
   leave it out for the main core. The cores take turns on the J-Link:
   the main core has it, and a tool on another core takes it until that
   core has been idle for a while; meanwhile the main core shows "busy"
-  and its RTT console pauses. Only the main core has RTT. Flashing or
-  erasing a core needs no turn. On the nRF5340 the network core can be
-  used only while the application's firmware runs it, and erasing the
-  application core erases the network core too.
+  and its RTT console pauses. Only the main core has RTT. Taking the
+  J-Link needs control, reads included. A halted core keeps the J-Link
+  until it runs again: another core then fails with code "core_halted";
+  probe_go on the halted core first. Flashing or erasing a core needs no
+  turn. On the nRF5340 the network core can be used only while the
+  application's firmware runs it, and erasing the application core erases
+  the network core too. A core benchhub erased is refused until it is
+  flashed again.
 - Addresses and values are strings like "0x20000000".`
 
 // flashInstructions extend probeInstructions when agents may flash.
