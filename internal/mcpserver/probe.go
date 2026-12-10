@@ -53,6 +53,9 @@ const flashInstructions = `
   body = file; it returns "id") and call probe_flash with file_id, or pass
   small files directly as content_base64 + file_name. Use .hex or .elf;
   a .bin needs "address". Flashing resets and starts the new firmware.
+- A Nordic core that is read-back protected (APPROTECT) cannot be flashed;
+  probe_erase on it recovers it. On the nRF5340, recovering the network
+  core erases both cores: flash the network core first, then the main one.
 - With OpenOCD, probe_erase erases the first flash bank and leaves the CPU
   halted. An ESP32 is flashed one .bin at a time, each with its address
   (bootloader, partition table, application).`

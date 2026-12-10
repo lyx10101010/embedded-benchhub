@@ -750,7 +750,17 @@ func (p *Probe) Flash(ctx context.Context, file string, addr uint64) (string, er
 		args := append([]string{"device", "program", "--firmware", hexFile,
 			"--options", "chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE,reset=RESET_SYSTEM"}, p.nrfutilSelect()...)
 		args = append(args, nrfutilCore(p.cfg.Device)...)
-		return p.offline(ctx, "flashing", RunRunning, prog, append(args, "--json"), nrfutilLog, noFamily)
+		log, err := p.offline(ctx, "flashing", RunRunning, prog, append(args, "--json"), nrfutilLog, noFamily, nil)
+		if err != nil && protectedRE.MatchString(log) {
+			// Flashing never recovers on its own: on the nRF5340 that
+			// would erase the other core too.
+			both := ""
+			if len(nrfutilCore(p.cfg.Device)) > 0 {
+				both = " (for the nRF5340's network core that erases both cores)"
+			}
+			err = fmt.Errorf("%w; the core is read-back protected (APPROTECT): erasing the core recovers it%s", err, both)
+		}
+		return log, err
 	}
 	load := fmt.Sprintf("loadfile \"%s\"", file)
 	if strings.EqualFold(filepath.Ext(file), ".bin") {
@@ -768,9 +778,36 @@ func (p *Probe) Erase(ctx context.Context) (string, error) {
 	if kind == FlasherNrfutil {
 		args := append([]string{"device", "erase", "--all"}, p.nrfutilSelect()...)
 		args = append(args, nrfutilCore(p.cfg.Device)...)
-		return p.offline(ctx, "erasing", RunUnknown, prog, append(args, "--json"), nrfutilLog, noFamily)
+		return p.offline(ctx, "erasing", RunUnknown, prog, append(args, "--json"), nrfutilLog, noFamily, p.recoverProtected)
 	}
 	return p.commander(ctx, prog, "erasing", []string{"erase", "exit"}, RunUnknown)
+}
+
+// protectedRE matches nrfutil refusing a core whose access port is
+// read-back protected (APPROTECT).
+var protectedRE = regexp.MustCompile(`NotAvailableBecauseProtection|access port is protected`)
+
+// recoverProtected turns an erase that nrfutil refused because the core is
+// read-back protected into a recover, which erases the core and opens its
+// access port. Recovering the nRF5340's network core erases both cores, so
+// the application core is recovered after it, the order Nordic gives;
+// otherwise its server could meet a locked core and J-Link would unlock it
+// by erasing the whole chip again.
+func (p *Probe) recoverProtected(log string) (note string, runs [][]string) {
+	if !protectedRE.MatchString(log) {
+		return "", nil
+	}
+	recoverCore := func(core []string) []string {
+		args := append([]string{"device", "recover"}, p.nrfutilSelect()...)
+		return append(append(args, core...), "--json")
+	}
+	core := nrfutilCore(p.cfg.Device)
+	if len(core) == 0 {
+		return "The core is read-back protected (APPROTECT), so it was recovered instead: erased, with its debug port opened.",
+			[][]string{recoverCore(nil)}
+	}
+	return "The core is read-back protected (APPROTECT), so it was recovered instead. Recovering the network core erases both cores, so the application core was recovered after it.",
+		[][]string{recoverCore(core), recoverCore(nil)}
 }
 
 // pickFlasher returns the flasher to use and its program.
@@ -866,7 +903,7 @@ func (p *Probe) commander(ctx context.Context, prog, what string, script []strin
 		args = append(args, "-USB", sn)
 	}
 	args = append(args, "-CommandFile", f.Name())
-	log, err := p.offline(ctx, what, after, prog, args, cleanLog, nil)
+	log, err := p.offline(ctx, what, after, prog, args, cleanLog, nil, nil)
 	if err != nil && unknownDevice(log) {
 		return log, p.unknownDeviceErr(p.Status().Software)
 	}
@@ -889,8 +926,11 @@ func noFamily(log string) bool { return noFamilyRE.MatchString(log) }
 // starts the servers again; it waits only for this core's server. The
 // output comes back through format, and is kept for Log. When prog fails and
 // again says so about its output, it is run once more after a short wait;
-// the output then holds both attempts.
-func (p *Probe) offline(ctx context.Context, what, after, prog string, args []string, format func(string) string, again func(log string) bool) (string, error) {
+// the output then holds both attempts. When prog still fails and instead
+// gives other runs for its output, those run in its place, in order, until
+// one fails; the output then holds every run and, last, instead's note.
+func (p *Probe) offline(ctx context.Context, what, after, prog string, args []string, format func(string) string,
+	again func(log string) bool, instead func(log string) (note string, runs [][]string)) (string, error) {
 	l := p.link
 	l.turnMu.Lock()
 	defer l.turnMu.Unlock()
@@ -964,6 +1004,22 @@ func (p *Probe) offline(ctx context.Context, what, after, prog string, args []st
 		if runErr == nil {
 			log += "\n\nNote: " + what + " worked on the second attempt only. If this keeps happening, check the probe's cable and the board's supply."
 			fmt.Fprintf(p.log, "%s worked on the second attempt only\n", what)
+		}
+	}
+	if runErr != nil && instead != nil && cctx.Err() == nil {
+		if note, runs := instead(log); len(runs) > 0 {
+			attempts = ""
+			for _, a := range runs {
+				args = a // run reads args
+				var out string
+				out, runErr = run()
+				log += "\n\n" + out
+				if runErr != nil {
+					break
+				}
+			}
+			// Last, where a caller showing the output's tail sees it.
+			log += "\n\n" + note
 		}
 	}
 	p.setRun(after)

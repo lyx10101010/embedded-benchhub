@@ -351,3 +351,69 @@ func TestReconnectStartsWithTheMainCore(t *testing.T) {
 		t.Fatalf("two servers after reconnecting:\n%s", log)
 	}
 }
+
+// A read-back protected core cannot be erased or flashed; erasing it
+// recovers it. Recovering the nRF5340's network core erases both cores,
+// so the application core is recovered after it, the order Nordic gives.
+func TestEraseRecoversAProtectedCore(t *testing.T) {
+	ps, ctx, _, _ := startCores(t, "000000123", nil, netCore)
+	waitState(t, ps[0], StateReady)
+	if err := fakejlink.Protect(netDevice, true); err != nil {
+		t.Fatal(err)
+	}
+	log, err := ps[1].Erase(ctx)
+	if err != nil {
+		t.Fatalf("erase the protected network core: %v", err)
+	}
+	if !strings.Contains(log, "read-back protected") || !strings.Contains(log, "both cores") {
+		t.Fatalf("the erase does not say what it did:\n%s", log)
+	}
+	fl := fakeLog(t)
+	net, app := strings.Index(fl, "nrfutil recover sn=000000123 json=true core=Network"), strings.LastIndex(fl, "nrfutil recover sn=000000123 json=true\n")
+	if net < 0 || app < net {
+		t.Fatalf("recover the network core, then the application core:\n%s", fl)
+	}
+	waitState(t, ps[0], StateReady)
+	if _, err := ps[1].Flash(ctx, writeBin(t, "NET"), 0x01000000); err != nil {
+		t.Fatalf("flash the network core after recovering it: %v", err)
+	}
+}
+
+func TestEraseRecoversTheMainCoreAlone(t *testing.T) {
+	ps, ctx, _, _ := startCores(t, "000000123", nil, netCore)
+	waitState(t, ps[0], StateReady)
+	if err := fakejlink.Protect(appDevice, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ps[0].Erase(ctx); err != nil {
+		t.Fatalf("erase the protected application core: %v", err)
+	}
+	if fl := fakeLog(t); strings.Count(fl, "nrfutil recover") != 1 || strings.Contains(fl, "recover sn=000000123 json=true core=Network") {
+		t.Fatalf("recover only the application core:\n%s", fl)
+	}
+}
+
+// Flashing never recovers on its own: that would erase the other core.
+func TestFlashOnAProtectedCoreSaysHowToRecover(t *testing.T) {
+	ps, ctx, _, _ := startCores(t, "000000123", nil, netCore)
+	waitState(t, ps[0], StateReady)
+	if err := fakejlink.Protect(netDevice, true); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ps[1].Flash(ctx, writeBin(t, "NET"), 0x01000000)
+	if err == nil || !strings.Contains(err.Error(), "read-back protected") || !strings.Contains(err.Error(), "erasing the core recovers it") {
+		t.Fatalf("flash the protected network core: %v", err)
+	}
+	if strings.Contains(fakeLog(t), "nrfutil recover") {
+		t.Fatal("the flash recovered the core")
+	}
+}
+
+func writeBin(t *testing.T, data string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "fw.bin")
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}

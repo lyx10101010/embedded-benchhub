@@ -379,6 +379,17 @@ func nrfutil(args []string) int {
 	if (args[1] == "program" || args[1] == "erase") && refuseOverlap() {
 		return 1
 	}
+	if (args[1] == "program" || args[1] == "erase") && isProtected(image) {
+		// What the real nrfutil prints for a core whose access port is
+		// read-back protected (APPROTECT).
+		begin(args[1])
+		logf("nrfutil %s refused: core %s is protected", args[1], image)
+		why := "Failed to attach to target: The " + core + " core access port is protected (All): NotAvailableBecauseProtection (error 24)"
+		emit("task_end", map[string]any{"task": task, "result": "fail", "message": "Failed, " + why,
+			"error": map[string]any{"code": 24, "description": why}})
+		fmt.Fprintf(os.Stderr, "Error: One or more %s tasks failed:\n * %s: %s\n", args[1], sn, why)
+		return 1
+	}
 	if args[1] == "program" || args[1] == "erase" {
 		if takeUnknownFamily() {
 			// What the real nrfutil prints when its first contact with the
@@ -426,6 +437,22 @@ func nrfutil(args []string) int {
 		}
 		logf("nrfutil erase all=%v sn=%s json=%v%s", hasFlag(f, "all"), sn, asJSON, coreNote)
 		emit("task_end", map[string]any{"task": task, "result": "success", "message": "Erased"})
+	case "recover":
+		// Recovering erases the core and opens its access port; on the
+		// nRF5340, recovering the network core erases both cores.
+		begin("recover")
+		if refuseOverlap() {
+			return 1
+		}
+		for i := range img {
+			img[i] = 0xff
+		}
+		_ = os.Remove(protectedPath(image))
+		if network {
+			_ = os.Remove(imagePathOf("main"))
+		}
+		logf("nrfutil recover sn=%s json=%v%s", sn, asJSON, coreNote)
+		emit("task_end", map[string]any{"task": task, "result": "success", "message": "Recovered"})
 	case "reset":
 		logf("nrfutil reset sn=%s", sn)
 	default:
@@ -436,6 +463,27 @@ func nrfutil(args []string) int {
 		return fail(err.Error())
 	}
 	return 0
+}
+
+// Protect makes a core's access port read-back protected, or opens it: the
+// fake nrfutil then refuses to program or erase the core until it is
+// recovered.
+func Protect(device string, on bool) error {
+	p := protectedPath(coreOf(device))
+	if !on {
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	return os.WriteFile(p, nil, 0o644)
+}
+
+func protectedPath(core string) string { return filepath.Join(stateDir(), "protected-"+core) }
+
+func isProtected(core string) bool {
+	_, err := os.Stat(protectedPath(core))
+	return err == nil
 }
 
 // FailNrfutil makes the next n runs of the fake nrfutil fail the way the real
