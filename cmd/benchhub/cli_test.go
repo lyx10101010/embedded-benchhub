@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/ble"
 	"github.com/lyx10101010/embedded-benchhub/internal/fakedev"
+	"github.com/lyx10101010/embedded-benchhub/internal/fakessh"
 )
 
 const (
@@ -373,6 +375,71 @@ func TestSendCommand(t *testing.T) {
 	}
 }
 
+func TestPutAndGetCommands(t *testing.T) {
+	dir := t.TempDir()
+	srv, err := fakessh.StartWith(fakessh.Options{User: "root", Password: "board-pw", ExecDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Close)
+	b := newCLIBench(t, func(cfg *config.Config) {
+		cfg.Targets[0].Consoles = append(cfg.Targets[0].Consoles, config.Console{
+			Name: "shell", Driver: config.DriverSSH, Address: srv.Addr, User: "root", Password: "board-pw"})
+	})
+	b.run(humanToken, "connect", "board-01")
+	b.waitShell()
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		if _, out, _ := b.run(viewerToken, "read", "-console", "shell", "-wait", "200ms", "board-01"); strings.Contains(out, fakessh.Prompt) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the SSH console never came up")
+		}
+	}
+	local := filepath.Join(t.TempDir(), "app.new")
+	want := bytes.Repeat([]byte{0x7f, 'E', 'L', 'F', 0x00, '\n'}, 3000)
+	if err := os.WriteFile(local, want, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	remote := filepath.Join(dir, "app")
+	if code, _, errOut := b.run(agentToken, "put", "board-01", local, remote); code != exitRefused || !strings.Contains(errOut, "control") {
+		t.Fatalf("an agent without control: %d %q", code, errOut)
+	}
+	if code, _, _ := b.run(agentToken, "put", "board-01", local); code != exitUsage {
+		t.Fatalf("no remote path: %d", code)
+	}
+	// The SSH console is found: the first console is the serial one.
+	b.run(agentToken, "take", "board-01", "shell")
+	code, out, errOut := b.run(agentToken, "put", "-mode", "755", "board-01", local, remote)
+	if code != exitOK || !strings.Contains(out, remote+": 18000 bytes") {
+		t.Fatalf("put: %d %q %q", code, out, errOut)
+	}
+	if fi, err := os.Stat(remote); err != nil || fi.Mode().Perm() != 0o755 {
+		t.Fatalf("on the device: %v %v", fi, err)
+	}
+	back := filepath.Join(t.TempDir(), "back")
+	if code, out, errOut := b.run(agentToken, "get", "board-01", remote, back); code != exitOK || !strings.Contains(out, "18000 bytes") {
+		t.Fatalf("get: %d %q %q", code, out, errOut)
+	}
+	if got, _ := os.ReadFile(back); !bytes.Equal(got, want) {
+		t.Fatalf("got %d bytes", len(got))
+	}
+	if code, out, _ := b.run(agentToken, "get", "board-01", remote, "-"); code != exitOK || out != string(want) {
+		t.Fatalf("get to stdout: %d, %d bytes", code, len(out))
+	}
+	// A failed copy leaves no file behind.
+	missing := filepath.Join(t.TempDir(), "missing")
+	if code, _, errOut := b.run(agentToken, "get", "board-01", filepath.Join(dir, "none"), missing); code != exitError || !strings.Contains(errOut, "no such file") {
+		t.Fatalf("a missing file: %d %q", code, errOut)
+	}
+	if entries, _ := os.ReadDir(filepath.Dir(missing)); len(entries) != 0 {
+		t.Fatalf("left behind: %v", entries)
+	}
+	if code, _, errOut := b.run(agentToken, "get", "-console", "uart0", "board-01", remote, back); code != exitError || !strings.Contains(errOut, "SSH") {
+		t.Fatalf("a serial console: %d %q", code, errOut)
+	}
+}
+
 // TestMain lets this test binary stand in for esptool.
 func TestMain(m *testing.M) {
 	if os.Getenv(fakedev.EnvEsptool) != "" && strings.HasPrefix(filepath.Base(os.Args[0]), "esptool") {
@@ -553,6 +620,26 @@ func TestTakeAndReleaseConsoles(t *testing.T) {
 
 // list shows the boards of other hubs after this hub's, under a line
 // that names each hub and how far it is.
+// Every client command the usage lists reaches the client: main sends
+// only the commands in clientCommands there.
+func TestUsageClientCommandsAreDispatched(t *testing.T) {
+	_, client, ok := strings.Cut(usage, "Client commands talk")
+	if !ok {
+		t.Fatal("the usage has no client commands")
+	}
+	cmd := regexp.MustCompile(`(?m)^  benchhub ([a-z]+)`)
+	found := 0
+	for _, m := range cmd.FindAllStringSubmatch(client, -1) {
+		found++
+		if !clientCommands[m[1]] {
+			t.Errorf("benchhub %s is in the usage but not in clientCommands", m[1])
+		}
+	}
+	if found < 10 {
+		t.Fatalf("found only %d client commands in the usage", found)
+	}
+}
+
 func TestListGroupsByHub(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/targets" {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"text/tabwriter"
@@ -32,6 +33,7 @@ const (
 var clientCommands = map[string]bool{
 	"list": true, "status": true, "read": true, "exec": true, "take": true, "release": true, "attach": true,
 	"connect": true, "disconnect": true, "power": true, "send": true, "flash": true, "ble": true,
+	"put": true, "get": true,
 	"login": true, "logout": true,
 }
 
@@ -82,6 +84,8 @@ func (c *cli) run(cmd string, args []string) int {
 		prompt = fs.String("prompt", "", "prompt regexp (default: the console's configured one)")
 	case "connect":
 		interrupt = fs.Bool("take-over", false, "disconnect the device that uses the same port first")
+	case "put":
+		prompt = fs.String("mode", "", "octal mode of the file on the device, like 755 (default: that of the file it replaces)")
 	case "send":
 		prompt = fs.String("protocol", "kermit", "kermit (U-Boot loadb) or ymodem (U-Boot loady)")
 		command = fs.String("command", "", "typed first to start the device's receiver, for example \"loadb\"")
@@ -189,6 +193,22 @@ func (c *cli) run(cmd string, args []string) int {
 			return exitUsage
 		}
 		return c.send(ctx, cl, rest[0], *console, rest[1], *prompt, *command, *asJSON)
+
+	case "put":
+		if !need(3, "DEVICE LOCAL-FILE REMOTE-PATH") {
+			return exitUsage
+		}
+		return c.put(ctx, cl, rest[0], *console, rest[1], rest[2], *prompt, *asJSON)
+
+	case "get":
+		if !need(2, "DEVICE REMOTE-PATH [LOCAL-FILE | -]") {
+			return exitUsage
+		}
+		local := ""
+		if len(rest) > 2 {
+			local = rest[2]
+		}
+		return c.get(ctx, cl, rest[0], *console, rest[1], local, *asJSON)
 
 	case "flash":
 		if !need(1, "DEVICE [ADDRESS FILE]...") || len(rest)%2 != 1 || (len(rest) == 1 && !*interrupt) {
@@ -419,6 +439,87 @@ func (c *cli) send(ctx context.Context, cl *client.Client, device, console, path
 	}
 	fmt.Fprintf(c.stdout, "sent %s: %d bytes in %s (%.0f bytes/s)\n", filepath.Base(path), res.Bytes,
 		time.Duration(res.Seconds*float64(time.Second)).Round(100*time.Millisecond), float64(res.Bytes)/max(res.Seconds, 0.001))
+	return exitOK
+}
+
+// put writes a local file on the device over its SSH console.
+func (c *cli) put(ctx context.Context, cl *client.Client, device, console, local, remote, mode string, asJSON bool) int {
+	f, err := os.Open(local)
+	if err != nil {
+		fmt.Fprintln(c.stderr, "benchhub:", err)
+		return exitError
+	}
+	defer f.Close()
+	name, err := cl.SSHConsole(ctx, device, console)
+	if err != nil {
+		return c.fail(err)
+	}
+	id, err := cl.Upload(ctx, device, filepath.Base(local), f)
+	if err != nil {
+		return c.fail(err)
+	}
+	res, err := cl.PutFile(ctx, device, name, id, remote, mode)
+	if err != nil {
+		return c.fail(err)
+	}
+	if asJSON {
+		b, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Fprintln(c.stdout, string(b))
+		return exitOK
+	}
+	checked := "same md5 on the device"
+	if res.Checked != "md5" {
+		checked = "size checked; the device has no md5sum"
+	}
+	fmt.Fprintf(c.stdout, "%s: %d bytes, md5 %s (%s)\n", res.Path, res.Bytes, res.MD5, checked)
+	return exitOK
+}
+
+// get copies a file of the device to local: a file named like the remote
+// one when local is empty, standard output when it is "-".
+func (c *cli) get(ctx context.Context, cl *client.Client, device, console, remote, local string, asJSON bool) int {
+	name, err := cl.SSHConsole(ctx, device, console)
+	if err != nil {
+		return c.fail(err)
+	}
+	if local == "" {
+		local = path.Base(remote)
+	}
+	var w io.Writer = c.stdout
+	tmp := ""
+	if local != "-" {
+		// Write next to the file, so a failed copy leaves no half file.
+		f, err := os.CreateTemp(filepath.Dir(local), "."+filepath.Base(local)+".*")
+		if err != nil {
+			fmt.Fprintln(c.stderr, "benchhub:", err)
+			return exitError
+		}
+		tmp = f.Name()
+		defer os.Remove(tmp)
+		defer f.Close()
+		w = f
+	}
+	res, err := cl.GetFile(ctx, device, name, remote, w)
+	if err != nil {
+		return c.fail(err)
+	}
+	if tmp != "" {
+		if err := w.(*os.File).Close(); err != nil {
+			fmt.Fprintln(c.stderr, "benchhub:", err)
+			return exitError
+		}
+		if err := os.Rename(tmp, local); err != nil {
+			fmt.Fprintln(c.stderr, "benchhub:", err)
+			return exitError
+		}
+	}
+	switch {
+	case asJSON && local != "-":
+		b, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Fprintln(c.stdout, string(b))
+	case local != "-":
+		fmt.Fprintf(c.stdout, "%s: %d bytes, md5 %s\n", local, res.Bytes, res.MD5)
+	}
 	return exitOK
 }
 

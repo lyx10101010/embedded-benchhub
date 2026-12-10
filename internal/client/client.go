@@ -182,26 +182,31 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		return err
 	}
 	if resp.StatusCode >= 300 {
-		e := &Error{Status: resp.StatusCode}
-		var eb struct {
-			Error   string `json:"error"`
-			Code    string `json:"code"`
-			Partial string `json:"partial"`
-		}
-		if json.Unmarshal(data, &eb) == nil && eb.Error != "" {
-			e.Message, e.Code, e.Partial = eb.Error, eb.Code, eb.Partial
-		} else {
-			e.Message = strings.TrimSpace(string(data))
-		}
-		if e.Message == "" {
-			e.Message = resp.Status
-		}
-		return e
+		return errorFrom(resp, data)
 	}
 	if out == nil {
 		return nil
 	}
 	return json.Unmarshal(data, out)
+}
+
+// errorFrom is the error a reply that is not a success stands for.
+func errorFrom(resp *http.Response, data []byte) *Error {
+	e := &Error{Status: resp.StatusCode}
+	var eb struct {
+		Error   string `json:"error"`
+		Code    string `json:"code"`
+		Partial string `json:"partial"`
+	}
+	if json.Unmarshal(data, &eb) == nil && eb.Error != "" {
+		e.Message, e.Code, e.Partial = eb.Error, eb.Code, eb.Partial
+	} else {
+		e.Message = strings.TrimSpace(string(data))
+	}
+	if e.Message == "" {
+		e.Message = resp.Status
+	}
+	return e
 }
 
 // Login signs in with the hub owner's password and returns the session
@@ -417,6 +422,75 @@ func (c *Client) SendFile(ctx context.Context, target, console, protocol, fileID
 		body["command"] = command
 	}
 	return out, c.do(ctx, "POST", consolePath(target, console)+"/send", body, &out)
+}
+
+// FileResult says what was copied to or from a board.
+type FileResult struct {
+	Path  string `json:"path"`
+	Bytes int64  `json:"bytes"`
+	MD5   string `json:"md5"`
+	// Checked is how the board's copy of a written file was checked:
+	// "md5", or "size" on a board without md5sum.
+	Checked string  `json:"checked,omitempty"`
+	Seconds float64 `json:"seconds"`
+}
+
+// SSHConsole returns the name of the console to copy files over: console
+// itself, or the device's first SSH console when it is empty.
+func (c *Client) SSHConsole(ctx context.Context, target, console string) (string, error) {
+	if console != "" {
+		return console, nil
+	}
+	t, err := c.Target(ctx, target)
+	if err != nil {
+		return "", err
+	}
+	for _, con := range t.Consoles {
+		if con.Driver == "ssh" {
+			return con.Name, nil
+		}
+	}
+	return "", fmt.Errorf("device %s has no SSH console: files are copied over SSH consoles only", target)
+}
+
+// PutFile writes an uploaded file at path on the board, over an SSH
+// console. mode is octal, like "755"; empty keeps the mode of the file it
+// replaces.
+func (c *Client) PutFile(ctx context.Context, target, console, fileID, path, mode string) (FileResult, error) {
+	var out FileResult
+	body := map[string]any{"file_id": fileID, "path": path}
+	if mode != "" {
+		body["mode"] = mode
+	}
+	return out, c.do(ctx, "POST", consolePath(target, console)+"/put", body, &out)
+}
+
+// GetFile copies the file at path on the board to w, over an SSH console.
+func (c *Client) GetFile(ctx context.Context, target, console, path string, w io.Writer) (FileResult, error) {
+	b, _ := json.Marshal(map[string]any{"path": path})
+	req, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(c.URL, "/")+consolePath(target, console)+"/get", bytes.NewReader(b))
+	if err != nil {
+		return FileResult{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	c.authorize(req.Header)
+	resp, err := c.http().Do(req)
+	if err != nil {
+		return FileResult{}, fmt.Errorf("cannot reach benchhub at %s: %w", c.URL, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		data, _ := io.ReadAll(resp.Body)
+		return FileResult{}, errorFrom(resp, data)
+	}
+	n, err := io.Copy(w, resp.Body)
+	if err != nil {
+		return FileResult{}, err
+	}
+	if resp.ContentLength >= 0 && n != resp.ContentLength {
+		return FileResult{}, fmt.Errorf("got %d of %d bytes", n, resp.ContentLength)
+	}
+	return FileResult{Path: path, Bytes: n, MD5: resp.Header.Get("Benchhub-Md5")}, nil
 }
 
 // FlashFile is one uploaded file of a serial flash and its flash offset,

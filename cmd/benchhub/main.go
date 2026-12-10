@@ -84,6 +84,10 @@ per address in the benchhub folder of your user configuration directory
                                      open or close the device's ports
   benchhub take | release DEVICE [CONSOLE...]
                                      take control of consoles (default: the whole board), or give it back
+  benchhub put DEVICE FILE PATH      write a file at PATH on a Linux device,
+                                     over its SSH console (-mode 755)
+  benchhub get DEVICE PATH [FILE|-]  copy the file at PATH of a Linux device,
+                                     over its SSH console
   benchhub send DEVICE FILE          send a file to a bootloader over the
                                      console (-protocol kermit|ymodem,
                                      -command "loadb")
