@@ -103,7 +103,7 @@ func (s *Server) probeMonitor(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, errors.New("give the command, for example {\"command\": \"regs\"}"))
 		return
 	}
-	out, err := t.ProbeMonitor(r.Context(), actor(r), req.Command)
+	out, err := t.ProbeMonitor(r.Context(), actor(r), "", req.Command)
 	if err != nil {
 		status, body := Classify(err)
 		body.Partial = out
@@ -118,7 +118,7 @@ func (s *Server) probeLog(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	log, err := t.ProbeLog(actor(r))
+	log, err := t.ProbeLog(actor(r), "")
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -215,7 +215,7 @@ func (s *Server) probeFlash(w http.ResponseWriter, r *http.Request) {
 		v := uint64(*req.Address)
 		addr = &v
 	}
-	log, err := t.ProbeFlash(r.Context(), actor(r), f.Path, addr, f.Name)
+	log, err := t.ProbeFlash(r.Context(), actor(r), "", f.Path, addr, f.Name)
 	if err != nil {
 		status, body := Classify(err)
 		body.Partial = log
@@ -233,7 +233,7 @@ func (s *Server) probeErase(w http.ResponseWriter, r *http.Request) {
 	if !s.agentMayUse(w, r, groupFlash) {
 		return
 	}
-	log, err := t.ProbeErase(r.Context(), actor(r))
+	log, err := t.ProbeErase(r.Context(), actor(r), "")
 	if err != nil {
 		status, body := Classify(err)
 		body.Partial = log
@@ -257,18 +257,18 @@ func (s *Server) probeReset(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.probeDone(w, t, t.ProbeReset(r.Context(), actor(r), req.Halt))
+	s.probeDone(w, t, t.ProbeReset(r.Context(), actor(r), "", req.Halt))
 }
 
 func (s *Server) probeHalt(w http.ResponseWriter, r *http.Request) {
 	if t, ok := s.probeTarget(w, r); ok {
-		s.probeDone(w, t, t.ProbeHalt(r.Context(), actor(r)))
+		s.probeDone(w, t, t.ProbeHalt(r.Context(), actor(r), ""))
 	}
 }
 
 func (s *Server) probeGo(w http.ResponseWriter, r *http.Request) {
 	if t, ok := s.probeTarget(w, r); ok {
-		s.probeDone(w, t, t.ProbeGo(r.Context(), actor(r)))
+		s.probeDone(w, t, t.ProbeGo(r.Context(), actor(r), ""))
 	}
 }
 
@@ -304,7 +304,7 @@ func (s *Server) probeReadMemory(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, errors.New("length must be a number of bytes"))
 		return
 	}
-	b, err := t.ProbeReadMemory(r.Context(), actor(r), addr, n)
+	b, err := t.ProbeReadMemory(r.Context(), actor(r), "", addr, n)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -330,7 +330,7 @@ func (s *Server) probeWriteMemory(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, errors.New("data must be hex bytes, for example \"deadbeef\""))
 		return
 	}
-	if err := t.ProbeWriteMemory(r.Context(), actor(r), uint64(req.Address), b); err != nil {
+	if err := t.ProbeWriteMemory(r.Context(), actor(r), "", uint64(req.Address), b); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -342,7 +342,7 @@ func (s *Server) probeRegisters(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	regs, err := t.ProbeRegisters(r.Context(), actor(r))
+	regs, err := t.ProbeRegisters(r.Context(), actor(r), "")
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -363,7 +363,7 @@ func (s *Server) probeWriteRegister(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if err := t.ProbeWriteRegister(r.Context(), actor(r), req.Name, uint64(req.Value)); err != nil {
+	if err := t.ProbeWriteRegister(r.Context(), actor(r), "", req.Name, uint64(req.Value)); err != nil {
 		writeErr(w, err)
 		return
 	}

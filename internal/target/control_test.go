@@ -279,7 +279,7 @@ func TestOnTheFlyNeverTakes(t *testing.T) {
 			return err
 		},
 		"debugger": func() error {
-			_, _, release, err := tg.AttachDebugger(ctx, ctlBoss)
+			_, _, release, err := tg.AttachDebugger(ctx, ctlBoss, "")
 			if err == nil {
 				release()
 			}
@@ -523,7 +523,7 @@ func TestRefusedDebuggerIsInTheTimeline(t *testing.T) {
 		t.Helper()
 		client, other := net.Pipe()
 		defer other.Close()
-		if err := tg.ServeDebugger(context.Background(), a, client); err == nil {
+		if err := tg.ServeDebugger(context.Background(), a, "", client); err == nil {
 			t.Fatalf("%s attached a debugger", a)
 		}
 		evs, _ := tg.Events().Since(0)
@@ -571,7 +571,7 @@ func TestLocalDebuggerAttachesAsHolderOnlyForAWholeBoardPerson(t *testing.T) {
 	serve := func(tg *Target) (chan error, net.Conn) {
 		client, other := net.Pipe()
 		done := make(chan error, 1)
-		go func() { done <- tg.ServeLocalDebugger(context.Background(), local, client) }()
+		go func() { done <- tg.ServeLocalDebugger(context.Background(), local, "", client) }()
 		return done, other
 	}
 	for _, c := range []struct {

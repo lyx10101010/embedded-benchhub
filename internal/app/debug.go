@@ -38,10 +38,10 @@ func listenGDB(want int) (net.Listener, error) {
 // ends: as the board's holder when a person of this hub holds the whole
 // board, otherwise as local (target.ServeLocalDebugger).
 func (a *App) serveGDB(ctx context.Context, t *target.Target, ln net.Listener) {
-	t.SetDebugPort(ln.Addr().(*net.TCPAddr).Port)
+	t.SetDebugPort("", ln.Addr().(*net.TCPAddr).Port)
 	stop := context.AfterFunc(ctx, func() { _ = ln.Close() })
 	defer stop()
-	defer t.SetDebugPort(0)
+	defer t.SetDebugPort("", 0)
 	local := auth.LocalAdmin().Actor
 	for {
 		conn, err := ln.Accept()
@@ -49,7 +49,7 @@ func (a *App) serveGDB(ctx context.Context, t *target.Target, ln net.Listener) {
 			return
 		}
 		go func() {
-			if err := t.ServeLocalDebugger(ctx, local, conn); err != nil {
+			if err := t.ServeLocalDebugger(ctx, local, "", conn); err != nil {
 				a.logger.Info("a debugger was turned away", "device", t.Name, "reason", err)
 			}
 		}()

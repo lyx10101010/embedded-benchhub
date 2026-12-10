@@ -262,7 +262,7 @@ func (s *Server) forward(ctx context.Context, nc ssh.NewChannel, device string, 
 		return
 	}
 	go ssh.DiscardRequests(reqs)
-	if err := t.ServeDebugger(ctx, actor, ch); err != nil && s.Logger != nil {
+	if err := t.ServeDebugger(ctx, actor, "", ch); err != nil && s.Logger != nil {
 		s.Logger.Info("a debugger over SSH was turned away", "device", name, "actor", actor.String(), "reason", err)
 	}
 }

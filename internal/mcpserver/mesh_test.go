@@ -581,7 +581,7 @@ func TestOwnerHidesGDBPort(t *testing.T) {
 	opts := ownerOptions()
 	board, _ := opts.Registry.Get("board")
 	board.SetProbe(stubProbe{})
-	board.SetDebugPort(3331)
+	board.SetDebugPort("", 3331)
 	srv := httptest.NewServer(withPrincipal(Handler(opts), remoteClaude()))
 	t.Cleanup(srv.Close)
 	for _, tool := range []string{"list_targets", "status"} {

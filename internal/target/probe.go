@@ -1,6 +1,7 @@
 package target
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -33,7 +34,53 @@ type ProbeStatus struct {
 	GDBPort int `json:"gdb_port,omitempty"`
 	// Debugger names who has a debugger attached, if anyone.
 	Debugger string `json:"debugger,omitempty"`
+	// Cores lists every core of a probe that reaches more than one, the
+	// main core first; the fields above are the main core's. Absent for a
+	// probe with one core.
+	Cores []CoreStatus `json:"cores,omitempty"`
 }
+
+// MainCore names the probe's own core where a core name is needed. An
+// empty core name means it too.
+const MainCore = "main"
+
+// CoreStatus is a snapshot of one core of a probe: the fields of
+// ProbeStatus that differ between cores.
+type CoreStatus struct {
+	Name      string `json:"name"`
+	Device    string `json:"device"`
+	State     string `json:"state"`
+	Run       string `json:"run"`
+	Busy      string `json:"busy,omitempty"`
+	LastError string `json:"last_error,omitempty"`
+	Debugger  string `json:"debugger,omitempty"`
+	GDBPort   int    `json:"gdb_port,omitempty"`
+	// RTT names the console of the core's RTT channel, if it has one.
+	RTT string `json:"rtt,omitempty"`
+}
+
+// MultiCore is a Probe that reaches more cores than its main one, such as
+// a J-Link on an nRF5340. Probe's own methods act on the main core.
+type MultiCore interface {
+	// Core returns the probe of a core other than the main one; false
+	// for an unknown name.
+	Core(name string) (Probe, bool)
+	// CoreNames lists the cores, MainCore first.
+	CoreNames() []string
+}
+
+// NoSuchCoreError means a probe operation named a core the probe does not
+// reach.
+type NoSuchCoreError struct {
+	Core  string
+	Cores []string
+}
+
+func (e *NoSuchCoreError) Error() string {
+	return fmt.Sprintf("no core %q on this probe; its cores are: %s", e.Core, strings.Join(e.Cores, ", "))
+}
+
+func (e *NoSuchCoreError) Unwrap() error { return ErrNoSuchCore }
 
 // Register is one CPU register.
 type Register struct {
@@ -79,6 +126,9 @@ var (
 	ErrDebugger = errors.New("a debugger is attached to the probe; it has the chip until it disconnects")
 	// ErrTargetRunning means the operation needs a halted CPU.
 	ErrTargetRunning = errors.New("the CPU is running; halt it first")
+	// ErrNoSuchCore means a probe operation named a core the probe does
+	// not reach; the error is a *NoSuchCoreError, which lists the cores.
+	ErrNoSuchCore = errors.New("the probe has no such core")
 	// ErrNoAddress means a raw .bin file came without the flash address
 	// it goes to. Writing it at 0 would overwrite what is there, such as
 	// an ESP32's bootloader.
@@ -105,20 +155,55 @@ func (t *Target) Probe() (Probe, error) {
 	return t.probe, nil
 }
 
-// probeSession needs the whole board, because it acts on the whole chip:
-// agents must hold it, people take it on the fly when nobody else holds
-// any of it.
-func (t *Target) probeSession(ctx context.Context, a Actor) (Probe, context.Context, context.CancelFunc, error) {
+// probeCore returns the probe of a core and its name for events: "" for
+// the main core, which "" and MainCore both name.
+func (t *Target) probeCore(core string) (Probe, string, error) {
 	p, err := t.Probe()
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, "", err
+	}
+	if core == "" || core == MainCore {
+		return p, "", nil
+	}
+	mc, ok := p.(MultiCore)
+	if !ok {
+		return nil, "", &NoSuchCoreError{Core: core, Cores: []string{MainCore}}
+	}
+	if cp, ok := mc.Core(core); ok {
+		return cp, core, nil
+	}
+	return nil, "", &NoSuchCoreError{Core: core, Cores: mc.CoreNames()}
+}
+
+// CheckProbeCore fails with a *NoSuchCoreError when the probe does not
+// reach core, and with ErrNoProbe without a probe.
+func (t *Target) CheckProbeCore(core string) error {
+	_, _, err := t.probeCore(core)
+	return err
+}
+
+// onCore is what an event adds for a core other than the main one.
+func onCore(core string) string {
+	if core == "" {
+		return ""
+	}
+	return " on core " + core
+}
+
+// probeSession needs the whole board, because it acts on the whole chip:
+// agents must hold it, people take it on the fly when nobody else holds
+// any of it. It returns the core's probe and its name for events.
+func (t *Target) probeSession(ctx context.Context, a Actor, core string) (Probe, string, context.Context, context.CancelFunc, error) {
+	p, name, err := t.probeCore(core)
+	if err != nil {
+		return nil, "", nil, nil, err
 	}
 	if err := t.live(); err != nil {
-		return nil, nil, nil, err
+		return nil, "", nil, nil, err
 	}
 	sctx, done, err := t.Session(ctx, a, "", a.Kind == KindHuman)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, "", nil, nil, err
 	}
 	// esptool has the chip in its loader; a halt or reset now breaks it.
 	t.mu.Lock()
@@ -126,10 +211,10 @@ func (t *Target) probeSession(ctx context.Context, a Actor) (Probe, context.Cont
 	t.mu.Unlock()
 	if f.serial {
 		done()
-		return nil, nil, nil, fmt.Errorf("%w (%s); wait until it is done", ErrFlashing, f.what)
+		return nil, "", nil, nil, fmt.Errorf("%w (%s); wait until it is done", ErrFlashing, f.what)
 	}
 	t.touch(a)
-	return p, sctx, done, nil
+	return p, name, sctx, done, nil
 }
 
 func (t *Target) probeEvent(a Actor, format string, args ...any) {
@@ -137,8 +222,8 @@ func (t *Target) probeEvent(a Actor, format string, args ...any) {
 }
 
 // ProbeHalt halts the CPU.
-func (t *Target) ProbeHalt(ctx context.Context, a Actor) error {
-	p, sctx, done, err := t.probeSession(ctx, a)
+func (t *Target) ProbeHalt(ctx context.Context, a Actor, core string) error {
+	p, name, sctx, done, err := t.probeSession(ctx, a, core)
 	if err != nil {
 		return err
 	}
@@ -146,13 +231,13 @@ func (t *Target) ProbeHalt(ctx context.Context, a Actor) error {
 	if err := p.Halt(sctx); err != nil {
 		return err
 	}
-	t.probeEvent(a, "halted the CPU")
+	t.probeEvent(a, "halted the CPU%s", onCore(name))
 	return nil
 }
 
 // ProbeGo resumes the CPU.
-func (t *Target) ProbeGo(ctx context.Context, a Actor) error {
-	p, sctx, done, err := t.probeSession(ctx, a)
+func (t *Target) ProbeGo(ctx context.Context, a Actor, core string) error {
+	p, name, sctx, done, err := t.probeSession(ctx, a, core)
 	if err != nil {
 		return err
 	}
@@ -160,13 +245,13 @@ func (t *Target) ProbeGo(ctx context.Context, a Actor) error {
 	if err := p.Go(sctx); err != nil {
 		return err
 	}
-	t.probeEvent(a, "resumed the CPU")
+	t.probeEvent(a, "resumed the CPU%s", onCore(name))
 	return nil
 }
 
 // ProbeReset resets the CPU, leaving it halted if halt is set.
-func (t *Target) ProbeReset(ctx context.Context, a Actor, halt bool) error {
-	p, sctx, done, err := t.probeSession(ctx, a)
+func (t *Target) ProbeReset(ctx context.Context, a Actor, core string, halt bool) error {
+	p, name, sctx, done, err := t.probeSession(ctx, a, core)
 	if err != nil {
 		return err
 	}
@@ -175,19 +260,19 @@ func (t *Target) ProbeReset(ctx context.Context, a Actor, halt bool) error {
 		return err
 	}
 	if halt {
-		t.probeEvent(a, "reset the CPU and halted it")
+		t.probeEvent(a, "reset the CPU and halted it%s", onCore(name))
 	} else {
-		t.probeEvent(a, "reset the CPU")
+		t.probeEvent(a, "reset the CPU%s", onCore(name))
 	}
 	return nil
 }
 
 // ProbeReadMemory reads memory. a needs view access to the whole board.
-func (t *Target) ProbeReadMemory(ctx context.Context, a Actor, addr uint64, n int) ([]byte, error) {
+func (t *Target) ProbeReadMemory(ctx context.Context, a Actor, core string, addr uint64, n int) ([]byte, error) {
 	if err := t.MayRead(a, ""); err != nil {
 		return nil, err
 	}
-	p, err := t.Probe()
+	p, _, err := t.probeCore(core)
 	if err != nil {
 		return nil, err
 	}
@@ -201,11 +286,11 @@ func (t *Target) ProbeReadMemory(ctx context.Context, a Actor, addr uint64, n in
 }
 
 // ProbeWriteMemory writes memory.
-func (t *Target) ProbeWriteMemory(ctx context.Context, a Actor, addr uint64, data []byte) error {
+func (t *Target) ProbeWriteMemory(ctx context.Context, a Actor, core string, addr uint64, data []byte) error {
 	if len(data) == 0 || len(data) > MaxMemoryRead {
 		return fmt.Errorf("data must be 1 to %d bytes", MaxMemoryRead)
 	}
-	p, sctx, done, err := t.probeSession(ctx, a)
+	p, name, sctx, done, err := t.probeSession(ctx, a, core)
 	if err != nil {
 		return err
 	}
@@ -213,17 +298,17 @@ func (t *Target) ProbeWriteMemory(ctx context.Context, a Actor, addr uint64, dat
 	if err := p.WriteMemory(sctx, addr, data); err != nil {
 		return err
 	}
-	t.probeEvent(a, "wrote %d bytes at 0x%08x", len(data), addr)
+	t.probeEvent(a, "wrote %d bytes at 0x%08x%s", len(data), addr, onCore(name))
 	return nil
 }
 
 // ProbeRegisters reads the CPU registers (the CPU must be halted). a
 // needs view access to the whole board.
-func (t *Target) ProbeRegisters(ctx context.Context, a Actor) ([]Register, error) {
+func (t *Target) ProbeRegisters(ctx context.Context, a Actor, core string) ([]Register, error) {
 	if err := t.MayRead(a, ""); err != nil {
 		return nil, err
 	}
-	p, err := t.Probe()
+	p, _, err := t.probeCore(core)
 	if err != nil {
 		return nil, err
 	}
@@ -234,8 +319,8 @@ func (t *Target) ProbeRegisters(ctx context.Context, a Actor) ([]Register, error
 }
 
 // ProbeWriteRegister sets a CPU register (the CPU must be halted).
-func (t *Target) ProbeWriteRegister(ctx context.Context, a Actor, name string, value uint64) error {
-	p, sctx, done, err := t.probeSession(ctx, a)
+func (t *Target) ProbeWriteRegister(ctx context.Context, a Actor, core, name string, value uint64) error {
+	p, coreName, sctx, done, err := t.probeSession(ctx, a, core)
 	if err != nil {
 		return err
 	}
@@ -243,34 +328,34 @@ func (t *Target) ProbeWriteRegister(ctx context.Context, a Actor, name string, v
 	if err := p.WriteRegister(sctx, name, value); err != nil {
 		return err
 	}
-	t.probeEvent(a, "set %s = 0x%x", strings.ToLower(name), value)
+	t.probeEvent(a, "set %s = 0x%x%s", strings.ToLower(name), value, onCore(coreName))
 	return nil
 }
 
 // ProbeMonitor runs a probe command. It needs control: monitor commands can
 // change the target.
-func (t *Target) ProbeMonitor(ctx context.Context, a Actor, command string) (string, error) {
-	p, sctx, done, err := t.probeSession(ctx, a)
+func (t *Target) ProbeMonitor(ctx context.Context, a Actor, core, command string) (string, error) {
+	p, name, sctx, done, err := t.probeSession(ctx, a, core)
 	if err != nil {
 		return "", err
 	}
 	defer done()
 	out, err := p.Monitor(sctx, command)
 	if err != nil {
-		t.probeEvent(a, "monitor %s failed: %v", command, err)
+		t.probeEvent(a, "monitor %s%s failed: %v", command, onCore(name), err)
 		return out, err
 	}
-	t.probeEvent(a, "monitor %s", command)
+	t.probeEvent(a, "monitor %s%s", command, onCore(name))
 	return out, nil
 }
 
 // ProbeLog returns the probe software's recent output. a needs view
 // access to the whole board.
-func (t *Target) ProbeLog(a Actor) (string, error) {
+func (t *Target) ProbeLog(a Actor, core string) (string, error) {
 	if err := t.MayRead(a, ""); err != nil {
 		return "", err
 	}
-	p, err := t.Probe()
+	p, _, err := t.probeCore(core)
 	if err != nil {
 		return "", err
 	}
@@ -280,7 +365,7 @@ func (t *Target) ProbeLog(a Actor) (string, error) {
 // ProbeFlash programs a firmware file. label names it in the timeline. The
 // operation is not cancelled if control is taken back meanwhile: stopping a
 // flash halfway would leave the chip half-written.
-func (t *Target) ProbeFlash(ctx context.Context, a Actor, file string, addr *uint64, label string) (string, error) {
+func (t *Target) ProbeFlash(ctx context.Context, a Actor, core, file string, addr *uint64, label string) (string, error) {
 	var at uint64
 	switch {
 	case addr != nil:
@@ -288,7 +373,7 @@ func (t *Target) ProbeFlash(ctx context.Context, a Actor, file string, addr *uin
 	case strings.EqualFold(filepath.Ext(file), ".bin"):
 		return "", ErrNoAddress
 	}
-	p, _, done, err := t.probeSession(ctx, a)
+	p, name, _, done, err := t.probeSession(ctx, a, core)
 	if err != nil {
 		return "", err
 	}
@@ -296,49 +381,96 @@ func (t *Target) ProbeFlash(ctx context.Context, a Actor, file string, addr *uin
 	if label == "" {
 		label = filepath.Base(file)
 	}
-	end, err := t.beginFlash("flashing "+label+" through the debug probe", false)
+	end, err := t.beginFlash("flashing "+label+onCore(name)+" through the debug probe", false)
 	if err != nil {
 		return "", err
 	}
 	defer end()
-	t.probeEvent(a, "flashing %s", label)
+	t.probeEvent(a, "flashing %s%s", label, onCore(name))
 	start := time.Now()
 	out, err := p.Flash(context.WithoutCancel(ctx), file, at)
 	if err != nil {
-		t.probeEvent(a, "flashing %s failed: %v", label, err)
+		t.probeEvent(a, "flashing %s%s failed: %v", label, onCore(name), err)
 		return out, err
 	}
-	t.probeEvent(a, "flashed %s in %s", label, time.Since(start).Round(100*time.Millisecond))
+	t.probeEvent(a, "flashed %s in %s%s", label, time.Since(start).Round(100*time.Millisecond), onCore(name))
 	return out, nil
 }
 
-// ProbeErase erases the chip.
-func (t *Target) ProbeErase(ctx context.Context, a Actor) (string, error) {
-	p, _, done, err := t.probeSession(ctx, a)
+// ProbeErase erases the chip, or the flash of one of its cores.
+func (t *Target) ProbeErase(ctx context.Context, a Actor, core string) (string, error) {
+	p, name, _, done, err := t.probeSession(ctx, a, core)
 	if err != nil {
 		return "", err
 	}
 	defer done()
-	end, err := t.beginFlash("erasing it through the debug probe", false)
+	end, err := t.beginFlash("erasing it"+onCore(name)+" through the debug probe", false)
 	if err != nil {
 		return "", err
 	}
 	defer end()
 	out, err := p.Erase(context.WithoutCancel(ctx))
 	if err != nil {
-		t.probeEvent(a, "erase failed: %v", err)
+		t.probeEvent(a, "erase%s failed: %v", onCore(name), err)
 		return out, err
 	}
-	t.probeEvent(a, "erased the chip")
+	if name != "" {
+		t.probeEvent(a, "erased core %s", name)
+	} else {
+		t.probeEvent(a, "erased the chip")
+	}
 	return out, nil
 }
 
+// ProbeCoreStatus returns the status of one core of the probe. a needs
+// view access to the whole board.
+func (t *Target) ProbeCoreStatus(a Actor, core string) (CoreStatus, error) {
+	if err := t.MayRead(a, ""); err != nil {
+		return CoreStatus{}, err
+	}
+	_, name, err := t.probeCore(core)
+	if err != nil {
+		return CoreStatus{}, err
+	}
+	ps := t.Status().Probe
+	if ps == nil {
+		return CoreStatus{}, ErrNoProbe
+	}
+	want := cmp.Or(name, MainCore)
+	for _, c := range ps.Cores {
+		if c.Name == want {
+			return c, nil
+		}
+	}
+	// A probe with one core lists none; its status is the main core's.
+	cs := CoreStatus{Name: MainCore, Device: ps.Device, State: ps.State, Run: ps.Run, Busy: ps.Busy,
+		LastError: ps.LastError, Debugger: ps.Debugger, GDBPort: ps.GDBPort}
+	if spec, ok := t.consoles[rttConsole]; ok && spec.Driver == rttConsole {
+		cs.RTT = rttConsole
+	}
+	return cs, nil
+}
+
+// rttConsole is the name and the driver of a probe's RTT console.
+const rttConsole = "rtt"
+
 // SetDebugPort tells the status which port on this machine a person's GDB
-// can attach to; 0 means none.
-func (t *Target) SetDebugPort(port int) {
+// can attach to for a core ("" or MainCore for the main one); 0 means
+// none.
+func (t *Target) SetDebugPort(core string, port int) {
+	if core == MainCore {
+		core = ""
+	}
 	t.mu.Lock()
-	t.debugPort = port
-	t.mu.Unlock()
+	defer t.mu.Unlock()
+	if port == 0 {
+		delete(t.debugPorts, core)
+		return
+	}
+	if t.debugPorts == nil {
+		t.debugPorts = map[string]int{}
+	}
+	t.debugPorts[core] = port
 }
 
 // AttachDebugger gives the probe to a person's own debugger, such as GDB:
@@ -350,14 +482,15 @@ func (t *Target) SetDebugPort(port int) {
 //
 // The returned context ends when the person loses control; the caller
 // must then close the connection. release gives the probe back.
-func (t *Target) AttachDebugger(ctx context.Context, a Actor) (conn io.ReadWriteCloser, sctx context.Context, release func(), err error) {
-	return t.attachDebugger(ctx, a, false, "")
+func (t *Target) AttachDebugger(ctx context.Context, a Actor, core string) (conn io.ReadWriteCloser, sctx context.Context, release func(), err error) {
+	return t.attachDebugger(ctx, a, core, false, "")
 }
 
 // attachDebugger is AttachDebugger. With mustHold, a must hold the whole
 // board already instead of taking it on the fly. where, when set, says in
-// the timeline where the debugger came from.
-func (t *Target) attachDebugger(ctx context.Context, a Actor, mustHold bool, where string) (conn io.ReadWriteCloser, sctx context.Context, release func(), err error) {
+// the timeline where the debugger came from. Each core takes its own
+// debugger.
+func (t *Target) attachDebugger(ctx context.Context, a Actor, core string, mustHold bool, where string) (conn io.ReadWriteCloser, sctx context.Context, release func(), err error) {
 	if a.Kind != KindHuman {
 		// Only people debug: an agent has the probe tools.
 		return nil, nil, nil, fmt.Errorf("%w: only people attach a debugger; agents use the probe tools", ErrForbidden)
@@ -365,15 +498,16 @@ func (t *Target) attachDebugger(ctx context.Context, a Actor, mustHold bool, whe
 	if err := t.mayOperate(a, ""); err != nil {
 		return nil, nil, nil, err
 	}
-	p, err := t.Probe()
+	p, name, err := t.probeCore(core)
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	where += onCore(name)
 	if err := t.live(); err != nil {
 		return nil, nil, nil, err
 	}
 	t.mu.Lock()
-	busy := t.debugger != ""
+	busy := t.debuggers[name] != ""
 	t.mu.Unlock()
 	if busy {
 		return nil, nil, nil, ErrDebugger
@@ -396,7 +530,10 @@ func (t *Target) attachDebugger(ctx context.Context, a Actor, mustHold bool, whe
 		return nil, nil, nil, err
 	}
 	t.mu.Lock()
-	t.debugger = a.String()
+	if t.debuggers == nil {
+		t.debuggers = map[string]string{}
+	}
+	t.debuggers[name] = a.String()
 	t.mu.Unlock()
 	t.probeEvent(a, "attached a debugger%s", where)
 	// A debug session is not an idle person.
@@ -420,7 +557,7 @@ func (t *Target) attachDebugger(ctx context.Context, a Actor, mustHold bool, whe
 			give()
 			done()
 			t.mu.Lock()
-			t.debugger = ""
+			delete(t.debuggers, name)
 			t.mu.Unlock()
 			t.probeEvent(a, "detached the debugger%s", where)
 		})
@@ -433,8 +570,8 @@ func (t *Target) attachDebugger(ctx context.Context, a Actor, mustHold bool, whe
 // away only sees its connection closed, so the refusal goes in the
 // timeline, where the page's Activity shows it; when it names who holds
 // a console, only those who may watch that console see it.
-func (t *Target) ServeDebugger(ctx context.Context, a Actor, client io.ReadWriteCloser) error {
-	return t.serveDebugger(ctx, a, false, "", client)
+func (t *Target) ServeDebugger(ctx context.Context, a Actor, core string, client io.ReadWriteCloser) error {
+	return t.serveDebugger(ctx, a, core, false, "", client)
 }
 
 // ServeLocalDebugger is ServeDebugger for the GDB port on this machine,
@@ -445,12 +582,12 @@ func (t *Target) ServeDebugger(ctx context.Context, a Actor, client io.ReadWrite
 // on the fly and so is refused while anyone else holds any of it: a
 // program on this machine must not act in the name of an agent, of a
 // user of another hub, or of someone who holds only a console.
-func (t *Target) ServeLocalDebugger(ctx context.Context, local Actor, client io.ReadWriteCloser) error {
+func (t *Target) ServeLocalDebugger(ctx context.Context, local Actor, core string, client io.ReadWriteCloser) error {
 	const where = " on this machine's GDB port"
 	if h, ok := t.localDebugHolder(); ok {
-		return t.serveDebugger(ctx, h, true, where, client)
+		return t.serveDebugger(ctx, h, core, true, where, client)
 	}
-	return t.serveDebugger(ctx, local, false, where, client)
+	return t.serveDebugger(ctx, local, core, false, where, client)
 }
 
 // localDebugHolder returns the holder of the whole board when it is a
@@ -463,9 +600,9 @@ func (t *Target) localDebugHolder() (Actor, bool) {
 	return *c.Holder, true
 }
 
-func (t *Target) serveDebugger(ctx context.Context, a Actor, mustHold bool, where string, client io.ReadWriteCloser) error {
+func (t *Target) serveDebugger(ctx context.Context, a Actor, core string, mustHold bool, where string, client io.ReadWriteCloser) error {
 	defer client.Close()
-	server, sctx, release, err := t.attachDebugger(ctx, a, mustHold, where)
+	server, sctx, release, err := t.attachDebugger(ctx, a, core, mustHold, where)
 	if err != nil {
 		e := Event{Kind: "probe", Actor: &a, Detail: "debugger refused: " + err.Error()}
 		var held *HeldError

@@ -250,9 +250,9 @@ func TestReadsNeedView(t *testing.T) {
 				return err
 			}(),
 			"may read":  tg.MayRead(a, "uart"),
-			"memory":    func() error { _, err := tg.ProbeReadMemory(ctx, a, 0x20000000, 4); return err }(),
-			"registers": func() error { _, err := tg.ProbeRegisters(ctx, a); return err }(),
-			"probe log": func() error { _, err := tg.ProbeLog(a); return err }(),
+			"memory":    func() error { _, err := tg.ProbeReadMemory(ctx, a, "", 0x20000000, 4); return err }(),
+			"registers": func() error { _, err := tg.ProbeRegisters(ctx, a, ""); return err }(),
+			"probe log": func() error { _, err := tg.ProbeLog(a, ""); return err }(),
 		} {
 			if !errors.Is(err, ErrForbidden) {
 				t.Errorf("%s %s: %v, want forbidden", a, what, err)
@@ -273,7 +273,7 @@ func TestAttachDebuggerNeedsAPersonWhoOperates(t *testing.T) {
 	tg.SetProbe(p)
 	ctx := context.Background()
 	for _, a := range []Actor{agentX, agentB, ownerC} {
-		if _, _, _, err := tg.AttachDebugger(ctx, a); !errors.Is(err, ErrForbidden) {
+		if _, _, _, err := tg.AttachDebugger(ctx, a, ""); !errors.Is(err, ErrForbidden) {
 			t.Errorf("%s: %v", a, err)
 		}
 	}

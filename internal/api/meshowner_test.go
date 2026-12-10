@@ -102,7 +102,7 @@ func TestMeshStatusHidesGDBPort(t *testing.T) {
 	s := meshServer(t)
 	board, _ := s.Registry.Get("board")
 	board.SetProbe(stubProbe{})
-	board.SetDebugPort(3331)
+	board.SetDebugPort("", 3331)
 	alice := remotePrincipal(t, s, "alice")
 	for _, path := range []string{"/api/v1/targets", "/api/v1/targets/board"} {
 		w := meshDo(t, s, &alice, "GET", path, "")

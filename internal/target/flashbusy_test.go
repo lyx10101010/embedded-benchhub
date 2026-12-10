@@ -64,7 +64,7 @@ func TestOneFlashAtATime(t *testing.T) {
 	// A flash through the probe keeps esptool and other flashes out.
 	done := make(chan error, 1)
 	go func() {
-		_, err := tg.ProbeFlash(ctx, claude, "/tmp/app.bin", &addr, "app.bin")
+		_, err := tg.ProbeFlash(ctx, claude, "", "/tmp/app.bin", &addr, "app.bin")
 		done <- err
 	}()
 	<-p.flashing
@@ -74,7 +74,7 @@ func TestOneFlashAtATime(t *testing.T) {
 	if f.did() != "" {
 		t.Errorf("the serial flasher ran: %s", f.did())
 	}
-	if _, err := tg.ProbeErase(ctx, claude); !errors.Is(err, ErrFlashing) {
+	if _, err := tg.ProbeErase(ctx, claude, ""); !errors.Is(err, ErrFlashing) {
 		t.Errorf("erase during a probe flash: %v", err)
 	}
 	close(p.release)
@@ -95,10 +95,10 @@ func TestOneFlashAtATime(t *testing.T) {
 	}
 	p2 := newSlowProbe()
 	tg.SetProbe(p2)
-	if _, err := tg.ProbeFlash(ctx, claude, "/tmp/app.bin", &addr, "app.bin"); !errors.Is(err, ErrFlashing) {
+	if _, err := tg.ProbeFlash(ctx, claude, "", "/tmp/app.bin", &addr, "app.bin"); !errors.Is(err, ErrFlashing) {
 		t.Errorf("probe flash during esptool: %v", err)
 	}
-	if err := tg.ProbeReset(ctx, claude, false); !errors.Is(err, ErrFlashing) {
+	if err := tg.ProbeReset(ctx, claude, "", false); !errors.Is(err, ErrFlashing) {
 		t.Errorf("probe reset during esptool: %v", err)
 	}
 	if _, err := tg.SerialFlash(ctx, claude, "shell", app, false); !errors.Is(err, ErrFlashing) && !errors.Is(err, ErrNoFlasher) {
@@ -111,7 +111,7 @@ func TestOneFlashAtATime(t *testing.T) {
 		t.Errorf("the probe was used during esptool: %v", p2.ops)
 	}
 	// Afterwards the probe is free again.
-	if err := tg.ProbeReset(ctx, claude, false); err != nil {
+	if err := tg.ProbeReset(ctx, claude, "", false); err != nil {
 		t.Errorf("probe reset afterwards: %v", err)
 	}
 }

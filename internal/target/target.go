@@ -136,11 +136,12 @@ type Target struct {
 	done    chan struct{}
 	closed  bool
 	probe   Probe
-	// debugPort is where a person's GDB can attach; debugger names who
-	// has one attached.
-	debugPort int
-	debugger  string
-	power     Power
+	// debugPorts is where a person's GDB can attach to each core, and
+	// debuggers names who has one attached; both by core, "" being the
+	// main one.
+	debugPorts map[string]int
+	debuggers  map[string]string
+	power      Power
 	// flash is the flash running on the chip, if any (flash.go).
 	flash flashRun
 	// closing counts the changes about to reconfigure or remove the
@@ -337,7 +338,14 @@ func (t *Target) Status() Status {
 	if p, err := t.Probe(); err == nil {
 		ps := p.Status()
 		t.mu.Lock()
-		ps.GDBPort, ps.Debugger = t.debugPort, t.debugger
+		ps.GDBPort, ps.Debugger = t.debugPorts[""], t.debuggers[""]
+		for i := range ps.Cores {
+			key := ps.Cores[i].Name
+			if key == MainCore {
+				key = ""
+			}
+			ps.Cores[i].GDBPort, ps.Cores[i].Debugger = t.debugPorts[key], t.debuggers[key]
+		}
 		t.mu.Unlock()
 		st.Probe = &ps
 	}
