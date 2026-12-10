@@ -36,7 +36,7 @@ agent 拿到的每个工具都占它的上下文，用不用都一样。43 个�
 | 低功耗蓝牙 | 8 个 `ble_*` 工具 | benchhub 在这个系统上支持蓝牙（Windows、Linux），并且主人打开了这一组 |
 | 日志 | `get_log` | 总是 |
 
-除了基础组，工作台的主人可以在 **设置 → AI 工具**（Settings → AI tools）里关掉任何一组，用来给 agent 省上下文，或者不让 agent 碰电源开关之类的东西。关掉的组既不会列出，也调用不了，说明文字里也不再提。一个只有串口控制台的工作台，关掉串口线路和日志两组后，只剩 12 个工具，大约 3500 个 token。改动在 agent 下次列工具时生效，大多数客户端在连接时列一次。
+除了基础组，工作台的主人可以在 **设置 → AI 工具**（Settings → AI tools）里关掉任何一组，用来给 agent 省上下文，或者不让 agent 碰电源开关之类的东西。关掉的组既不会列出，也调用不了，说明文字里也不再提。一个只有串口控制台的工作台，关掉串口线路和日志两组后，只剩 12 个工具，大约 3700 个 token。改动在 agent 下次列工具时生效，大多数客户端在连接时列一次。
 
 烧录、串口烧录和低功耗蓝牙三组默认关闭，要主人手动打开：烧录工具写进芯片的东西复位也撤销不了，蓝牙能碰到范围内的所有设备，不只是工作台上的板子。这几组关着的时候，REST API 也会拒绝 agent 令牌的相应请求，返回 `tool_off`，否则只藏起工具还留着一条绕过去的路。除此之外，这些开关不影响 REST API 和网页；人随时可以在网页上或用自己的令牌烧录。
 
@@ -48,7 +48,7 @@ agent 拿到的每个工具都占它的上下文，用不用都一样。43 个�
 
 | 工具 | 是否需要控制权 | 作用 |
 |---|---|---|
-| `list_targets` | 否 | agent 能看到的板子，每块带 `your_level`、控制台和控制状态。每个控制台显示是否已连接、偏移量和字节数、它自己的 `your_level` 和持有者。板子的控制状态汇总为 `free`、`human`、`agent`，不同用户各持有一部分时为 `partial`。agent 不能查看的控制台只显示名字、状态和权限。控制台的 `state`：正在打开端口时是 `connecting`，打开后是 `open`，端口丢失后是 `reconnecting`，10 秒内没打开是 `failed`（benchhub 会继续重试，`last_error` 说明原因），烧录工具占用端口时是 `paused`，板子断开时是 `closed`。 |
+| `list_targets` | 否 | agent 能看到的板子，每块带 `your_level`、控制台和控制状态。每个控制台显示是否已连接、偏移量和字节数、它自己的 `your_level` 和持有者。板子的控制状态汇总为 `free`、`human`、`agent`，不同用户各持有一部分时为 `partial`。agent 不能查看的控制台只显示名字、状态和权限。控制台的 `state`：正在打开端口时是 `connecting`，打开后是 `open`，端口丢失后是 `reconnecting`，10 秒内没打开是 `failed`（benchhub 会继续重试，`last_error` 说明原因），烧录工具占用端口时是 `paused`，板子断开时是 `closed`。`brief: true` 每块板子只输出一行文字，不输出 JSON，例如 `router-01: connected, operate; consoles uart (serial, free, auto_login), shell (ssh, held by you) — test router`。`match` 只留名字或描述里含某段文字的板子，`hub` 只留某个相连 hub 的板子，`local` 只留本 hub 自己的，`connected` 只留端口已打开的；用不到其板子的 hub 不会被询问。 |
 | `status` | 否 | 同上，只看一块板。 |
 | `acquire_control` | — | 接管 `consoles` 里的控制台（例如 `["shell"]`），不带 `consoles` 时接管整块板。要么全部拿到，要么什么都不拿。有人或别的 agent 持有其中任何一部分时以 `[held]` 失败，错误里写明是哪个控制台、谁持有。agent 没有操作权限时以 `[forbidden]` 失败，比如只能查看这块板，或者只有部分控制台的 `operate` 却要接管整块板。agent 永远不会从别人手里抢控制权。agent 在一块板上持有的控制权，如果 `agent_idle_release`（默认 10 分钟）内没有写入，就会被释放。 |
 | `release_control` | — | 交还 `consoles` 里的控制台，不带 `consoles` 时交还 agent 在这块板上持有的全部。整块板接管后只释放其中一个控制台，也就放弃了板子本身的操作，其他控制台仍然保留。 |
@@ -145,7 +145,7 @@ curl -H "Authorization: Bearer <agent token>" --data-binary @build/zephyr/zephyr
 
 工作台的 hub 和其他 hub 连接起来后（[mesh.md](mesh.md)），agent 通过它所连的 hub 使用那些 hub 的板子，MCP 配置不用改。
 
-- `list_targets` 先列出这个 hub 的板子，再列出每个可达 hub 上 agent 能看到的板子，名字是 `hub/board`，每块带 `hub` 和 `path`（请求经过的 hub，最后一个是板子所在的 hub）。某个 hub 没有及时应答，或者两个 hub 用了同一个名字时，文本最后会有一行，例如 `unreachable hubs: lab-d (no_answer)`。
+- `list_targets` 先列出这个 hub 的板子，再列出每个可达 hub 上 agent 能看到的板子，名字是 `hub/board`，每块带 `hub` 和 `path`（请求经过的 hub，最后一个是板子所在的 hub）。某个 hub 没有及时应答，或者两个 hub 用了同一个名字时，文本最后会有一行，例如 `unreachable hubs: lab-d (no_answer)`。`local: true` 只列本 hub 的板子，不询问其他 hub；`hub` 只询问那一个 hub。
 - 名字照 `list_targets` 显示的原样用，例如 `target: "lab-b/imx"`。接受 `target` 的工具会被转交给板子所在的 hub，回复按那个 hub 给出的原样返回：它的文字、它的 `[code]` 错误、它的部分输出。回复里的名字带着 hub，所以从回复里复制的名字仍然指向同一块板。
 - 由那个 hub 决定 agent 能做什么。它按 agent 所在 hub 的 ID 认人：用它的主人在这块板的 **共享** 标签页上给那个 hub 设的级别，没有的话用 **其他所有 hub**（All other hubs）的级别，主人没改过就是 `none`（找不到）。agent 在任何地方都最多只有 `operate`。在那里 agent 显示为 `name@hub`，例如 `claude@lab-a`。
 - 等待、`console_expect_send` 以及带 `expect` 的 `power_cycle` 都在板子所在的 hub 上执行，所以隔着两跳也能抓住很短的自动启动窗口。调用等待期间，进度通知照常发送。
@@ -230,7 +230,7 @@ release_control
 
 | 方法和路径 | 请求体 |
 |---|---|
-| `GET /api/v1/targets` | → 你能看到的板子，每块带 `your_level`，每个控制台带它自己的 `your_level` |
+| `GET /api/v1/targets?match=&hub=&local=1&connected=1` | → 你能看到的板子，每块带 `your_level`，每个控制台带它自己的 `your_level`；查询参数都可以省略，用法和 `list_targets` 的过滤一样 |
 | `GET /api/v1/targets/{target}` | → 一块板，内容同 `status` |
 | `POST …/control/acquire`、`POST …/control/release` | `{"consoles": ["shell"]}`（可选；请求体为空或缺省表示整块板）→ 新的 `control`：`{"state": "free"\|"human"\|"agent"\|"partial", "holder", "since", "consoles": [{"name", "state", "holder", "since"}]}` |
 | `POST …/connect`、`POST …/disconnect` | `{"take_over": true}`（connect 可选）→ 板子的状态 |

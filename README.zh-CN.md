@@ -103,7 +103,7 @@ benchhub 里的一切都要先登录，工作台电脑上的网页也不例外�
 | `console_break`、`console_set_lines`、`console_config` | Break、DTR/RTS、波特率。 |
 | `console_send_file` | 通过串口把文件发给 bootloader：Kermit（U-Boot 的 `loadb`）或 YMODEM（`loady`）。 |
 | `console_put_file`、`console_get_file` | 通过 Linux 板子的 SSH 控制台复制文件过去或取回来，走 shell 旁边的通道。复制完整并核对过以后才替换文件，所以正在运行的程序也能替换。 |
-| `acquire_control`、`release_control`、`list_targets`、`status`、`get_log` | 控制权和查看状态。`acquire_control` 带 `consoles: ["shell"]` 只拿那个控制台，不带 `consoles` 就拿整块板子；`connect`、`disconnect`、电源、调试探针和 `serial_flash` 需要整块板子。`list_targets` 显示每个控制台由谁持有。 |
+| `acquire_control`、`release_control`、`list_targets`、`status`、`get_log` | 控制权和查看状态。`acquire_control` 带 `consoles: ["shell"]` 只拿那个控制台，不带 `consoles` 就拿整块板子；`connect`、`disconnect`、电源、调试探针和 `serial_flash` 需要整块板子。`list_targets` 显示每个控制台由谁持有；`brief: true` 每块板子一行，`match`、`hub`、`local`、`connected` 可以缩小范围。 |
 | `connect`、`disconnect` | 打开或关闭板子的端口（默认断开，除非主人设了启动时连接）；`take_over` 把共用的端口从另一块板子切过来。 |
 | `probe_flash`、`probe_erase` | 烧录 `.hex`、`.elf`、`.bin` 或 `.srec`，烧完复位运行；整片擦除。默认关闭，在 **设置 → AI 工具**（Settings → AI tools）里打开。 |
 | `serial_flash` | 通过串口控制台用 esptool 烧录芯片（ESP32），烧完复位。默认关闭，在 **设置 → AI 工具** 里打开。 |
@@ -171,7 +171,7 @@ benchhub 调用你自己安装的 SEGGER J-Link 软件：为探针常驻一个 J
 export BENCHHUB_URL=http://<工作台电脑>:7300   # 默认是 http://localhost:7300
 benchhub login                        # 问主人的密码，只需一次
 
-benchhub list                         # 设备列表，每个控制台谁在控制
+benchhub list                         # 设备列表，每个控制台谁在控制（-match router、-hub lab-b、-local、-connected）
 benchhub connect router-01            # 打开它的端口
 benchhub take router-01               # 拿整块板子
 benchhub take router-01 shell         # 只拿控制台 "shell"

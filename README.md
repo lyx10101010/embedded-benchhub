@@ -103,7 +103,7 @@ Each pane's header shows who holds its console (**Free**, **You**, or the holder
 | `console_break`, `console_set_lines`, `console_config` | Line break, DTR/RTS, baud rate. |
 | `console_send_file` | Send a file to a bootloader over the serial line: Kermit (U-Boot `loadb`) or YMODEM (`loady`). |
 | `console_put_file`, `console_get_file` | Copy a file to or from a Linux board over its SSH console, beside the shell. A file is replaced only once the copy is complete and checked, so a running program can be replaced too. |
-| `acquire_control`, `release_control`, `list_targets`, `status`, `get_log` | Control and inspection. `acquire_control` with `consoles: ["shell"]` takes only that console; without `consoles` it takes the whole board, which `connect`, `disconnect`, power, probe and `serial_flash` need. `list_targets` shows who holds each console. |
+| `acquire_control`, `release_control`, `list_targets`, `status`, `get_log` | Control and inspection. `acquire_control` with `consoles: ["shell"]` takes only that console; without `consoles` it takes the whole board, which `connect`, `disconnect`, power, probe and `serial_flash` need. `list_targets` shows who holds each console; `brief: true` gives one line per board, and `match`, `hub`, `local` and `connected` narrow the list. |
 | `connect`, `disconnect` | Open or close a board's ports (it starts disconnected unless its owner set it to connect at start); `take_over` switches a shared port from another board. |
 | `probe_flash`, `probe_erase` | Program a `.hex`, `.elf`, `.bin` or `.srec`, then reset and run it; erase the chip. Off until you turn them on in **Settings → AI tools**. |
 | `serial_flash` | Program a chip over its serial console with esptool (ESP32), then reset it. Off until you turn it on in **Settings → AI tools**. |
@@ -171,7 +171,7 @@ The same program is also a client for a running benchhub, for scripts and for pe
 export BENCHHUB_URL=http://<bench-pc>:7300   # default: http://localhost:7300
 benchhub login                        # asks for the owner's password, once
 
-benchhub list                         # devices, who holds each console
+benchhub list                         # devices, who holds each console (-match router, -hub lab-b, -local, -connected)
 benchhub connect router-01            # open its ports
 benchhub take router-01               # take the whole board
 benchhub take router-01 shell         # take only the console "shell"

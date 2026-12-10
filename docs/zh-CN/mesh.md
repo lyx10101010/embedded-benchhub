@@ -247,7 +247,7 @@ targets:
 
 ## 给 agent
 
-agent 的 MCP 服务器就是它自己的 hub，配置不用改。`list_targets` 列出所有能到达的 hub 上它能看到的板子，名字是 `hub/board`，最后一行 `unreachable hubs: …` 列出没有应答的 hub。带板子 `target` 参数的工具会转交给板子所在的 hub，那个 hub 怎么回答就原样返回。详见 [mcp-tools.md](mcp-tools.md#其他-hub-的板子)。
+agent 的 MCP 服务器就是它自己的 hub，配置不用改。`list_targets` 列出所有能到达的 hub 上它能看到的板子，名字是 `hub/board`，最后一行 `unreachable hubs: …` 列出没有应答的 hub；带 `hub` 或 `local` 时只问那一个 hub，或者一个都不问。带板子 `target` 参数的工具会转交给板子所在的 hub，那个 hub 怎么回答就原样返回。详见 [mcp-tools.md](mcp-tools.md#其他-hub-的板子)。
 
 ## 限制
 

@@ -247,7 +247,7 @@ What callers of other hubs do on a board is in the session log of the hub the bo
 
 ## For agents
 
-An agent's MCP server is its own hub; nothing changes in its setup. `list_targets` lists the boards of every reachable hub it may see, named `hub/board`, and ends with a line `unreachable hubs: …` for hubs that did not answer. Tools that take a board's `target` are passed to the hub that owns it, and its answer comes back as it gave it. The details are in [mcp-tools.md](mcp-tools.md#boards-of-other-hubs).
+An agent's MCP server is its own hub; nothing changes in its setup. `list_targets` lists the boards of every reachable hub it may see, named `hub/board`, and ends with a line `unreachable hubs: …` for hubs that did not answer; with `hub` or `local` it asks only that hub, or none. Tools that take a board's `target` are passed to the hub that owns it, and its answer comes back as it gave it. The details are in [mcp-tools.md](mcp-tools.md#boards-of-other-hubs).
 
 ## Limits
 
