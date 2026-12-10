@@ -352,3 +352,104 @@ targets:
 		t.Fatalf("loading again: %+v %v", again.Targets, err)
 	}
 }
+
+func nrf5340(cores ...ProbeCore) Target {
+	return Target{Name: "dk", Probe: &Probe{Device: "nRF5340_xxAA_APP", Cores: cores}}
+}
+
+func TestProbeCoresAccepted(t *testing.T) {
+	tg := nrf5340(ProbeCore{Name: "net", Device: " nRF5340_xxAA_NET "})
+	if err := NormalizeTarget(&tg); err != nil {
+		t.Fatal(err)
+	}
+	c := tg.Probe.Cores[0]
+	if c.Device != "nRF5340_xxAA_NET" || !c.RTTEnabled() {
+		t.Fatalf("core after normalizing: %+v", c)
+	}
+	on := true
+	tg.Probe.Cores[0].RTT = &on
+	cfg := &Config{Targets: []Target{tg}}
+	cl := cfg.Clone()
+	cl.Targets[0].Probe.Cores[0].Name = "other"
+	*cl.Targets[0].Probe.Cores[0].RTT = false
+	if c := cfg.Targets[0].Probe.Cores[0]; c.Name != "net" || !*c.RTT {
+		t.Fatalf("Clone shares the cores: %+v", c)
+	}
+}
+
+func TestProbeCoresRefused(t *testing.T) {
+	net := func(c ProbeCore) ProbeCore {
+		if c.Name == "" {
+			c.Name = "net"
+		}
+		return c
+	}
+	cases := []struct {
+		name   string
+		target Target
+		want   string
+	}{
+		{"openocd", Target{Name: "dk", Probe: &Probe{Driver: ProbeOpenOCD, Target: "target/rp2040.cfg",
+			Cores: []ProbeCore{{Name: "net", Device: "x"}}}}, "cores need the J-Link driver"},
+		{"upper case", nrf5340(ProbeCore{Name: "Net", Device: "x"}), "use 1-16 lower-case letters, digits or '-', starting with a letter"},
+		{"digit first", nrf5340(ProbeCore{Name: "1net", Device: "x"}), "use 1-16 lower-case letters, digits or '-', starting with a letter"},
+		{"too long", nrf5340(ProbeCore{Name: "abcdefghijklmnopq", Device: "x"}), "use 1-16 lower-case letters, digits or '-', starting with a letter"},
+		{"main", nrf5340(ProbeCore{Name: "main", Device: "x"}), `the core name "main" is reserved for the probe's own device`},
+		{"duplicate", nrf5340(ProbeCore{Name: "net", Device: "x"}, ProbeCore{Name: "net", Device: "y"}), `duplicate core "net"`},
+		{"no device", nrf5340(net(ProbeCore{Device: " "})), `core "net": the J-Link device name is required`},
+		{"gdb port", nrf5340(net(ProbeCore{Device: "x", GDBPort: 80})), "the GDB port must be 1024 to 65535"},
+		{"rtt address", nrf5340(net(ProbeCore{Device: "x", RTTAddress: "zz"})), `RTT address "zz" is not a number`},
+	}
+	clash := nrf5340(ProbeCore{Name: "net", Device: "x"})
+	clash.Consoles = []Console{{Name: "rtt-net", Port: "COM3"}}
+	cases = append(cases, struct {
+		name   string
+		target Target
+		want   string
+	}{"console clash", clash, `the console name "rtt-net" is taken by the RTT console of core "net"`})
+	for _, c := range cases {
+		err := NormalizeTarget(&c.target)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: got %v, want an error containing %q", c.name, err, c.want)
+		}
+	}
+}
+
+func TestProbeCoresRTTOffFreesTheConsoleName(t *testing.T) {
+	off := false
+	tg := nrf5340(ProbeCore{Name: "net", Device: "x", RTT: &off})
+	tg.Consoles = []Console{{Name: "rtt-net", Port: "COM3"}}
+	if err := NormalizeTarget(&tg); err != nil {
+		t.Fatal(err)
+	}
+	if CoreRTTConsole("net") != "rtt-net" {
+		t.Fatalf("CoreRTTConsole(net) = %q", CoreRTTConsole("net"))
+	}
+}
+
+// TestProbeWithoutCoresRoundTrips guards the promise that a configuration
+// without cores is written as before.
+func TestProbeWithoutCoresRoundTrips(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.yaml")
+	c := Default()
+	c.Path = path
+	c.Targets = []Target{{Name: "nrf", Probe: &Probe{Device: "nRF54L10_M33", Serial: "000000123"}}}
+	if err := NormalizeTarget(&c.Targets[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	first, _ := os.ReadFile(path)
+	got, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := got.Save(); err != nil {
+		t.Fatal(err)
+	}
+	second, _ := os.ReadFile(path)
+	if string(first) != string(second) || strings.Contains(string(second), "cores") {
+		t.Fatalf("saved again:\n%s\nfirst:\n%s", second, first)
+	}
+}
