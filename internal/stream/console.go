@@ -34,6 +34,16 @@ type BaudSetter interface {
 	SetBaud(baud int) error
 }
 
+// Commander is implemented by ports that can run a command on a channel
+// of their own beside the console, as an SSH connection can: stdin and
+// stdout go over that channel and never through the console.
+type Commander interface {
+	// Command runs cmd until it ends or ctx is done. A nil stdin is empty.
+	// A command that ends with a status other than 0 is an error that
+	// says what it printed on stderr.
+	Command(ctx context.Context, cmd string, stdin io.Reader, stdout io.Writer) error
+}
+
 // Opener opens the device. It is called again after every failure.
 type Opener func() (Port, error)
 
@@ -481,6 +491,21 @@ func (c *Console) Break(d time.Duration) error {
 	}
 	defer c.writeLock.Unlock()
 	return b.Break(d)
+}
+
+// Command runs cmd on a channel of the port's own (see Commander). It
+// takes no write lock: nothing of it passes through the console, so it
+// neither waits for typing nor shows in the output.
+func (c *Console) Command(ctx context.Context, cmd string, stdin io.Reader, stdout io.Writer) error {
+	port, err := c.currentPort()
+	if err != nil {
+		return err
+	}
+	r, ok := port.(Commander)
+	if !ok {
+		return ErrUnsupported
+	}
+	return r.Command(ctx, cmd, stdin, stdout)
 }
 
 // SetLines changes DTR and/or RTS. A nil pointer leaves that line alone.

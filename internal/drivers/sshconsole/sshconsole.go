@@ -7,6 +7,7 @@ package sshconsole
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -333,7 +334,8 @@ func authMethods(cfg Config) ([]ssh.AuthMethod, error) {
 	return methods, nil
 }
 
-// port is one shell session; it implements stream.Port and stream.Breaker.
+// port is one shell session; it implements stream.Port, stream.Breaker
+// and stream.Commander.
 type port struct {
 	client  *ssh.Client
 	session *ssh.Session
@@ -422,6 +424,61 @@ func (p *port) Close() error {
 		_ = p.client.Close()
 	})
 	return nil
+}
+
+// stderrMax is how much of a command's stderr an error repeats.
+const stderrMax = 4 << 10
+
+// Command runs cmd in a session of its own on the shell's connection, as
+// `ssh board cmd` does: no pseudo terminal, so bytes pass unchanged, and
+// nothing of it shows in the shell.
+func (p *port) Command(ctx context.Context, cmd string, stdin io.Reader, stdout io.Writer) error {
+	s, err := p.client.NewSession()
+	if err != nil {
+		return fmt.Errorf("ssh: cannot open a channel for a command: %w", err)
+	}
+	defer s.Close()
+	var stderr capped
+	s.Stdin, s.Stdout, s.Stderr = stdin, stdout, &stderr
+	if err := s.Start(cmd); err != nil {
+		return fmt.Errorf("ssh: the board does not run commands sent to it: %w", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.Wait() }()
+	select {
+	case err = <-done:
+	case <-ctx.Done():
+		// Closing the channel ends the copies, so Wait returns.
+		_ = s.Close()
+		<-done
+		return context.Cause(ctx)
+	}
+	msg := strings.TrimSpace(stderr.String())
+	var exit *ssh.ExitError
+	var missing *ssh.ExitMissingError
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &exit):
+		if msg == "" {
+			msg = "the command failed"
+		}
+		// %v, not %s: the page translates what a %v holds in turn.
+		return fmt.Errorf("%v (exit status %d)", msg, exit.ExitStatus())
+	case errors.As(err, &missing):
+		return errors.New("the board ended the command without saying whether it worked")
+	}
+	return fmt.Errorf("ssh: %w", err)
+}
+
+// capped keeps the first stderrMax bytes written to it.
+type capped struct{ bytes.Buffer }
+
+func (c *capped) Write(p []byte) (int, error) {
+	if room := stderrMax - c.Len(); room > 0 {
+		c.Buffer.Write(p[:min(len(p), room)])
+	}
+	return len(p), nil
 }
 
 // Break sends an SSH break request (RFC 4335); the server turns it into a

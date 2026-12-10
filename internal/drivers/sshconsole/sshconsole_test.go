@@ -9,6 +9,7 @@ import (
 	"crypto/rsa"
 	"encoding/pem"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -413,5 +414,79 @@ func TestRefusedKeyFileSaysWhy(t *testing.T) {
 		if _, err := open(); err == nil || !strings.HasSuffix(err.Error(), ": "+tc.want) {
 			t.Errorf("key file, password %q: %v, want %q", tc.password, err, tc.want)
 		}
+	}
+}
+
+func TestCommandRunsBesideTheShell(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake board runs commands with sh")
+	}
+	srv, err := fakessh.StartWith(fakessh.Options{User: "root", Password: "secret", ExecDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	open, err := Opener(Config{Address: srv.Addr, User: "root", Password: "secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := stream.NewConsole(stream.ConsoleOptions{Name: "ssh0", Open: open, RetryInterval: 50 * time.Millisecond})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go c.Run(ctx)
+	waitConnected(t, c)
+	ectx, ecancel := context.WithTimeout(ctx, 5*time.Second)
+	defer ecancel()
+	if _, err := stream.Expect(ectx, c.Ring(), 0, regexp.MustCompile(`# $`)); err != nil {
+		t.Fatalf("no prompt: %v", err)
+	}
+	_, before := c.Ring().Bounds()
+
+	// Bytes go both ways unchanged, NUL and all.
+	data := "line 1\nline 2\x00\xff"
+	var out strings.Builder
+	if err := c.Command(ectx, "cat", strings.NewReader(data), &out); err != nil || out.String() != data {
+		t.Fatalf("cat: %q %v", out.String(), err)
+	}
+	// A failing command says what it printed on stderr, and its status.
+	err = c.Command(ectx, "echo 'no such file' >&2; exit 3", nil, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "no such file") || !strings.Contains(err.Error(), "exit status 3") {
+		t.Fatalf("failing command: %v", err)
+	}
+	// The caller going away ends the command.
+	cctx, ccancel := context.WithTimeout(ectx, 200*time.Millisecond)
+	defer ccancel()
+	start := time.Now()
+	if err := c.Command(cctx, "sleep 10", nil, io.Discard); err == nil || time.Since(start) > 3*time.Second {
+		t.Fatalf("cancelled command: %v after %s", err, time.Since(start))
+	}
+	// None of it reached the console: watchers of the shell see nothing.
+	if _, after := c.Ring().Bounds(); after != before {
+		data, _, _ := c.Ring().ReadFrom(before, 1024)
+		t.Fatalf("the console got %q", data)
+	}
+	if !c.Status().Connected {
+		t.Fatalf("the shell was closed: %+v", c.Status())
+	}
+}
+
+func TestCommandOnABoardThatRunsNone(t *testing.T) {
+	srv, err := fakessh.Start("root", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	open, err := Opener(Config{Address: srv.Addr, User: "root", Password: "secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := stream.NewConsole(stream.ConsoleOptions{Name: "ssh0", Open: open, RetryInterval: 50 * time.Millisecond})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go c.Run(ctx)
+	waitConnected(t, c)
+	err = c.Command(ctx, "cat", nil, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "does not run commands") {
+		t.Fatalf("err = %v", err)
 	}
 }

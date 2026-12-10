@@ -471,6 +471,10 @@ func TestConsoleRunReadsWritesAndReopens(t *testing.T) {
 	if err := c.SetBaud(115200); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("SetBaud err = %v", err)
 	}
+	// A serial line has no channel of its own to run a command on.
+	if err := c.Command(ctx, "true", nil, io.Discard); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("Command err = %v", err)
+	}
 	mu.Lock()
 	first := ports[0]
 	mu.Unlock()
@@ -495,6 +499,9 @@ func TestConsoleWriteWhileDisconnected(t *testing.T) {
 	c := NewConsole(ConsoleOptions{Open: func() (Port, error) { return nil, errors.New("no such port") }})
 	if err := c.Write([]byte("x")); !errors.Is(err, ErrNotConnected) {
 		t.Fatalf("err = %v", err)
+	}
+	if err := c.Command(context.Background(), "true", nil, io.Discard); !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("Command err = %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	go c.Run(ctx)

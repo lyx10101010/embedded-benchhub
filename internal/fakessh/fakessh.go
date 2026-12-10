@@ -6,12 +6,15 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"io"
 	"net"
+	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -28,8 +31,10 @@ type Server struct {
 
 	ln       net.Listener
 	config   *ssh.ServerConfig
+	execDir  string
 	breaks   atomic.Int32
 	sessions atomic.Int32
+	execs    atomic.Int32
 	mu       sync.Mutex
 	conns    []net.Conn
 	closed   bool
@@ -65,6 +70,11 @@ type Options struct {
 	// KeyExchanges, Ciphers and MACs, when set, are the only algorithms
 	// the server speaks, like an old server's.
 	KeyExchanges, Ciphers, MACs []string
+	// ExecDir, when set, makes the board run commands sent to it (exec
+	// requests, as `ssh board cmd` sends) with this machine's sh, in that
+	// directory. Without it the board refuses them. Only tests set it: it
+	// is a real shell on the machine running them.
+	ExecDir string
 }
 
 // StartWith listens on a random localhost port for logins as o says.
@@ -108,7 +118,7 @@ func StartWith(o Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{Addr: ln.Addr().String(), Fingerprint: ssh.FingerprintSHA256(hostKey.PublicKey()), ln: ln, config: cfg}
+	s := &Server{Addr: ln.Addr().String(), Fingerprint: ssh.FingerprintSHA256(hostKey.PublicKey()), ln: ln, config: cfg, execDir: o.ExecDir}
 	go s.accept()
 	return s, nil
 }
@@ -118,6 +128,9 @@ func (s *Server) Breaks() int { return int(s.breaks.Load()) }
 
 // Sessions reports how many shells were started.
 func (s *Server) Sessions() int { return int(s.sessions.Load()) }
+
+// Execs reports how many commands were run (see Options.ExecDir).
+func (s *Server) Execs() int { return int(s.execs.Load()) }
 
 // DropAll cuts every connection, like a board that rebooted.
 func (s *Server) DropAll() {
@@ -198,10 +211,43 @@ func (s *Server) session(ch ssh.Channel, requests <-chan *ssh.Request) {
 					_ = ch.Close()
 				}()
 			}
+		case "exec":
+			var p struct{ Command string }
+			if s.execDir == "" || started || ssh.Unmarshal(req.Payload, &p) != nil {
+				_ = req.Reply(false, nil)
+				continue
+			}
+			_ = req.Reply(true, nil)
+			started = true
+			s.execs.Add(1)
+			go func() {
+				status := s.run(ch, p.Command)
+				_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{status}))
+				_ = ch.Close()
+			}()
 		default:
 			_ = req.Reply(false, nil)
 		}
 	}
+}
+
+// run runs one command with sh in the exec directory and returns its exit
+// status.
+func (s *Server) run(ch ssh.Channel, command string) uint32 {
+	cmd := exec.Command("sh", "-c", command)
+	cmd.Dir = s.execDir
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = ch, ch, ch.Stderr()
+	// The client may keep its side open after the command is done.
+	cmd.WaitDelay = time.Second
+	err := cmd.Run()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &exit) && exit.ExitCode() > 0:
+		return uint32(exit.ExitCode())
+	}
+	return 255
 }
 
 // shell echoes input and answers a few commands, like a busybox login.
