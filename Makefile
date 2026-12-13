@@ -39,12 +39,14 @@ vet:
 fmt:
 	gofmt -w .
 
-## check: formatting, vet, tests and the third-party notices
+## check: formatting, vet (also as for Windows, where most benches run
+## and no test of this machine looks), tests and the third-party notices
 ## (the notices need every release platform's modules in the module
 ## cache: the first run downloads them)
 check:
 	@test -z "$$(gofmt -l .)" || (echo "gofmt needed:"; gofmt -l .; exit 1)
 	go vet ./...
+	GOOS=windows CGO_ENABLED=0 go vet ./...
 	go test -race ./...
 	go run ./scripts/notices -check
 

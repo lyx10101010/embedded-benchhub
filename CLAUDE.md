@@ -37,7 +37,7 @@ Guidance for AI coding agents (and humans) working in this repository.
 ## Build and test
 
 ```sh
-make check      # gofmt check, go vet, go test -race ./..., THIRD-PARTY-NOTICES.md up to date
+make check      # gofmt check, go vet (also for Windows), go test -race ./..., THIRD-PARTY-NOTICES.md up to date
 make notices    # rewrite THIRD-PARTY-NOTICES.md after adding or updating a dependency
 make build      # dist/benchhub
 make windows    # dist/benchhub-windows-amd64.exe
