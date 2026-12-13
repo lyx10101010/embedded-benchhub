@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -177,8 +178,8 @@ func TestLoadOrCreateKeepsMeshKey(t *testing.T) {
 	if err != nil || id2 != id || again.Mesh.Key != c.Mesh.Key || again.Mesh.Name != "lab-pc" {
 		t.Fatalf("second load: id %q (want %q), %v", id2, id, err)
 	}
-	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("file mode: %v, %v", info, err)
+	if info, err := os.Stat(path); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("file mode: %v, %v", info.Mode(), err)
 	}
 
 	// An existing file without a mesh section gets one, once.

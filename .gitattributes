@@ -1,0 +1,4 @@
+# Text files are LF in every checkout. The web page's files are compiled
+# into the program as they are checked out, and the tests read them and
+# the Go sources line by line, so a Windows checkout must not get CRLF.
+* text=auto eol=lf

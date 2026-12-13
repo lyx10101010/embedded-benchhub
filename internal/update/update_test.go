@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -99,7 +100,8 @@ func TestDownloadUnpacksTheProgramForThePlatform(t *testing.T) {
 		if err != nil || string(got) != "new program" {
 			t.Errorf("%s: unpacked %q, %v", goos, got, err)
 		}
-		if st, _ := os.Stat(dst); goos == "linux" && st.Mode()&0o100 == 0 {
+		// A file has no executable bit on Windows.
+		if st, _ := os.Stat(dst); goos == "linux" && runtime.GOOS != "windows" && st.Mode()&0o100 == 0 {
 			t.Errorf("%s: the program is not executable: %v", goos, st.Mode())
 		}
 	}

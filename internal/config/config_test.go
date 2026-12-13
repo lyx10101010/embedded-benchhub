@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +22,8 @@ func TestLoadOrCreateMakesAUsableDefault(t *testing.T) {
 	if len(c.Agents) != 0 || c.HasOwnerPassword() || len(c.Owner.Token) < MinTokenLength {
 		t.Fatalf("a first start made agents, a password or no owner token: %+v %+v", c.Agents, c.Owner)
 	}
-	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0o600 {
+	// Windows has no such modes: there the folder's permissions decide.
+	if st, err := os.Stat(path); err != nil || runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
 		t.Fatalf("config file mode: %v %v", st.Mode(), err)
 	}
 	again, created, err := LoadOrCreate(path)
