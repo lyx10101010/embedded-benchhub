@@ -319,9 +319,11 @@ func TestDialerWithOwnNameOrIDRefused(t *testing.T) {
 	if !errors.As(err, &re) || err.Error() != "lab-b refused the link: it has this hub's name" {
 		t.Fatalf("own name: %v", err)
 	}
-	if ls := b.node.Load().Links(); len(ls) != 1 || ls[0].State != "refused" || !strings.Contains(ls[0].Error, "it has this hub's name") {
-		t.Fatalf("b's link to the twin: %+v", ls)
-	}
+	// The dialer may read the refusal before lab-b has noted it.
+	eventually(t, "lab-b shows its link to the twin as refused", func() bool {
+		ls := b.node.Load().Links()
+		return len(ls) == 1 && ls[0].State == "refused" && strings.Contains(ls[0].Error, "it has this hub's name")
+	})
 }
 
 func TestWrongIDAtAddressUnreachable(t *testing.T) {
