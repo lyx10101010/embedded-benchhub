@@ -67,10 +67,12 @@ func TestAgentGoneReachesEveryHub(t *testing.T) {
 	a, b, c := newHub(t, "lab-a", 1), newHub(t, "lab-b", 2), newHub(t, "lab-c", 3)
 	recordGone(a, time.Hour)
 	gb, gc := recordGone(b, time.Hour), recordGone(c, time.Hour)
-	c.start(t, c.to(b, false))
+	cn := c.start(t, c.to(b, false))
 	b.start(t, b.to(a, false), b.to(c, true))
 	an := a.start(t, a.to(b, true))
-	eventually(t, "lab-a reaches lab-c", func() bool { return an.Reachable("lab-c") })
+	// Both ways: lab-c refuses a tunnel from a hub it has no route to
+	// yet, and the note would then wait for the next retry.
+	eventually(t, "lab-a and lab-c reach each other", func() bool { return an.Reachable("lab-c") && cn.Reachable("lab-a") })
 	an.AgentGone(agentID)
 	want := goneNote{a.id, "lab-a", agentID}
 	eventually(t, "lab-b and lab-c are told", func() bool { return gb.has(want) && gc.has(want) })
