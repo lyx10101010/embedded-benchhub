@@ -477,6 +477,11 @@ func (t *tools) listTargets(ctx context.Context, req *mcp.CallToolRequest, in li
 	} else {
 		msg += asJSON(out)
 	}
+	if len(out) == 0 && filter != (api.BoardFilter{}) {
+		// An empty list alone reads as "there are no boards", and a
+		// mistyped hub name looks the same as a hub without any.
+		msg = strings.TrimSuffix(msg, "\n") + "\n" + t.nothingListed(who, filter, mesh)
+	}
 	if mesh {
 		var down []string
 		for _, h := range t.opts.Fanout.States(who.IsOwner()) {
@@ -489,6 +494,25 @@ func (t *tools) listTargets(ctx context.Context, req *mcp.CallToolRequest, in li
 		}
 	}
 	return text(msg), nil, nil
+}
+
+// nothingListed says why a filtered listing is empty: no hub has the
+// name asked for, with the names there are, or no board passes.
+func (t *tools) nothingListed(who auth.Principal, filter api.BoardFilter, mesh bool) string {
+	if mesh && filter.Hub != "" {
+		names := []string{t.opts.Fanout.Self() + " (this one)"}
+		for _, h := range t.opts.Fanout.States(who.IsOwner()) {
+			if h.Name == filter.Hub {
+				names = nil
+				break
+			}
+			names = append(names, h.Name)
+		}
+		if names != nil {
+			return fmt.Sprintf("no hub is called %q; the hubs are %s", filter.Hub, strings.Join(names, ", "))
+		}
+	}
+	return "no board passes the filter; call list_targets without it to see every board"
 }
 
 // briefDescription is the most of a board's description a brief line

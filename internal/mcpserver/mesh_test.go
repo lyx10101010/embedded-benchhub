@@ -538,6 +538,23 @@ func TestListTargetsFilters(t *testing.T) {
 		t.Fatalf("match: %s", out)
 	}
 
+	// A filter that leaves nothing says why: a hub name that no hub has
+	// comes with the names there are, anything else with the way out.
+	for _, brief := range []bool{false, true} {
+		out, isErr = callTool(t, srv.URL, claudeToken, "list_targets", map[string]any{"hub": "lab-x", "brief": brief})
+		if isErr || !strings.HasSuffix(out, "\nno hub is called \"lab-x\"; the hubs are lab-a (this one), lab-c, lab-d") {
+			t.Fatalf("unknown hub, brief %v: %s", brief, out)
+		}
+		out, isErr = callTool(t, srv.URL, claudeToken, "list_targets", map[string]any{"match": "no such board", "local": true, "brief": brief})
+		if isErr || !strings.HasSuffix(out, "\nno board passes the filter; call list_targets without it to see every board") {
+			t.Fatalf("no match, brief %v: %s", brief, out)
+		}
+	}
+	out, _ = callTool(t, srv.URL, claudeToken, "list_targets", map[string]any{"local": true})
+	if strings.Contains(out, "no board") || strings.Contains(out, "no hub") {
+		t.Fatalf("a listing with boards: %s", out)
+	}
+
 	if out, isErr := callTool(t, srv.URL, claudeToken, "acquire_control", map[string]any{"target": "board-01"}); isErr {
 		t.Fatal(out)
 	}
