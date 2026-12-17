@@ -82,7 +82,7 @@ More in [docs/design.md](docs/design.md).
 | You do | What happens |
 |---|---|
 | Type in a console nobody holds | You get control of that console, like a normal terminal. The board's other consoles stay as they were. |
-| Click **Hand to AI** | You release everything you hold on the board, so the agent can acquire it. |
+| Click **Release control** | You release everything you hold on the board, so someone else or the agent can acquire it. |
 | Type in a console the agent holds | Nothing is sent. A banner offers **Take control**. |
 | Click **Take control** (in the banner, or in the header for the pane you clicked) | You get that console, if you have `manage` on the board (its owner does). The agent's pending `exec` or `expect_send` on it fails with `revoked`; the agent keeps its other consoles. With `operate` you wait until it is released. |
 | Open the header's **▾** menu and click **Take the whole board** | You get every console and the board's own operations, if you have `manage` on the board. |
@@ -162,7 +162,7 @@ The web UI is embedded in the binary, so there is nothing to install. Tabs run a
 
 ### Your own terminal over SSH
 
-To use PuTTY or `ssh`, turn on SSH in **Settings → Network** first (it is off until you do). Then `ssh -p 7322 <device>@<bench-pc>` attaches to a device's console, for example `router-01@bench-pc`; `<device>/<console>` picks a console other than the first. The owner logs in with the password, the owner's token, or a public key added under **Settings → Account**; an agent uses its token as the password. A browser's session is not an SSH password. An agent sees and types only where the device's **Sharing** tab allows, and the control rules are the browser's: typing takes only that console, and only when it is free. <kbd>Ctrl</kbd>+<kbd>]</kbd> opens a menu: `t` takes this console, `w` the whole board, `r` releases everything you hold (hand to AI), `b` sends a break, `c` connects, `d` disconnects, `q` quits. The exact command is on the **Connect** tab.
+To use PuTTY or `ssh`, turn on SSH in **Settings → Network** first (it is off until you do). Then `ssh -p 7322 <device>@<bench-pc>` attaches to a device's console, for example `router-01@bench-pc`; `<device>/<console>` picks a console other than the first. The owner logs in with the password, the owner's token, or a public key added under **Settings → Account**; an agent uses its token as the password. A browser's session is not an SSH password. An agent sees and types only where the device's **Sharing** tab allows, and the control rules are the browser's: typing takes only that console, and only when it is free. <kbd>Ctrl</kbd>+<kbd>]</kbd> opens a menu: `t` takes this console, `w` the whole board, `r` releases everything you hold, `b` sends a break, `c` connects, `d` disconnects, `q` quits. The exact command is on the **Connect** tab.
 
 ### From the command line
 

@@ -142,8 +142,9 @@
     focusTerm();
   };
   // The header's control buttons act on the focused pane's console; the
-  // menu next to them on the whole board. "Hand to AI" releases everything
-  // a person holds, so that an agent can take whichever console it needs.
+  // menu next to them on the whole board. "Release control" releases
+  // everything a person holds, so that someone else or an agent can take
+  // whichever console they need.
   $("take").onclick = () => changeControl("take", "console");
   $("release").onclick = () => changeControl("release", state.you && state.you.kind === "agent" ? "console" : "board");
   $("banner-take").onclick = () => changeControl("take", "console");
@@ -5895,8 +5896,8 @@
     // People hand everything they hold to an agent; an agent releases the
     // console it is looking at.
     $("release").hidden = viewer || (agent ? !mine : !holdsAny());
-    $("release").textContent = agent ? t("Release") : t("Hand to AI");
-    $("release").title = agent ? t("Release {name}", { name: name || t("the board") }) : t("Release everything you hold on this board, so that an AI agent can take it");
+    $("release").textContent = agent ? t("Release") : t("Release control");
+    $("release").title = agent ? t("Release {name}", { name: name || t("the board") }) : t("Release everything you hold on this board, so that someone else or an AI agent can take it");
     $("take-board").hidden = holdsBoard();
     $("release-all").hidden = !holdsAny();
     $("control-more-wrap").hidden = viewer || !name || ($("take-board").hidden && $("release-all").hidden);

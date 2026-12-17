@@ -92,7 +92,7 @@ The **Connect** tab shows the MCP address and an **Add or manage agents** button
 
 Control is held per console. Each console pane shows in its header who holds it: **Free**, **You**, a colleague, or **AI: name** for an agent. The control pill in the page header shows the console you last clicked.
 
-Typing in a console nobody holds takes it; the other consoles stay as they were. **Hand to AI** releases everything you hold on the board so the agent can acquire it. **Take control** takes the console you clicked back at any time, if you may manage the board; any call the agent is waiting on there fails with `revoked`. The **▾** menu next to it has **Take the whole board** and **Release everything**.
+Typing in a console nobody holds takes it; the other consoles stay as they were. **Release control** releases everything you hold on the board so someone else or the agent can acquire it. **Take control** takes the console you clicked back at any time, if you may manage the board; any call the agent is waiting on there fails with `revoked`. The **▾** menu next to it has **Take the whole board** and **Release everything**.
 
 Power, the debug probe and flashing need the whole board. Their buttons work when every console is free or yours. While someone else holds one, they are disabled and the tooltip says who holds what. While someone else holds a console, your keys to it are not sent and a banner says who has it.
 
