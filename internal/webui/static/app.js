@@ -1290,12 +1290,12 @@
     // under heads, each hub's boards can be folded away.
     const groups = hubGroups();
     if (!groups.some((g) => g.hub)) {
-      showNodes($("device-list"), state.targets.map((tg) => deviceButton(tg)));
+      showNodes($("device-list"), state.targets.map((tg) => deviceItem(tg)));
       return;
     }
     const folded = foldedHubs();
     showNodes($("device-list"), groups.flatMap((g) => folded.has(g.hub) ? [sideGroupHead(g, true)]
-      : [sideGroupHead(g, false), ...g.boards.map((tg) => deviceButton(tg))]));
+      : [sideGroupHead(g, false), ...g.boards.map((tg) => deviceItem(tg))]));
   }
 
   // foldedHubs are the hubs whose boards the device list folds away, as
@@ -1399,6 +1399,36 @@
     if (shownKeys.get(box) === key) return;
     shownKeys.set(box, key);
     box.replaceChildren(...nodes);
+  }
+
+  // deviceItem is a device's row in the device list: its button, and
+  // beside it, shown on hover, one that copies the device's name, the one
+  // agents use (hub/board for a board of another hub). Buttons do not
+  // nest, and a click on the copy button must not switch devices.
+  function deviceItem(tg) {
+    const box = el("div", "device-item");
+    const label = t("Copy the name {name}", { name: tg.name });
+    const b = el("button", "icon-btn device-copy");
+    b.type = "button";
+    b.title = label;
+    b.setAttribute("aria-label", label);
+    const icon = () => svgIcon("M5.5 5.5h7v7h-7zM3.5 10.5v-7h7");
+    b.append(icon());
+    b.onclick = async () => {
+      // writeClipboard must run while the click is handled.
+      if (!(await writeClipboard(tg.name))) {
+        toast(t("The browser did not let the page copy. The name is {name}.", { name: tg.name }), "error");
+        return;
+      }
+      b.replaceChildren(svgIcon("M3.5 8.5l3 3 6-7"));
+      b.title = t("Copied");
+      setTimeout(() => {
+        b.replaceChildren(icon());
+        b.title = label;
+      }, 1500);
+    };
+    box.append(deviceButton(tg), b);
+    return box;
   }
 
   // deviceButton is a device's row in the list and in the header's menu.

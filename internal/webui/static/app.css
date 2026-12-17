@@ -286,6 +286,22 @@ a.btn { text-decoration: none; }
 /* Several actors hold parts of the board. */
 .badge.partial { color: var(--accent); background: var(--accent-soft); }
 .device-list .none { color: var(--muted); padding: 8px; font-size: var(--fs-md); }
+/* A device's copy button sits beside its button, at its right: shown on
+   hover or keyboard focus, when the device makes room for it, so the
+   holder's badge moves over rather than under it. A touch screen has no
+   hover, so there it is always shown. */
+.device-item { position: relative; }
+.device-copy {
+  position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+  width: 22px; height: 22px; opacity: 0;
+}
+.device-copy svg { width: 14px; height: 14px; }
+.device-item:hover .device, .device-item:focus-within .device { padding-right: 34px; }
+.device-item:hover .device-copy, .device-item:focus-within .device-copy { opacity: 1; }
+@media (hover: none) {
+  .device-item .device { padding-right: 34px; }
+  .device-item .device-copy { opacity: 1; }
+}
 
 /* Segmented controls: a track with a raised thumb on the chosen option. */
 .console-tabs, .segmented {

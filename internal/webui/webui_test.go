@@ -2257,3 +2257,38 @@ func TestProbeCoreSwitcher(t *testing.T) {
 		}
 	}
 }
+
+// TestDeviceListCopiesNames checks that each device in the device list
+// has a button that copies its name, the one agents use (hub/board for a
+// board of another hub): beside the device's own button, since buttons do
+// not nest and a click on it must not switch devices, shown on hover or
+// focus, and always on a touch screen, which has no hover.
+func TestDeviceListCopiesNames(t *testing.T) {
+	read := func(name string) string {
+		t.Helper()
+		data, err := files.ReadFile("static/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	js, css := read("app.js"), read("app.css")
+	list := funcBody(t, js, "renderDeviceList")
+	if strings.Contains(list, "deviceButton(") || strings.Count(list, "deviceItem(tg)") != 2 {
+		t.Error("renderDeviceList does not draw every device with deviceItem")
+	}
+	item := funcBody(t, js, "deviceItem")
+	for _, want := range []string{`"device-item"`, "deviceButton(tg)", "device-copy", "writeClipboard(tg.name)", `t("Copy the name {name}", { name: tg.name })`} {
+		if !strings.Contains(item, want) {
+			t.Errorf("deviceItem lacks %q", want)
+		}
+	}
+	if strings.Contains(funcBody(t, js, "deviceButton"), "device-copy") {
+		t.Error("the copy button is inside the device's button")
+	}
+	for _, want := range []string{".device-item:hover .device-copy", ".device-item:focus-within .device-copy", "@media (hover: none)"} {
+		if !strings.Contains(css, want) {
+			t.Errorf("app.css lacks %q", want)
+		}
+	}
+}

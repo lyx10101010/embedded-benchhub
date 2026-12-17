@@ -750,6 +750,8 @@ const I18N = {"zh-CN": {
   "(empty)": "（空）",
   "None yet. Notifications arrive after someone subscribes to a characteristic.": "暂无。有人订阅某个特征后才会收到通知。",
   "Copied": "已复制",
+  "Copy the name {name}": "复制名称 {name}",
+  "The browser did not let the page copy. The name is {name}.": "浏览器不允许网页复制。名称是 {name}。",
   "Select and copy": "请选中后复制",
   "Terminal settings": "终端设置",
   "Copy and paste": "复制和粘贴",
