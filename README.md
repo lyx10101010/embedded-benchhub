@@ -103,10 +103,11 @@ Each pane's header shows who holds its console (**Free**, **You**, or the holder
 | `console_break`, `console_set_lines`, `console_config` | Line break, DTR/RTS, baud rate. |
 | `console_send_file` | Send a file to a bootloader over the serial line: Kermit (U-Boot `loadb`) or YMODEM (`loady`). |
 | `console_put_file`, `console_get_file` | Copy a file to or from a Linux board over its SSH console, beside the shell. A file is replaced only once the copy is complete and checked, so a running program can be replaced too. |
-| `acquire_control`, `release_control`, `list_targets`, `status`, `get_log` | Control and inspection. `acquire_control` with `consoles: ["shell"]` takes only that console; without `consoles` it takes the whole board, which `connect`, `disconnect`, power, probe and `serial_flash` need. `list_targets` shows who holds each console; `brief: true` gives one line per board, and `match`, `hub`, `local` and `connected` narrow the list. |
+| `acquire_control`, `release_control`, `list_targets`, `status`, `get_log` | Control and inspection. `acquire_control` with `consoles: ["shell"]` takes only that console; without `consoles` it takes the whole board, which `connect`, `disconnect`, power, probe, `serial_flash` and `esptool` need. `list_targets` shows who holds each console; `brief: true` gives one line per board, and `match`, `hub`, `local` and `connected` narrow the list. |
 | `connect`, `disconnect` | Open or close a board's ports (it starts disconnected unless its owner set it to connect at start); `take_over` switches a shared port from another board. |
 | `probe_flash`, `probe_erase` | Program a `.hex`, `.elf`, `.bin` or `.srec`, then reset and run it; erase the chip. Off until you turn them on in **Settings → AI tools**. |
 | `serial_flash` | Program a chip over its serial console with esptool (ESP32), then reset it. Off until you turn it on in **Settings → AI tools**. |
+| `esptool` | Run esptool or espefuse with the agent's own arguments on that port: eFuses, encrypted writes, reading the flash. benchhub gives the port; files go by name in a folder of the run's own. In the same group as `serial_flash`. |
 | `probe_reset`, `probe_halt`, `probe_go`, `probe_status` | Run control. |
 | `probe_read_memory`, `probe_write_memory`, `probe_registers`, `probe_write_register` | Look inside the chip. Memory reads do not halt the CPU. |
 | `probe_monitor`, `probe_log` | Run a J-Link GDB Server monitor command or an OpenOCD command; read the output of the probe software and the flasher when something fails. |
@@ -145,7 +146,7 @@ A board that runs Linux and has an SSH console takes files over that SSH connect
 
 ### ESP32 boards without a debug probe
 
-Most ESP32 boards are programmed through their USB serial port. Give the board's serial console a flashing tool (**Flashing over this port** in the device's settings; you install [esptool](https://github.com/espressif/esptool)) and **Flash…** appears above the terminal. benchhub closes the console, runs esptool, opens the console again and resets the chip, so the boot log is there from its first line. A flash that has started runs to completion, even when someone takes control meanwhile. Agents use `serial_flash` once you allow it in **Settings → AI tools**, scripts `benchhub flash`. Tried on an ESP32-S3-DevKitM-1 through both of its USB ports. Details: [docs/esp32.md](docs/esp32.md).
+Most ESP32 boards are programmed through their USB serial port. Give the board's serial console a flashing tool (**Flashing over this port** in the device's settings; you install [esptool](https://github.com/espressif/esptool)) and **Flash…** appears above the terminal. benchhub closes the console, runs esptool, opens the console again and resets the chip, so the boot log is there from its first line. A flash that has started runs to completion, even when someone takes control meanwhile. Agents use `serial_flash` once you allow it in **Settings → AI tools**, and `esptool` to run esptool and espefuse with arguments of their own (eFuses, encrypted writes); scripts use `benchhub flash`. Tried on an ESP32-S3-DevKitM-1 through both of its USB ports. Details: [docs/esp32.md](docs/esp32.md).
 
 ### Bluetooth LE
 

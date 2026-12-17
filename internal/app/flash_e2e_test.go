@@ -26,17 +26,20 @@ func withEsptool(t *testing.T) (func(*config.Config, *fakedev.Device), string) {
 	}, state
 }
 
-// fakeEsptool makes the simulated esptool and returns its program and the
-// folder where it records what it did.
+// fakeEsptool makes the simulated esptool, with espefuse next to it, and
+// returns its program and the folder where it records what they did.
 func fakeEsptool(t *testing.T) (prog, state string) {
 	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	prog = filepath.Join(t.TempDir(), "esptool")
-	if err := os.Symlink(exe, prog); err != nil {
-		t.Fatal(err)
+	dir := t.TempDir()
+	prog = filepath.Join(dir, "esptool")
+	for _, name := range []string{"esptool", "espefuse"} {
+		if err := os.Symlink(exe, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	state = t.TempDir()
 	t.Setenv(fakedev.EnvEsptool, state)

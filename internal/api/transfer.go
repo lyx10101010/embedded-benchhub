@@ -26,6 +26,7 @@ func operatesAnyConsole(t *target.Target, a target.Actor) bool {
 
 func (s *Server) transferRoutes(mux router) {
 	mux.HandleFunc("POST /api/v1/targets/{target}/files", s.upload)
+	mux.HandleFunc("GET /api/v1/targets/{target}/files/{id}", s.download)
 	mux.HandleFunc("POST /api/v1/targets/{target}/consoles/{console}/send", s.sendFile)
 	mux.HandleFunc("POST /api/v1/targets/{target}/consoles/{console}/flash", s.serialFlash)
 	mux.HandleFunc("POST /api/v1/targets/{target}/consoles/{console}/put", s.putFile)
@@ -61,6 +62,39 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, f)
+}
+
+// download serves a stored file, such as one an esptool run wrote on the
+// board's console, to someone who may operate the board, as upload takes
+// one only from them.
+func (s *Server) download(w http.ResponseWriter, r *http.Request) {
+	t, err := s.target(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if !operatesAnyConsole(t, actor(r)) {
+		writeErr(w, fmt.Errorf("%w: you may only watch this device", target.ErrForbidden))
+		return
+	}
+	if s.Uploads == nil {
+		writeErr(w, errors.New("uploads are not available"))
+		return
+	}
+	up, err := s.Uploads.Get(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, notFound{err})
+		return
+	}
+	f, err := os.Open(up.Path)
+	if err != nil {
+		writeErr(w, notFound{uploads.ErrNotFound})
+		return
+	}
+	defer f.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": up.Name}))
+	http.ServeContent(w, r, up.Name, up.Uploaded, f)
 }
 
 // SendFileRequest is the body of the send endpoint.

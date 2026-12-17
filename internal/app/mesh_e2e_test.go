@@ -820,6 +820,7 @@ func TestMeshFlashPowerSerialFlash(t *testing.T) {
 		"lab-c": func(cfg *config.Config, dev *fakedev.Device) {
 			withRelay(t)(cfg, dev)
 			esptool(cfg, dev)
+			cfg.MCPToolsOn = []string{"serial_flash"}
 			cfg.Targets[0].Probe = &config.Probe{Device: "nRF54L10_M33", ToolsDir: tools}
 			if err := config.NormalizeTarget(&cfg.Targets[0]); err != nil {
 				t.Fatal(err)
@@ -890,6 +891,28 @@ func TestMeshFlashPowerSerialFlash(t *testing.T) {
 	}
 	if out, isErr := call(t, cs, "console_expect", map[string]any{"target": tgt, "pattern": `MT7628 # $`, "since": 0, "timeout_ms": 5000}); isErr {
 		t.Fatalf("no bootloader prompt: %s", out)
+	}
+
+	// esptool runs on lab-c's port for lab-a's agent, once lab-a's owner
+	// lets agents flash too, and what it wrote comes back through lab-a.
+	if code, body := a.admin("PATCH", "/api/v1/admin/settings", map[string]any{"mcp_tools_on": []string{"serial_flash"}}); code != http.StatusOK {
+		t.Fatalf("turning serial_flash on on lab-a: %d %v", code, body)
+	}
+	eventually(t, "claude on lab-a is offered esptool", func() bool {
+		names, _ := a.toolNamesAs(agentSecret)
+		return slices.Contains(names, "esptool")
+	})
+	cs = a.mcp(agentSecret)
+	out, isErr = call(t, cs, "esptool", map[string]any{"target": tgt, "args": []string{"read_flash", "0x0", "0x4", "head.bin"}})
+	if isErr || !strings.Contains(out, "head.bin: 4 bytes") || !strings.Contains(out, "GET /api/v1/targets/lab-c%2Fboard-01/files/") {
+		t.Fatalf("esptool on lab-c: %s", out)
+	}
+	i := strings.Index(out, "file_id ")
+	if code, body := a.raw("GET", remoteBoard+"/files/"+out[i+8:i+24], agentSecret); code != http.StatusOK || body != "\xa5\xa5\xa5\xa5" {
+		t.Fatalf("download through lab-a: %d %q", code, body)
+	}
+	if calls, _ := os.ReadFile(filepath.Join(state, "calls")); !strings.Contains(string(calls), "read_flash 0x0 0x4 head.bin") {
+		t.Fatal("lab-c's esptool did not run")
 	}
 }
 

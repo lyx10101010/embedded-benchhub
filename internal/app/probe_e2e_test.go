@@ -24,11 +24,16 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
 
-// TestMain lets this test binary stand in for the SEGGER programs and for
-// esptool.
+// TestMain lets this test binary stand in for the SEGGER programs, for
+// esptool and for espefuse.
 func TestMain(m *testing.M) {
-	if os.Getenv(fakedev.EnvEsptool) != "" && strings.HasPrefix(filepath.Base(os.Args[0]), "esptool") {
-		os.Exit(fakedev.Esptool(os.Args[1:]))
+	if os.Getenv(fakedev.EnvEsptool) != "" {
+		switch base := filepath.Base(os.Args[0]); {
+		case strings.HasPrefix(base, "esptool"):
+			os.Exit(fakedev.Esptool(os.Args[1:]))
+		case strings.HasPrefix(base, "espefuse"):
+			os.Exit(fakedev.Espefuse(os.Args[1:]))
+		}
 	}
 	if os.Getenv(fakejlink.EnvMode) != "" {
 		os.Exit(fakejlink.Main(os.Args))

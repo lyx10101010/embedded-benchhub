@@ -314,6 +314,9 @@ func Classify(err error) (int, ErrorBody) {
 	case errors.As(err, new(*target.ToolMissingError)):
 		body.Code = "tool_missing"
 		return http.StatusServiceUnavailable, body
+	case errors.As(err, new(*target.ToolFailedError)):
+		body.Code = "tool_failed"
+		return http.StatusBadGateway, body
 	case errors.As(err, &bleInUse):
 		body.Code, body.Holder = "ble_in_use", &bleInUse.Owner
 		return http.StatusConflict, body

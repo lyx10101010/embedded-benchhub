@@ -70,7 +70,9 @@ target 的控制台是一个列表：板子的串口控制台和一个 SSH shell
 
 MCP 服务器是无状态的，`mcpserver.Handler` 为每个请求挑选服务器：每种工具组组合一个，第一次用到时构建。`internal/app` 根据配置算出这个组合（一个工具组需要有对应的硬件，在某个设备上，或者蓝牙在系统上；并且要开启：不在 `mcp_tools_off` 里，默认关闭的组则要在 `mcp_tools_on` 里），所以添加设备或修改设置不需要重启。说明文字由同样的工具组拼出来。没有提供的工具不会注册，所以也调用不了。
 
-大多数工具组只是为了节省上下文，所以关掉一个组不影响 REST API。烧录相关的组（`flash`：`probe_flash`、`probe_erase`；`serial_flash`）则是一道保护：除非列在 `mcp_tools_on` 里，它们都是关闭的；关闭期间，`internal/api` 在对应路由上以 `tool_off` 拒绝 agent 的令牌。否则 agent 可以拿着令牌绕过缺失的工具。
+大多数工具组只是为了节省上下文，所以关掉一个组不影响 REST API。烧录相关的组（`flash`：`probe_flash`、`probe_erase`；`serial_flash`：`serial_flash`、`esptool`）则是一道保护：除非列在 `mcp_tools_on` 里，它们都是关闭的；关闭期间，`internal/api` 在对应路由上以 `tool_off` 拒绝 agent 的令牌。否则 agent 可以拿着令牌绕过缺失的工具。`esptool` 没有可以绕过去的 REST 路由。
+
+`esptool` 用 agent 自己的参数运行 esptool 或 espefuse（`target.SerialTool`，运行器在 `internal/app/flash.go`，规则在 `internal/drivers/esptool/run.go`）。它像 `serial_flash` 一样借出串口，并且碰不到 bench PC：`--port` 由 benchhub 给出，agent 给的一律拒绝，因为别的串口可能是别人持有的板子；每次运行都有一个新的、自己的目录，参数里只用名字指那里的文件，所以路径、盘符、Windows 设备名、`@file` 参数、程序可能从当前目录加载或执行的文件（`.py`、`.dll` 等）都会被拒绝，会运行 Python 的 espefuse `execute_scripts` 也一样。启动 Python 时还带上 `PYTHONSAFEPATH`，让它导入模块时不看这个目录。
 
 ## 自动登录
 
@@ -174,7 +176,7 @@ target 的每个资源（一个控制台，或 `board`）要么空闲，要么�
 - **资源。** 控制台的资源以控制台命名；`board` 不能用作控制台名（有这种控制台的配置加载会失败）。`board` 总是和所有控制台一起被持有：它不能单独获取；持有整块板的人失去任何一个控制台，`board` 也随之失去，其余控制台仍归他。
 - **获取**（`Acquire(actor, consoles)`；不给 `consoles` 表示整块板）是原子的：actor 要么得到所请求的全部资源，要么什么都不变。空闲资源给任何有权限的人。别人持有的资源，只有有 `manage` 的人才能拿走。agent 从不从任何人手里拿。其他情况返回一个 `HeldError`，指出第一个被拒绝的资源及其持有者。
 - **释放**（`Release(actor, consoles)`；不给 `consoles` 表示释放 actor 在这块板上持有的一切）。释放整块板持有中的一个控制台，也会交出 `board`。
-- **操作需要什么。** 控制台操作（写入、`exec`、`expect_send`、break、发送文件、控制线、控制台配置）需要那个控制台。电源、每一种探针写操作、`serial_flash`、连接、断开和 GDB 接入需要整块板。
+- **操作需要什么。** 控制台操作（写入、`exec`、`expect_send`、break、发送文件、控制线、控制台配置）需要那个控制台。电源、每一种探针写操作、`serial_flash`、`esptool`、连接、断开和 GDB 接入需要整块板。
 - **agent** 必须调用 `acquire_control`，带上 `consoles` 指定要用的控制台，或者不带表示整块板，而且只能拿到空闲的资源。缺少控制权的工具会在错误里说明要获取什么。
 - **人**顺手获取：打字只拿那个控制台，并且要它空闲；电源、探针和烧录按钮以及 GDB 接入，在所有资源都空闲或已归自己时拿下整块板。顺手获取从不从别人手里拿。从别人手里拿，要由有 `manage` 的人明确点击：控制台用 **接管控制**（Take control），整块板用 **接管整块板**（需要确认，确认框会写明谁会失去什么）。按键永远不会意外地从别人手里拿走控制权。
 - 有 `manage` 的人随时可以拿走资源，包括从 agent 手里。只有 `operate` 的人要等资源被释放。正在等待这个资源的每个 agent 调用会立即以 `revoked` 失败；持有者的其他控制台仍归他。

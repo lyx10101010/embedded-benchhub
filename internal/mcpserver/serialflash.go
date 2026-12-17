@@ -10,6 +10,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/api"
+	"github.com/lyx10101010/embedded-benchhub/internal/uploads"
 )
 
 // serialFlashInstructions extend Instructions for chips that are flashed
@@ -35,11 +36,12 @@ the console; Espressif chips with esptool):
   hold the board. Disconnecting the board, or connecting another device
   on its port, waits until it is done ("flash_running").
 - A failed flash returns the tool's own output: read it before trying
-  again. "erase_all" wipes everything on the chip, settings included.`
+  again. "erase_all" wipes everything on the chip, settings included.` + esptoolInstructions
 
 func (t *tools) registerSerialFlash(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "serial_flash", Annotations: rw(),
 		Description: "Program a chip through its serial console with the console's flashing tool (esptool for Espressif chips), then reset it. Needs control. Each file is file_id from an HTTP upload, or content_base64 with file_name, plus the flash offset \"address\"."}, t.serialFlash)
+	t.registerEsptool(s)
 }
 
 type serialFlashFile struct {
@@ -53,6 +55,36 @@ type serialFlashIn struct {
 	where
 	Files    []serialFlashFile `json:"files,omitempty" jsonschema:"the files to write, each with its flash offset"`
 	EraseAll bool              `json:"erase_all,omitempty" jsonschema:"erase the whole flash first; without files, only erase"`
+}
+
+// uploaded is the i-th file of a call, given as the id of an upload or
+// inline as content_base64 with its name, which is stored as an upload.
+// Its error is the tool's.
+func (t *tools) uploaded(i int, id, contentBase64, name string) (uploads.File, error) {
+	switch {
+	case id != "" && contentBase64 != "":
+		return uploads.File{}, badArgs("files[%d]: give either file_id or content_base64, not both", i)
+	case contentBase64 != "":
+		if name == "" {
+			return uploads.File{}, badArgs("files[%d]: file_name is required with content_base64", i)
+		}
+		data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(contentBase64))
+		if err != nil {
+			return uploads.File{}, badArgs("files[%d]: content_base64 is not valid base64: %v", i, err)
+		}
+		up, err := t.opts.Uploads.SaveAny(name, bytes.NewReader(data))
+		if err != nil {
+			return uploads.File{}, toolErr(err, "")
+		}
+		return up, nil
+	case id == "":
+		return uploads.File{}, badArgs("files[%d]: give file_id (from the HTTP upload) or content_base64 with file_name", i)
+	}
+	up, err := t.opts.Uploads.Get(id)
+	if err != nil {
+		return uploads.File{}, toolErr(err, "")
+	}
+	return up, nil
 }
 
 func (t *tools) serialFlash(ctx context.Context, req *mcp.CallToolRequest, in serialFlashIn) (*mcp.CallToolResult, any, error) {
@@ -74,27 +106,11 @@ func (t *tools) serialFlash(ctx context.Context, req *mcp.CallToolRequest, in se
 		if err != nil {
 			return nil, nil, badArgs("files[%d]: address is required, like \"0x10000\": %v", i, err)
 		}
-		id := f.FileID
-		switch {
-		case id != "" && f.ContentBase64 != "":
-			return nil, nil, badArgs("files[%d]: give either file_id or content_base64, not both", i)
-		case f.ContentBase64 != "":
-			if f.FileName == "" {
-				return nil, nil, badArgs("files[%d]: file_name is required with content_base64", i)
-			}
-			data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(f.ContentBase64))
-			if err != nil {
-				return nil, nil, badArgs("files[%d]: content_base64 is not valid base64: %v", i, err)
-			}
-			up, err := t.opts.Uploads.SaveAny(f.FileName, bytes.NewReader(data))
-			if err != nil {
-				return nil, nil, toolErr(err, "")
-			}
-			id = up.ID
-		case id == "":
-			return nil, nil, badArgs("files[%d]: give file_id (from the HTTP upload) or content_base64 with file_name", i)
+		up, err := t.uploaded(i, f.FileID, f.ContentBase64, f.FileName)
+		if err != nil {
+			return nil, nil, err
 		}
-		files = append(files, api.SerialFlashFile{FileID: id, Address: api.Addr(addr)})
+		files = append(files, api.SerialFlashFile{FileID: up.ID, Address: api.Addr(addr)})
 	}
 	parts, err := api.FlashParts(t.opts.Uploads, files)
 	if err != nil {

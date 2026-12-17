@@ -29,7 +29,7 @@ agent 拿到的每个工具都占它的上下文，用不用都一样。43 个�
 | 串口线路 | `console_break`、`console_set_lines`、`console_config` | 有设备带串口控制台 |
 | 文件传输 | `console_send_file` | 有设备带串口控制台 |
 | 文件 | `console_put_file`、`console_get_file` | 有设备带 SSH 控制台 |
-| 串口烧录 | `serial_flash` | 有串口控制台配置了烧录工具，并且主人打开了这一组 |
+| 串口烧录 | `serial_flash`、`esptool` | 有串口控制台配置了烧录工具，并且主人打开了这一组 |
 | 调试探针 | 不改写 flash 的 10 个 `probe_*` 工具 | 有设备带调试探针 |
 | 烧录 | `probe_flash`、`probe_erase` | 有设备带调试探针，并且主人打开了这一组 |
 | 电源 | 4 个 `power_*` 工具 | 有设备带电源开关 |
@@ -44,7 +44,7 @@ agent 拿到的每个工具都占它的上下文，用不用都一样。43 个�
 
 ## 工具
 
-控制权按控制台持有。写某个控制台的工具需要那个控制台。作用于整块板的工具（`connect`、`disconnect`、电源、所有改变调试探针状态的操作、`serial_flash`）需要整块板，也就是所有控制台加上板子本身的操作。`acquire_control` 带 `consoles` 时接管这些控制台，不带时接管整块板。
+控制权按控制台持有。写某个控制台的工具需要那个控制台。作用于整块板的工具（`connect`、`disconnect`、电源、所有改变调试探针状态的操作、`serial_flash`、`esptool`）需要整块板，也就是所有控制台加上板子本身的操作。`acquire_control` 带 `consoles` 时接管这些控制台，不带时接管整块板。
 
 | 工具 | 是否需要控制权 | 作用 |
 |---|---|---|
@@ -66,6 +66,7 @@ agent 拿到的每个工具都占它的上下文，用不用都一样。43 个�
 | `console_put_file` | 该控制台 | 通过 SSH 控制台把文件复制到 Linux 板子的 `path`（`console` 默认是板子的第一个 SSH 控制台），走 shell 旁边的通道，不往 shell 里敲任何东西。文件用 `content`（文本）、`content_base64`，或上传得到的 `file_id`。复制完整、核对过大小（板子有 `md5sum` 时还有 md5）以后才替换文件，所以正在运行的程序也能替换；被替换的文件保留原来的权限，除非给了 `mode`（`755`）。见 [file-transfer.md](file-transfer.md#linux-板子上的文件)。 |
 | `console_get_file` | 该控制台 | 通过 SSH 控制台读 Linux 板子上 `path` 处的文件：文本按文本返回，其他按 base64 返回，附带大小和 md5。最多 `max_bytes`（默认 64 KiB，最多 1 MiB）；更大的文件走 REST。 |
 | `serial_flash`（串口烧录组） | 整块板 | 用控制台配置的烧录工具（ESP32 用 esptool）通过串口烧录芯片，然后复位。`files` 最多 16 个文件，每个带 `file_id`（或 `content_base64` 和 `file_name`）和 flash 偏移 `address`；`erase_all` 先擦除整个 flash，不给文件时只擦除。工具运行期间控制台关闭。结果里给出新固件输出的起始位置。见 [esp32.md](esp32.md)。 |
+| `esptool`（串口烧录组） | 整块板 | 在烧录工具是 esptool 的控制台上，用 agent 自己的参数 `args` 运行 esptool 或 espefuse（`program`）：读写 eFuse、加密写入、读 flash 或芯片的安全状态。benchhub 在最前面加上 `--port`，`args` 没给时再加上设备设置里的 `--chip` 和（只对 esptool）`--baud`。参数里的文件只写文件名：`files` 把上传的文件（`file_id`，或 `content_base64` 加 `file_name`；`name` 可以改名）放进这次运行自己的目录，程序在那里写出的文件带着 `file_id` 返回，小文件直接附上内容。`--port`、路径、盘符、Windows 设备名、`@file` 和 espefuse 的 `execute_scripts` 都会被拒绝。带 `--after no_reset` 时，`reset: true` 会在控制台重新打开后复位芯片。和 `serial_flash` 一样，开始后会跑完。见 [esp32.md](esp32.md#自己运行-esptool-和-espefuse)。 |
 | `get_log` | 否 | 某一天的会话日志：输出、谁发了哪些按键、控制权变化。回复最多 `max_bytes` 字节（默认 16384），保留最新的，并说明前面省略了多少条：一条输出记录可能包含好几分钟的输出。`skip_output` 不要输出，只看按键、控制权变化和串口事件。 |
 
 等待默认 10 秒，每次调用最多 120 秒。一次读取最多返回 256 KiB，默认 16 KiB。
@@ -107,7 +108,7 @@ curl -H "Authorization: Bearer <agent token>" --data-binary @build/zephyr/zephyr
 # → {"id": "3f2a…", "name": "zephyr.hex", "size": …, "sha256": …}
 ```
 
-然后用这个 `file_id` 调用 `probe_flash`。`serial_flash` 和 `console_send_file` 用的文件要上传到 `…/targets/<target>/files`。其他 hub 的板子在路径里是一整段，斜杠要转义：`/api/v1/targets/lab-b%2Fesp32-box/files?name=app.bin`。文件上传到 agent 所连的 hub，由它转给板子所在的 hub。
+然后用这个 `file_id` 调用 `probe_flash`。`serial_flash`、`esptool` 和 `console_send_file` 用的文件要上传到 `…/targets/<target>/files`；`esptool` 写出的文件从 `GET …/targets/<target>/files/<file_id>` 取回。其他 hub 的板子在路径里是一整段，斜杠要转义：`/api/v1/targets/lab-b%2Fesp32-box/files?name=app.bin`。文件上传到 agent 所连的 hub，由它转给板子所在的 hub。
 
 ### 电源工具
 
@@ -175,10 +176,11 @@ curl -H "Authorization: Bearer <agent token>" --data-binary @build/zephyr/zephyr
 | `no_probe` | 板子没有调试探针。 | — |
 | `no_such_core` | 板子的探针没有这个名字的内核；消息里列出了它有哪些内核。对方 hub 版本太旧、不认识内核时也返回这个代码（"hub lab-b does not support cores; update it"），调用不会落到那块板的主核上。HTTP 404。 | 查看 `list_targets` 里的 `cores`；主核不用传 `core`。 |
 | `tool_off` | REST：主人没有对 agent 打开烧录或低功耗蓝牙（通过 MCP 时这些工具根本不会提供）。对另一个 hub 的板子，MCP 也会返回这个代码：这个组在本 hub 上关着，或者板子所在的 hub 不对 agent 提供它；消息里写明是哪个 hub。 | 请那个 hub 的主人在 **设置 → AI 工具** 里打开。 |
-| `no_flasher` | `serial_flash`：这个控制台没有配置烧录工具。 | 用 `list_targets` 里带 `flasher` 的控制台，或者请人配置一个。 |
-| `tool_missing` | `serial_flash`：板子所在的 hub 上运行不了烧录工具（esptool），比如没有安装。串口和芯片都没有动。HTTP 503。 | 请人在那个 hub 上安装它，或在设备设置里填它的路径，然后再调用。 |
-| `flash_running` | 芯片正在烧录。另一次烧录进行时调用 `serial_flash`、`probe_flash`、`probe_erase`，esptool 占着芯片时调用其他探针工具，或者 esptool 占着端口时 `disconnect`，或对共用该端口的设备 `connect` 并带 `take_over`，都会返回它。一块芯片同一时刻只能有一次烧录，不管经过哪个端口或探针。 | 等另一次烧录结束。 |
-| `updating` | benchhub 正在安装更新，马上要重启，所以 `serial_flash`、`probe_flash` 或 `probe_erase` 被拒绝。HTTP 409。 | 等重启之后再烧录。 |
+| `no_flasher` | `serial_flash`、`esptool`：这个控制台没有配置烧录工具。 | 用 `list_targets` 里带 `flasher` 的控制台，或者请人配置一个。 |
+| `tool_missing` | `serial_flash`、`esptool`：板子所在的 hub 上运行不了烧录工具（esptool 或 espefuse），比如没有安装。串口和芯片都没有动。HTTP 503。 | 请人在那个 hub 上安装它，或在设备设置里填它的路径，然后再调用。 |
+| `tool_failed` | `esptool`：程序运行了，但失败了。结果里有它的全部输出和写出的文件；串口已经还回来。HTTP 502。 | 先看它的输出，再决定是否重新运行。 |
+| `flash_running` | 芯片正在烧录。另一次烧录进行时调用 `serial_flash`、`esptool`、`probe_flash`、`probe_erase`，esptool 占着芯片时调用其他探针工具，或者 esptool 占着端口时 `disconnect`，或对共用该端口的设备 `connect` 并带 `take_over`，都会返回它。一块芯片同一时刻只能有一次烧录，不管经过哪个端口或探针。 | 等另一次烧录结束。 |
+| `updating` | benchhub 正在安装更新，马上要重启，所以 `serial_flash`、`esptool`、`probe_flash` 或 `probe_erase` 被拒绝。HTTP 409。 | 等重启之后再烧录。 |
 | `transfer_running` | 这个控制台正在传文件，传完之前不能输入别的。 | 等它结束。 |
 | `no_receiver` | `console_send_file`：设备一直没有应答。 | 先停在 bootloader，把它的接收命令作为 `command` 传入。 |
 | `transfer_failed` | `console_send_file`：重试次数太多，或者设备取消了传输。 | 读控制台；试试更低的波特率。 |

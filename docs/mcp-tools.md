@@ -29,7 +29,7 @@ Every tool an agent is offered takes room in its context, used or not. All 43 to
 | Serial line | `console_break`, `console_set_lines`, `console_config` | a device has a serial console |
 | File transfer | `console_send_file` | a device has a serial console |
 | Files | `console_put_file`, `console_get_file` | a device has an SSH console |
-| Serial flash | `serial_flash` | a serial console has a flashing tool, and the owner turned the group on |
+| Serial flash | `serial_flash`, `esptool` | a serial console has a flashing tool, and the owner turned the group on |
 | Debug probe | the ten `probe_*` tools that do not rewrite flash | a device has a debug probe |
 | Flash | `probe_flash`, `probe_erase` | a device has a debug probe, and the owner turned the group on |
 | Power | the four `power_*` tools | a device has a power switch |
@@ -44,7 +44,7 @@ In `benchhub.yaml` the settings are lists of group names, for example `mcp_tools
 
 ## Tools
 
-Control is held per console. A tool that writes to a console needs that console. A tool that acts on the whole board (`connect`, `disconnect`, power, everything that changes the probe, `serial_flash`) needs the whole board: every console and the board's own operations. `acquire_control` with `consoles` takes those consoles; without `consoles` it takes the whole board.
+Control is held per console. A tool that writes to a console needs that console. A tool that acts on the whole board (`connect`, `disconnect`, power, everything that changes the probe, `serial_flash`, `esptool`) needs the whole board: every console and the board's own operations. `acquire_control` with `consoles` takes those consoles; without `consoles` it takes the whole board.
 
 | Tool | Needs control | What it does |
 |---|---|---|
@@ -66,6 +66,7 @@ Control is held per console. A tool that writes to a console needs that console.
 | `console_put_file` | its console | Copy a file to `path` on a Linux board over an SSH console (`console` defaults to the board's first SSH console), beside the shell: nothing is typed. The file is `content` (text), `content_base64`, or `file_id` from an upload. It replaces a file only when the copy is complete and its size (and md5, with `md5sum` on the board) is checked, so a running program can be replaced; a replaced file keeps its mode unless `mode` (`755`) is given. See [file-transfer.md](file-transfer.md#files-on-a-linux-board). |
 | `console_get_file` | its console | Read the file at `path` of a Linux board over an SSH console: text as text, anything else as base64, with its size and md5. At most `max_bytes` (64 KiB by default, 1 MiB at most); larger files over REST. |
 | `serial_flash` (Serial flash group) | the whole board | Program a chip through its serial console with the console's flashing tool (esptool for ESP32), then reset it. `files` lists up to 16 files, each with `file_id` (or `content_base64` and `file_name`) and its flash offset `address`; `erase_all` wipes the flash first, or with no files only erases. The console is closed while the tool runs. The result says where the new firmware's output starts. See [esp32.md](esp32.md). |
+| `esptool` (Serial flash group) | the whole board | Run esptool or espefuse (`program`) on a console that has esptool as its flashing tool, with the agent's own `args`: eFuses, encrypted writes, reading the flash or the chip's security state. benchhub puts `--port` first, and the device's `--chip` and (for esptool) `--baud` when `args` give none. Arguments name files by their name alone: `files` puts uploads (`file_id`, or `content_base64` with `file_name`; `name` renames one) in the run's own folder, and the files the program writes there come back with a `file_id`, small ones inline. `--port`, paths, drives, Windows device names, `@file` and espefuse's `execute_scripts` are refused. `reset: true` resets the chip once the console is open again, after `--after no_reset`. Runs to completion like `serial_flash`. See [esp32.md](esp32.md#running-esptool-and-espefuse-yourself). |
 | `get_log` | no | The session log of a day: output, keys sent and by whom, control changes. The reply holds at most `max_bytes` (16384 by default), newest kept, and says how many earlier entries it left out: one output entry can hold minutes of output. `skip_output` leaves the output out, to see only keys, control changes and port events. |
 
 Waits default to 10 s and are capped at 120 s per call. A read returns at most 256 KiB, 16 KiB by default.
@@ -107,7 +108,7 @@ curl -H "Authorization: Bearer <agent token>" --data-binary @build/zephyr/zephyr
 # → {"id": "3f2a…", "name": "zephyr.hex", "size": …, "sha256": …}
 ```
 
-Then call `probe_flash` with that `file_id`. For `serial_flash` and `console_send_file` the upload goes to `…/targets/<target>/files` instead. A board of another hub is one path segment, with the slash escaped: `/api/v1/targets/lab-b%2Fesp32-box/files?name=app.bin`. Upload to the hub the agent is connected to; it passes the file on.
+Then call `probe_flash` with that `file_id`. For `serial_flash`, `esptool` and `console_send_file` the upload goes to `…/targets/<target>/files` instead, and a file that `esptool` wrote is fetched from `GET …/targets/<target>/files/<file_id>`. A board of another hub is one path segment, with the slash escaped: `/api/v1/targets/lab-b%2Fesp32-box/files?name=app.bin`. Upload to the hub the agent is connected to; it passes the file on.
 
 ### Power tools
 
@@ -175,10 +176,11 @@ When the bench's hub is linked to other hubs ([mesh.md](mesh.md)), the agent use
 | `no_probe` | The board has no debug probe. | — |
 | `no_such_core` | The board's probe has no core of that name; the message lists its cores. Also for a board of a hub too old to know cores ("hub lab-b does not support cores; update it"): the call never reaches that board's main core. HTTP 404. | Check `cores` in `list_targets`; leave `core` out for the main core. |
 | `tool_off` | Over REST: the owner has not turned on flashing or Bluetooth LE for agents (over MCP such tools are not offered at all). For a board of another hub, over MCP too: the group is off on this hub, or the board's hub does not offer it to agents; the message names the hub. | Ask that hub's owner to turn it on under **Settings → AI tools**. |
-| `no_flasher` | `serial_flash`: the console has no flashing tool. | Use a console that `list_targets` shows with `flasher`, or ask the human to set one up. |
-| `tool_missing` | `serial_flash`: the flashing tool (esptool) cannot run on the board's hub, for example because it is not installed. The port and the chip were left alone. HTTP 503. | Ask the human to install it on that hub or set its path in the device's settings, then call again. |
-| `flash_running` | The chip is being flashed already. Returned by `serial_flash`, `probe_flash` and `probe_erase` during another flash, by the other probe tools while esptool has the chip, and by `disconnect`, or `connect` with `take_over` on a device that shares the port, while esptool has the port. One chip takes one flash at a time, whichever port or probe it comes through. | Wait for the other flash to end. |
-| `updating` | `serial_flash`, `probe_flash` or `probe_erase` was refused because benchhub is installing an update and restarts soon. HTTP 409. | Flash after the restart. |
+| `no_flasher` | `serial_flash`, `esptool`: the console has no flashing tool. | Use a console that `list_targets` shows with `flasher`, or ask the human to set one up. |
+| `tool_missing` | `serial_flash`, `esptool`: the flashing tool (esptool, or espefuse) cannot run on the board's hub, for example because it is not installed. The port and the chip were left alone. HTTP 503. | Ask the human to install it on that hub or set its path in the device's settings, then call again. |
+| `tool_failed` | `esptool`: the program ran and failed. The result has all it printed and the files it wrote; the port is back. HTTP 502. | Read its output before running it again. |
+| `flash_running` | The chip is being flashed already. Returned by `serial_flash`, `esptool`, `probe_flash` and `probe_erase` during another flash, by the other probe tools while esptool has the chip, and by `disconnect`, or `connect` with `take_over` on a device that shares the port, while esptool has the port. One chip takes one flash at a time, whichever port or probe it comes through. | Wait for the other flash to end. |
+| `updating` | `serial_flash`, `esptool`, `probe_flash` or `probe_erase` was refused because benchhub is installing an update and restarts soon. HTTP 409. | Flash after the restart. |
 | `transfer_running` | A file is being sent on this console; nothing else can be typed until it ends. | Wait for it. |
 | `no_receiver` | `console_send_file`: the device never answered. | Stop in the bootloader and pass its receive command as `command`. |
 | `transfer_failed` | `console_send_file`: too many retries, or the device cancelled. | Read the console; try a lower baud rate. |

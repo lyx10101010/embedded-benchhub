@@ -81,7 +81,7 @@ benchhub flash -erase-all esp-board          # erase only
 
 ## Agents
 
-Agents get the tool `serial_flash` only after you tick **Flash over the serial port (esptool)** under **Settings → AI tools**. Like flashing through a debug probe, it is off until the bench's owner turns it on, and while it is off the REST API refuses an agent's token too (`tool_off`).
+Agents get the tools `serial_flash` and `esptool` only after you tick **Flash over the serial port, and run esptool and espefuse with any arguments** under **Settings → AI tools**. Like flashing through a debug probe, it is off until the bench's owner turns it on, and while it is off the REST API refuses an agent's token too (`tool_off`).
 
 Flashing needs the whole board, since it also resets the chip, so call `acquire_control` without `consoles`. It is refused while someone else holds any console. A typical run:
 
@@ -94,6 +94,44 @@ release_control
 ```
 
 Upload the files first with `POST /api/v1/targets/<device>/files?name=app.bin`, or pass small ones inline as `content_base64`. One call takes up to 16 files.
+
+## Running esptool and espefuse yourself
+
+`serial_flash` writes files and nothing else. A chip with Secure Boot and flash encryption needs more: its eFuses are read (and sometimes one is burnt), the images are written encrypted, and the bootloader may need `--force`. For that, agents have the tool `esptool`. It runs esptool or espefuse with the agent's own arguments on the console's port, as a person would type them, and runs under the same rules as a flash: the whole board, the console closed meanwhile, to completion once started, and one tool per chip at a time.
+
+espefuse comes with esptool. benchhub looks for it next to the esptool in the device's settings (`espefuse.exe` next to `esptool.exe`), then on `PATH`, then tries `python -m espefuse`.
+
+What benchhub adds and refuses:
+
+- **The port is the console's.** benchhub puts `--port` first, and refuses one in the arguments (`--port`, `-p`, and the abbreviations Python takes), since another port may be a board someone else holds. It also adds the device's chip (`--chip`) and, for esptool, its speed while flashing (`--baud`, 460800 by default) when the arguments give none.
+- **Files by name, in a folder of the run's own.** Each run starts in a new, empty folder; `files` puts uploaded files there under their names, and the arguments name them by those names alone. Paths, drives (`C:x`), Windows device names (`COM3`, `NUL`), files a program could load or run (`.py`, `.dll`, `.exe`, …) and arguments read from a file (`@flash_args`) are refused, so a run reaches nothing on the bench PC outside its folder. Files the program writes there (`read_flash`, `merge_bin`, espefuse's `dump`) come back with a `file_id`: inline when small (text up to 64 KiB, binary up to 4 KiB in base64), any of them from `GET /api/v1/targets/<device>/files/<file_id>`, and into a later run's `files`. The folder is deleted afterwards.
+- **No scripts.** espefuse's `execute_scripts` runs Python on the bench PC and is refused; give the commands as arguments instead.
+
+Refused arguments come back as `bad_request` before the port is touched. A program that ran and failed returns `tool_failed` with all it printed.
+
+esptool resets the chip when it is done, while the console is still closed, so the first lines of the boot log are lost. Pass `--after no_reset` (`no-reset` in esptool 5) and `reset: true`: benchhub then resets the chip once the console is open again, as after `serial_flash`. espefuse leaves the chip in its bootloader.
+
+Burning an eFuse cannot be undone. espefuse asks to type `BURN` first, which nothing answers here: the burn fails unless `--do-not-confirm` comes before the command.
+
+Re-flashing a chip whose flash is encrypted (development mode), with a signed application:
+
+```text
+acquire_control
+esptool  args: ["--no-stub", "get_security_info"]
+esptool  program: "espefuse", args: ["summary", "--format", "json", "SPI_BOOT_CRYPT_CNT", "DIS_DOWNLOAD_MANUAL_ENCRYPT"]
+esptool  args: ["--no-stub", "read_flash", "0x9000", "0x6000", "nvs.bin"]     → a backup, with a file_id
+esptool  args: ["--no-stub", "--after", "no_reset", "write_flash",
+                "--flash_mode", "keep", "--flash_freq", "keep", "--flash_size", "keep",
+                "--encrypt-files", "0x20000", "app.bin"]
+         files: [{file_id: "…"}], reset: true
+         → "esptool succeeded … the chip was reset; its output starts at since=31337"
+console_expect pattern: "flash encryption" since: 31337
+release_control
+```
+
+With Secure Boot on, the chip may refuse esptool's stub ("Failed to start stub"): pass `--no-stub` to every esptool command. `read_flash` returns the flash as it is stored, encrypted, so such a backup goes back with a plain `write_flash`, without `--encrypt-files`.
+
+> **Status.** Tried on an ESP32-S3 with Secure Boot v2 and flash encryption in development mode, through its USB-to-UART bridge: the security state and eFuses read, a backup of encrypted partitions read and written back, and a signed merged image re-flashed encrypted, both the application alone and everything from the bootloader on (`--force`), twice each. Every boot log was complete; no eFuse was burnt.
 
 ## What may differ on your board
 

@@ -18,7 +18,8 @@
 //     program, which then acts as the SEGGER tools, nrfutil and OpenOCD);
 //     set a probe's J-Link software folder, its nrfutil path for Nordic
 //     chips, or its OpenOCD program, to DIR. Its flash image and log live in DIR too.
-//   - with -esptool DIR, a fake esptool in DIR (a link to this program);
+//   - with -esptool DIR, a fake esptool and espefuse in DIR (links to
+//     this program);
 //     set it as the program of the serial console's flashing tool. What
 //     it "flashes" is copied to DIR.
 package main
@@ -45,11 +46,14 @@ func main() {
 		}
 		os.Exit(fakejlink.Main(os.Args))
 	}
-	if strings.HasPrefix(filepath.Base(os.Args[0]), "esptool") {
+	if base := filepath.Base(os.Args[0]); strings.HasPrefix(base, "esptool") || strings.HasPrefix(base, "espefuse") {
 		if os.Getenv(fakedev.EnvEsptool) == "" {
 			// The folder of the link benchhub ran, not of this program.
 			dir, _ := filepath.Abs(filepath.Dir(os.Args[0]))
 			_ = os.Setenv(fakedev.EnvEsptool, dir)
+		}
+		if strings.HasPrefix(base, "espefuse") {
+			os.Exit(fakedev.Espefuse(os.Args[1:]))
 		}
 		os.Exit(fakedev.Esptool(os.Args[1:]))
 	}
@@ -63,7 +67,7 @@ func main() {
 	esptoolDir := flag.String("esptool", "", "create a fake esptool in this folder")
 	flag.Parse()
 	if *esptoolDir != "" {
-		if err := linkTools(*esptoolDir, "esptool"); err != nil {
+		if err := linkTools(*esptoolDir, "esptool", "espefuse"); err != nil {
 			fmt.Fprintln(os.Stderr, "fakedev esptool:", err)
 			os.Exit(1)
 		}

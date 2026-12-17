@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,55 +18,117 @@ import (
 // start it each time. A tool installed meanwhile is found after it.
 var missingFor = 5 * time.Second
 
-// espFlasher is a console's esptool, as the target sees it.
+// espFlasher is a console's esptool, as the target sees it: it flashes,
+// and it runs esptool and espefuse with an agent's own arguments.
 type espFlasher struct {
 	cfg       esptool.Config
 	port      string
 	usbSerial string
-	// find looks for esptool; nil means esptool.Find. Tests replace it.
-	find func(program string) ([]string, error)
+	// find looks for a program (esptool or espefuse) given the configured
+	// esptool; nil means esptool.FindProgram. Tests replace it.
+	find func(program, esptool string) ([]string, error)
 
 	mu sync.Mutex
-	// missing is the error of the last look that found nothing, until
-	// missingUntil.
-	missing      error
-	missingUntil time.Time
+	// missing is, for each program, the error of the last look that found
+	// nothing, until its time.
+	missing map[string]missingTool
+}
+
+type missingTool struct {
+	err   error
+	until time.Time
 }
 
 // Tool implements target.Flasher.
 func (f *espFlasher) Tool() string { return config.FlashEsptool }
 
 // Ready implements target.Flasher: esptool must be found before the
-// port is closed for it. That it was not found is remembered for
-// missingFor.
-func (f *espFlasher) Ready() error {
+// port is closed for it.
+func (f *espFlasher) Ready() error { return f.ToolReady(esptool.ProgramEsptool) }
+
+// ToolReady implements target.ToolRunner. That a program was not found is
+// remembered for missingFor.
+func (f *espFlasher) ToolReady(program string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.missing != nil && time.Now().Before(f.missingUntil) {
-		return f.missing
+	if m, ok := f.missing[program]; ok && m.err != nil && time.Now().Before(m.until) {
+		return m.err
 	}
 	find := f.find
 	if find == nil {
-		find = esptool.Find
+		find = esptool.FindProgram
 	}
-	_, err := find(f.cfg.Program)
-	f.missing, f.missingUntil = err, time.Now().Add(missingFor)
+	_, err := find(program, f.cfg.Program)
+	if f.missing == nil {
+		f.missing = map[string]missingTool{}
+	}
+	f.missing[program] = missingTool{err: err, until: time.Now().Add(missingFor)}
 	return err
 }
 
-// Flash implements target.Flasher. The port is looked up now: an adapter
-// that is found by its USB serial number may have moved.
-func (f *espFlasher) Flash(ctx context.Context, parts []target.FlashPart, eraseAll bool) (string, error) {
+// Programs implements target.ToolRunner.
+func (f *espFlasher) Programs() []string { return esptool.Programs }
+
+// CheckTool implements target.ToolRunner with the esptool driver's rules.
+func (f *espFlasher) CheckTool(_ string, args []string, files []target.ToolFile) error {
+	if err := esptool.CheckArgs(args); err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, fl := range files {
+		if err := esptool.CheckName(fl.Name); err != nil {
+			return err
+		}
+		// Windows and macOS see one file in two names that differ in case.
+		key := strings.ToLower(fl.Name)
+		if seen[key] {
+			return fmt.Errorf("two files are named %s", fl.Name)
+		}
+		seen[key] = true
+	}
+	return nil
+}
+
+// RunTool implements target.ToolRunner.
+func (f *espFlasher) RunTool(ctx context.Context, program string, args []string, files []target.ToolFile) (string, []target.ToolOutput, error) {
+	cfg, err := f.config()
+	if err != nil {
+		return "", nil, err
+	}
+	inputs := make([]esptool.Input, len(files))
+	for i, fl := range files {
+		inputs[i] = esptool.Input{Name: fl.Name, File: fl.File}
+	}
+	log, outs, err := cfg.Run(ctx, program, args, inputs)
+	outputs := make([]target.ToolOutput, len(outs))
+	for i, o := range outs {
+		outputs[i] = target.ToolOutput{Name: o.Name, Size: o.Size, Data: o.Data}
+	}
+	return log, outputs, err
+}
+
+// config is the esptool settings with the port as it is named now: an
+// adapter that is found by its USB serial number may have moved.
+func (f *espFlasher) config() (esptool.Config, error) {
 	cfg := f.cfg
 	cfg.Port = f.port
 	if f.usbSerial != "" {
 		ports, err := listPorts()
 		if err != nil {
-			return "", err
+			return cfg, err
 		}
 		if cfg.Port, err = serial.Resolve(ports, f.port, f.usbSerial); err != nil {
-			return "", err
+			return cfg, err
 		}
+	}
+	return cfg, nil
+}
+
+// Flash implements target.Flasher.
+func (f *espFlasher) Flash(ctx context.Context, parts []target.FlashPart, eraseAll bool) (string, error) {
+	cfg, err := f.config()
+	if err != nil {
+		return "", err
 	}
 	files := make([]esptool.Part, len(parts))
 	for i, p := range parts {
@@ -72,6 +136,8 @@ func (f *espFlasher) Flash(ctx context.Context, parts []target.FlashPart, eraseA
 	}
 	return cfg.Flash(ctx, files, eraseAll)
 }
+
+var _ target.ToolRunner = (*espFlasher)(nil)
 
 // Reset implements target.Flasher.
 func (f *espFlasher) Reset(set func(dtr, rts *bool) error) error { return esptool.Reset(set) }

@@ -244,16 +244,60 @@ func (t *Target) SerialFlash(ctx context.Context, a Actor, console string, parts
 	if err := spec.Flasher.Ready(); err != nil {
 		return SerialFlashResult{}, &ToolMissingError{Err: err}
 	}
+	var log string
+	l, err := t.lendPort(ctx, a, spec, portUse{
+		tool:  spec.Flasher.Tool(),
+		what:  describeParts(parts, eraseAll),
+		reset: true,
+		run: func(ctx context.Context) error {
+			var err error
+			log, err = spec.Flasher.Flash(ctx, parts, eraseAll)
+			return err
+		},
+	})
+	return SerialFlashResult{Log: log, Reset: l.reset, ResetNote: l.resetNote, Next: l.next}, err
+}
+
+// portUse is a use of a console's port by an outside tool.
+type portUse struct {
+	// tool names the program; what says what it does, for the timeline.
+	tool, what string
+	// reset restarts the chip once the tool succeeded and the port is
+	// open again.
+	reset bool
+	// run runs the tool, which has the port to itself meanwhile.
+	run func(ctx context.Context) error
+}
+
+// lent says how a use of the port ended.
+type lent struct {
+	// next is the console offset where the chip's output after the tool
+	// starts.
+	next int64
+	// reset says the chip was restarted; resetNote says why not, when it
+	// was to be.
+	reset     bool
+	resetNote string
+}
+
+// lendPort gives a console's port to an outside tool, such as esptool,
+// for the caller, who needs the whole board. The board counts as being
+// flashed meanwhile, the console is closed and takes no keys, and the
+// tool runs to completion when control is taken back or the caller goes
+// away: stopping it halfway could leave the chip half-written.
+// SerialFlashLimit bounds it, and benchhub stopping (SetLifetime) ends it.
+// The port is opened again afterwards, whether the tool worked or not.
+// run's error comes back as it is, unless benchhub is stopping.
+func (t *Target) lendPort(ctx context.Context, a Actor, spec *ConsoleSpec, use portUse) (lent, error) {
 	sctx, done, err := t.Session(ctx, a, "", a.Kind == KindHuman)
 	if err != nil {
-		return SerialFlashResult{}, err
+		return lent{}, err
 	}
 	defer done()
-	name, tool := spec.Console.Name(), spec.Flasher.Tool()
-	what := describeParts(parts, eraseAll)
-	end, err := t.beginFlash(fmt.Sprintf("%s on %s: %s", tool, name, what), true)
+	name, tool := spec.Console.Name(), use.tool
+	end, err := t.beginFlash(fmt.Sprintf("%s on %s: %s", tool, name, use.what), true)
 	if err != nil {
-		return SerialFlashResult{}, err
+		return lent{}, err
 	}
 	defer end()
 
@@ -262,9 +306,9 @@ func (t *Target) SerialFlash(ctx context.Context, a Actor, console string, parts
 	t.mu.Lock()
 	if spec.transfer != nil {
 		t.mu.Unlock()
-		return SerialFlashResult{}, ErrTransfer
+		return lent{}, ErrTransfer
 	}
-	spec.transfer = &TransferStatus{Name: what, Protocol: tool}
+	spec.transfer = &TransferStatus{Name: use.what, Protocol: tool}
 	t.mu.Unlock()
 	defer func() {
 		t.mu.Lock()
@@ -274,9 +318,9 @@ func (t *Target) SerialFlash(ctx context.Context, a Actor, console string, parts
 
 	resume, err := spec.Console.Suspend(sctx, "the port is with "+tool)
 	if err != nil {
-		return SerialFlashResult{}, err
+		return lent{}, err
 	}
-	t.events.Add(Event{Kind: "flash", Console: name, Actor: &a, Detail: fmt.Sprintf("%s: %s", tool, what)})
+	t.events.Add(Event{Kind: "flash", Console: name, Actor: &a, Detail: fmt.Sprintf("%s: %s", tool, use.what)})
 	// A long flash is not an idle person.
 	stop := make(chan struct{})
 	go func() {
@@ -295,12 +339,12 @@ func (t *Target) SerialFlash(ctx context.Context, a Actor, console string, parts
 	life := t.lifetimeCtx()
 	fctx, stopTool := context.WithTimeout(context.WithoutCancel(sctx), SerialFlashLimit)
 	unhook := context.AfterFunc(life, stopTool)
-	log, ferr := spec.Flasher.Flash(fctx, parts, eraseAll)
+	ferr := use.run(fctx)
 	unhook()
 	stopTool()
 	close(stop)
 	resume()
-	res := SerialFlashResult{Log: log}
+	var res lent
 	if ferr != nil && life.Err() != nil {
 		// Nobody is left to reopen the port or reset the chip.
 		ferr = fmt.Errorf("%s was stopped because benchhub is stopping: the chip may be half-written; flash it again", tool)
@@ -314,24 +358,26 @@ func (t *Target) SerialFlash(ctx context.Context, a Actor, console string, parts
 	for !spec.Console.Status().Connected && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
-	_, res.Next = spec.Console.Ring().Bounds()
+	_, res.next = spec.Console.Ring().Bounds()
 	if ferr != nil {
 		t.events.Add(Event{Kind: "flash", Console: name, Actor: &a, Detail: fmt.Sprintf("%s failed: %v", tool, ferr)})
 		return res, ferr
 	}
-	switch {
-	case !spec.Console.Status().Connected:
-		res.ResetNote = "the serial port did not open again: " + spec.Console.Status().LastError
-	default:
-		if err := spec.Flasher.Reset(spec.Console.SetLines); err != nil {
-			res.ResetNote = fmt.Sprintf("the chip could not be reset through DTR/RTS (%v): reset it another way", err)
-		} else {
-			res.Reset = true
-		}
-	}
 	detail := fmt.Sprintf("%s done in %s", tool, time.Since(start).Round(100*time.Millisecond))
-	if !res.Reset {
-		detail += "; " + res.ResetNote
+	if use.reset {
+		switch {
+		case !spec.Console.Status().Connected:
+			res.resetNote = "the serial port did not open again: " + spec.Console.Status().LastError
+		default:
+			if err := spec.Flasher.Reset(spec.Console.SetLines); err != nil {
+				res.resetNote = fmt.Sprintf("the chip could not be reset through DTR/RTS (%v): reset it another way", err)
+			} else {
+				res.reset = true
+			}
+		}
+		if !res.reset {
+			detail += "; " + res.resetNote
+		}
 	}
 	t.events.Add(Event{Kind: "flash", Console: name, Actor: &a, Detail: detail})
 	return res, nil

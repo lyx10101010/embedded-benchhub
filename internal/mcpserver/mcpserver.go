@@ -108,7 +108,8 @@ const (
 	// programming and erasing.
 	GroupFlash = "flash"
 	// GroupSerialFlash rewrites a chip's flash through its serial port,
-	// with a tool such as esptool.
+	// with a tool such as esptool, and runs esptool and espefuse with an
+	// agent's own arguments (eFuses, encrypted writes).
 	GroupSerialFlash = "serial_flash"
 	// GroupPower is the power switch.
 	GroupPower = "power"
@@ -135,7 +136,7 @@ var GroupTools = map[string][]string{
 	GroupProbe: {"probe_status", "probe_reset", "probe_halt", "probe_go", "probe_read_memory",
 		"probe_write_memory", "probe_registers", "probe_write_register", "probe_monitor", "probe_log"},
 	GroupFlash:       {"probe_flash", "probe_erase"},
-	GroupSerialFlash: {"serial_flash"},
+	GroupSerialFlash: {"serial_flash", "esptool"},
 	GroupPower:       {"power_status", "power_cycle", "power_off", "power_on"},
 	GroupBLE: {"ble_scan", "ble_connect", "ble_disconnect", "ble_connections", "ble_read", "ble_write",
 		"ble_subscribe", "ble_notifications"},

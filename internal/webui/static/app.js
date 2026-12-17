@@ -3791,7 +3791,7 @@
     line: tKey("Serial line: break, DTR/RTS, baud rate"),
     transfer: tKey("Send files to a bootloader over the console"),
     files: tKey("Copy files to and from Linux boards over SSH"),
-    serial_flash: tKey("Flash over the serial port (esptool)"),
+    serial_flash: tKey("Flash over the serial port, and run esptool and espefuse with any arguments"),
     probe: tKey("Debug probe: reset, halt, memory, registers"),
     flash: tKey("Flash through the debug probe: program and erase"),
     power: tKey("Power switch (USB relay)"),
@@ -3801,6 +3801,7 @@
   const BASE_TOOLS = 11;
   const DEFAULT_OFF_WHY = {
     flash: tKey("Off unless you turn it on: what these tools write to a chip is not undone by a reset."),
+    serial_flash: tKey("Off unless you turn it on: what these tools write to a chip is not undone by a reset, and burnt eFuses never come back."),
     ble: tKey("Off unless you turn it on: agents can reach every device in range, not only your boards."),
   };
 

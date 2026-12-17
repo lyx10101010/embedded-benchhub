@@ -81,7 +81,7 @@ benchhub flash -erase-all esp-board          # 只擦除
 
 ## agent
 
-只有在 **设置 → AI 工具**（Settings → AI tools）里勾选 **通过串口烧录（esptool）**（Flash over the serial port (esptool)）后，agent 才能拿到 `serial_flash` 工具。和通过调试探针烧录一样，它默认关闭，要工作台主人打开；关着的时候，REST API 也会拒绝 agent 的令牌（`tool_off`）。
+只有在 **设置 → AI 工具**（Settings → AI tools）里勾选 **通过串口烧录，并可用任意参数运行 esptool 和 espefuse**（Flash over the serial port, and run esptool and espefuse with any arguments）后，agent 才能拿到 `serial_flash` 和 `esptool` 工具。和通过调试探针烧录一样，它默认关闭，要工作台主人打开；关着的时候，REST API 也会拒绝 agent 的令牌（`tool_off`）。
 
 烧录需要整块板（它还会复位芯片），所以调用 `acquire_control` 时不带 `consoles`。只要有别人持有任何一个控制台，就会被拒绝。一次典型的过程：
 
@@ -94,6 +94,44 @@ release_control
 ```
 
 文件先用 `POST /api/v1/targets/<device>/files?name=app.bin` 上传；小文件也可以用 `content_base64` 直接传。一次调用最多 16 个文件。
+
+## 自己运行 esptool 和 espefuse
+
+`serial_flash` 只会写文件。开了 Secure Boot 和 Flash 加密的芯片要做的更多：先读 eFuse（有时还要烧一个），镜像要加密写入，bootloader 可能要加 `--force`。为此 agent 有一个 `esptool` 工具。它在控制台的串口上用 agent 自己的参数运行 esptool 或 espefuse，就像人在命令行里敲的一样，规矩和烧录相同：需要整块板，运行期间控制台关闭，一旦开始就会跑完，一块芯片同一时刻只跑一个工具。
+
+espefuse 和 esptool 装在一起。benchhub 先在设备设置里填的 esptool 旁边找（`esptool.exe` 旁边的 `espefuse.exe`），再到 `PATH` 里找，最后试 `python -m espefuse`。
+
+benchhub 会加上什么、拒绝什么：
+
+- **串口就是这个控制台的串口。** benchhub 在最前面加上 `--port`，参数里的端口（`--port`、`-p`，以及 Python 认的缩写）一律拒绝，因为别的串口可能是别人正在用的板子。参数里没给时，还会加上设备设置里的芯片（`--chip`），以及对 esptool 加上烧录速度（`--baud`，默认 460800）。
+- **文件只写名字，放在这次运行自己的目录里。** 每次运行都从一个新的空目录开始；`files` 把上传的文件按名字放进去，参数里只写这些名字。路径、盘符（`C:x`）、Windows 设备名（`COM3`、`NUL`）、程序可能会加载或执行的文件（`.py`、`.dll`、`.exe` 等）和从文件读参数（`@flash_args`）都会被拒绝，所以一次运行碰不到 bench PC 上目录以外的任何东西。程序在目录里写出的文件（`read_flash`、`merge_bin`、espefuse 的 `dump`）会带着 `file_id` 返回：小文件直接附上内容（文本不超过 64 KiB，二进制不超过 4 KiB，用 base64）；所有文件都可以从 `GET /api/v1/targets/<device>/files/<file_id>` 取回，也可以放进后面某次运行的 `files`。运行结束后目录会被删掉。
+- **不运行脚本。** espefuse 的 `execute_scripts` 会在 bench PC 上运行 Python，会被拒绝；请把命令直接写成参数。
+
+被拒绝的参数在动串口之前就返回 `bad_request`。程序运行了但失败时，返回 `tool_failed` 和它的全部输出。
+
+esptool 结束时会复位芯片，那时控制台还关着，启动日志的头几行就丢了。传 `--after no_reset`（esptool 5 写作 `no-reset`）和 `reset: true`：benchhub 会在控制台重新打开后再复位芯片，和 `serial_flash` 之后一样。espefuse 结束后芯片停在 bootloader 里。
+
+烧写 eFuse 不可撤销。espefuse 会先要求输入 `BURN`，这里没有人回答它：除非在命令前面加 `--do-not-confirm`，否则烧写会失败。
+
+给已经开启 Flash 加密（开发模式）的芯片重烧一个签过名的应用：
+
+```text
+acquire_control
+esptool  args: ["--no-stub", "get_security_info"]
+esptool  program: "espefuse", args: ["summary", "--format", "json", "SPI_BOOT_CRYPT_CNT", "DIS_DOWNLOAD_MANUAL_ENCRYPT"]
+esptool  args: ["--no-stub", "read_flash", "0x9000", "0x6000", "nvs.bin"]     → 一份备份，带 file_id
+esptool  args: ["--no-stub", "--after", "no_reset", "write_flash",
+                "--flash_mode", "keep", "--flash_freq", "keep", "--flash_size", "keep",
+                "--encrypt-files", "0x20000", "app.bin"]
+         files: [{file_id: "…"}], reset: true
+         → "esptool succeeded … the chip was reset; its output starts at since=31337"
+console_expect pattern: "flash encryption" since: 31337
+release_control
+```
+
+开了 Secure Boot 的芯片可能不让 esptool 的 stub 运行（"Failed to start stub"）：每条 esptool 命令都加 `--no-stub`。`read_flash` 读出的是 flash 里存的原样，也就是密文，所以这样的备份要用普通的 `write_flash` 写回，不加 `--encrypt-files`。
+
+> **状态。** 在一块开了 Secure Boot v2 和 Flash 加密（开发模式）的 ESP32-S3 上，经它的 USB 转 UART 桥接口试过：读安全状态和 eFuse，读出加密分区的备份再写回，把一个签过名的合并镜像加密重烧，只烧应用和从 bootloader 起全部重烧（`--force`）各做了两遍。每次启动日志都完整；没有烧任何 eFuse。
 
 ## 你的板子可能不同的地方
 
