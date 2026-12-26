@@ -303,6 +303,13 @@ func (t *Target) acquire(a Actor, consoles []string, takeover bool) (Control, er
 	for _, h := range revoked {
 		h.cancel(ErrRevoked)
 	}
+	if a.Kind == KindAgent && added {
+		for _, n := range names {
+			if spec := t.consoles[n]; spec != nil {
+				_ = spec.Console.Widen(agentCols)
+			}
+		}
+	}
 	switch {
 	case len(from) > 0:
 		t.events.Add(Event{Kind: "control", Actor: &a, Resources: names,

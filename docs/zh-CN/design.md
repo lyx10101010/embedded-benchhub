@@ -158,6 +158,15 @@ J-Link 驱动（`internal/drivers/jlink`）运行用户安装的 SEGGER 程序�
 
 agent 拿到的文本去掉了 ANSI 转义序列、回车和其他控制字符。匹配在干净的文本上进行，结果仍然指向原始偏移。
 
+## 终端的大小
+
+串口线没有大小，SSH 会话有：`tmux`、`vi`、`top` 按告诉它们的行列数来画。网页在回放结束后、以及大小变化时，把自己终端的大小发过来；benchhub 自己的 SSH 服务器和 `benchhub attach` 也一样。一个会话只有一个大小，算谁的由 `target.Resize` 决定：
+
+- 谁在操作这个控制台，就算谁的：有人持有它时，别人的窗口不算；每敲一个键，大小就回到敲键的人那里。控制台空闲时，算最后看它的那个窗口。
+- agent 没有窗口。它持有控制台时，旁观的人的窗口照样算，但终端至少保持 160 列，因为 `ps` 之类的程序会在边缘处截断行。
+
+`stream.Console` 记住这个大小，下一个会话接着用。它还跟踪程序在终端里设置的模式（`stream.screen`）：备用屏幕、鼠标、隐藏的光标。新来的观看者会先收到回放开始之前就设置好的那些模式；占满屏幕的程序会被要求重画一遍，办法是把大小临时减一行。会话在这种程序运行时断开，benchhub 会在输出里撤销这些模式，否则下一次登录会画在 `tmux` 留下的画面上。
+
 ## 写入：人优先的控制权
 
 target 的每个资源（一个控制台，或 `board`）要么空闲，要么由一个调用方持有（`target.Actor`）：本 hub 的主人（类型 `human`）、本 hub 的某个 agent（类型 `agent`，带 agent 的 ID），或者另一个 hub 的主人或 agent（`OriginID` 是那个 hub 的 ID，`Origin` 是它的名字）。`Actor.Same` 比较类型、agent 的 ID 和 hub 的 ID，从不比较名字，所以 agent 或 hub 改名后持有的东西不变，两个 hub 上同名的 agent 是两个持有者。整个 target 在一个调用方持有全部资源时为 `free`、`human` 或 `agent`，其他持有情况为 `partial`（`target.Control`，在 `internal/target/control.go`；设计见[按控制台控制的设计说明](../superpowers/specs/2026-12-05-console-control-design.md)）。调用方能在 target 上做什么是一个级别（`internal/target/access.go`）：

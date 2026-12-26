@@ -193,9 +193,23 @@ func (s *Server) serve(c net.Conn) {
 func (s *Server) session(ch ssh.Channel, requests <-chan *ssh.Request) {
 	defer ch.Close()
 	started := false
+	tty := &tty{ch: ch}
 	for req := range requests {
 		switch req.Type {
-		case "pty-req", "env", "window-change":
+		case "pty-req":
+			var p struct {
+				Term                      string
+				Cols, Rows, Width, Height uint32
+				Modes                     string
+			}
+			_ = req.Reply(ssh.Unmarshal(req.Payload, &p) == nil, nil)
+			tty.resize(int(p.Cols), int(p.Rows))
+		case "window-change":
+			var p struct{ Cols, Rows, Width, Height uint32 }
+			if ssh.Unmarshal(req.Payload, &p) == nil {
+				tty.resize(int(p.Cols), int(p.Rows))
+			}
+		case "env":
 			_ = req.Reply(true, nil)
 		case "break":
 			s.breaks.Add(1)
@@ -207,7 +221,7 @@ func (s *Server) session(ch ssh.Channel, requests <-chan *ssh.Request) {
 				started = true
 				s.sessions.Add(1)
 				go func() {
-					shell(ch)
+					tty.shell()
 					_ = ch.Close()
 				}()
 			}
@@ -250,8 +264,55 @@ func (s *Server) run(ch ssh.Channel, command string) uint32 {
 	return 255
 }
 
+// Screen is what the full-screen program of the fake board draws in a
+// terminal of that size.
+func Screen(cols, rows int) string { return fmt.Sprintf("\x1b[H\x1b[2Jtop in %dx%d", cols, rows) }
+
+// tty is the pseudo terminal of one login.
+type tty struct {
+	ch ssh.Channel
+
+	mu         sync.Mutex
+	cols, rows int
+	// top is set while the full-screen program runs.
+	top bool
+}
+
+// resize changes the terminal's size. A full-screen program draws itself
+// afresh then, also when the size is the one it had, as real ones do.
+func (t *tty) resize(cols, rows int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.cols, t.rows = cols, rows
+	if t.top {
+		_, _ = io.WriteString(t.ch, Screen(cols, rows))
+	}
+}
+
+// full starts or ends the full-screen program, which has the alternate
+// screen, the mouse and no cursor, as top and tmux do.
+func (t *tty) full(on bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.top = on
+	if on {
+		_, _ = io.WriteString(t.ch, "\x1b[?1049h\x1b[?1000;1006h\x1b[?25l"+Screen(t.cols, t.rows))
+		return
+	}
+	_, _ = io.WriteString(t.ch, "\x1b[?25h\x1b[?1000;1006l\x1b[?1049l")
+}
+
+func (t *tty) size() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return fmt.Sprintf("%d %d", t.rows, t.cols)
+}
+
 // shell echoes input and answers a few commands, like a busybox login.
-func shell(ch ssh.Channel) {
+// "stty size" tells the terminal's size and "top" is a full-screen program
+// that q ends.
+func (t *tty) shell() {
+	ch := t.ch
 	_, _ = io.WriteString(ch, "\r\nBusyBox v1.36.1 (fake ssh) built-in shell (ash)\r\n\r\n"+Prompt)
 	var line []byte
 	buf := make([]byte, 256)
@@ -261,15 +322,28 @@ func shell(ch ssh.Channel) {
 			return
 		}
 		for _, b := range buf[:n] {
+			if t.top { // only this goroutine changes it
+				if b == 'q' {
+					t.full(false)
+					_, _ = io.WriteString(ch, Prompt)
+				}
+				continue
+			}
 			switch b {
 			case '\r', '\n':
 				cmd := strings.TrimSpace(string(line))
 				line = line[:0]
 				_, _ = io.WriteString(ch, "\r\n")
-				if cmd == "exit" {
+				switch cmd {
+				case "exit":
 					return
+				case "top":
+					t.full(true)
+				case "stty size":
+					_, _ = io.WriteString(ch, t.size()+"\r\n"+Prompt)
+				default:
+					_, _ = io.WriteString(ch, answer(cmd)+Prompt)
 				}
-				_, _ = io.WriteString(ch, answer(cmd)+Prompt)
 			case 0x03:
 				line = line[:0]
 				_, _ = io.WriteString(ch, "^C\r\n"+Prompt)

@@ -516,6 +516,12 @@ a.btn { text-decoration: none; }
 .layout-menu button { align-items: center; }
 .layout-menu button .lay-icon { color: var(--muted); }
 .layout-menu button[aria-checked="true"]::after { content: "✓"; margin-left: auto; padding-left: 12px; color: var(--accent); font-weight: 600; }
+/* The symbols of shell prompts (Powerline, Nerd Fonts), which system fonts
+   lack. The browser loads the font when such a character is shown. */
+@font-face {
+  font-family: "benchhub symbols"; src: url("vendor/symbols.woff2") format("woff2"); font-display: block;
+  unicode-range: U+23FB-23FE, U+2B58, U+E0A0-E2FF, U+E400-F8FF, U+F0001-F1AF0;
+}
 .xterm .xterm-viewport { background-color: var(--term-bg) !important; }
 .focus-hint {
   position: absolute; left: 50%; top: 14px; transform: translateX(-50%); z-index: 2;

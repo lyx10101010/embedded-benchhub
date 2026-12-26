@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -2389,6 +2390,53 @@ func TestCrashedBoardsAreMarked(t *testing.T) {
 	for _, sel := range []string{".crash-mark {", ".timeline li.crash {"} {
 		if !strings.Contains(css, sel) {
 			t.Errorf("app.css has no %s", sel)
+		}
+	}
+}
+
+// TestTerminalSizeAndSymbols checks that a pane tells the hub how large it
+// is, at the right moments, and that it can show the symbols of a shell
+// prompt.
+func TestTerminalSizeAndSymbols(t *testing.T) {
+	js, css := string(mustRead(t, "static/app.js")), string(mustRead(t, "static/app.css"))
+	pane := funcBody(t, js, "makePane")
+	for _, want := range []string{
+		`if (p.live && !p.replaying && !document.hidden) p.send({ type: "size", cols: term.cols, rows: term.rows });`,
+		"term.onResize(",
+		"p.replaying = false;\n            p.tellSize();",
+		"fontFamily: termFont,",
+	} {
+		if !strings.Contains(pane, want) {
+			t.Errorf("makePane lacks %q", want)
+		}
+	}
+	// The hub drops the same replies of a terminal as the page does.
+	ws, err := os.ReadFile("../api/ws.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inGo := regexp.MustCompile("terminalReport = regexp.MustCompile\\(`(.*)`\\)").FindSubmatch(ws)
+	inJS := regexp.MustCompile(`const REPORT = /(.*)/;`).FindStringSubmatch(js)
+	if inGo == nil || inJS == nil || string(inGo[1]) != inJS[1] {
+		t.Errorf("REPORT in app.js is not terminalReport in ws.go: %q %q", inGo, inJS)
+	}
+
+	if !strings.Contains(css, `url("vendor/symbols.woff2")`) || !strings.Contains(js, `"benchhub symbols", monospace`) {
+		t.Error("the terminal does not use the font with the symbols")
+	}
+	if !strings.Contains(string(mustRead(t, "static/vendor/LICENSE.symbols")), "Ryan L McIntyre") {
+		t.Error("the font's license is not embedded")
+	}
+	srv := httptest.NewServer(Handler())
+	defer srv.Close()
+	for file, want := range map[string]string{"vendor/symbols.woff2": "max-age=604800", "app.js": "no-cache"} {
+		resp, err := http.Get(srv.URL + "/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != 200 || resp.Header.Get("Cache-Control") != want {
+			t.Errorf("%s: %s, Cache-Control %q", file, resp.Status, resp.Header.Get("Cache-Control"))
 		}
 	}
 }

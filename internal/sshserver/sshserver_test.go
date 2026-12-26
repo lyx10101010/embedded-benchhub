@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"fmt"
 	"io"
 	"net"
 	"path/filepath"
@@ -56,6 +57,7 @@ func newSigner() ssh.Signer {
 // shellPort is a fake device: it echoes keys and answers Enter with "ok".
 type shellPort struct {
 	mu      sync.Mutex
+	size    string
 	in      chan []byte
 	written []byte
 	closed  chan struct{}
@@ -85,6 +87,28 @@ func (p *shellPort) Write(b []byte) (int, error) {
 }
 
 func (p *shellPort) Close() error { p.once.Do(func() { close(p.closed) }); return nil }
+
+func (p *shellPort) Resize(cols, rows int) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.size = fmt.Sprintf("%dx%d", cols, rows)
+	return nil
+}
+
+func (p *shellPort) waitSize(t *testing.T, want string) {
+	t.Helper()
+	for end := time.Now().Add(3 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		p.mu.Lock()
+		got := p.size
+		p.mu.Unlock()
+		if got == want {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the console is %s, want %s", got, want)
+		}
+	}
+}
 
 func (p *shellPort) Written() string {
 	p.mu.Lock()
@@ -250,6 +274,27 @@ func (tm *term) waitFor(substr string) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// The console has the size of the user's own terminal, and of the one that
+// types when two show it.
+func TestTheConsoleHasTheTerminalsSize(t *testing.T) {
+	b := newBench(t)
+	first, err := b.login("board", aliceTok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.port.waitSize(t, "120x40")
+	if err := first.session.WindowChange(50, 200); err != nil {
+		t.Fatal(err)
+	}
+	b.port.waitSize(t, "200x50")
+	if _, err := b.login("board", aliceTok); err != nil {
+		t.Fatal(err)
+	}
+	b.port.waitSize(t, "120x40")
+	first.send("x")
+	b.port.waitSize(t, "200x50")
 }
 
 func TestPersonTypesAndUsesTheMenu(t *testing.T) {

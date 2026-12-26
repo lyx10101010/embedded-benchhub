@@ -34,6 +34,13 @@ type BaudSetter interface {
 	SetBaud(baud int) error
 }
 
+// Resizer is implemented by ports with a terminal of their own, as an SSH
+// session has: it starts with the port and ends with it.
+type Resizer interface {
+	// Resize tells the terminal, and the program in it, its size.
+	Resize(cols, rows int) error
+}
+
 // Commander is implemented by ports that can run a command on a channel
 // of their own beside the console, as an SSH connection can: stdin and
 // stdout go over that channel and never through the console.
@@ -136,6 +143,13 @@ type Console struct {
 	lastErr   string
 	rx, tx    int64
 	writeLock sync.Mutex
+
+	// screen is what the output so far made of the terminal showing it.
+	screen screen
+	// sizeLock keeps changes of the size in order. cols and rows are the
+	// size asked for last, 0 before the first time.
+	sizeLock   sync.Mutex
+	cols, rows int
 	// pause is set while the port is lent to another program.
 	pause *pause
 	// running is set while Run runs. trying is when the current series of
@@ -325,8 +339,14 @@ func (c *Console) Run(ctx context.Context) {
 			continue
 		}
 		c.setState(port, nil)
+		c.sizeNewPort(port)
 		err = c.pump(ctx, port)
 		_ = port.Close()
+		if _, ok := port.(Resizer); ok {
+			// The terminal went with the port, maybe under tmux: whoever
+			// watches must not be left with its screen and its mouse.
+			c.ring.Write(c.screen.end())
+		}
 		if ctx.Err() != nil {
 			c.setState(nil, nil)
 			return
@@ -353,7 +373,9 @@ func (c *Console) pump(ctx context.Context, port Port) error {
 		n, err := port.Read(buf)
 		if n > 0 {
 			chunk := append([]byte(nil), buf[:n]...)
+			_, at := c.ring.Bounds()
 			c.ring.Write(chunk)
+			c.screen.feed(chunk, at)
 			c.mu.Lock()
 			c.rx += int64(n)
 			c.mu.Unlock()
@@ -492,6 +514,71 @@ func (c *Console) Break(d time.Duration) error {
 	defer c.writeLock.Unlock()
 	return b.Break(d)
 }
+
+// redrawPause is how long a program has to see that its terminal shrank
+// before the terminal grows back (see Resize).
+const redrawPause = 80 * time.Millisecond
+
+// Resize makes the device's terminal cols by rows, now and whenever the
+// port opens again. With redraw, a program that has the whole screen draws
+// it afresh even if that is its size already, for somebody who joined:
+// their history may begin in the middle of it. A port without a terminal
+// of its own returns ErrUnsupported.
+func (c *Console) Resize(cols, rows int, redraw bool) error {
+	c.sizeLock.Lock()
+	defer c.sizeLock.Unlock()
+	return c.resizeLocked(cols, rows, redraw)
+}
+
+// Widen makes a terminal of fewer columns than cols that wide.
+func (c *Console) Widen(cols int) error {
+	c.sizeLock.Lock()
+	defer c.sizeLock.Unlock()
+	if c.cols == 0 || c.cols >= cols {
+		return nil
+	}
+	return c.resizeLocked(cols, c.rows, false)
+}
+
+func (c *Console) resizeLocked(cols, rows int, redraw bool) error {
+	same := cols == c.cols && rows == c.rows
+	redraw = redraw && same && rows > 1 && c.screen.full()
+	if same && !redraw {
+		return nil
+	}
+	c.cols, c.rows = cols, rows
+	port, err := c.currentPort()
+	if err != nil {
+		return nil // the next port gets it
+	}
+	r, ok := port.(Resizer)
+	if !ok {
+		return ErrUnsupported
+	}
+	if redraw {
+		// Programs draw when the size changes, so it does, for a moment.
+		if err := r.Resize(cols, rows-1); err != nil {
+			return err
+		}
+		time.Sleep(redrawPause)
+	}
+	return r.Resize(cols, rows)
+}
+
+// sizeNewPort gives a port that just opened the size asked for last.
+func (c *Console) sizeNewPort(port Port) {
+	c.sizeLock.Lock()
+	defer c.sizeLock.Unlock()
+	if r, ok := port.(Resizer); ok && c.cols > 0 {
+		// A port that fails here fails to read as well, which is handled.
+		_ = r.Resize(c.cols, c.rows)
+	}
+}
+
+// ScreenBefore returns the escape sequences that a terminal needs before
+// it shows the output from offset off on, for what a program set up
+// earlier and still counts on: the alternate screen, the mouse.
+func (c *Console) ScreenBefore(off int64) []byte { return c.screen.before(off) }
 
 // Command runs cmd on a channel of the port's own (see Commander). It
 // takes no write lock: nothing of it passes through the console, so it

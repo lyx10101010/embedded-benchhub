@@ -334,8 +334,8 @@ func authMethods(cfg Config) ([]ssh.AuthMethod, error) {
 	return methods, nil
 }
 
-// port is one shell session; it implements stream.Port, stream.Breaker
-// and stream.Commander.
+// port is one shell session; it implements stream.Port, stream.Breaker,
+// stream.Resizer and stream.Commander.
 type port struct {
 	client  *ssh.Client
 	session *ssh.Session
@@ -416,6 +416,9 @@ func (p *port) Read(b []byte) (int, error) {
 }
 
 func (p *port) Write(b []byte) (int, error) { return p.stdin.Write(b) }
+
+// Resize implements stream.Resizer.
+func (p *port) Resize(cols, rows int) error { return p.session.WindowChange(rows, cols) }
 
 func (p *port) Close() error {
 	p.once.Do(func() {

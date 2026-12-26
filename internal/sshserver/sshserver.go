@@ -289,11 +289,28 @@ func (s *Server) forward(ctx context.Context, nc ssh.NewChannel, device string, 
 func (s *Server) session(ctx context.Context, ch ssh.Channel, requests <-chan *ssh.Request, device string, p auth.Principal) {
 	defer ch.Close()
 	started := make(chan struct{})
+	win := &window{changed: make(chan struct{}, 1)}
 	var once sync.Once
 	go func() {
 		for req := range requests {
 			switch req.Type {
-			case "pty-req", "env", "window-change":
+			case "pty-req":
+				var p struct {
+					Term                      string
+					Cols, Rows, Width, Height uint32
+					Modes                     string
+				}
+				if ssh.Unmarshal(req.Payload, &p) == nil {
+					win.set(p.Cols, p.Rows)
+				}
+				_ = req.Reply(true, nil)
+			case "window-change":
+				var p struct{ Cols, Rows, Width, Height uint32 }
+				if ssh.Unmarshal(req.Payload, &p) == nil {
+					win.set(p.Cols, p.Rows)
+				}
+				_ = req.Reply(true, nil)
+			case "env":
 				_ = req.Reply(true, nil)
 			case "shell":
 				_ = req.Reply(true, nil)
@@ -316,8 +333,39 @@ func (s *Server) session(ctx context.Context, ch ssh.Channel, requests <-chan *s
 	case <-time.After(30 * time.Second):
 		return
 	}
-	code := s.attach(ctx, ch, device, p)
+	code := s.attach(ctx, ch, win, device, p)
 	_ = exitStatus(ch, code)
+}
+
+// window is the size of the user's terminal as their SSH client tells it.
+type window struct {
+	mu         sync.Mutex
+	cols, rows int
+	// joined says that the size counted once (see resize).
+	joined bool
+	// changed gets a value when the size changes.
+	changed chan struct{}
+}
+
+func (w *window) set(cols, rows uint32) {
+	w.mu.Lock()
+	w.cols, w.rows = int(min(cols, 1<<16)), int(min(rows, 1<<16))
+	w.mu.Unlock()
+	select {
+	case w.changed <- struct{}{}:
+	default:
+	}
+}
+
+// resize gives the console the size of the user's terminal, when theirs
+// counts. The first time a program on the whole screen is drawn afresh,
+// since the user has only the end of what it printed.
+func (w *window) resize(t *target.Target, console string, a target.Actor) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.cols > 0 && t.Resize(a, console, w.cols, w.rows, !w.joined) == nil {
+		w.joined = true
+	}
 }
 
 func exitStatus(ch ssh.Channel, code uint32) error {
@@ -357,7 +405,7 @@ func (s *Server) lookup(device string, actor target.Actor) (*target.Target, *str
 // would arrive as keystrokes.
 var queries = regexp.MustCompile(`\x1b\[(?:[0-9]*n|[>=]?[0-9]*c|\?[0-9;]*\$p)`)
 
-func (s *Server) attach(ctx context.Context, ch ssh.Channel, device string, p auth.Principal) uint32 {
+func (s *Server) attach(ctx context.Context, ch ssh.Channel, win *window, device string, p auth.Principal) uint32 {
 	// Taken before the user is looked up, so no change after the lookup
 	// goes unnoticed. The output loop takes the next one as soon as this
 	// one fires, before it looks the user up again: a channel taken
@@ -396,8 +444,10 @@ func (s *Server) attach(ctx context.Context, ch ssh.Channel, device string, p au
 
 	ring := console.Ring()
 	_, end := ring.Bounds()
-	history, pos, _ := ring.ReadFrom(max(0, end-replayBytes), replayBytes)
-	if err := write(queries.ReplaceAll(history, nil)); err != nil {
+	from := max(0, end-replayBytes)
+	before := console.ScreenBefore(from)
+	history, pos, _ := ring.ReadFrom(from, replayBytes)
+	if err := write(append(before, queries.ReplaceAll(history, nil)...)); err != nil {
 		return 0
 	}
 
@@ -454,6 +504,10 @@ func (s *Server) attach(ctx context.Context, ch ssh.Channel, device string, p au
 					_ = ch.Close()
 					return
 				}
+			case <-win.changed:
+				if now, ok := s.current(p); ok {
+					win.resize(t, console.Name(), now)
+				}
 			case <-changed:
 			case <-evCh:
 			}
@@ -479,31 +533,31 @@ func (s *Server) attach(ctx context.Context, ch ssh.Channel, device string, p au
 		data := buf[:n]
 		if menu {
 			menu = false
-			if quit := s.menuChoice(ctx, ch, &wmu, t, console.Name(), actor, data[0]); quit {
+			if quit := s.menuChoice(ctx, ch, win, &wmu, t, console.Name(), actor, data[0]); quit {
 				return 0
 			}
 			data = data[1:]
 		}
 		if i := bytes.IndexByte(data, MenuKey); i >= 0 {
-			s.send(ctx, ch, &wmu, t, console.Name(), actor, data[:i], &lastDenied)
+			s.send(ctx, ch, win, &wmu, t, console.Name(), actor, data[:i], &lastDenied)
 			menu = true
 			wmu.Lock()
 			_, _ = io.WriteString(ch, "\r\n\x1b[36m[benchhub] t: take this console · w: take the whole board · r: release · b: break · c: connect · d: disconnect · q: quit · any other key: back\x1b[0m\r\n")
 			wmu.Unlock()
 			if rest := data[i+1:]; len(rest) > 0 {
 				menu = false
-				if quit := s.menuChoice(ctx, ch, &wmu, t, console.Name(), actor, rest[0]); quit {
+				if quit := s.menuChoice(ctx, ch, win, &wmu, t, console.Name(), actor, rest[0]); quit {
 					return 0
 				}
 			}
 			continue
 		}
-		s.send(ctx, ch, &wmu, t, console.Name(), actor, data, &lastDenied)
+		s.send(ctx, ch, win, &wmu, t, console.Name(), actor, data, &lastDenied)
 	}
 }
 
 // send types data on the console with the browser's rules.
-func (s *Server) send(ctx context.Context, ch ssh.Channel, wmu *sync.Mutex, t *target.Target, console string, actor target.Actor, data []byte, lastDenied *time.Time) {
+func (s *Server) send(ctx context.Context, ch ssh.Channel, win *window, wmu *sync.Mutex, t *target.Target, console string, actor target.Actor, data []byte, lastDenied *time.Time) {
 	if len(data) == 0 {
 		return
 	}
@@ -513,6 +567,10 @@ func (s *Server) send(ctx context.Context, ch ssh.Channel, wmu *sync.Mutex, t *t
 		}
 	}
 	err := t.Write(ctx, actor, console, data, target.WriteOptions{AutoAcquire: true, Quiet: true})
+	if err == nil {
+		// Whoever types sees the console in their own size.
+		win.resize(t, console, actor)
+	}
 	if err == nil || time.Since(*lastDenied) < 3*time.Second {
 		return
 	}
@@ -531,7 +589,7 @@ func (s *Server) send(ctx context.Context, ch ssh.Channel, wmu *sync.Mutex, t *t
 }
 
 // menuChoice runs one menu command; it reports whether to quit.
-func (s *Server) menuChoice(ctx context.Context, ch ssh.Channel, wmu *sync.Mutex, t *target.Target, console string, actor target.Actor, key byte) bool {
+func (s *Server) menuChoice(ctx context.Context, ch ssh.Channel, win *window, wmu *sync.Mutex, t *target.Target, console string, actor target.Actor, key byte) bool {
 	wmu.Lock()
 	defer wmu.Unlock()
 	switch key {
@@ -577,7 +635,7 @@ func (s *Server) menuChoice(ctx context.Context, ch ssh.Channel, wmu *sync.Mutex
 		// Ctrl-] twice sends a literal Ctrl-].
 		wmu.Unlock()
 		var last time.Time
-		s.send(ctx, ch, wmu, t, console, actor, []byte{MenuKey}, &last)
+		s.send(ctx, ch, win, wmu, t, console, actor, []byte{MenuKey}, &last)
 		wmu.Lock()
 	}
 	return false

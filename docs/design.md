@@ -158,6 +158,15 @@ When a reader falls more than a ring behind, the read reports how many bytes wer
 
 Agents get text with ANSI escape sequences, carriage returns and other control characters removed. Matching runs on that clean text, while results still point at raw offsets.
 
+## The size of a terminal
+
+A serial line has no size, but an SSH session has: `tmux`, `vi` and `top` draw for the columns and rows they are told. A page sends the size of its terminal after the replay and whenever it changes, and so do benchhub's own SSH server and `benchhub attach`; `target.Resize` decides whose counts, because one session has one size:
+
+- Whoever works on the console: while a person holds it, nobody else's window counts, and every key typed brings the typist's size back. Of the windows on a free console, the last one looked at counts.
+- An agent has no window. While it holds the console the window of a person who watches counts, but the terminal stays at least 160 columns wide, since `ps` and the like cut their lines at the edge.
+
+`stream.Console` keeps the size and gives it to the next session. It also follows the modes that a program sets in the terminal (`stream.screen`): the alternate screen, the mouse, the hidden cursor. A new viewer gets those that were set before its replay begins, and a program on the whole screen is made to draw itself afresh, by a size one row smaller for a moment. When a session ends under such a program, benchhub takes the modes back in the output, or the next login would be drawn over what `tmux` left.
+
 ## Writing: human-first control
 
 Each resource of a target (a console, or `board`) is free or held by one caller (`target.Actor`): this hub's owner (kind `human`), one of its agents (kind `agent`, with the agent's ID), or the owner or an agent of another hub (with that hub's ID in `OriginID` and its name in `Origin`). `Actor.Same` compares the kind, the agent's ID and the hub's ID, never names, so a renamed agent or hub keeps what it holds and two agents of one name on two hubs are two holders. The target as a whole is `free`, `human` or `agent` when one caller holds all of it, and `partial` when anything else is held (`target.Control`, in `internal/target/control.go`; the design is in [the per-console control spec](superpowers/specs/2026-12-05-console-control-design.md)). What a caller may do on a target is a level (`internal/target/access.go`):

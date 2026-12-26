@@ -5,6 +5,7 @@ import (
 	"embed"
 	"io/fs"
 	"net/http"
+	"strings"
 )
 
 //go:embed static
@@ -25,6 +26,11 @@ func Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", csp)
 		w.Header().Set("Cache-Control", "no-cache")
+		if strings.HasSuffix(r.URL.Path, ".woff2") {
+			// The page itself must be current after an update. The font
+			// hardly ever changes and is larger than all the rest.
+			w.Header().Set("Cache-Control", "max-age=604800")
+		}
 		fileServer.ServeHTTP(w, r)
 	})
 }

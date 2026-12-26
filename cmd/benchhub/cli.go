@@ -576,6 +576,7 @@ func (c *cli) attach(ctx context.Context, cl *client.Client, device, console str
 	}
 	notice("%s/%s: Ctrl+] then q quits, t takes this console, w the whole board, r releases, b sends a break", device, console)
 
+	go c.sendSize(ctx, s)
 	keys := make(chan error, 1)
 	go func() { keys <- c.sendKeys(ctx, s) }()
 	out := make(chan error, 1)
@@ -615,6 +616,31 @@ func (c *cli) attach(ctx context.Context, cl *client.Client, device, console str
 	}
 	notice("detached")
 	return exitOK
+}
+
+// sendSize keeps the console as large as the terminal it is shown in. It
+// looks now and then, because Windows has no signal for a changed size.
+func (c *cli) sendSize(ctx context.Context, s *client.Session) {
+	f, ok := c.stdout.(*os.File)
+	if !ok {
+		return
+	}
+	check := time.NewTicker(500 * time.Millisecond)
+	defer check.Stop()
+	var cols, rows int
+	for {
+		if w, h, err := term.GetSize(int(f.Fd())); err == nil && (w != cols || h != rows) {
+			cols, rows = w, h
+			if s.Size(ctx, w, h) != nil {
+				return
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-check.C:
+		}
+	}
 }
 
 // sendKeys forwards the keyboard until the user quits or stdin ends.

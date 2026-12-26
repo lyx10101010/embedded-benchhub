@@ -16,7 +16,7 @@
   // Replies the terminal emulator generates on its own (cursor position,
   // device attributes, ...). They only reach the device while we hold
   // control, and never while history is replayed.
-  const REPORT = /^\x1b\[(?:\d+;\d+R|[?>][\d;]*c|\d*n|[IO])$/;
+  const REPORT = /^\x1b(?:\[(?:\??\d+;\d+R|[?>][\d;]*c|\??\d*n|\??[\d;]+\$y|[IO])|\]\d+;[^\x07\x1b]*(?:\x07|\x1b\\)|P[^\x1b]*\x1b\\)$/;
 
   // Prompt presets for console_exec. They match the prompt at the very end
   // of the output, not at the start of a line: a command whose output has no
@@ -5066,6 +5066,17 @@
     return s;
   })();
 
+  // The last but one has only the symbols of shell prompts (see app.css).
+  let termFont = 'ui-monospace, "Cascadia Mono", "SF Mono", Consolas, "DejaVu Sans Mono", "benchhub symbols", monospace';
+  // It loads when the first symbol is shown, and xterm.js has measured that
+  // symbol in another font by then, so the rest of its line is off. A font
+  // of another name makes it measure again.
+  document.fonts.addEventListener("loadingdone", (e) => {
+    if (!e.fontfaces.some((f) => f.family.includes("benchhub symbols"))) return;
+    termFont += ", monospace";
+    for (const p of state.panes) p.term.options.fontFamily = termFont;
+  });
+
   function saveTermSettings() {
     remember(TERM_KEY, JSON.stringify(termSettings));
   }
@@ -5417,7 +5428,7 @@
     const term = (p.term = new Terminal({
       cursorBlink: true,
       scrollback: 10000,
-      fontFamily: 'ui-monospace, "Cascadia Mono", "SF Mono", Consolas, "DejaVu Sans Mono", monospace',
+      fontFamily: termFont,
       fontSize: termSettings.fontSize,
       // The search addon marks its matches with decorations.
       allowProposedApi: true,
@@ -5471,6 +5482,7 @@
       typingAtTerm = true;
       $("focus-hint").hidden = true;
       focusPane(p);
+      p.tellSize(); // another page may have changed it meanwhile
     });
     p.el.addEventListener("pointerdown", () => focusPane(p));
     p.box.addEventListener("mousedown", (e) => (selectingIn = e.button === 0 ? p : null), true);
@@ -5512,6 +5524,17 @@
     };
     const resized = new ResizeObserver(() => requestAnimationFrame(p.fitNow));
     resized.observe(p.body);
+    // tellSize gives the device's terminal the size of this one, so that
+    // tmux, vi or top fill it. The hub decides whose size counts, and a
+    // page nobody looks at does not ask.
+    p.tellSize = () => {
+      if (p.live && !p.replaying && !document.hidden) p.send({ type: "size", cols: term.cols, rows: term.rows });
+    };
+    let sizing = 0;
+    term.onResize(() => {
+      clearTimeout(sizing);
+      sizing = setTimeout(p.tellSize, 100);
+    });
 
     // connect opens the stream of the pane's console. Every call supersedes
     // earlier ones: a generation number makes sure only the latest socket
@@ -5634,7 +5657,10 @@
           p.setPort(m.status);
           break;
         case "live":
-          term.write("", () => (p.replaying = false));
+          term.write("", () => {
+            p.replaying = false;
+            p.tellSize();
+          });
           break;
         case "status":
           p.setPort(m.status);
@@ -5685,6 +5711,10 @@
     };
     return p;
   }
+
+  document.addEventListener("visibilitychange", () => {
+    for (const p of state.panes) p.tellSize();
+  });
 
   // reloadPanes opens the panes afresh after the device was changed or
   // removed: its consoles may have changed.

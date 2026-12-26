@@ -89,6 +89,47 @@ func (t *Target) Break(ctx context.Context, a Actor, console string, d time.Dura
 	return nil
 }
 
+// agentCols is how wide an agent's terminal is at least: programs such as
+// ps cut their lines at its edge, and an agent has no window to widen.
+const agentCols = 160
+
+// Sizes a terminal may have; a window that is being laid out may claim
+// anything.
+const (
+	minCols, maxCols = 10, 1000
+	minRows, maxRows = 3, 500
+)
+
+// Resize makes the terminal of console as large as the window a sees it
+// in (see stream.Console.Resize). One terminal has one size, so whoever
+// works on the console decides: while another person holds it, a does not.
+// An agent that holds it has no window, so a's counts, but keeps
+// agentCols. ErrUnsupported means a console without a size, such as a
+// serial line.
+func (t *Target) Resize(a Actor, console string, cols, rows int, redraw bool) error {
+	spec, err := t.liveSpec(console)
+	if err != nil {
+		return err
+	}
+	name := spec.Console.Name()
+	if err := t.mayOperate(a, name); err != nil {
+		return err
+	}
+	if cols < minCols || cols > maxCols || rows < minRows || rows > maxRows {
+		return fmt.Errorf("a terminal of %d columns and %d rows is not possible", cols, rows)
+	}
+	t.mu.Lock()
+	h := t.holders[name]
+	t.mu.Unlock()
+	if h != nil && !h.actor.Same(a) {
+		if h.actor.Kind != KindAgent {
+			return &HeldError{Resource: name, Holder: h.actor, Since: h.since}
+		}
+		cols = max(cols, agentCols)
+	}
+	return spec.Console.Resize(cols, rows, redraw)
+}
+
 // SetLines changes DTR and/or RTS.
 func (t *Target) SetLines(ctx context.Context, a Actor, console string, dtr, rts *bool) error {
 	spec, err := t.liveSpec(console)

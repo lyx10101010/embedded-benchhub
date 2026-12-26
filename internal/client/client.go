@@ -628,6 +628,12 @@ func (s *Session) Input(ctx context.Context, data []byte) error {
 	return s.send(ctx, map[string]any{"type": "input", "data": string(data)})
 }
 
+// Size tells the size of the terminal the session is shown in, which an SSH
+// console takes on. An older server ignores it.
+func (s *Session) Size(ctx context.Context, cols, rows int) error {
+	return s.send(ctx, map[string]any{"type": "size", "cols": cols, "rows": rows})
+}
+
 // scope is the WebSocket scope of an operation on this session's console
 // or on the whole board.
 func scope(wholeBoard bool) string {
