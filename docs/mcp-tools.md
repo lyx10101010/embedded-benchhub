@@ -67,7 +67,7 @@ Control is held per console. A tool that writes to a console needs that console.
 | `console_get_file` | its console | Read the file at `path` of a Linux board over an SSH console: text as text, anything else as base64, with its size and md5. At most `max_bytes` (64 KiB by default, 1 MiB at most); larger files over REST. |
 | `serial_flash` (Serial flash group) | the whole board | Program a chip through its serial console with the console's flashing tool (esptool for ESP32), then reset it. `files` lists up to 16 files, each with `file_id` (or `content_base64` and `file_name`) and its flash offset `address`; `erase_all` wipes the flash first, or with no files only erases. The console is closed while the tool runs. The result says where the new firmware's output starts. See [esp32.md](esp32.md). |
 | `esptool` (Serial flash group) | the whole board | Run esptool or espefuse (`program`) on a console that has esptool as its flashing tool, with the agent's own `args`: eFuses, encrypted writes, reading the flash or the chip's security state. benchhub puts `--port` first, and the device's `--chip` and (for esptool) `--baud` when `args` give none. Arguments name files by their name alone: `files` puts uploads (`file_id`, or `content_base64` with `file_name`; `name` renames one) in the run's own folder, and the files the program writes there come back with a `file_id`, small ones inline. `--port`, paths, drives, Windows device names, `@file` and espefuse's `execute_scripts` are refused. `reset: true` resets the chip once the console is open again, after `--after no_reset`. Runs to completion like `serial_flash`. See [esp32.md](esp32.md#running-esptool-and-espefuse-yourself). |
-| `get_log` | no | The session log of a day: output, keys sent and by whom, control changes. The reply holds at most `max_bytes` (16384 by default), newest kept, and says how many earlier entries it left out: one output entry can hold minutes of output. `skip_output` leaves the output out, to see only keys, control changes and port events. |
+| `get_log` | no | The session log of a day: output, keys sent and by whom, control changes. The reply holds at most `max_bytes` (16384 by default), newest kept, and says how many earlier entries it left out: one output entry can hold minutes of output. `skip_output` leaves the output out, to see only keys, control changes and port events. It also searches several boards over days: see [Searching the log](#searching-the-log). |
 
 Waits default to 10 s and are capped at 120 s per call. A read returns at most 256 KiB, 16 KiB by default.
 
@@ -88,6 +88,35 @@ The owner can write notes on a board, in the **General** tab of its page or as `
 - They have at most 2000 characters, because the agent reads them each time it takes control.
 - They are advice, not a lock: benchhub does not stop a call that goes against them.
 - A board of another hub shows its notes when that hub runs a version that has them.
+
+### Searching the log
+
+The session log has every line of every board with its time, so what happened during a long test can be asked afterwards instead of watched. With any of `pattern`, `since`, `until`, `with` or `count`, `get_log` searches it:
+
+| Argument | Meaning |
+|---|---|
+| `pattern` | A regular expression, matched line by line without escape sequences. Only the output lines it matches are returned. Without it, everything in that time is: output, keys, control changes. |
+| `since`, `until` | How long ago (`90m`, `8h`, `2d`), a time of the last 24 hours (`14:05`), or a day and time (`2026-01-02 14:05`), by the clock of the hub that has the board. `since` defaults to the start of the day, `until` to now; at most 31 days apart. |
+| `with` | More boards, each `board` or `board:console`, merged with `target` by time. All of them must be on the same hub, because the clocks of two PCs differ. |
+| `count` | Count the matching lines instead of listing them: for each console, and each text that the pattern's first group matched, how many there were, the first and the last. |
+
+For example, how many packets a node sent and a gateway received in two hours:
+
+```
+get_log  target: "node"  with: ["gateway:shell"]  since: "2h"  pattern: "\"ev\":\"(tx|rx)\""  count: true
+
+node, gateway:shell, 2026-01-02 14:03:10 to 2026-01-02 16:03:10 (hub time, UTC+08:00)
+ports, connections, power and flashing:
+  15:12:45.002 node:uart0 port closed: read /dev/ttyUSB0: input/output error
+  15:12:47.310 node:uart0 port opened
+1439 matching lines:
+node:uart0     tx  721  first 14:03:12.120  last 16:03:02.881
+gateway:shell  rx  718  first 14:03:14.034  last 16:03:04.790
+```
+
+- Whatever interrupted a board's output in that time is always listed, and so is a board without any output, so that "nothing found" is not mistaken for "nothing happened".
+- A line has the time of its end, to the millisecond, as the bench's PC received it.
+- The newest lines are kept when there are more than `limit` (200) or `max_bytes` allow; `count` always covers them all.
 
 ### Debug probe tools
 
@@ -178,7 +207,7 @@ When the bench's hub is linked to other hubs ([mesh.md](mesh.md)), the agent use
 | `continuation_prompt` | The shell shows `>`: it holds an unfinished line (an unclosed quote, or a line it cut at about 500 characters) and would take new input as the rest of it. | Send `\x03`, or pass `interrupt: true`; shorten or fix the command. On a device whose own prompt is `>`, set the console's prompt to match it, or pass `prompt`. |
 | `not_connected` | The board is connected but this console's port is closed (unplugged, or in use by another program). A flash or erase started while the board is being disconnected is refused with this code too. | Check the console's `state` and `last_error` in `list_targets`; `connecting` and `reconnecting` resolve within seconds. |
 | `not_taking_input` | The device took nothing written to it for a few seconds, and the write was given up. Typically a USB serial port that the firmware only prints to and never reads, such as ESP-IDF's secondary console on an ESP32's USB-Serial-JTAG port. HTTP 504. | Type on the console the firmware reads (often the UART), or change the firmware to read this port. |
-| `unsupported` | The port lacks the feature: for example a break on an SSH console, or a file copied over a serial console (files go over SSH consoles only), or a board whose SSH server does not run commands. | — |
+| `unsupported` | The port lacks the feature: for example a break on an SSH console, or a file copied over a serial console (files go over SSH consoles only), or a board whose SSH server does not run commands. Also for a hub that is too old for what was asked ("lab-b cannot search its log yet; update it"). | — |
 | `not_found` | Unknown board or console, a board hidden from you (access `none`), or an unknown upload id. | Check `list_targets`; upload the file again. |
 | `removed` | The device was removed or reconfigured while the call ran. | Check `list_targets` and start again. |
 | `bad_request` | The call itself is wrong: a missing or malformed argument, or a Bluetooth tool given another hub's board. | Fix the call. |
@@ -270,6 +299,7 @@ Every tool has a REST endpoint under `/api/v1/targets/{target}`. For a board of 
 | `POST /api/v1/ble/devices/{address}/subscribe` | `{"characteristic": "…", "off": false}` |
 | `GET /api/v1/ble/devices/{address}/notifications?since=0&timeout_ms=3000&idle_ms=` | → `{"items", "next", "lost"}` |
 | `GET …/events?since=`, `GET …/log?day=&console=&limit=` | |
+| `GET …/log?pattern=&since=&until=&with=&console=&limit=&skip_output=` | A search, with any of `pattern`, `since`, `until` or `with` (repeat it for more boards) → `{"from", "to", "total", "lines", "groups", "ungrouped", "events", "event_total", "silent", "warnings"}`; `groups` are the counts |
 | `GET …/probe` | |
 | `POST …/probe/files?name=app.hex` | the file itself → `{"id", "name", "size", "sha256"}` |
 | `POST …/probe/flash` | `{"file_id": "…", "address": "0x0"}` → `{"ok", "file", "log"}` |

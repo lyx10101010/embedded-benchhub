@@ -795,11 +795,8 @@ func ReadLog(l *audit.Log, t *target.Target, a target.Actor, q audit.Query) ([]a
 			return nil, err
 		}
 	}
-	also := q.Allow
-	q.Allow = func(e audit.Entry) bool {
-		return (also == nil || also(e)) && t.MayRead(a, e.Console) == nil &&
-			t.MaySee(a, target.Event{Kind: e.Kind, Console: e.Console, Resources: e.Resources})
-	}
+	also, may := q.Allow, mayReadEntry(t, a)
+	q.Allow = func(e audit.Entry) bool { return (also == nil || also(e)) && may(e) }
 	return l.Read(q)
 }
 
@@ -819,6 +816,10 @@ func (s *Server) log(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
+	if q.Has("since") || q.Has("until") || q.Has("pattern") || q.Has("with") {
+		s.searchLog(w, r, t, limit)
+		return
+	}
 	entries, err := ReadLog(l, t, actor(r), audit.Query{Day: q.Get("day"), Console: q.Get("console"), Limit: limit})
 	if err != nil {
 		writeErr(w, err)

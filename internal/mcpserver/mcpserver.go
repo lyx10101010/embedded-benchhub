@@ -434,7 +434,7 @@ func (t *tools) registerLine(s *mcp.Server) {
 // registerLog adds the session log tool.
 func (t *tools) registerLog(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "get_log", Annotations: ro(),
-		Description: "Read the session log: received output, keys sent (and by whom) and control changes, for today or a given day."}, t.getLog)
+		Description: "Read the session log: received output, keys sent (and by whom) and control changes, for today or a given day. It also searches: pattern, since, until and with find lines of one or several boards over days, in the order of time, and count tells how many of each instead, which suits a long test."}, t.getLog)
 }
 
 type empty struct{}
@@ -986,11 +986,17 @@ func (t *tools) config(ctx context.Context, req *mcp.CallToolRequest, in configI
 }
 
 type logIn struct {
-	where
-	Day        string `json:"day,omitempty" jsonschema:"YYYY-MM-DD; defaults to today"`
-	Limit      int    `json:"limit,omitempty" jsonschema:"return only the last N entries (default 200)"`
-	MaxBytes   int    `json:"max_bytes,omitempty" jsonschema:"maximum bytes to return, newest kept (default 16384, max 262144)"`
-	SkipOutput bool   `json:"skip_output,omitempty" jsonschema:"leave out received output, to see keys sent, control changes and port events"`
+	Target     string   `json:"target,omitempty" jsonschema:"board name, or hub/board for a board of another hub; may be omitted when this hub has only one board"`
+	Console    string   `json:"console,omitempty" jsonschema:"only this console; left out, all of them"`
+	Day        string   `json:"day,omitempty" jsonschema:"YYYY-MM-DD; defaults to today"`
+	Since      string   `json:"since,omitempty" jsonschema:"start of a search: how long ago (90m, 8h, 2d), a time (14:05) or a day and time (2026-01-02 14:05), by the hub's clock; at most 31 days"`
+	Until      string   `json:"until,omitempty" jsonschema:"end of a search, written like since (default now)"`
+	Pattern    string   `json:"pattern,omitempty" jsonschema:"regular expression; return only the output lines it matches"`
+	Count      bool     `json:"count,omitempty" jsonschema:"count the matching lines instead of listing them: for each console and each text of the pattern's first group, how many, the first and the last time"`
+	With       []string `json:"with,omitempty" jsonschema:"more boards of the same hub, each board or board:console, merged with target by time"`
+	Limit      int      `json:"limit,omitempty" jsonschema:"return only the last N entries (default 200)"`
+	MaxBytes   int      `json:"max_bytes,omitempty" jsonschema:"maximum bytes to return, newest kept (default 16384, max 262144)"`
+	SkipOutput bool     `json:"skip_output,omitempty" jsonschema:"leave out received output, to see keys sent, control changes and port events"`
 }
 
 // logText formats session log entries, newest last, in at most max bytes:
@@ -1029,7 +1035,7 @@ func logText(entries []audit.Entry, max int) string {
 	return fmt.Sprintf("(%d earlier entries left out; pass skip_output, a smaller limit or a larger max_bytes)\n%s", first, body)
 }
 
-func (t *tools) getLog(_ context.Context, req *mcp.CallToolRequest, in logIn) (*mcp.CallToolResult, any, error) {
+func (t *tools) getLog(ctx context.Context, req *mcp.CallToolRequest, in logIn) (*mcp.CallToolResult, any, error) {
 	who, err := principalFrom(req)
 	if err != nil {
 		return nil, nil, err
@@ -1046,6 +1052,9 @@ func (t *tools) getLog(_ context.Context, req *mcp.CallToolRequest, in logIn) (*
 	if l == nil {
 		return text("no session log for this target"), nil, nil
 	}
+	if in.Since != "" || in.Until != "" || in.Pattern != "" || in.Count || len(in.With) > 0 {
+		return t.searchLog(ctx, a, tg, in)
+	}
 	q := audit.Query{Day: in.Day, Console: in.Console, Limit: in.Limit}
 	if in.SkipOutput {
 		q.Allow = func(e audit.Entry) bool { return e.Kind != "rx" }
@@ -1057,14 +1066,15 @@ func (t *tools) getLog(_ context.Context, req *mcp.CallToolRequest, in logIn) (*
 	if len(entries) == 0 {
 		return text(logWarning(l) + "no entries"), nil, nil
 	}
-	max := in.MaxBytes
+	return text(logWarning(l) + logText(entries, logBytes(in.MaxBytes))), nil, nil
+}
+
+// logBytes is how large a log reply may be when asked for max bytes.
+func logBytes(max int) int {
 	if max <= 0 {
-		max = 16384
+		return 16384
 	}
-	if max > 262144 {
-		max = 262144
-	}
-	return text(logWarning(l) + logText(entries, max)), nil, nil
+	return min(max, 262144)
 }
 
 // logWarning is a line for the top of a reply when l is not being written:

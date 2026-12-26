@@ -187,29 +187,41 @@ func (t *tools) forward(next mcp.MethodHandler) mcp.MethodHandler {
 		if err != nil {
 			return nil, err
 		}
+		if err := withArg(args, hub, self, name); err != nil {
+			return toolErrResult(err), nil
+		}
 		raw, err := withTarget(args, board)
 		if err != nil {
 			return toolErrResult(err), nil
 		}
 		res := t.send(ctx, who, hub, tool, raw)
-		if _, core := args["core"]; core && refusedCore(res) {
-			// A hub from before cores refuses the argument it does not
-			// know, so nothing ran there.
+		// An older hub refuses an argument it does not know, so nothing ran
+		// there.
+		switch {
+		case refusedArg(res, args, "core"):
 			return errorResult("no_such_core", hub+" does not support cores; update it"), nil
+		case tool == "get_log" && refusedArg(res, args, "since", "until", "pattern", "count", "with"):
+			return errorResult("unsupported", hub+" cannot search its log yet; update it, or read a day at a time with day and limit"), nil
 		}
 		return res, nil
 	}
 }
 
-// refusedCore tells whether a hub refused a call for its core argument,
-// as one from before cores does.
-func refusedCore(res *mcp.CallToolResult) bool {
+// refusedArg tells whether a hub refused a call for one of names, which
+// args has, as one from before that argument does.
+func refusedArg(res *mcp.CallToolResult, args map[string]json.RawMessage, names ...string) bool {
 	if res == nil || !res.IsError {
 		return false
 	}
 	for _, c := range res.Content {
-		if tc, ok := c.(*mcp.TextContent); ok && strings.Contains(tc.Text, "additional properties") && strings.Contains(tc.Text, `"core"`) {
-			return true
+		tc, ok := c.(*mcp.TextContent)
+		if !ok || !strings.Contains(tc.Text, "additional properties") {
+			continue
+		}
+		for _, name := range names {
+			if _, given := args[name]; given && strings.Contains(tc.Text, `"`+name+`"`) {
+				return true
+			}
 		}
 	}
 	return false

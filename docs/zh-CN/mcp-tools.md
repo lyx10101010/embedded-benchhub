@@ -67,7 +67,7 @@ agent 拿到的每个工具都占它的上下文，用不用都一样。43 个�
 | `console_get_file` | 该控制台 | 通过 SSH 控制台读 Linux 板子上 `path` 处的文件：文本按文本返回，其他按 base64 返回，附带大小和 md5。最多 `max_bytes`（默认 64 KiB，最多 1 MiB）；更大的文件走 REST。 |
 | `serial_flash`（串口烧录组） | 整块板 | 用控制台配置的烧录工具（ESP32 用 esptool）通过串口烧录芯片，然后复位。`files` 最多 16 个文件，每个带 `file_id`（或 `content_base64` 和 `file_name`）和 flash 偏移 `address`；`erase_all` 先擦除整个 flash，不给文件时只擦除。工具运行期间控制台关闭。结果里给出新固件输出的起始位置。见 [esp32.md](esp32.md)。 |
 | `esptool`（串口烧录组） | 整块板 | 在烧录工具是 esptool 的控制台上，用 agent 自己的参数 `args` 运行 esptool 或 espefuse（`program`）：读写 eFuse、加密写入、读 flash 或芯片的安全状态。benchhub 在最前面加上 `--port`，`args` 没给时再加上设备设置里的 `--chip` 和（只对 esptool）`--baud`。参数里的文件只写文件名：`files` 把上传的文件（`file_id`，或 `content_base64` 加 `file_name`；`name` 可以改名）放进这次运行自己的目录，程序在那里写出的文件带着 `file_id` 返回，小文件直接附上内容。`--port`、路径、盘符、Windows 设备名、`@file` 和 espefuse 的 `execute_scripts` 都会被拒绝。带 `--after no_reset` 时，`reset: true` 会在控制台重新打开后复位芯片。和 `serial_flash` 一样，开始后会跑完。见 [esp32.md](esp32.md#自己运行-esptool-和-espefuse)。 |
-| `get_log` | 否 | 某一天的会话日志：输出、谁发了哪些按键、控制权变化。回复最多 `max_bytes` 字节（默认 16384），保留最新的，并说明前面省略了多少条：一条输出记录可能包含好几分钟的输出。`skip_output` 不要输出，只看按键、控制权变化和串口事件。 |
+| `get_log` | 否 | 某一天的会话日志：输出、谁发了哪些按键、控制权变化。回复最多 `max_bytes` 字节（默认 16384），保留最新的，并说明前面省略了多少条：一条输出记录可能包含好几分钟的输出。`skip_output` 不要输出，只看按键、控制权变化和串口事件。还能跨天搜索多块板子，见[搜索日志](#搜索日志)。 |
 
 等待默认 10 秒，每次调用最多 120 秒。一次读取最多返回 256 KiB，默认 16 KiB。
 
@@ -88,6 +88,35 @@ agent 同时发出几个调用，客户端也可能一个接一个地执行。Cl
 - 最多 2000 个字，因为 agent 每次接管都要读一遍。
 - 它只是提醒，不是锁：违反说明的调用，benchhub 不会拦。
 - 别的 hub 的板子，要那个 hub 的版本支持操作说明才能看到。
+
+### 搜索日志
+
+会话日志里有每块板子的每一行输出和时间，所以长时间测试里发生了什么，可以事后再查，不用一直盯着。只要带上 `pattern`、`since`、`until`、`with`、`count` 中的任何一个，`get_log` 就会搜索日志：
+
+| 参数 | 含义 |
+|---|---|
+| `pattern` | 正则表达式，去掉颜色等控制符后逐行匹配，只返回匹配的输出行。不写就返回这段时间里的全部内容：输出、按键、控制权变化。 |
+| `since`、`until` | 多久以前（`90m`、`8h`、`2d`），最近 24 小时内的某个时间（`14:05`），或日期加时间（`2026-01-02 14:05`），都按板子所在 hub 的时钟。`since` 默认是当天零点，`until` 默认是现在；最多相隔 31 天。 |
+| `with` | 一起看的其他板子，写成 `板子` 或 `板子:控制台`，和 `target` 按时间合并。它们必须在同一个 hub 上，因为两台电脑的时钟对不齐。 |
+| `count` | 只统计，不列出匹配的行：按控制台和正则第一个括号匹配到的内容分组，给出次数、第一次和最后一次的时间。 |
+
+例如，两小时里节点发了多少包、网关收到多少包：
+
+```
+get_log  target: "node"  with: ["gateway:shell"]  since: "2h"  pattern: "\"ev\":\"(tx|rx)\""  count: true
+
+node, gateway:shell, 2026-01-02 14:03:10 to 2026-01-02 16:03:10 (hub time, UTC+08:00)
+ports, connections, power and flashing:
+  15:12:45.002 node:uart0 port closed: read /dev/ttyUSB0: input/output error
+  15:12:47.310 node:uart0 port opened
+1439 matching lines:
+node:uart0     tx  721  first 14:03:12.120  last 16:03:02.881
+gateway:shell  rx  718  first 14:03:14.034  last 16:03:04.790
+```
+
+- 这段时间里让板子输出中断的事情总会列出来，完全没有输出的板子也会点名，这样不会把“没找到”当成“没发生”。
+- 每行的时间是工作台电脑收到行尾的时间，精确到毫秒。
+- 行数超过 `limit`（200）或 `max_bytes` 时保留最新的；`count` 总是统计全部。
 
 ### 调试探针工具
 
@@ -178,7 +207,7 @@ curl -H "Authorization: Bearer <agent token>" --data-binary @build/zephyr/zephyr
 | `continuation_prompt` | shell 显示 `>`：它有一行没输完（引号没闭合，或者一行超过约 500 个字符被截断），会把新的输入当作这一行的剩余部分。 | 发 `\x03`，或者传 `interrupt: true`；缩短或改正命令。如果设备自己的提示符就是 `>`，把控制台的提示符设成与之匹配，或者传 `prompt`。 |
 | `not_connected` | 板子已连接，但这个控制台的端口是关着的（被拔掉，或者被别的程序占用）。板子正在断开时开始的烧录或擦除，也会以这个代码被拒绝。 | 在 `list_targets` 里看控制台的 `state` 和 `last_error`；`connecting` 和 `reconnecting` 几秒内就会有结果。 |
 | `not_taking_input` | 设备几秒内什么都没收，写入被放弃。典型情况是固件只往这个 USB 串口输出、从不读取，例如 ESP-IDF 在 ESP32 的 USB-Serial-JTAG 口上的副控制台。HTTP 504。 | 在固件读取的那个控制台上输入（通常是 UART），或者改固件让它读这个口。 |
-| `unsupported` | 端口不支持这个功能：例如在 SSH 控制台上发 break，在串口控制台上复制文件（文件只能通过 SSH 控制台传），或者板子的 SSH 服务不执行命令。 | — |
+| `unsupported` | 端口不支持这个功能：例如在 SSH 控制台上发 break，在串口控制台上复制文件（文件只能通过 SSH 控制台传），或者板子的 SSH 服务不执行命令。对方 hub 版本太旧、还没有这个功能时也返回它（"lab-b cannot search its log yet; update it"）。 | — |
 | `not_found` | 板子或控制台不存在，板子对你不可见（权限 `none`），或者上传 id 不存在。 | 查看 `list_targets`；重新上传文件。 |
 | `removed` | 调用进行期间，设备被删除或重新配置了。 | 查看 `list_targets`，重新开始。 |
 | `bad_request` | 调用本身有误：缺少参数或参数格式不对，或者对另一个 hub 的板子调用了蓝牙工具。 | 改正调用。 |
@@ -270,6 +299,7 @@ release_control
 | `POST /api/v1/ble/devices/{address}/subscribe` | `{"characteristic": "…", "off": false}` |
 | `GET /api/v1/ble/devices/{address}/notifications?since=0&timeout_ms=3000&idle_ms=` | → `{"items", "next", "lost"}` |
 | `GET …/events?since=`、`GET …/log?day=&console=&limit=` | |
+| `GET …/log?pattern=&since=&until=&with=&console=&limit=&skip_output=` | 带上 `pattern`、`since`、`until`、`with`（多块板子就重复写）中任何一个就是搜索 → `{"from", "to", "total", "lines", "groups", "ungrouped", "events", "event_total", "silent", "warnings"}`；`groups` 是统计结果 |
 | `GET …/probe` | |
 | `POST …/probe/files?name=app.hex` | 文件本身 → `{"id", "name", "size", "sha256"}` |
 | `POST …/probe/flash` | `{"file_id": "…", "address": "0x0"}` → `{"ok", "file", "log"}` |

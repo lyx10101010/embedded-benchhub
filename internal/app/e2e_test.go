@@ -110,8 +110,7 @@ func newDisconnectedBench(t *testing.T, setup ...func(*config.Config, *fakedev.D
 }
 
 func (b *bench) waitConnected() {
-	tg, _ := b.app.Registry.Get("")
-	c, _ := tg.Console("")
+	c, _ := b.app.Registry.All()[0].Console("")
 	deadline := time.Now().Add(3 * time.Second)
 	for !c.Status().Connected {
 		if time.Now().After(deadline) {

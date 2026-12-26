@@ -871,3 +871,27 @@ func TestForwardedCoreToOlderHub(t *testing.T) {
 		t.Fatalf("a main-core call to an older hub: %v %q", isErr, out)
 	}
 }
+
+// A hub from before log searches must not answer one with the plain log of
+// today.
+func TestForwardedLogSearchToOlderHub(t *testing.T) {
+	s := mcp.NewServer(&mcp.Implementation{Name: "benchhub", Version: "v0.14.0"}, nil)
+	type logIn struct {
+		Target string `json:"target,omitempty"`
+		Limit  int    `json:"limit,omitempty"`
+	}
+	mcp.AddTool(s, &mcp.Tool{Name: "get_log"}, func(context.Context, *mcp.CallToolRequest, logIn) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "today"}}}, nil, nil
+	})
+	mux := http.NewServeMux()
+	mux.Handle("/mcp", mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s },
+		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, DisableLocalhostProtection: true}))
+	srv, _ := meshEdge(t, map[string]http.Handler{"lab-old": mux})
+	out, isErr := callTool(t, srv.URL, claudeToken, "get_log", map[string]any{"target": "lab-old/dk", "since": "2h", "pattern": "x", "with": []string{"lab-old/dk2"}})
+	if !isErr || !strings.HasPrefix(out, "[unsupported] lab-old cannot search its log yet; update it") {
+		t.Fatalf("a search on an older hub: %v %q", isErr, out)
+	}
+	if out, isErr := callTool(t, srv.URL, claudeToken, "get_log", map[string]any{"target": "lab-old/dk", "limit": 5}); isErr || out != "today" {
+		t.Fatalf("a plain read on an older hub: %v %q", isErr, out)
+	}
+}

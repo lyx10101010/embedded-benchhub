@@ -206,6 +206,8 @@ Every control change, agent write, break, exec, `expect_send` and port state cha
 
 The same events, plus every received line and every write, are appended to a JSON-lines session log: `logs/<target>/<YYYY-MM-DD>.jsonl`. Each write records who sent it. Agents can read the log with `get_log`.
 
+A search (`audit.Search`, [mcp-tools.md](mcp-tools.md#searching-the-log)) reads the files of its days from the start of the first one, merges the boards by time and keeps only the newest lines and the counts, so its memory does not grow with the logs. It works on lines, which are not entries: output that pauses for 300 ms in the middle of a line is written in two, and one entry can hold many lines. It joins them first, so a pattern sees the whole line. Boards of two hubs are not merged, because nothing says how far their clocks are apart.
+
 A log that cannot be written must not look like a silent board. `audit.Log` keeps the error of the last write until one works again (`Err`), opens the file anew for the next entry, and `get_log` starts with a warning meanwhile.
 
 ## Folders that cannot be written
