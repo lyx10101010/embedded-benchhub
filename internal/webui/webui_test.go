@@ -2326,3 +2326,35 @@ func TestBoardNotes(t *testing.T) {
 		t.Error("the device editor does not load and save the notes")
 	}
 }
+
+// The owner reads on every page that benchhub cannot write to its own
+// folder, and what that loses, in every language; a folder's name and the
+// system's words are shown as plain text.
+func TestUnwritableFolderBar(t *testing.T) {
+	page, js := string(mustRead(t, "static/index.html")), string(mustRead(t, "static/app.js"))
+	head := strings.Index(page, "</header>")
+	bar := strings.Index(page, `<div id="health-bar" class="health-bar" role="alert" hidden>`)
+	first := strings.Index(page, `<section class="page"`)
+	if head < 0 || bar < head || first < bar {
+		t.Error("the health bar is not hidden between the top bar and the first page")
+	}
+	load := funcBody(t, js, "loadHealth")
+	if !strings.Contains(load, "if (!state.owner) return;") || !strings.Contains(load, `"/api/v1/admin/health"`) {
+		t.Errorf("loadHealth does not ask as the owner only:\n%s", load)
+	}
+	render := funcBody(t, js, "renderHealth")
+	if strings.Contains(render, "innerHTML") || !strings.Contains(render, "f.path") || !strings.Contains(render, "f.error") {
+		t.Errorf("renderHealth does not show the folder and the error as text:\n%s", render)
+	}
+	if !strings.Contains(funcBody(t, js, "switchLanguage"), "renderHealth()") {
+		t.Error("switching the language does not draw the health bar again")
+	}
+	if !strings.Contains(js, `if (err.code === "folder_not_writable") loadHealth();`) {
+		t.Error("a failed save does not show the health bar at once")
+	}
+	for _, l := range []string{"settings", "logs", "uploads"} {
+		if !strings.Contains(js, "\n    "+l+": () => t(") {
+			t.Errorf("app.js does not name what is lost with %q", l)
+		}
+	}
+}

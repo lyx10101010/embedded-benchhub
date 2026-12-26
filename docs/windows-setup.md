@@ -6,7 +6,7 @@ The usual setup: the board's USB-serial adapter is plugged into a Windows PC, an
 
 ## 1. Get the binary
 
-Download `benchhub-vX.Y.Z-windows-amd64.zip` from [Releases](https://github.com/lyx10101010/embedded-benchhub/releases/latest) (`windows-arm64` for an ARM PC) and unpack it into a folder of its own, for example `C:\benchhub\`. benchhub keeps its configuration (`benchhub.yaml`) and session logs (`logs\`) next to `benchhub.exe`.
+Download `benchhub-vX.Y.Z-windows-amd64.zip` from [Releases](https://github.com/lyx10101010/embedded-benchhub/releases/latest) (`windows-arm64` for an ARM PC) and unpack it into a folder of its own, for example `C:\benchhub\`. benchhub keeps its configuration (`benchhub.yaml`), session logs (`logs\`) and uploaded files (`uploads\`) next to `benchhub.exe`, so your account must be allowed to write to that folder: `C:\Program Files` is not one.
 
 You can also build it on any machine with Go 1.25 or newer and copy the `.exe` into that folder:
 
@@ -119,6 +119,7 @@ benchhub opens its page in the browser when it starts, unless a tab from before 
 
 | Symptom | Cause and fix |
 |---|---|
+| A red bar "benchhub cannot write to …" on every page; saving a device or uploading firmware fails with `Access is denied` | Your account may not write to the folder benchhub is in, for example under `C:\Program Files`, or a folder an administrator unpacked. Quit benchhub and move its whole folder to a place of your own, such as `C:\benchhub\`; or right-click the folder, choose **Properties → Security → Edit** and give your account **Modify**. The bar goes away by itself within half a minute. Until then nothing you change is kept, and the session logs miss what happens. |
 | "Port closed" in the header, `Access is denied` in the log file | Another program has the COM port open. |
 | The COM number changed after replugging | Windows names an adapter without a unique USB serial number (every CH340, many CP210x) after the USB socket it is in, so another socket gives another COM number. Plug it back into the same socket, or edit the device and choose the port again; keep **Find this adapter by its USB serial number** ticked if it is offered. The console's error, and a relay's, says where the same kind of adapter is now ("The same kind of adapter (…, 10C4:EA60) is at COM19 now"). To pin a number, set it in Device Manager under the port's **Properties → Port Settings → Advanced → COM Port Number**. |
 | The window with benchhub's messages is gone | It closes on purpose once the icon is in the notification area. Right-click the icon and choose **Open log file**, or open `logs\benchhub.log`. |

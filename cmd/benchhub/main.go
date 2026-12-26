@@ -25,6 +25,7 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/client"
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/serial"
+	"github.com/lyx10101010/embedded-benchhub/internal/folder"
 	"github.com/lyx10101010/embedded-benchhub/internal/update"
 )
 
@@ -225,6 +226,10 @@ func runServe(args []string) error {
 	_ = fs.Parse(args)
 
 	cfg, created, err := config.LoadOrCreate(*path)
+	if errors.As(err, new(*folder.Error)) {
+		// Without a configuration there is no page to say this on.
+		return fmt.Errorf("%w\nMove benchhub to a folder of your own, or allow your account to write to this one, then start it again", err)
+	}
 	if err != nil {
 		return err
 	}

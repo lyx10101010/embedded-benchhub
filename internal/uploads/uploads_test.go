@@ -2,18 +2,19 @@ package uploads
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/folder"
 )
 
 func TestSaveGetAndValidate(t *testing.T) {
-	s, err := New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := New(t.TempDir())
 	f, err := s.Save(`C:\build\zephyr app.hex`, strings.NewReader(":00000001FF\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +49,7 @@ func TestSaveGetAndValidate(t *testing.T) {
 }
 
 func TestOnlyRecentFilesAreKept(t *testing.T) {
-	s, _ := New(t.TempDir())
+	s := New(t.TempDir())
 	var first File
 	for i := 0; i < keep+5; i++ {
 		f, err := s.Save("fw.bin", strings.NewReader(strings.Repeat("x", i+1)))
@@ -72,10 +73,7 @@ func TestOnlyRecentFilesAreKept(t *testing.T) {
 // reading the copy there, and Windows refuses to replace an open file, so
 // the existing copy stays; it counts as new for pruning.
 func TestUploadingTheSameFileAgainKeepsTheCopyInUse(t *testing.T) {
-	s, err := New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := New(t.TempDir())
 	first, err := s.SaveAny("app.bin", strings.NewReader("firmware"))
 	if err != nil {
 		t.Fatal(err)
@@ -104,5 +102,37 @@ func TestUploadingTheSameFileAgainKeepsTheCopyInUse(t *testing.T) {
 	}
 	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(first.Path), ".upload-*")); len(left) != 0 {
 		t.Errorf("temporary files left: %v", left)
+	}
+}
+
+// A folder that cannot be written is the bench's fault, not the caller's,
+// and the store remembers it until an upload works again.
+func TestAnUnwritableFolderIsNotTheCallersFault(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "uploads")
+	s := New(dir)
+	// A file where the folder should be fails for every user, root too.
+	if err := os.WriteFile(dir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var fe *folder.Error
+	if _, err := s.Save("fw.bin", strings.NewReader("x")); !errors.As(err, &fe) || fe.Dir != dir {
+		t.Fatalf("an upload without its folder: %v", err)
+	}
+	if s.Err() == nil {
+		t.Fatal("the store forgot the failure")
+	}
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	// A caller that goes away says nothing about the folder.
+	gone := errors.New("connection reset")
+	if _, err := s.Save("fw.bin", io.MultiReader(strings.NewReader("x"), iotest.ErrReader(gone))); !errors.Is(err, gone) || errors.As(err, &fe) {
+		t.Fatalf("a caller that went away: %v", err)
+	}
+	if _, err := s.Save("fw.bin", strings.NewReader("x")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Err(); err != nil {
+		t.Fatalf("the store still fails: %v", err)
 	}
 }

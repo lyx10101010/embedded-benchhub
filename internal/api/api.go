@@ -16,6 +16,7 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/audit"
 	"github.com/lyx10101010/embedded-benchhub/internal/auth"
 	"github.com/lyx10101010/embedded-benchhub/internal/bluetooth"
+	"github.com/lyx10101010/embedded-benchhub/internal/folder"
 	"github.com/lyx10101010/embedded-benchhub/internal/stream"
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 	"github.com/lyx10101010/embedded-benchhub/internal/uploads"
@@ -288,6 +289,9 @@ func Classify(err error) (int, ErrorBody) {
 	case errors.Is(err, xfer.ErrRefused), errors.Is(err, xfer.ErrTooManyRetries):
 		body.Code = "transfer_failed"
 		return http.StatusConflict, body
+	case errors.As(err, new(*folder.Error)):
+		body.Code = "folder_not_writable"
+		return http.StatusInternalServerError, body
 	case errors.As(err, new(*target.FileError)):
 		body.Code = "file_failed"
 		return http.StatusConflict, body

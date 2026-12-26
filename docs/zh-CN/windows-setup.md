@@ -6,7 +6,7 @@
 
 ## 1. 获取程序
 
-从 [Releases](https://github.com/lyx10101010/embedded-benchhub/releases/latest) 下载 `benchhub-vX.Y.Z-windows-amd64.zip`（ARM 电脑用 `windows-arm64`），解压到一个单独的文件夹，比如 `C:\benchhub\`。benchhub 把配置（`benchhub.yaml`）和会话日志（`logs\`）放在 `benchhub.exe` 旁边。
+从 [Releases](https://github.com/lyx10101010/embedded-benchhub/releases/latest) 下载 `benchhub-vX.Y.Z-windows-amd64.zip`（ARM 电脑用 `windows-arm64`），解压到一个单独的文件夹，比如 `C:\benchhub\`。benchhub 把配置（`benchhub.yaml`）、会话日志（`logs\`）和上传的文件（`uploads\`）放在 `benchhub.exe` 旁边，所以你的账户必须能写这个文件夹：`C:\Program Files` 就不行。
 
 也可以在任何装了 Go 1.25 或更新版本的机器上自己编译，再把 `.exe` 复制到那个文件夹：
 
@@ -119,6 +119,7 @@ benchhub 启动时会在浏览器里打开网页，除非之前的标签页还�
 
 | 现象 | 原因和办法 |
 |---|---|
+| 每个页面顶部都有红色提示“benchhub 不能写入 …”；保存设备或上传固件时报 `Access is denied` | 你的账户不能写 benchhub 所在的文件夹，比如它在 `C:\Program Files` 下面，或者是管理员解压的。退出 benchhub，把整个文件夹移到你自己的位置，例如 `C:\benchhub\`；或者右键点这个文件夹，选**属性 → 安全 → 编辑**，给你的账户加上**修改**权限。提示会在半分钟内自己消失。在这之前，你改的内容都存不下来，会话日志也会缺一段。 |
 | 页头显示“端口已关闭”（Port closed），日志文件里有 `Access is denied` | 另一个程序占着这个 COM 口。 |
 | 重新插拔后 COM 号变了 | 没有唯一 USB 序列号的适配器（所有 CH340、很多 CP210x），Windows 按它所在的 USB 插口命名，换个插口就换个 COM 号。插回原来的插口，或者编辑设备重新选端口；如果有 **按 USB 序列号查找这个适配器**，保持勾选。控制台和继电器的报错会说同类适配器现在在哪里（“The same kind of adapter (…, 10C4:EA60) is at COM19 now”）。要固定 COM 号，在设备管理器里设置：端口的 **属性 → 端口设置 → 高级 → COM 端口号**。 |
 | 显示 benchhub 消息的窗口不见了 | 图标出现在通知区域后，它是故意关掉的。右键图标选 **Open log file**，或者打开 `logs\benchhub.log`。 |

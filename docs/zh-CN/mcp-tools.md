@@ -193,6 +193,7 @@ curl -H "Authorization: Bearer <agent token>" --data-binary @build/zephyr/zephyr
 | `transfer_running` | 这个控制台正在传文件，传完之前不能输入别的。 | 等它结束。 |
 | `no_receiver` | `console_send_file`：设备一直没有应答。 | 先停在 bootloader，把它的接收命令作为 `command` 传入。 |
 | `transfer_failed` | `console_send_file`：重试次数太多，或者设备取消了传输。 | 读控制台；试试更低的波特率。 |
+| `folder_not_writable` | benchhub 不能写入工作台电脑上自己的文件夹：上传的文件存不下来，或者设置保存不了。HTTP 500。 | 改调用参数没有用。告诉人：主人在网页上能看到是哪个文件夹、该怎么办。 |
 | `file_failed` | `console_put_file`、`console_get_file`：板子上的命令失败了。消息里是板子的原话，例如 `No such file or directory`、`Permission denied`、`No space left on device`，或者说明大小、md5 对不上。HTTP 409。 | 改正路径或者腾出空间；确认目录存在。 |
 | `ble_not_connected` | 没有到这个设备的蓝牙连接：从来没连过、设备复位了、有人断开了它，或者 10 分钟没用。消息会说明是哪种。 | `ble_connect` 后重试。 |
 | `ble_in_use` | 这个蓝牙连接是别人打开的，`holder` 给出是谁。 | 只读，或者去问人。 |

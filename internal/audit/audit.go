@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lyx10101010/embedded-benchhub/internal/folder"
 	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
 
@@ -45,25 +46,26 @@ type Log struct {
 	pending map[string][]byte
 	timers  map[string]*time.Timer
 	closed  bool
+	// err is why the last entry could not be written, nil once one was.
+	err error
+	// torn says a failed write may have left part of a line in the file.
+	torn bool
 	// following are the event logs already written to this log: a device
 	// rebuilt after a settings change keeps both, and must not add a
 	// second writer.
 	following map[*target.EventLog]bool
 }
 
-// Open prepares the session log for a target under dir/<target>/.
-func Open(dir, targetName string) (*Log, error) {
-	d := filepath.Join(dir, safeName(targetName))
-	if err := os.MkdirAll(d, 0o755); err != nil {
-		return nil, err
-	}
+// Open prepares the session log for a target under dir/<target>/. The
+// folder is made with the first entry; that it cannot be, Err tells then.
+func Open(dir, targetName string) *Log {
 	return &Log{
-		dir:       d,
+		dir:       filepath.Join(dir, safeName(targetName)),
 		target:    targetName,
 		pending:   make(map[string][]byte),
 		timers:    make(map[string]*time.Timer),
 		following: make(map[*target.EventLog]bool),
-	}, nil
+	}
 }
 
 // Attach wires the log to a target: received bytes come from the consoles'
@@ -144,8 +146,27 @@ func (l *Log) write(e Entry) {
 	if l.w == nil {
 		return
 	}
-	_, _ = l.w.Write(append(line, '\n'))
-	_ = l.w.Flush()
+	_, err = l.w.Write(append(line, '\n'))
+	if err == nil {
+		err = l.w.Flush()
+	}
+	if err != nil {
+		// A bufio.Writer refuses everything after its first error, so the
+		// next entry opens the file again.
+		_ = l.f.Close()
+		l.f, l.w, l.torn = nil, nil, true
+	}
+	l.err = folder.Wrap(l.dir, err)
+}
+
+// Err says why the log cannot be written: the last entry, and maybe some
+// before it, are missing from it. It is nil once an entry was written
+// again. Whoever reads the log should be told, or missing entries pass for
+// a silent board.
+func (l *Log) Err() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.err
 }
 
 func (l *Log) rotateLocked(day string) {
@@ -154,11 +175,22 @@ func (l *Log) rotateLocked(day string) {
 		_ = l.f.Close()
 		l.f, l.w = nil, nil
 	}
-	f, err := os.OpenFile(filepath.Join(l.dir, day+".jsonl"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	err := os.MkdirAll(l.dir, 0o755)
+	var f *os.File
+	if err == nil {
+		f, err = os.OpenFile(filepath.Join(l.dir, day+".jsonl"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	}
 	if err != nil {
+		l.err = folder.Wrap(l.dir, err)
 		return
 	}
 	l.day, l.f, l.w = day, f, bufio.NewWriter(f)
+	if l.torn {
+		// End the line that a failed write left unfinished, so that it
+		// does not swallow the next entry. Read skips it.
+		_ = l.w.WriteByte('\n')
+		l.torn = false
+	}
 }
 
 // Close flushes pending data and closes the file.

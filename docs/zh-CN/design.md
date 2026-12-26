@@ -206,6 +206,12 @@ bootloader 往往只给一两秒来打断 autoboot。经过网络和语言模型
 
 同样的事件，加上收到的每一行和每次写入，都追加到一个 JSON lines 格式的会话日志：`logs/<target>/<YYYY-MM-DD>.jsonl`。每次写入都记录是谁发的。agent 可以用 `get_log` 读日志。
 
+日志写不进去时，不能看起来像板子没有输出。`audit.Log` 会保留最近一次写入的错误，直到又能写入为止（`Err`）；下一条会重新打开文件再写；这期间 `get_log` 开头会有一行警告。
+
+## 写不了的文件夹
+
+如果 benchhub 解压在当前账户不能写的地方（Program Files、管理员的文件夹），它照样能启动和运行，直到要保存东西时才失败。所以每次启动时，`App.checkFolders` 会往配置、日志、上传这三个文件夹各写一个小文件（`folder.Check`）：只有真的写一次才知道，因为权限位看不出 Windows 的访问控制列表、只读挂载或磁盘已满。`GET /api/v1/admin/health` 返回写不了的文件夹和各自会丢什么，位于写不了的文件夹里面的算同一个问题；网页在每个页面顶部向主人显示。正常的文件夹不再重复检查。已知有问题，或者保存、上传、写日志失败过时，每次请求都会重新检查，最多 5 秒一次，所以第一次失败后提示就会出现，修好后自动消失。这类失败是 `*folder.Error`，错误码为 `folder_not_writable`，因为怎么改请求都没有用。
+
 ## 配置和设备管理
 
 第一次启动会写出一份配置，里面没有设备、没有 agent，主人有令牌但还没有密码（见下文的设置码）：可执行文件旁的 `benchhub.yaml`，如果当前目录已有 `./benchhub.yaml` 就用它。之后由网页管理设备：
@@ -330,6 +336,7 @@ WebSocket 用一次性、有效期 30 秒的票据认证，票据通过已认证
 | `internal/client` | `benchhub` 命令的客户端子命令（`list`、`exec`、`attach` 等）用的 REST 和 WebSocket 客户端；没有自己的规则 |
 | `internal/auth` | 主人的密码和令牌、agent 的令牌、浏览器会话、WebSocket 票据，以及其他 hub 调用者的 principal |
 | `internal/audit` | 会话日志 |
+| `internal/folder` | benchhub 能不能写自己的文件夹，以及写不了时的错误 |
 | `internal/update` | 最新的 GitHub release：下载、校验、替换程序 |
 | `internal/mesh` | 到其他 hub 的连接（发起、接受、握手、yamux 会话、连接请求、局域网发现）、路由表、把请求送到其他 hub 的 transport、通往非相邻 hub 的隧道和承载它们的中继、入站分发器，以及组网活动事件 |
 | `internal/api` | REST 和 WebSocket；其他 hub 板子的转交、列表扇出，以及处理经组网到达请求的 `MeshHandler` |

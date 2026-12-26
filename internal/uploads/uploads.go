@@ -9,12 +9,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/folder"
 )
 
 // MaxSize caps one upload.
@@ -44,14 +47,33 @@ type File struct {
 type Store struct {
 	dir string
 	mu  sync.Mutex
+	// err is why the last upload could not be stored (Err).
+	err error
 }
 
-// New uses dir, creating it when needed.
-func New(dir string) (*Store, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, err
+// New uses dir, which the first upload creates when needed.
+func New(dir string) *Store { return &Store{dir: dir} }
+
+// Err says why the last upload could not be written to the store's folder;
+// nil when it could.
+func (s *Store) Err() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.err
+}
+
+// failed notes that writing to the folder failed and returns the error for
+// the caller. An error that is not from a file, such as an upload the
+// caller broke off, is returned as it is.
+func (s *Store) failed(err error) error {
+	if !errors.As(err, new(*fs.PathError)) && !errors.As(err, new(*os.LinkError)) {
+		return err
 	}
-	return &Store{dir: dir}, nil
+	err = folder.Wrap(s.dir, err)
+	s.mu.Lock()
+	s.err = err
+	s.mu.Unlock()
+	return err
 }
 
 // ErrNotFound means no upload has that id.
@@ -101,6 +123,17 @@ func (s *Store) SaveAny(name string, r io.Reader) (File, error) {
 }
 
 func (s *Store) save(clean string, r io.Reader) (File, error) {
+	f, err := s.write(clean, r)
+	if err != nil {
+		return File{}, s.failed(err)
+	}
+	return f, nil
+}
+
+func (s *Store) write(clean string, r io.Reader) (File, error) {
+	if err := os.MkdirAll(s.dir, 0o755); err != nil {
+		return File{}, err
+	}
 	tmp, err := os.CreateTemp(s.dir, ".upload-*")
 	if err != nil {
 		return File{}, err
@@ -133,6 +166,7 @@ func (s *Store) save(clean string, r io.Reader) (File, error) {
 			return File{}, err
 		}
 	}
+	s.err = nil
 	now := time.Now()
 	_ = os.Chtimes(path, now, now)
 	s.pruneLocked()

@@ -62,12 +62,8 @@ func (r meshRemote) Transport(p auth.Principal, hub string) (http.RoundTripper, 
 // be set.
 func (a *App) newMesh(cfg *config.Config) (*mesh.Node, error) {
 	a.meshEvents = target.NewEventLog(meshEventsKept)
-	if lg, err := audit.Open(cfg.ResolvedLogDir(), meshLogName); err != nil {
-		a.logger.Warn("no mesh activity log", "error", err)
-	} else {
-		lg.Follow(a.meshEvents)
-		a.meshLog = lg
-	}
+	a.meshLog = audit.Open(cfg.ResolvedLogDir(), meshLogName)
+	a.meshLog.Follow(a.meshEvents)
 	var m config.Mesh
 	if cfg.Mesh != nil {
 		m = *cfg.Mesh.Clone()
@@ -197,7 +193,7 @@ func (a *App) relabelShares() {
 	for id, name := range names {
 		next.RelabelShares(id, name)
 	}
-	if err := next.Save(); err != nil {
+	if err := a.saveLocked(next); err != nil {
 		a.logger.Warn("the new names of hubs that boards are shared with are not saved", "error", err)
 		return
 	}

@@ -193,6 +193,7 @@ When the bench's hub is linked to other hubs ([mesh.md](mesh.md)), the agent use
 | `transfer_running` | A file is being sent on this console; nothing else can be typed until it ends. | Wait for it. |
 | `no_receiver` | `console_send_file`: the device never answered. | Stop in the bootloader and pass its receive command as `command`. |
 | `transfer_failed` | `console_send_file`: too many retries, or the device cancelled. | Read the console; try a lower baud rate. |
+| `folder_not_writable` | benchhub cannot write to its own folder on the bench PC: an upload could not be stored, or a setting could not be saved. HTTP 500. | Nothing in the call can help. Tell the human: the owner sees in the page which folder it is and what to do. |
 | `file_failed` | `console_put_file`, `console_get_file`: a command on the board failed. The message has the board's words, such as `No such file or directory`, `Permission denied` or `No space left on device`, or says that the size or md5 did not match. HTTP 409. | Fix the path or make room; check the folder exists. |
 | `ble_not_connected` | No Bluetooth connection to the device is open: it was never opened, the device reset, someone disconnected it, or it was unused for 10 minutes. The message says which. | `ble_connect`, then retry. |
 | `ble_in_use` | Someone else opened this Bluetooth connection; `holder` names them. | Only read, or ask the human. |

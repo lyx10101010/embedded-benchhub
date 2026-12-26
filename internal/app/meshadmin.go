@@ -362,7 +362,7 @@ func (a *App) changeMesh(change func(*config.Config) error) (*config.Mesh, error
 			return nil, errConfig{fmt.Errorf("device %q: %w", next.Targets[i].Name, err)}
 		}
 	}
-	if err := next.Save(); err != nil {
+	if err := a.saveLocked(next); err != nil {
 		return nil, fmt.Errorf("saving configuration: %w", err)
 	}
 	before := a.cfg.OwnerName()

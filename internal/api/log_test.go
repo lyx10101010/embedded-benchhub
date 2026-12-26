@@ -19,10 +19,7 @@ func TestLogNeedsViewOfTheBoard(t *testing.T) {
 	}
 	tg := target.New("board", "", specs, target.NewEventLog(0))
 	tg.SetAccess(target.Access{Agents: target.LevelOperate, Hubs: map[string]target.Level{hubA: target.LevelView}})
-	l, err := audit.Open(t.TempDir(), "board")
-	if err != nil {
-		t.Fatal(err)
-	}
+	l := audit.Open(t.TempDir(), "board")
 	defer l.Close()
 	l.Attach(tg)
 	x := target.Actor{Kind: target.KindAgent, ID: watcherID, Name: "x"}

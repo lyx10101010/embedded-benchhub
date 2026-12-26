@@ -26,6 +26,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 	"gopkg.in/yaml.v3"
+
+	"github.com/lyx10101010/embedded-benchhub/internal/folder"
 )
 
 // DefaultListen accepts connections from the LAN. Every request must carry
@@ -993,7 +995,7 @@ const fileHeader = `# benchhub configuration. benchhub edits this file when you 
 `
 
 // Save writes the configuration to Path atomically with private
-// permissions.
+// permissions. A failure to write is a *folder.Error.
 func (c *Config) Save() error {
 	if c.Path == "" {
 		return errors.New("configuration has no file path")
@@ -1003,6 +1005,11 @@ func (c *Config) Save() error {
 		return err
 	}
 	dir := filepath.Dir(c.Path)
+	return folder.Wrap(dir, c.write(dir, fileHeader+string(body)))
+}
+
+// write replaces the file at Path, in dir, with content.
+func (c *Config) write(dir, content string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
@@ -1011,7 +1018,7 @@ func (c *Config) Save() error {
 		return err
 	}
 	_ = tmp.Chmod(0o600)
-	if _, err := tmp.WriteString(fileHeader + string(body)); err != nil {
+	if _, err := tmp.WriteString(content); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmp.Name())
 		return err

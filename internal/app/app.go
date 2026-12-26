@@ -63,6 +63,7 @@ type App struct {
 	switches map[string]*relay.Switch
 	runners  map[string]*runner
 	uploads  *uploads.Store
+	health   folderHealth
 	ctx      context.Context // set by Start
 	net      ports
 	upd      *selfUpdate
@@ -137,9 +138,7 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 	if err := a.setSSHKeys(cfg); err != nil {
 		return nil, err
 	}
-	if a.uploads, err = uploads.New(cfg.ResolvedUploadDir()); err != nil {
-		return nil, fmt.Errorf("upload folder: %w", err)
-	}
+	a.uploads = uploads.New(cfg.ResolvedUploadDir())
 	if bleSupported {
 		a.ble, a.bleLog = a.newBluetooth()
 	}
@@ -202,6 +201,7 @@ func New(cfg *config.Config, version string, logger *slog.Logger) (*App, error) 
 	a.node.SetInbound(srv.MeshHandler())
 	a.page = newPageWatch()
 	a.handler = a.page.wrap(srv.Handler())
+	a.checkFolders()
 	return a, nil
 }
 
@@ -266,10 +266,7 @@ func (a *App) refreshHolders() {
 // carry on; nil creates new ones. The consoles are not started.
 func (a *App) build(tc config.Target, events *target.EventLog, lg *audit.Log, rings map[string]*stream.Ring) (*target.Target, error) {
 	if lg == nil {
-		var err error
-		if lg, err = audit.Open(a.cfg.ResolvedLogDir(), tc.Name); err != nil {
-			return nil, fmt.Errorf("session log for %s: %w", tc.Name, err)
-		}
+		lg = audit.Open(a.cfg.ResolvedLogDir(), tc.Name)
 	}
 	if events == nil {
 		events = target.NewEventLog(0)
@@ -782,7 +779,7 @@ func (a *App) pinHostKey(targetName, consoleName, fingerprint string) {
 	if !changed {
 		return
 	}
-	if err := next.Save(); err != nil {
+	if err := a.saveLocked(next); err != nil {
 		a.logger.Warn("could not save the SSH host key", "device", targetName, "error", err)
 		return
 	}
@@ -814,7 +811,7 @@ func (a *App) movePort(targetName, consoleName, port string) {
 	}
 	// The new name is kept in memory even if it cannot be saved: it is
 	// what the status shows and what the next device is checked against.
-	if err := next.Save(); err != nil {
+	if err := a.saveLocked(next); err != nil {
 		a.logger.Warn("could not save the new port name", "device", targetName, "error", err)
 	}
 	a.cfg = next
@@ -855,7 +852,7 @@ func (a *App) AddTarget(tc config.Target) (config.Target, error) {
 	a.mu.Lock()
 	next := a.cfg.Clone()
 	next.Targets = append(next.Targets, tc)
-	err = next.Save()
+	err = a.saveLocked(next)
 	if err == nil {
 		a.cfg = next
 	}
@@ -954,7 +951,7 @@ func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error)
 	if idx >= 0 {
 		next.Targets[idx] = tc
 	}
-	err = next.Save()
+	err = a.saveLocked(next)
 	if err == nil {
 		a.cfg = next
 	}
@@ -1053,7 +1050,7 @@ func (a *App) RemoveTarget(name string) error {
 			next.Targets = append(next.Targets, tc)
 		}
 	}
-	err = next.Save()
+	err = a.saveLocked(next)
 	if err == nil {
 		a.cfg = next
 	}
@@ -1250,7 +1247,7 @@ func (a *App) UpdateSettings(u api.SettingsUpdate) (api.Settings, error) {
 	if err != nil {
 		return api.Settings{}, err
 	}
-	if err := next.Save(); err != nil {
+	if err := a.saveLocked(next); err != nil {
 		move.abort()
 		return api.Settings{}, fmt.Errorf("saving configuration: %w", err)
 	}

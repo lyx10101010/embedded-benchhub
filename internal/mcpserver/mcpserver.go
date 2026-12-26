@@ -1055,7 +1055,7 @@ func (t *tools) getLog(_ context.Context, req *mcp.CallToolRequest, in logIn) (*
 		return nil, nil, toolErr(err, "")
 	}
 	if len(entries) == 0 {
-		return text("no entries"), nil, nil
+		return text(logWarning(l) + "no entries"), nil, nil
 	}
 	max := in.MaxBytes
 	if max <= 0 {
@@ -1064,5 +1064,14 @@ func (t *tools) getLog(_ context.Context, req *mcp.CallToolRequest, in logIn) (*
 	if max > 262144 {
 		max = 262144
 	}
-	return text(logText(entries, max)), nil, nil
+	return text(logWarning(l) + logText(entries, max)), nil, nil
+}
+
+// logWarning is a line for the top of a reply when l is not being written:
+// without it, missing entries pass for a silent board.
+func logWarning(l *audit.Log) string {
+	if err := l.Err(); err != nil {
+		return fmt.Sprintf("warning: the session log is not being written, so entries are missing: %v\n", err)
+	}
+	return ""
 }

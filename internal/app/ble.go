@@ -22,11 +22,7 @@ const bleLogName = "_bluetooth"
 // the session logs.
 func (a *App) newBluetooth() (*bluetooth.Hub, *audit.Log) {
 	hub := bluetooth.New(BLEAdapter())
-	lg, err := audit.Open(a.cfg.ResolvedLogDir(), bleLogName)
-	if err != nil {
-		a.logger.Warn("no Bluetooth activity log", "error", err)
-		return hub, nil
-	}
+	lg := audit.Open(a.cfg.ResolvedLogDir(), bleLogName)
 	lg.Follow(hub.Events())
 	return hub, lg
 }

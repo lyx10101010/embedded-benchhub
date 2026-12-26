@@ -212,7 +212,7 @@ func (a *App) changePeople(change func(*config.Config) error) (*config.Config, e
 	if err := next.CheckPeople(); err != nil {
 		return nil, errConfig{err}
 	}
-	if err := next.Save(); err != nil {
+	if err := a.saveLocked(next); err != nil {
 		return nil, fmt.Errorf("saving configuration: %w", err)
 	}
 	a.cfg = next

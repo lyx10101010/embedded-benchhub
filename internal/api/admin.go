@@ -49,6 +49,8 @@ type Manager interface {
 	Settings() Settings
 	// UpdateSettings changes settings that apply without a restart.
 	UpdateSettings(u SettingsUpdate) (Settings, error)
+	// Health says what keeps benchhub from working as it should.
+	Health() Health
 }
 
 // Updater checks GitHub for a newer release of benchhub and installs it.
@@ -135,6 +137,32 @@ type Settings struct {
 	MCPTools []ToolGroup `json:"mcp_tools"`
 	// UpdateCheck says benchhub asks GitHub once a day for a newer release.
 	UpdateCheck bool `json:"update_check"`
+}
+
+// Health is what keeps this benchhub from working as it should, for its
+// owner to fix on the bench PC.
+type Health struct {
+	// Folders are the folders of its own that it cannot write to.
+	Folders []FolderProblem `json:"folders"`
+}
+
+// What a FolderProblem loses.
+const (
+	// LosesSettings: changes to devices, people and settings are refused.
+	LosesSettings = "settings"
+	// LosesLogs: the session logs miss what happens now.
+	LosesLogs = "logs"
+	// LosesUploads: files to flash or send cannot be uploaded.
+	LosesUploads = "uploads"
+)
+
+// FolderProblem is a folder that benchhub cannot write to.
+type FolderProblem struct {
+	Path string `json:"path"`
+	// Loses says what is not saved, as the Loses constants.
+	Loses []string `json:"loses"`
+	// Error is what the system said.
+	Error string `json:"error"`
 }
 
 // LANAddress is an address of the bench machine on a network.
@@ -254,6 +282,9 @@ func (s *Server) adminRoutes(mux router) {
 			writeJSON(w, http.StatusOK, st)
 		})
 	}
+	admin("GET /api/v1/admin/health", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, s.Manager.Health())
+	})
 	admin("GET /api/v1/admin/settings", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, s.Manager.Settings())
 	})

@@ -283,6 +283,7 @@
     renderDialogMessages();
     if (!state.you) return;
     renderWhoami();
+    renderHealth();
     renderTabs();
     renderDeviceList();
     renderHeader();
@@ -1036,6 +1037,8 @@
       loadUpdate();
       // benchhub checks GitHub once a day; look at what it found now and then.
       setInterval(loadUpdate, 30 * 60 * 1000);
+      loadHealth();
+      setInterval(loadHealth, 30 * 1000);
     }
     await loadBLE();
     window.addEventListener("hashchange", route);
@@ -4509,6 +4512,35 @@
     }
   }
 
+  // loadHealth asks what keeps benchhub from working as it should. Only
+  // its owner can fix that, so nobody else is told.
+  async function loadHealth() {
+    if (!state.owner) return;
+    try {
+      state.health = await api("GET", "/api/v1/admin/health");
+    } catch (_) {
+      return; // benchhub is restarting; the next look tells.
+    }
+    renderHealth();
+  }
+
+  // LOSES names what is not saved while a folder cannot be written.
+  const LOSES = {
+    settings: () => t("device settings"),
+    logs: () => t("session logs"),
+    uploads: () => t("uploaded files"),
+  };
+
+  // renderHealth shows the folders benchhub cannot write to, on every page.
+  function renderHealth() {
+    const folders = (state.health && state.health.folders) || [];
+    $("health-bar").replaceChildren(...folders.map((f) => el("p", "", t("benchhub cannot write to {path}, so these are not saved: {what}. Move benchhub to a folder of your own, or allow its account to write to this one. The system says: {error}", {
+      path: f.path, error: f.error,
+      what: f.loses.map((l) => (LOSES[l] ? LOSES[l]() : l)).join(lang === "zh-CN" ? "、" : ", "),
+    }))));
+    $("health-bar").hidden = !folders.length;
+  }
+
   // onVersion answers a click on the version in the top bar: the owner
   // goes to About & updates, agents see the version in a small box.
   function onVersion() {
@@ -6366,6 +6398,7 @@
       err.device = data && data.device;
       err.partial = data && data.partial;
       err.retryAfter = Number(res.headers.get("Retry-After")) || 0;
+      if (err.code === "folder_not_writable") loadHealth();
       throw err;
     }
     return data;

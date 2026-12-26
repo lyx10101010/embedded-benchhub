@@ -206,6 +206,12 @@ Every control change, agent write, break, exec, `expect_send` and port state cha
 
 The same events, plus every received line and every write, are appended to a JSON-lines session log: `logs/<target>/<YYYY-MM-DD>.jsonl`. Each write records who sent it. Agents can read the log with `get_log`.
 
+A log that cannot be written must not look like a silent board. `audit.Log` keeps the error of the last write until one works again (`Err`), opens the file anew for the next entry, and `get_log` starts with a warning meanwhile.
+
+## Folders that cannot be written
+
+A benchhub unpacked where its account may not write (Program Files, a folder of the administrator) starts and runs, and fails only when something is saved. So `App.checkFolders` writes a small file to the folders of the configuration, the logs and the uploads at every start (`folder.Check`): only writing tells, since permission bits say nothing about a Windows access list, a read-only mount or a full disk. `GET /api/v1/admin/health` returns the folders that fail and what each loses, a folder inside a failing one counting as the same problem, and the page shows them to the owner in a bar on every page. Folders in order are not checked again. While one is known to fail, or a save, an upload or a log entry failed, each request checks again, at most every 5 seconds, so the bar appears after the first failure and goes away when the folder is put right. Such a failure is a `*folder.Error`, sent as `folder_not_writable`, because no change to the request can help.
+
 ## Configuration and device management
 
 The first start writes a configuration with no devices, no agents and an owner with a token but no password (see the setup code below): `benchhub.yaml` next to the executable, or `./benchhub.yaml` if one exists. After that the web UI manages devices:
@@ -330,6 +336,7 @@ Adding a language:
 | `internal/client` | REST and WebSocket client for the `benchhub` command's client subcommands (`list`, `exec`, `attach`, ...); no rules of its own |
 | `internal/auth` | the owner's password and token, the agents' tokens, browser sessions, WebSocket tickets, and the principals of callers of other hubs |
 | `internal/audit` | session logs |
+| `internal/folder` | whether benchhub can write to its own folders, and the error when it cannot |
 | `internal/update` | the latest GitHub release: download, checksum, replacing the program |
 | `internal/mesh` | links to other hubs (dial, accept, handshake, yamux session, link requests, LAN discovery), the route table, the transport that carries requests to other hubs, the tunnels to hubs that are not neighbours and the relays that carry them, the inbound dispatcher, and the mesh activity events |
 | `internal/api` | REST and WebSocket; forwarding of boards of other hubs, the list fan-out, and `MeshHandler` for requests that arrive over the mesh |
