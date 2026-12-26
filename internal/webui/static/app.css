@@ -541,6 +541,27 @@ a.btn { text-decoration: none; }
 /* With several panes, the hints sit below the pane headers (4px padding,
    a small control and a hairline), clear of the console pickers. */
 .panes:not([data-layout="1"]) > :is(.focus-hint, .offline-hint) { top: calc(var(--ctl-h-sm) + 9px + 14px); }
+/* Full screen: only the consoles, up to the edges. Someone else's control
+   (the banner) and the console tabs stay. */
+body.full :is(.topbar, .health-bar, .device-bar, .sidebar, .side-resizer, .scrim, .activity) { display: none !important; }
+body.full .stage { padding: 0; }
+body.full .banner, body.full .sub-bar { margin-top: 6px; }
+body.full .panes[data-layout="1"] > .pane { border-radius: 0; box-shadow: none; }
+/* Room for the focused pane's outline. */
+body.full .panes:not([data-layout="1"]) { margin: 2px; }
+/* The way out covers the terminal only while the mouse moves. */
+.full-exit { display: none; }
+body.full .full-exit {
+  position: absolute; top: 8px; right: 20px; z-index: 4;
+  display: flex; align-items: center; gap: 6px; padding: 5px 10px; border: 0; border-radius: 8px;
+  background: var(--pop-bg); color: var(--fg); box-shadow: var(--shadow); cursor: pointer;
+  opacity: 0; pointer-events: none; transition: opacity .15s;
+}
+body.full .full-exit:is(.shown, :hover, :focus-visible) { opacity: 1; pointer-events: auto; }
+.full-exit svg { width: 14px; height: 14px; }
+/* Clear of the pane headers and of an open search bar. */
+body.full .panes:not([data-layout="1"]) > .full-exit { top: calc(var(--ctl-h-sm) + 9px + 8px); }
+body.full .panes:has(.pane-find:not([hidden])) > .full-exit { top: calc(var(--ctl-h-sm) + 9px + 48px); }
 .drop-hint {
   position: absolute; inset: 8px; display: flex; align-items: center; justify-content: center; text-align: center;
   padding: 13px; border: 2px dashed var(--accent); border-radius: 8px;

@@ -2440,3 +2440,36 @@ func TestTerminalSizeAndSymbols(t *testing.T) {
 		}
 	}
 }
+
+// TestFullScreen checks the full-screen button: it hides everything but the
+// consoles, can always be left again, and is left when the consoles are.
+func TestFullScreen(t *testing.T) {
+	js, css, html := string(mustRead(t, "static/app.js")), string(mustRead(t, "static/app.css")), string(mustRead(t, "static/index.html"))
+	for _, id := range []string{"full-btn", "full-exit"} {
+		if !strings.Contains(html, `<button id="`+id+`" type="button"`) {
+			t.Errorf("index.html lacks the button %s", id)
+		}
+	}
+	// The way out must not be inside something that full screen hides.
+	panes := html[strings.Index(html, `<section id="panes"`):]
+	if !strings.Contains(panes[:strings.Index(panes, "</section>")], `id="full-exit"`) {
+		t.Error("the button that leaves full screen is not among the consoles")
+	}
+	if !strings.Contains(css, "body.full :is(.topbar, .health-bar, .device-bar, .sidebar, .side-resizer, .scrim, .activity) { display: none !important; }") {
+		t.Error("full screen does not hide the bars")
+	}
+	full := funcBody(t, js, "setFull")
+	for _, want := range []string{
+		"if (browserFull.matches) return;", // F11 keeps Esc for the terminal
+		"requestFullscreen(",
+		`navigator.keyboard.lock(["Escape"])`,
+		"document.exitFullscreen()",
+	} {
+		if !strings.Contains(full, want) {
+			t.Errorf("setFull lacks %q", want)
+		}
+	}
+	if !strings.Contains(funcBody(t, js, "showPage"), "if (name === \"console\") fitSoon();\n    else setFull(false);") {
+		t.Error("another page would open without its tabs")
+	}
+}

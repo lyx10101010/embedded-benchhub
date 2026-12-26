@@ -516,6 +516,65 @@
     $("toggle-activity").setAttribute("aria-pressed", String(!pane.hidden));
     fitSoon();
   };
+  // Full screen shows only the consoles. The browser's own bars go too,
+  // where it lets a page do that, and Esc then ends full screen instead of
+  // reaching the terminal, unless the page may keep the key (only over
+  // https or on this machine: holding Esc ends it then). A browser that F11
+  // made full screen leaves Esc alone, so that one is not asked again.
+  const browserFull = window.matchMedia("(display-mode: fullscreen)");
+  let escLeaves = false; // the page's own full screen, which Esc ends
+  let escHinted = false;
+  async function setFull(on) {
+    const body = document.body.classList;
+    if (on === body.contains("full")) return;
+    body.toggle("full", on);
+    fitSoon();
+    if (state.page === "console") focusTerm();
+    if (!on) {
+      escLeaves = false;
+      navigator.keyboard?.unlock?.();
+      if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
+      return;
+    }
+    if (browserFull.matches) return;
+    try {
+      await document.documentElement.requestFullscreen({ navigationUI: "hide" });
+      if (!body.contains("full")) return void (await document.exitFullscreen()); // left meanwhile
+      escLeaves = true;
+      if (navigator.keyboard?.lock) {
+        await navigator.keyboard.lock(["Escape"]);
+        escLeaves = false;
+      }
+    } catch (_) {} // the bars of the page are hidden all the same
+  }
+  $("full-btn").onclick = () => setFull(true);
+  $("full-exit").onclick = () => setFull(false);
+  // Esc or F11 ended the browser's full screen: the page's bars come back.
+  // The browser tells it in two ways, in either order, and only the second
+  // one when F11 had started it.
+  const fullEnded = () => {
+    const hint = escLeaves && !escHinted;
+    setFull(false);
+    if (!hint) return;
+    escHinted = true;
+    toast(t("Esc ends full screen. To use Esc in the terminal, press F11 first, then the full-screen button."), "hint");
+  };
+  document.addEventListener("fullscreenchange", () => {
+    if (!document.fullscreenElement) fullEnded();
+  });
+  browserFull.addEventListener("change", () => {
+    if (!browserFull.matches) fullEnded();
+  });
+  let fullExitTimer = 0;
+  const showFullExit = () => {
+    if (!document.body.classList.contains("full")) return;
+    $("full-exit").classList.add("shown");
+    clearTimeout(fullExitTimer);
+    fullExitTimer = setTimeout(() => $("full-exit").classList.remove("shown"), 2000);
+  };
+  document.addEventListener("pointermove", showFullExit, true);
+  document.addEventListener("pointerdown", showFullExit, true);
+
   // The device list can be hidden and made wider or narrower; both are
   // remembered in this browser. On a narrow screen it is a drawer instead.
   const narrow = window.matchMedia("(max-width: 760px)");
@@ -1196,6 +1255,7 @@
     if (name === "bluetooth") openBLEPage();
     else if (state.view === "ble") closeBLEPage();
     if (name === "console") fitSoon();
+    else setFull(false);
   }
 
   // renderTabs shows the tabs the user may open and marks the current one.
@@ -2422,6 +2482,7 @@
   // renderNoDevices replaces the console with a short message when the bench
   // has no device: the owner is pointed to Add device.
   function renderNoDevices() {
+    setFull(false);
     $("stage").hidden = true;
     $("no-devices").hidden = false;
     $("banner").hidden = true;
@@ -6536,7 +6597,7 @@
   function toast(msg, kind) {
     const tg = el("div", "toast" + (kind ? " " + kind : ""), msg);
     $("toasts").appendChild(tg);
-    setTimeout(() => tg.remove(), kind === "error" ? 7000 : 3500);
+    setTimeout(() => tg.remove(), kind ? 7000 : 3500);
   }
 
   // writeClipboard puts text on the clipboard and says whether it could.
