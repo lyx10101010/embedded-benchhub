@@ -532,6 +532,8 @@ a.btn { text-decoration: none; }
   font-family: var(--mono); font-size: var(--fs-sm); line-height: 1.5; white-space: pre;
 }
 
+.notes-text { margin: 0; max-height: 60vh; overflow: auto; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+
 .activity {
   width: 280px; flex-shrink: 0; display: flex; flex-direction: column; min-height: 0;
   background: var(--card); border-radius: var(--radius); box-shadow: var(--card-edge); overflow: hidden;

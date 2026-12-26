@@ -171,6 +171,9 @@
               <p class="term-keys">Copy: Ctrl+Shift+C or Ctrl+Insert. Paste: Ctrl+Shift+V or Shift+Insert. Search: Ctrl+Shift+F. On a Mac: ⌘C and ⌘V.</p>
             </div>
           </div>
+          <button id="show-notes" type="button" class="icon-btn" title="Notes on this board" aria-label="Notes on this board" hidden>
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2.5h9v11h-9zM6 5.5h4M6 8h4M6 10.5h2.5"/></svg>
+          </button>
           <button id="edit-device" type="button" class="icon-btn owner-only" title="Device settings" aria-label="Device settings">
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 2.5l3 3L6 13H3v-3z"/></svg>
           </button>
@@ -288,6 +291,9 @@
               <input id="f-description" maxlength="200" autocomplete="off" placeholder="Optional">
               <small>What the board is, for you and for agents.</small></label>
           </div>
+          <label class="field"><span>Notes</span>
+            <textarea id="f-notes" rows="7" maxlength="2000" autocomplete="off"></textarea>
+            <small>What to know before working on the board: how to enter the bootloader, what must not be done. An agent gets them each time it takes control. Everyone who may see the board can read them, on other hubs too: no passwords.</small></label>
           <div class="field">
             <label class="check"><input type="checkbox" id="f-autoconnect"> <span>Connect when benchhub starts</span></label>
             <small>Otherwise it stays disconnected until someone clicks Connect. If another device that starts first uses the same port, this one stays disconnected.</small>
@@ -935,6 +941,18 @@
         <p id="memory-error" class="form-error" hidden></p>
       </div>
       <footer><div class="spacer"></div><button type="button" class="btn" data-close>Close</button><button type="submit" class="btn primary">Read</button></footer>
+    </form>
+  </dialog>
+
+  <!-- The owner's notes on a board -->
+  <dialog id="notes-dialog" class="dialog">
+    <form method="dialog">
+      <header><h2 id="notes-title">Notes</h2></header>
+      <div class="dialog-body">
+        <p id="notes-text" class="notes-text"></p>
+        <p class="hint">Agents get these notes when they take control of the board.</p>
+      </div>
+      <footer><div class="spacer"></div><button type="submit" class="btn primary">Close</button></footer>
     </form>
   </dialog>
 

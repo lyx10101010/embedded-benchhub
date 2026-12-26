@@ -165,6 +165,7 @@ func (s *Server) routes(root, api router) {
 // for a user of another hub as for one of this hub.
 func (s *Server) targetRoutes(api router) {
 	api.HandleFunc("GET /api/v1/targets/{target}", s.getTarget)
+	api.HandleFunc("GET /api/v1/targets/{target}/notes", s.notes)
 	api.HandleFunc("POST /api/v1/targets/{target}/control/acquire", s.acquire)
 	api.HandleFunc("POST /api/v1/targets/{target}/control/release", s.release)
 	api.HandleFunc("POST /api/v1/targets/{target}/connect", s.connect)
@@ -640,6 +641,16 @@ func (s *Server) getTarget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.statusFor(r, t))
+}
+
+// notes answers with what the board's owner wrote for whoever works on it.
+func (s *Server) notes(w http.ResponseWriter, r *http.Request) {
+	t, err := s.target(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"notes": t.Notes()})
 }
 
 func (s *Server) acquire(w http.ResponseWriter, r *http.Request) {

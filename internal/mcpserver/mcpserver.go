@@ -44,6 +44,7 @@ How to work:
    most recent output (what is on screen); then pass the returned "next" as
    "since" to follow new output.
 3. Before any tool that writes to a board, call acquire_control. Pass consoles: ["shell"] to take only the consoles you use, so a human can keep working on the others; leave consoles out for power, the probe, serial_flash, connect and disconnect, which need the whole board. You only get what nobody else holds.
+   The reply ends with the owner's notes on the board, if there are any (list_targets shows "has_notes"; status shows them without taking control): keep to them.
 4. A human can take control back at any moment. Your pending call then fails
    with code "revoked". Stop, read the console, and ask the human before
    acquiring control again. Flashing and erasing a chip are the exception:
@@ -399,7 +400,7 @@ func (t *tools) register(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "list_targets", Annotations: ro(),
 		Description: "List boards: connected or not, their consoles (port open?, output offsets) and who controls each console. brief gives one line per board; match, hub, local and connected narrow the list."}, t.listTargets)
 	mcp.AddTool(s, &mcp.Tool{Name: "status", Annotations: ro(),
-		Description: "Show one board: control holder and console state."}, t.status)
+		Description: "Show one board: control holder, console state and the owner's notes on it."}, t.status)
 	mcp.AddTool(s, &mcp.Tool{Name: "acquire_control",
 		Description: "Take control of some consoles of a board, or of the whole board when you leave consoles out, so you can write to it. Fails if a human or another agent holds what you ask for."}, t.acquire)
 	mcp.AddTool(s, &mcp.Tool{Name: "release_control",
@@ -581,6 +582,9 @@ func briefBoard(b api.Board, a target.Actor) string {
 	if p := b.Power; p != nil {
 		sb.WriteString("; power " + p.State)
 	}
+	if b.HasNotes {
+		sb.WriteString("; has notes")
+	}
 	if d := []rune(strings.TrimSpace(b.Description)); len(d) > 0 {
 		if len(d) > briefDescription {
 			d = append(d[:briefDescription], '…')
@@ -604,7 +608,19 @@ func (t *tools) status(_ context.Context, req *mcp.CallToolRequest, in statusIn)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	return text(asJSON(t.statusFor(a, tg))), nil, nil
+	return text(asJSON(t.statusFor(a, tg)) + notesText(tg)), nil, nil
+}
+
+// notesText is what the board's owner wrote for whoever works on it, to
+// follow a tool's reply; "" without notes. Every writing tool needs
+// acquire_control first, so an agent has read them before it changes
+// anything, without a tool of their own that it would have to remember.
+func notesText(tg *target.Target) string {
+	notes := tg.Notes()
+	if notes == "" {
+		return ""
+	}
+	return "\n\nNotes from the board's owner. Keep to them; if they conflict with your task, ask the human:\n" + notes
 }
 
 // controlIn is the input of acquire_control and release_control.
@@ -626,7 +642,7 @@ func (t *tools) acquire(_ context.Context, req *mcp.CallToolRequest, in controlI
 	if _, err := tg.Acquire(a, in.Consoles); err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	return text("control acquired\n" + asJSON(tg.ControlFor(a))), nil, nil
+	return text("control acquired\n" + asJSON(tg.ControlFor(a)) + notesText(tg)), nil, nil
 }
 
 type connectIn struct {

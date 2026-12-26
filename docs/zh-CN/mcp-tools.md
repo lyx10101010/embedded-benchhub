@@ -48,9 +48,9 @@ agent 拿到的每个工具都占它的上下文，用不用都一样。43 个�
 
 | 工具 | 是否需要控制权 | 作用 |
 |---|---|---|
-| `list_targets` | 否 | agent 能看到的板子，每块带 `your_level`、控制台和控制状态。每个控制台显示是否已连接、偏移量和字节数、它自己的 `your_level` 和持有者。板子的控制状态汇总为 `free`、`human`、`agent`，不同用户各持有一部分时为 `partial`。agent 不能查看的控制台只显示名字、状态和权限。控制台的 `state`：正在打开端口时是 `connecting`，打开后是 `open`，端口丢失后是 `reconnecting`，10 秒内没打开是 `failed`（benchhub 会继续重试，`last_error` 说明原因），烧录工具占用端口时是 `paused`，板子断开时是 `closed`。`brief: true` 每块板子只输出一行文字，不输出 JSON，例如 `router-01: connected, operate; consoles uart (serial, free, auto_login), shell (ssh, held by you) — test router`。`match` 只留名字或描述里含某段文字的板子，`hub` 只留某个相连 hub 的板子，`local` 只留本 hub 自己的，`connected` 只留端口已打开的；用不到其板子的 hub 不会被询问。过滤后一块板子都不剩时，结果里会说明；`hub` 给的名字没有对应的 hub 时，会列出现有 hub 的名字。 |
-| `status` | 否 | 同上，只看一块板。 |
-| `acquire_control` | — | 接管 `consoles` 里的控制台（例如 `["shell"]`），不带 `consoles` 时接管整块板。要么全部拿到，要么什么都不拿。有人或别的 agent 持有其中任何一部分时以 `[held]` 失败，错误里写明是哪个控制台、谁持有。agent 没有操作权限时以 `[forbidden]` 失败，比如只能查看这块板，或者只有部分控制台的 `operate` 却要接管整块板。agent 永远不会从别人手里抢控制权。agent 在一块板上持有的控制权，如果 `agent_idle_release`（默认 10 分钟）内没有写入，就会被释放。 |
+| `list_targets` | 否 | agent 能看到的板子，每块带 `your_level`、控制台和控制状态。每个控制台显示是否已连接、偏移量和字节数、它自己的 `your_level` 和持有者。板子的控制状态汇总为 `free`、`human`、`agent`，不同用户各持有一部分时为 `partial`。agent 不能查看的控制台只显示名字、状态和权限。控制台的 `state`：正在打开端口时是 `connecting`，打开后是 `open`，端口丢失后是 `reconnecting`，10 秒内没打开是 `failed`（benchhub 会继续重试，`last_error` 说明原因），烧录工具占用端口时是 `paused`，板子断开时是 `closed`。`brief: true` 每块板子只输出一行文字，不输出 JSON，例如 `router-01: connected, operate; consoles uart (serial, free, auto_login), shell (ssh, held by you) — test router`。`match` 只留名字或描述里含某段文字的板子，`hub` 只留某个相连 hub 的板子，`local` 只留本 hub 自己的，`connected` 只留端口已打开的；用不到其板子的 hub 不会被询问。过滤后一块板子都不剩时，结果里会说明；`hub` 给的名字没有对应的 hub 时，会列出现有 hub 的名字。主人写了操作说明的板子会标出 `has_notes`，不带说明的内容。 |
+| `status` | 否 | 同上，只看一块板，后面附上主人写的操作说明。 |
+| `acquire_control` | — | 接管 `consoles` 里的控制台（例如 `["shell"]`），不带 `consoles` 时接管整块板。要么全部拿到，要么什么都不拿。板子有主人写的操作说明时，附在返回内容的最后（见[板子的操作说明](#板子的操作说明)）。有人或别的 agent 持有其中任何一部分时以 `[held]` 失败，错误里写明是哪个控制台、谁持有。agent 没有操作权限时以 `[forbidden]` 失败，比如只能查看这块板，或者只有部分控制台的 `operate` 却要接管整块板。agent 永远不会从别人手里抢控制权。agent 在一块板上持有的控制权，如果 `agent_idle_release`（默认 10 分钟）内没有写入，就会被释放。 |
 | `release_control` | — | 交还 `consoles` 里的控制台，不带 `consoles` 时交还 agent 在这块板上持有的全部。整块板接管后只释放其中一个控制台，也就放弃了板子本身的操作，其他控制台仍然保留。 |
 | `connect` | 整块板 | 打开板子的端口：串口或 SSH 控制台，以及调试探针。板子启动时都是断开的（`"connected": false`），除非主人设了 benchhub 启动时连接。如果另一块板正在用同一个串口或探针，以 `[in_use]` 失败并给出那块板的名字；`take_over: true` 会先断开那块板，除非有别人持有它的控制权。 |
 | `disconnect` | 整块板 | 关闭板子的端口，让另一个板子配置或别的程序使用。旧的输出仍然可读。 |
@@ -79,6 +79,15 @@ agent 同时发出几个调用，客户端也可能一个接一个地执行。Cl
 
 - 先做动作，再从动作返回的偏移开始等。`console_write` 会告诉你它引起的输出从哪里开始；把这个值作为 `since` 传给 `console_expect`，中间打印的内容一点不会漏。
 - 回复必须立即发出时（这正是 `console_expect_send` 的用途），让动作延迟执行，好让 expect 先等上。例如先用 `console_exec` 执行 `cmd: "(sleep 3; reboot) &"`（或在另一块会发出你要等的那帧数据的板子上这样做），再调用 `console_expect_send`。
+
+### 板子的操作说明
+
+主人可以给板子写一份操作说明：在设备页面的 **常规**（General）标签页里写，或者写在 `benchhub.yaml` 的 `notes` 里。内容可以是怎么进 bootloader、哪些操作不能做、提示符是什么样子。agent 每次调用 `acquire_control`，返回内容的最后都会带上它。改动板子的工具都要先拿到控制权，所以 agent 不会没看说明就动手，也不用多记一个工具、多占上下文。`status` 不用拿控制权也能看到说明，`list_targets` 只标出 `has_notes`。
+
+- 能看到这块板子的人都能读，包括别的 hub 的主人和 agent，所以不要写密码。只有板子的主人能改；agent 发现值得记下来的事，应该告诉它的使用者。
+- 最多 2000 个字，因为 agent 每次接管都要读一遍。
+- 它只是提醒，不是锁：违反说明的调用，benchhub 不会拦。
+- 别的 hub 的板子，要那个 hub 的版本支持操作说明才能看到。
 
 ### 调试探针工具
 
@@ -233,7 +242,8 @@ release_control
 | 方法和路径 | 请求体 |
 |---|---|
 | `GET /api/v1/targets?match=&hub=&local=1&connected=1` | → 你能看到的板子，每块带 `your_level`，每个控制台带它自己的 `your_level`；查询参数都可以省略，用法和 `list_targets` 的过滤一样 |
-| `GET /api/v1/targets/{target}` | → 一块板，内容同 `status` |
+| `GET /api/v1/targets/{target}` | → 一块板，内容同 `status`，但只带 `has_notes`，不带操作说明 |
+| `GET /api/v1/targets/{target}/notes` | → `{"notes": "…"}`，没有说明时为空 |
 | `POST …/control/acquire`、`POST …/control/release` | `{"consoles": ["shell"]}`（可选；请求体为空或缺省表示整块板）→ 新的 `control`：`{"state": "free"\|"human"\|"agent"\|"partial", "holder", "since", "consoles": [{"name", "state", "holder", "since"}]}` |
 | `POST …/connect`、`POST …/disconnect` | `{"take_over": true}`（connect 可选）→ 板子的状态 |
 | `GET …/consoles/{console}/read?since=&max_bytes=&wait_ms=&raw=` | |

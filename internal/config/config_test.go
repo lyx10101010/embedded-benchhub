@@ -104,6 +104,40 @@ func TestNormalizeTarget(t *testing.T) {
 	}
 }
 
+// Notes are kept with plain line ends and without blank edges, and are
+// limited: an agent reads them each time it takes control.
+func TestNormalizeNotes(t *testing.T) {
+	board := func(notes string) Target {
+		return Target{Name: "board", Notes: notes, Consoles: []Console{{Port: "COM8"}}}
+	}
+	tc := board("\r\n  Never burn eFuses.\r\n\r\n- one\rtwo\n \n")
+	if err := NormalizeTarget(&tc); err != nil || tc.Notes != "Never burn eFuses.\n\n- one\ntwo" {
+		t.Fatalf("notes %q, %v", tc.Notes, err)
+	}
+	// Characters count, not bytes.
+	tc = board(strings.Repeat("板", MaxNotes))
+	if err := NormalizeTarget(&tc); err != nil {
+		t.Fatalf("notes of the full length: %v", err)
+	}
+	tc = board(strings.Repeat("板", MaxNotes+1))
+	if err := NormalizeTarget(&tc); err == nil || !strings.Contains(err.Error(), "the notes have 2001 characters; the most is 2000") {
+		t.Fatalf("notes that are too long: %v", err)
+	}
+
+	// They come back from the file as they were.
+	c := Default()
+	c.Path = filepath.Join(t.TempDir(), "benchhub.yaml")
+	want := "# Boot\n- prompt: `=> `\n\n\t绝不能烧 eFuse"
+	c.Targets = []Target{board(want)}
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	back, err := Load(c.Path)
+	if err != nil || back.Targets[0].Notes != want {
+		t.Fatalf("loaded %+v, %v", back, err)
+	}
+}
+
 func TestValidation(t *testing.T) {
 	cases := map[string]string{
 		"bad agent name":      "agents: [{id: 0123456789abcdef0123456789abcdef, name: A, token: 0123456789abcdef}]",

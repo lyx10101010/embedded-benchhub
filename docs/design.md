@@ -216,10 +216,12 @@ The first start writes a configuration with no devices, no agents and an owner w
 Devices change at runtime. The target registry is mutable, and `internal/app` handles the consoles:
 
 - **Add:** build the device's consoles, disconnected.
-- **Edit:** stop the old consoles and wait for them to release the port, then build the new ones, and connect them if the device was connected. The timeline and the console history (the ring) carry over, so the browser keeps its scrollback. Whoever held control loses it (`removed`).
+- **Edit:** stop the old consoles and wait for them to release the port, then build the new ones, and connect them if the device was connected. The timeline and the console history (the ring) carry over, so the browser keeps its scrollback. Whoever held control loses it (`removed`). A change of only the sharing, the notes or **Connect when benchhub starts** touches no port: the device keeps running and nobody loses control (`sameButSettings`).
 - **Remove:** stop the consoles and close the target. Pending calls fail with `removed`, and the session logs stay on disk.
 
 Browsers watching a device that changes get a `reload` message and reconnect.
+
+A device's **notes** are the owner's words to whoever works on the board (`config.Target.Notes`, at most 2000 characters). `acquire_control` returns them, because every writing tool needs it first: a tool of their own would cost every agent context and could be forgotten. They are sent on every acquire, not only the first: benchhub cannot tell a new session of an agent from the last one, and a new session has not read them. `target.Status` carries only `has_notes`, since pages poll it and agents list it for every board. Only the owner writes them, so a mistake of one agent does not instruct the next, and the page shows them as plain text.
 
 ## Idle release
 

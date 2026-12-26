@@ -130,6 +130,8 @@ type Target struct {
 
 	mu     sync.Mutex
 	access Access
+	// notes is what the owner wrote about the board (SetNotes).
+	notes string
 	// holders says who holds each resource (control.go), by name.
 	holders map[string]*holder
 	txHook  func(console string, a Actor, p []byte)
@@ -291,6 +293,10 @@ func (t *Target) Consoles() []*stream.Console {
 type Status struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
+	// HasNotes tells that the board has notes from its owner
+	// (Target.Notes). They are not part of the status, which pages poll
+	// and agents list for every board.
+	HasNotes bool `json:"has_notes,omitempty"`
 	// Connected tells whether the device's ports are open (or being
 	// opened). Each console's own connected flag says whether its port is
 	// actually open.
@@ -334,7 +340,7 @@ func (t *Target) StatusFor(a Actor) Status {
 
 // Status returns a snapshot of the target.
 func (t *Target) Status() Status {
-	st := Status{Name: t.Name, Description: t.Description, Connected: t.Connected(), Control: t.Control(), Consoles: []ConsoleInfo{}}
+	st := Status{Name: t.Name, Description: t.Description, HasNotes: t.Notes() != "", Connected: t.Connected(), Control: t.Control(), Consoles: []ConsoleInfo{}}
 	if p, err := t.Probe(); err == nil {
 		ps := p.Status()
 		t.mu.Lock()
@@ -370,6 +376,21 @@ func (t *Target) Status() Status {
 		st.Consoles = append(st.Consoles, ConsoleInfo{ConsoleStatus: spec.Console.Status(), Driver: spec.Driver, Port: port, Baud: spec.Baud, Transfer: tr, AutoLogin: auto, Flasher: flasher})
 	}
 	return st
+}
+
+// SetNotes replaces the board's notes, also while it is in use.
+func (t *Target) SetNotes(notes string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.notes = notes
+}
+
+// Notes returns what the board's owner wrote for whoever works on it, or
+// "". Whoever may see the board may read them.
+func (t *Target) Notes() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.notes
 }
 
 // SetConsolePort changes the port a console's status shows: a USB adapter

@@ -8,6 +8,7 @@
 package config
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
 	"gopkg.in/yaml.v3"
@@ -98,11 +100,19 @@ type Config struct {
 	Notes []string `yaml:"-"`
 }
 
+// MaxNotes is the most characters a board's notes may have. An agent reads
+// them each time it takes control, so they cost it context every time.
+const MaxNotes = 2000
+
 // Target is one board.
 type Target struct {
-	Name        string    `yaml:"name" json:"name"`
-	Description string    `yaml:"description,omitempty" json:"description,omitempty"`
-	Consoles    []Console `yaml:"consoles" json:"consoles"`
+	Name        string `yaml:"name" json:"name"`
+	Description string `yaml:"description,omitempty" json:"description,omitempty"`
+	// Notes are what whoever works on the board must know, in the owner's
+	// words: how to enter the bootloader, what must not be done. An agent
+	// gets them when it takes control.
+	Notes    string    `yaml:"notes,omitempty" json:"notes,omitempty"`
+	Consoles []Console `yaml:"consoles" json:"consoles"`
 	// Probe is a debug probe attached to the board, if any.
 	Probe *Probe `yaml:"probe,omitempty" json:"probe,omitempty"`
 	// Power is a switch in the board's supply line, if any.
@@ -647,6 +657,10 @@ func NormalizeTarget(t *Target) error {
 	if !targetName.MatchString(t.Name) {
 		return fmt.Errorf("name %q: use 1-64 letters, digits, '.', '_' or '-', starting with a letter or digit", t.Name)
 	}
+	t.Notes = strings.TrimSpace(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(t.Notes))
+	if n := utf8.RuneCountInString(t.Notes); n > MaxNotes {
+		return fmt.Errorf("the notes have %d characters; the most is %d", n, MaxNotes)
+	}
 	if len(t.Consoles) == 0 && t.Probe == nil {
 		return fmt.Errorf("target %q has no consoles", t.Name)
 	}
@@ -796,6 +810,40 @@ func NormalizeTarget(t *Target) error {
 		}
 	}
 	return normalizeShare(t)
+}
+
+// Effective returns a copy of t, a normalized target, that says in full
+// what empty fields stand for, so that two targets that mean the same are
+// equal. The web UI's editor sends every field written out; a file written
+// by hand leaves most of them to their defaults, which the drivers fill in.
+func (t Target) Effective() Target {
+	t.Consoles = append([]Console{}, t.Consoles...)
+	for i := range t.Consoles {
+		c := &t.Consoles[i]
+		if l := c.Login; l != nil {
+			// A note between benchhub and the editor, not a setting.
+			login := *l
+			login.PasswordSet = false
+			c.Login = &login
+		}
+		if c.Driver != DriverSerial {
+			continue
+		}
+		c.Baud = cmp.Or(c.Baud, 115200)
+		c.DataBits = cmp.Or(c.DataBits, 8)
+		c.Parity = cmp.Or(strings.ToLower(c.Parity), "none")
+		c.StopBits = cmp.Or(c.StopBits, "1")
+	}
+	if t.Probe != nil {
+		p := *t.Probe
+		if p.Driver == ProbeJLink {
+			p.Speed = cmp.Or(p.Speed, 4000)
+		}
+		rtt := p.RTTEnabled()
+		p.RTT = &rtt
+		t.Probe = &p
+	}
+	return t
 }
 
 // IdleReleaseDuration parses IdleRelease. Zero means "never".

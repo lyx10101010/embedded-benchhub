@@ -574,6 +574,7 @@
     remember("benchhub.side.width", null);
   });
   $("scrim").onclick = () => $("app").classList.remove("nav-open");
+  $("show-notes").onclick = showNotes;
   $("edit-device").onclick = () => go(`/devices/${encodeURIComponent(state.current)}/general`);
   $("add-refresh").onclick = () => {
     state.ports = null;
@@ -1612,6 +1613,7 @@
     $("view-cluster").hidden = !has;
     $("port-state").hidden = !has;
     $("crumb").hidden = !has;
+    $("show-notes").hidden = !has || !tg.has_notes;
     $("device-switch").disabled = state.targets.length < 2;
     if (!has) {
       $("conn").hidden = true;
@@ -2216,6 +2218,21 @@
     $("fl-log").scrollTop = $("fl-log").scrollHeight;
   }
 
+  // showNotes shows what the board's owner wrote about it. The status only
+  // says that there are notes, so they are fetched when asked for.
+  async function showNotes() {
+    const tg = currentTarget();
+    if (!tg) return;
+    try {
+      const r = await api("GET", `/api/v1/targets/${encodeURIComponent(tg.name)}/notes`);
+      $("notes-title").textContent = t("Notes on {name}", { name: tg.name });
+      $("notes-text").textContent = r.notes || t("This board has no notes any more.");
+      if (!$("notes-dialog").open) $("notes-dialog").showModal();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
   function openMemory() {
     $("memory-error").hidden = true;
     $("memory-dialog").showModal();
@@ -2549,6 +2566,7 @@
     state.conIndex = -1;
     $("f-name").value = cfg.name;
     $("f-description").value = cfg.description || "";
+    $("f-notes").value = cfg.notes || "";
     $("f-autoconnect").checked = !!cfg.auto_connect;
     const p = cfg.probe;
     $("f-probe").checked = !!p;
@@ -3105,6 +3123,7 @@
     const body = {
       name: $("f-name").value.trim(),
       description: $("f-description").value.trim(),
+      notes: $("f-notes").value,
       auto_connect: $("f-autoconnect").checked,
       // isNew, followUsb, savedAs and savedBare are the form's own notes.
       consoles: state.consoles.map(({ isNew, followUsb, savedAs, savedBare, ...c }) =>

@@ -3,6 +3,11 @@
 targets:
   - name: nrf54-01
     description: nRF54L10 board
+    # What to know before working on the board. Agents get it each time they
+    # take control; everyone who may see the board can read it.
+    notes: |-
+      - The board runs on a coin cell: do not leave it scanning overnight.
+      - Never erase the UICR. It holds the calibration of the antenna.
     consoles:
       - name: uart0
         driver: serial

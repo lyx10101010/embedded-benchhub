@@ -666,7 +666,7 @@ func TestDialogsBecamePages(t *testing.T) {
 	for _, m := range regexp.MustCompile(`<dialog id="([a-z-]+)"`).FindAllStringSubmatch(page, -1) {
 		dialogs = append(dialogs, m[1])
 	}
-	if got, want := strings.Join(dialogs, " "), "memory-dialog send-dialog put-dialog get-dialog flash-dialog setup login mesh-add-dialog mesh-accept-dialog"; got != want {
+	if got, want := strings.Join(dialogs, " "), "memory-dialog notes-dialog send-dialog put-dialog get-dialog flash-dialog setup login mesh-add-dialog mesh-accept-dialog"; got != want {
 		t.Errorf("dialogs are %q, want %q", got, want)
 	}
 	connect := pageSection(t, page, "connect")
@@ -2290,5 +2290,39 @@ func TestDeviceListCopiesNames(t *testing.T) {
 		if !strings.Contains(css, want) {
 			t.Errorf("app.css lacks %q", want)
 		}
+	}
+}
+
+// TestBoardNotes checks that a board's notes are edited on the General tab
+// and shown from the console's header, there only for a board that has
+// some, and as plain text: another hub's owner wrote those of its boards.
+func TestBoardNotes(t *testing.T) {
+	page, js := string(mustRead(t, "static/index.html")), string(mustRead(t, "static/app.js"))
+	general := regexp.MustCompile(`(?s)<section class="d-panel" id="d-general".*?</section>`).FindString(page)
+	if !regexp.MustCompile(`<textarea id="f-notes"[^>]*maxlength="2000"`).MatchString(general) {
+		t.Error("the General tab has no notes field limited to 2000 characters")
+	}
+	if !strings.Contains(general, "no passwords") {
+		t.Error("the notes field does not warn about passwords")
+	}
+	bar := page[strings.Index(page, `id="device-bar"`):]
+	bar = bar[:strings.Index(bar, "</header>")]
+	if !regexp.MustCompile(`<button id="show-notes"[^>]*hidden`).MatchString(bar) {
+		t.Error("the console's header has no notes button that starts hidden")
+	}
+	for _, id := range []string{"notes-dialog", "notes-text", "notes-title"} {
+		if !strings.Contains(page, `id="`+id+`"`) {
+			t.Errorf("index.html has no #%s", id)
+		}
+	}
+	if got := funcBody(t, js, "renderHeader"); !strings.Contains(got, `$("show-notes").hidden = !has || !tg.has_notes`) {
+		t.Error("renderHeader does not show the notes button only for a board with notes")
+	}
+	show := funcBody(t, js, "showNotes")
+	if !strings.Contains(show, `/notes`) || !strings.Contains(show, `$("notes-text").textContent = `) || strings.Contains(show, "innerHTML") {
+		t.Errorf("showNotes does not show the notes as plain text:\n%s", show)
+	}
+	if !strings.Contains(js, `$("f-notes").value = cfg.notes || ""`) || !strings.Contains(funcBody(t, js, "onSaveDevice"), `notes: $("f-notes").value`) {
+		t.Error("the device editor does not load and save the notes")
 	}
 }

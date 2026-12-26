@@ -48,9 +48,9 @@ Control is held per console. A tool that writes to a console needs that console.
 
 | Tool | Needs control | What it does |
 |---|---|---|
-| `list_targets` | no | The boards the agent may see, each with `your_level`, its consoles and its control state. Each console shows whether it is connected, its offsets and byte counts, its own `your_level` and its holder. The board's control summary is `free`, `human`, `agent`, or `partial` when different users hold parts of it. Of a console the agent may not view, only the name, state and level are shown. A console's `state` is `connecting` while its port is being opened, `open`, `reconnecting` after the port was lost, `failed` when it has not opened within 10 seconds (benchhub keeps trying; `last_error` says why), `paused` while a flashing tool has the port, or `closed` while the board is disconnected. `brief: true` gives one line per board instead of JSON, for example `router-01: connected, operate; consoles uart (serial, free, auto_login), shell (ssh, held by you) — test router`. `match` keeps the boards whose name or description contains a text, `hub` the boards of one linked hub, `local` this hub's own, and `connected` those whose ports are open; a hub whose boards are left out is not asked. When a filter leaves no board, the answer says so, and a `hub` that no hub is called comes with the names of the hubs there are. |
-| `status` | no | The same for one board. |
-| `acquire_control` | — | Take the consoles in `consoles` (for example `["shell"]`), or the whole board when `consoles` is left out. The agent gets all of it or nothing. Fails with `[held]` when a person or another agent holds any of it (the error names the console and the holder), and with `[forbidden]` when the agent may not operate it, for example when it may only view the board, or has `operate` on some consoles only and asked for the whole board. An agent never takes control from anyone. What an agent holds on a board is released after `agent_idle_release` (10 minutes by default) without a write. |
+| `list_targets` | no | The boards the agent may see, each with `your_level`, its consoles and its control state. Each console shows whether it is connected, its offsets and byte counts, its own `your_level` and its holder. The board's control summary is `free`, `human`, `agent`, or `partial` when different users hold parts of it. Of a console the agent may not view, only the name, state and level are shown. A console's `state` is `connecting` while its port is being opened, `open`, `reconnecting` after the port was lost, `failed` when it has not opened within 10 seconds (benchhub keeps trying; `last_error` says why), `paused` while a flashing tool has the port, or `closed` while the board is disconnected. `brief: true` gives one line per board instead of JSON, for example `router-01: connected, operate; consoles uart (serial, free, auto_login), shell (ssh, held by you) — test router`. `match` keeps the boards whose name or description contains a text, `hub` the boards of one linked hub, `local` this hub's own, and `connected` those whose ports are open; a hub whose boards are left out is not asked. When a filter leaves no board, the answer says so, and a `hub` that no hub is called comes with the names of the hubs there are. A board with notes from its owner shows `has_notes`, not the notes themselves. |
+| `status` | no | The same for one board, followed by the owner's notes on it. |
+| `acquire_control` | — | Take the consoles in `consoles` (for example `["shell"]`), or the whole board when `consoles` is left out. The agent gets all of it or nothing. The reply ends with the owner's notes on the board, if there are any (see [Notes on a board](#notes-on-a-board)). Fails with `[held]` when a person or another agent holds any of it (the error names the console and the holder), and with `[forbidden]` when the agent may not operate it, for example when it may only view the board, or has `operate` on some consoles only and asked for the whole board. An agent never takes control from anyone. What an agent holds on a board is released after `agent_idle_release` (10 minutes by default) without a write. |
 | `release_control` | — | Give back the consoles in `consoles`, or everything the agent holds on the board when `consoles` is left out. Releasing one console of a whole-board hold also gives up the board's own operations; the other consoles stay held. |
 | `connect` | the whole board | Open the board's ports: serial or SSH consoles and the debug probe. Boards start disconnected (`"connected": false`), unless the owner set them to connect when benchhub starts. Fails with `[in_use]` naming the board that uses the same serial port or probe; `take_over: true` disconnects that board first, unless someone else holds its control. |
 | `disconnect` | the whole board | Close the board's ports, so that another board profile or another program can use them. Old output stays readable. |
@@ -79,6 +79,15 @@ A client may run tools one after another even when the agent calls them together
 
 - Act first, then wait from the offset the action returned. `console_write` says where the output it causes starts; pass that as `since` to `console_expect`, and nothing printed in between is missed.
 - When the reply must be instant, which is what `console_expect_send` is for, start the action with a delay so that the expect is already waiting. For example, call `console_exec` with `cmd: "(sleep 3; reboot) &"` (or the same on another board that sends the frame you wait for), then `console_expect_send`.
+
+### Notes on a board
+
+The owner can write notes on a board, in the **General** tab of its page or as `notes` in `benchhub.yaml`: how to enter the bootloader, what must not be done, what the prompts look like. An agent gets them at the end of every `acquire_control` reply. Every tool that changes a board needs control first, so no agent starts work without them, and there is no extra tool to remember or to pay context for. `status` shows them without taking control, `list_targets` only says `has_notes`.
+
+- Whoever may see the board may read its notes, the owner and agents of other hubs included, so they are no place for passwords. Only the board's owner changes them; an agent that finds something worth noting should tell the person it works for.
+- They have at most 2000 characters, because the agent reads them each time it takes control.
+- They are advice, not a lock: benchhub does not stop a call that goes against them.
+- A board of another hub shows its notes when that hub runs a version that has them.
 
 ### Debug probe tools
 
@@ -233,7 +242,8 @@ Every tool has a REST endpoint under `/api/v1/targets/{target}`. For a board of 
 | Method and path | Body |
 |---|---|
 | `GET /api/v1/targets?match=&hub=&local=1&connected=1` | → the boards you may see, each with `your_level`, and each console with its own `your_level`; the query, all of it optional, narrows the list as for `list_targets` |
-| `GET /api/v1/targets/{target}` | → one board, as `status` shows it |
+| `GET /api/v1/targets/{target}` | → one board, as `status` shows it, with `has_notes` instead of the notes |
+| `GET /api/v1/targets/{target}/notes` | → `{"notes": "…"}`, empty without notes |
 | `POST …/control/acquire`, `POST …/control/release` | `{"consoles": ["shell"]}` (optional; an empty or missing body means the whole board) → the new `control`: `{"state": "free"\|"human"\|"agent"\|"partial", "holder", "since", "consoles": [{"name", "state", "holder", "since"}]}` |
 | `POST …/connect`, `POST …/disconnect` | `{"take_over": true}` (connect, optional) → the board's status |
 | `GET …/consoles/{console}/read?since=&max_bytes=&wait_ms=&raw=` | |

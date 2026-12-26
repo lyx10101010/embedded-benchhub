@@ -162,6 +162,7 @@ const I18N_SERVER = {"zh-CN": {
     "idle_release %q: use a duration such as 10m, or 0 to turn it off": "idle_release {1}：请使用如 10m 的时长，或用 0 关闭",
     "invalid chip name %q: use the tool's name for it, such as esp32c3": "芯片名称 {1} 无效：请使用工具对它的称呼，例如 esp32c3",
     "invalid flashing speed %d": "烧录速度 {1} 无效",
+    "the notes have %d characters; the most is %d": "操作说明有 {1} 个字，最多 {2} 个",
     "name %q: use 1-64 letters, digits, '.', '_' or '-', starting with a letter or digit": "名称 {1}：请使用 1-64 个字母、数字、'.'、'_' 或 '-'，并以字母或数字开头",
     "ssh_listen: port %d is already the web port; choose another": "ssh_listen：端口 {1} 已是 Web 端口，请选择其他端口",
     "target %q console %q: %w": "设备 {1} 的控制台 {2}：{3}",

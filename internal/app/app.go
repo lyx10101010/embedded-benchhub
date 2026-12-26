@@ -303,6 +303,7 @@ func (a *App) build(tc config.Target, events *target.EventLog, lg *audit.Log, ri
 		}
 	}
 	t := target.New(tc.Name, tc.Description, specs, events)
+	t.SetNotes(tc.Notes)
 	t.SetConnector(&connector{a: a, name: tc.Name})
 	if probe != nil {
 		t.SetProbe(probe)
@@ -945,9 +946,9 @@ func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error)
 		return config.Target{}, api.ErrShareChanged
 	}
 	// A change of who may use the board, which the editor's sharing
-	// section makes, or of whether it connects at start, keeps the device
-	// running: its ports stay open and its streams go on, each as its
-	// caller may now.
+	// section makes, of its notes, or of whether it connects at start,
+	// keeps the device running: its ports stay open and its streams go on,
+	// each as its caller may now.
 	settingsOnly := idx >= 0 && sameButSettings(a.cfg.Targets[idx], tc)
 	next := a.cfg.Clone()
 	if idx >= 0 {
@@ -963,10 +964,11 @@ func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error)
 		return config.Target{}, fmt.Errorf("saving configuration: %w", err)
 	}
 	if settingsOnly {
+		old.SetNotes(tc.Notes)
 		old.SetAccess(accessOf(tc))
 		// Open streams check what their callers may do now.
 		a.Auth.Touch()
-		a.logger.Info("device sharing or start-up setting changed", "device", tc.Name)
+		a.logger.Info("device sharing, notes or start-up setting changed", "device", tc.Name)
 		return savedTarget(tc), nil
 	}
 	saved = true
@@ -1025,12 +1027,12 @@ func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error)
 }
 
 // sameButSettings reports whether a and b differ only in settings that
-// need no restart of the device: the agents' level, the share and whether
-// it connects at start.
+// need no restart of the device: the agents' level, the share, the notes
+// and whether it connects at start.
 func sameButSettings(a, b config.Target) bool {
-	a.Agents, a.Share, a.ShareRevision, a.AutoConnect = "", nil, "", false
-	b.Agents, b.Share, b.ShareRevision, b.AutoConnect = "", nil, "", false
-	return reflect.DeepEqual(a, b)
+	a.Agents, a.Share, a.ShareRevision, a.Notes, a.AutoConnect = "", nil, "", "", false
+	b.Agents, b.Share, b.ShareRevision, b.Notes, b.AutoConnect = "", nil, "", "", false
+	return reflect.DeepEqual(a.Effective(), b.Effective())
 }
 
 // RemoveTarget stops and deletes a device. Its session logs stay on disk.

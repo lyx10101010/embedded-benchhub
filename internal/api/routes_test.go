@@ -62,7 +62,7 @@ func TestEveryAPIRouteNeedsCredential(t *testing.T) {
 	}
 	var patterns []string
 	h := s.handler(func(p string) { patterns = append(patterns, p) })
-	for _, want := range []string{"GET /api/v1/admin/agents", "PUT /api/v1/admin/mesh", "GET /api/v1/admin/update", "GET /ws/targets/{target}/consoles/{console}"} {
+	for _, want := range []string{"GET /api/v1/admin/agents", "PUT /api/v1/admin/mesh", "GET /api/v1/admin/update", "GET /api/v1/targets/{target}/notes", "GET /ws/targets/{target}/consoles/{console}"} {
 		if !slices.Contains(patterns, want) {
 			t.Fatalf("the walk misses %q; it found %d routes", want, len(patterns))
 		}
