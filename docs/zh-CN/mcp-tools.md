@@ -21,7 +21,7 @@ hub 的主人在每块板子的 **共享**（Sharing）标签页上决定本 hub
 
 ## agent 能拿到哪些工具
 
-agent 拿到的每个工具都占它的上下文，用不用都一样。43 个工具全开大约 7500 个 token，说明文字另占约 2800。所以 benchhub 只提供工作台用得上的工具：
+agent 拿到的每个工具都占它的上下文，用不用都一样。45 个工具全开大约 8000 个 token，说明文字另占约 2800。所以 benchhub 只提供工作台用得上的工具：
 
 | 分组 | 工具 | 何时提供 |
 |---|---|---|
@@ -34,7 +34,7 @@ agent 拿到的每个工具都占它的上下文，用不用都一样。43 个�
 | 烧录 | `probe_flash`、`probe_erase` | 有设备带调试探针，并且主人打开了这一组 |
 | 电源 | 4 个 `power_*` 工具 | 有设备带电源开关 |
 | 低功耗蓝牙 | 8 个 `ble_*` 工具 | benchhub 在这个系统上支持蓝牙（Windows、Linux），并且主人打开了这一组 |
-| 日志 | `get_log` | 总是 |
+| 日志 | `get_log`、`watch` | 总是 |
 
 除了基础组，工作台的主人可以在 **设置 → AI 工具**（Settings → AI tools）里关掉任何一组，用来给 agent 省上下文，或者不让 agent 碰电源开关之类的东西。关掉的组既不会列出，也调用不了，说明文字里也不再提。一个只有串口控制台的工作台，关掉串口线路和日志两组后，只剩 12 个工具，大约 3700 个 token。改动在 agent 下次列工具时生效，大多数客户端在连接时列一次。
 
@@ -48,7 +48,7 @@ agent 拿到的每个工具都占它的上下文，用不用都一样。43 个�
 
 | 工具 | 是否需要控制权 | 作用 |
 |---|---|---|
-| `list_targets` | 否 | agent 能看到的板子，每块带 `your_level`、控制台和控制状态。每个控制台显示是否已连接、偏移量和字节数、它自己的 `your_level` 和持有者。板子的控制状态汇总为 `free`、`human`、`agent`，不同用户各持有一部分时为 `partial`。agent 不能查看的控制台只显示名字、状态和权限。控制台的 `state`：正在打开端口时是 `connecting`，打开后是 `open`，端口丢失后是 `reconnecting`，10 秒内没打开是 `failed`（benchhub 会继续重试，`last_error` 说明原因），烧录工具占用端口时是 `paused`，板子断开时是 `closed`。`brief: true` 每块板子只输出一行文字，不输出 JSON，例如 `router-01: connected, operate; consoles uart (serial, free, auto_login), shell (ssh, held by you) — test router`。`match` 只留名字或描述里含某段文字的板子，`hub` 只留某个相连 hub 的板子，`local` 只留本 hub 自己的，`connected` 只留端口已打开的；用不到其板子的 hub 不会被询问。过滤后一块板子都不剩时，结果里会说明；`hub` 给的名字没有对应的 hub 时，会列出现有 hub 的名字。主人写了操作说明的板子会标出 `has_notes`，不带说明的内容。 |
+| `list_targets` | 否 | agent 能看到的板子，每块带 `your_level`、控制台和控制状态。每个控制台显示是否已连接、偏移量和字节数、它自己的 `your_level` 和持有者。板子的控制状态汇总为 `free`、`human`、`agent`，不同用户各持有一部分时为 `partial`。agent 不能查看的控制台只显示名字、状态和权限。控制台的 `state`：正在打开端口时是 `connecting`，打开后是 `open`，端口丢失后是 `reconnecting`，10 秒内没打开是 `failed`（benchhub 会继续重试，`last_error` 说明原因），烧录工具占用端口时是 `paused`，板子断开时是 `closed`。`brief: true` 每块板子只输出一行文字，不输出 JSON，例如 `router-01: connected, operate; consoles uart (serial, free, auto_login), shell (ssh, held by you) — test router`。`match` 只留名字或描述里含某段文字的板子，`hub` 只留某个相连 hub 的板子，`local` 只留本 hub 自己的，`connected` 只留端口已打开的；用不到其板子的 hub 不会被询问。过滤后一块板子都不剩时，结果里会说明；`hub` 给的名字没有对应的 hub 时，会列出现有 hub 的名字。主人写了操作说明的板子会标出 `has_notes`，不带说明的内容。benchhub 启动后固件崩溃过的板子会带 `last_crash`，简洁模式的那一行里写着是多久以前（见[崩溃](#崩溃)）。 |
 | `status` | 否 | 同上，只看一块板，后面附上主人写的操作说明。 |
 | `acquire_control` | — | 接管 `consoles` 里的控制台（例如 `["shell"]`），不带 `consoles` 时接管整块板。要么全部拿到，要么什么都不拿。板子有主人写的操作说明时，附在返回内容的最后（见[板子的操作说明](#板子的操作说明)）。有人或别的 agent 持有其中任何一部分时以 `[held]` 失败，错误里写明是哪个控制台、谁持有。agent 没有操作权限时以 `[forbidden]` 失败，比如只能查看这块板，或者只有部分控制台的 `operate` 却要接管整块板。agent 永远不会从别人手里抢控制权。agent 在一块板上持有的控制权，如果 `agent_idle_release`（默认 10 分钟）内没有写入，就会被释放。 |
 | `release_control` | — | 交还 `consoles` 里的控制台，不带 `consoles` 时交还 agent 在这块板上持有的全部。整块板接管后只释放其中一个控制台，也就放弃了板子本身的操作，其他控制台仍然保留。 |
@@ -68,8 +68,9 @@ agent 拿到的每个工具都占它的上下文，用不用都一样。43 个�
 | `serial_flash`（串口烧录组） | 整块板 | 用控制台配置的烧录工具（ESP32 用 esptool）通过串口烧录芯片，然后复位。`files` 最多 16 个文件，每个带 `file_id`（或 `content_base64` 和 `file_name`）和 flash 偏移 `address`；`erase_all` 先擦除整个 flash，不给文件时只擦除。工具运行期间控制台关闭。结果里给出新固件输出的起始位置。见 [esp32.md](esp32.md)。 |
 | `esptool`（串口烧录组） | 整块板 | 在烧录工具是 esptool 的控制台上，用 agent 自己的参数 `args` 运行 esptool 或 espefuse（`program`）：读写 eFuse、加密写入、读 flash 或芯片的安全状态。benchhub 在最前面加上 `--port`，`args` 没给时再加上设备设置里的 `--chip` 和（只对 esptool）`--baud`。参数里的文件只写文件名：`files` 把上传的文件（`file_id`，或 `content_base64` 加 `file_name`；`name` 可以改名）放进这次运行自己的目录，程序在那里写出的文件带着 `file_id` 返回，小文件直接附上内容。`--port`、路径、盘符、Windows 设备名、`@file` 和 espefuse 的 `execute_scripts` 都会被拒绝。带 `--after no_reset` 时，`reset: true` 会在控制台重新打开后复位芯片。和 `serial_flash` 一样，开始后会跑完。见 [esp32.md](esp32.md#自己运行-esptool-和-espefuse)。 |
 | `get_log` | 否 | 某一天的会话日志：输出、谁发了哪些按键、控制权变化。回复最多 `max_bytes` 字节（默认 16384），保留最新的，并说明前面省略了多少条：一条输出记录可能包含好几分钟的输出。`skip_output` 不要输出，只看按键、控制权变化和串口事件。还能跨天搜索多块板子，见[搜索日志](#搜索日志)。 |
+| `watch` | 否 | 最长等 12 小时，直到某行输出匹配 `pattern` 或者板子崩溃，见[长时间等待](#长时间等待)。 |
 
-等待默认 10 秒，每次调用最多 120 秒。一次读取最多返回 256 KiB，默认 16 KiB。
+等待默认 10 秒，每次调用最多 120 秒，只有 `watch` 可以更久。一次读取最多返回 256 KiB，默认 16 KiB。
 
 调用在等待时，benchhub 每 15 秒发一次进度通知。没有通知的话，等待中的调用在结束前什么都不发，而 Claude Code 对一分钟左右没有任何数据的 HTTP 请求会放弃（“The operation timed out.”）。客户端自己的单次调用时限仍然有效，在 Claude Code 里是 `MCP_TOOL_TIMEOUT`，或服务器 MCP 设置里的 `timeout`。
 
@@ -117,6 +118,43 @@ gateway:shell  rx  718  first 14:03:14.034  last 16:03:04.790
 - 这段时间里让板子输出中断的事情总会列出来，完全没有输出的板子也会点名，这样不会把“没找到”当成“没发生”。
 - 每行的时间是工作台电脑收到行尾的时间，精确到毫秒。
 - 行数超过 `limit`（200）或 `max_bytes` 时保留最新的；`count` 总是统计全部。
+
+### 长时间等待
+
+长时间测试需要有人盯着。agent 如果用 sleep 等，或者每两分钟读一次控制台，上下文就都花在等待上，中间的崩溃还是会漏掉。`watch` 在 benchhub 里面等：
+
+```
+watch  target: "node"  with: ["gateway"]  pattern: "join.*false"  minutes: 480
+
+node:uart0 crashed, after 2h13m5s
+node, gateway, 2026-01-02 14:03:10 to 2026-01-02 16:16:15 (hub time, UTC+08:00)
+1 crash:
+  16:16:13.402 node:uart0 Guru Meditation Error: Core  0 panic'ed (LoadProhibited). Exception was unhandled.
+no matching lines
+output around the crash:
+16:16:12.911 node:uart0 I (7983123) app: tx 1439
+16:16:13.402 node:uart0 Guru Meditation Error: Core  0 panic'ed (LoadProhibited). Exception was unhandled.
+…
+```
+
+| 参数 | 含义 |
+|---|---|
+| `target`、`console`、`with` | 盯哪些板子，写法同 [`get_log`](#搜索日志)。它们都要已连接，并且在同一个 hub 上。 |
+| `pattern` | 要等的输出行，正则表达式。不写就只等崩溃。 |
+| `minutes` | 最长多少分钟：默认 60，最多 720。 |
+| `keep_going` | 遇到第一次匹配或崩溃时不停，到时间才返回，并像 `get_log` 的 `count` 一样给出统计。 |
+
+- 它只读：不需要控制权，也不妨碍别人。板子的动态里会写明有 agent 在盯着、最长盯多久。
+- 只算调用之后的输出。所以先开始盯，再触发；之前的内容用 `get_log` 查。
+- 端口断开又重连、有人保存板子的设置，都不影响它，回复里会列出这些中断。板子被删除或改名，或者 agent 不能再看这块板子时，它会提前结束。
+- 一个 agent 最多同时有 8 个，一个可以盯多块板子。
+- 在交互会话里，Claude Code 会把超过两分钟的工具调用转到后台，所以 agent 可以继续干别的，盯守结束时会得到通知；用 `claude -p` 时则一直等到返回。别的客户端可能会放弃这次调用，但内容不会丢；benchhub 重启时也一样：用 `get_log` 加 `since` 都能查回来。
+
+### 崩溃
+
+板子的固件崩溃时，benchhub 能认出来，依据是 ESP-IDF（`Guru Meditation Error`、`abort() was called`、`assert failed`、栈溢出、堆损坏、欠压）、Zephyr（`ZEPHYR FATAL ERROR`、`ASSERTION FAIL`）和 Linux 内核（`Kernel panic`、`Oops`、`Unable to handle kernel`、软死锁）打印的文字。3 秒内打印的都算同一次崩溃。只看串口和 RTT 控制台，不看 SSH 控制台，因为那里出现这种文字，多半是有人在看旧日志；在串口控制台上翻旧日志也会算成一次崩溃。
+
+崩溃会写进板子的动态和会话日志。网页会给这块板子标一个红色的 **!**，打开它的控制台后消失。agent 在 `list_targets` 和 `status` 里能看到，`get_log` 每次搜索也会列出来。如果固件崩溃时打印的是别的文字，把它写成 `watch` 或 `get_log` 的 `pattern`。
 
 ### 调试探针工具
 
@@ -207,7 +245,7 @@ curl -H "Authorization: Bearer <agent token>" --data-binary @build/zephyr/zephyr
 | `continuation_prompt` | shell 显示 `>`：它有一行没输完（引号没闭合，或者一行超过约 500 个字符被截断），会把新的输入当作这一行的剩余部分。 | 发 `\x03`，或者传 `interrupt: true`；缩短或改正命令。如果设备自己的提示符就是 `>`，把控制台的提示符设成与之匹配，或者传 `prompt`。 |
 | `not_connected` | 板子已连接，但这个控制台的端口是关着的（被拔掉，或者被别的程序占用）。板子正在断开时开始的烧录或擦除，也会以这个代码被拒绝。 | 在 `list_targets` 里看控制台的 `state` 和 `last_error`；`connecting` 和 `reconnecting` 几秒内就会有结果。 |
 | `not_taking_input` | 设备几秒内什么都没收，写入被放弃。典型情况是固件只往这个 USB 串口输出、从不读取，例如 ESP-IDF 在 ESP32 的 USB-Serial-JTAG 口上的副控制台。HTTP 504。 | 在固件读取的那个控制台上输入（通常是 UART），或者改固件让它读这个口。 |
-| `unsupported` | 端口不支持这个功能：例如在 SSH 控制台上发 break，在串口控制台上复制文件（文件只能通过 SSH 控制台传），或者板子的 SSH 服务不执行命令。对方 hub 版本太旧、还没有这个功能时也返回它（"lab-b cannot search its log yet; update it"）。 | — |
+| `unsupported` | 端口不支持这个功能：例如在 SSH 控制台上发 break，在串口控制台上复制文件（文件只能通过 SSH 控制台传），或者板子的 SSH 服务不执行命令。对方 hub 版本太旧、还没有这个功能时也返回它（"lab-b has no watch yet; update it"）。 | — |
 | `not_found` | 板子或控制台不存在，板子对你不可见（权限 `none`），或者上传 id 不存在。 | 查看 `list_targets`；重新上传文件。 |
 | `removed` | 调用进行期间，设备被删除或重新配置了。 | 查看 `list_targets`，重新开始。 |
 | `bad_request` | 调用本身有误：缺少参数或参数格式不对，或者对另一个 hub 的板子调用了蓝牙工具。 | 改正调用。 |

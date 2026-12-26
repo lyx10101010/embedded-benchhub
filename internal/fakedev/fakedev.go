@@ -28,6 +28,8 @@ import (
 const (
 	BootPrompt  = "MT7628 # "
 	ShellPrompt = "root@OpenWrt:/# "
+	// CrashCommand makes Linux panic, and the board restart.
+	CrashCommand = "echo c > /proc/sysrq-trigger"
 	// coloredShellPrompt exercises escape-sequence stripping.
 	coloredShellPrompt = "\x1b[1;32mroot@OpenWrt\x1b[0m:/# "
 )
@@ -458,6 +460,10 @@ func (d *Device) answer(mode, cmd string) bool {
 		if mode == "shell" {
 			d.out("[   42.000000] reboot: Restarting system\r\n")
 		}
+		return true
+	case mode == "shell" && cmd == CrashCommand:
+		d.out("[   42.000000] sysrq: Trigger a crash\r\n[   42.000000] Kernel panic - not syncing: sysrq triggered crash\r\n" +
+			"[   42.000000] CPU: 0 PID: 812 Comm: ash Not tainted 5.4.238 #0\r\n[   42.000000] Rebooting in 1 seconds..\r\n")
 		return true
 	case mode == "uboot" && cmd == "printenv":
 		reply.WriteString("bootcmd=tftp\r\nbootdelay=2\r\nbaudrate=57600\r\nipaddr=10.0.0.1\r\n\r\nEnvironment size: 64/4092 bytes\r\n")

@@ -208,6 +208,10 @@ The same events, plus every received line and every write, are appended to a JSO
 
 A search (`audit.Search`, [mcp-tools.md](mcp-tools.md#searching-the-log)) reads the files of its days from the start of the first one, merges the boards by time and keeps only the newest lines and the counts, so its memory does not grow with the logs. It works on lines, which are not entries: output that pauses for 300 ms in the middle of a line is written in two, and one entry can hold many lines. It joins them first, so a pattern sees the whole line. Boards of two hubs are not merged, because nothing says how far their clocks are apart.
 
+A crash (`internal/crash`) is recognised where output comes in, on the console's own goroutine, by the fixed texts that ESP-IDF, Zephyr and Linux print. It becomes a `crash` event, so the timeline, the log and `Status.last_crash` get it the same way; the event log keeps each console's last one after the event itself has dropped out, and a device rebuilt after a settings change keeps the event log.
+
+`watch` is one tool call that stays open for hours, not a task to poll. The MCP SDK has no tasks, clients that can wait in the background do so by themselves, and a call that breaks off loses nothing, since the log has it all. `audit.Watch` feeds the entries of the log into the same collector as a search, before they are written, so it also works while the disk is full. It takes them through a queue, because the log is locked when it hands them out and deciding who may read them asks the target, which may be writing at that moment. The watch checks its rights on every `Auth.Changed` and finds a rebuilt device under its name. It must end with its HTTP request (`endWithRequest`): the SDK lets a call run on after its client has gone, which suits a short one that changes a board, but not one that lasts 12 hours and counts against the caller's 8.
+
 A log that cannot be written must not look like a silent board. `audit.Log` keeps the error of the last write until one works again (`Err`), opens the file anew for the next entry, and `get_log` starts with a warning meanwhile.
 
 ## Folders that cannot be written
@@ -337,7 +341,8 @@ Adding a language:
 | `internal/sshserver` | SSH access to consoles for people's own terminals |
 | `internal/client` | REST and WebSocket client for the `benchhub` command's client subcommands (`list`, `exec`, `attach`, ...); no rules of its own |
 | `internal/auth` | the owner's password and token, the agents' tokens, browser sessions, WebSocket tickets, and the principals of callers of other hubs |
-| `internal/audit` | session logs |
+| `internal/audit` | session logs: writing, searching and watching them |
+| `internal/crash` | recognises crashes in a console's output |
 | `internal/folder` | whether benchhub can write to its own folders, and the error when it cannot |
 | `internal/update` | the latest GitHub release: download, checksum, replacing the program |
 | `internal/mesh` | links to other hubs (dial, accept, handshake, yamux session, link requests, LAN discovery), the route table, the transport that carries requests to other hubs, the tunnels to hubs that are not neighbours and the relays that carry them, the inbound dispatcher, and the mesh activity events |

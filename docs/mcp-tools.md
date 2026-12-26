@@ -21,7 +21,7 @@ Every tool takes `target` and `console`. Both can be left out when this hub has 
 
 ## Which tools an agent is offered
 
-Every tool an agent is offered takes room in its context, used or not. All 43 tools take about 7500 tokens, and the instructions about 2800 more. So benchhub offers only what the bench can use:
+Every tool an agent is offered takes room in its context, used or not. All 45 tools take about 8000 tokens, and the instructions about 2800 more. So benchhub offers only what the bench can use:
 
 | Group | Tools | Offered when |
 |---|---|---|
@@ -34,7 +34,7 @@ Every tool an agent is offered takes room in its context, used or not. All 43 to
 | Flash | `probe_flash`, `probe_erase` | a device has a debug probe, and the owner turned the group on |
 | Power | the four `power_*` tools | a device has a power switch |
 | Bluetooth LE | the eight `ble_*` tools | benchhub has Bluetooth support on this system (Windows, Linux), and the owner turned the group on |
-| Log | `get_log` | always |
+| Log | `get_log`, `watch` | always |
 
 The bench's owner can turn off every group except the basic one under **Settings → AI tools**, to save an agent's context or to keep agents away from, say, the power switch. A group that is off is neither listed nor callable, and the instructions leave it out. A bench with only serial consoles, with the serial line and log groups off, offers 12 tools in about 3700 tokens. A change shows the next time the agent lists the tools, which most clients do when they connect.
 
@@ -48,7 +48,7 @@ Control is held per console. A tool that writes to a console needs that console.
 
 | Tool | Needs control | What it does |
 |---|---|---|
-| `list_targets` | no | The boards the agent may see, each with `your_level`, its consoles and its control state. Each console shows whether it is connected, its offsets and byte counts, its own `your_level` and its holder. The board's control summary is `free`, `human`, `agent`, or `partial` when different users hold parts of it. Of a console the agent may not view, only the name, state and level are shown. A console's `state` is `connecting` while its port is being opened, `open`, `reconnecting` after the port was lost, `failed` when it has not opened within 10 seconds (benchhub keeps trying; `last_error` says why), `paused` while a flashing tool has the port, or `closed` while the board is disconnected. `brief: true` gives one line per board instead of JSON, for example `router-01: connected, operate; consoles uart (serial, free, auto_login), shell (ssh, held by you) — test router`. `match` keeps the boards whose name or description contains a text, `hub` the boards of one linked hub, `local` this hub's own, and `connected` those whose ports are open; a hub whose boards are left out is not asked. When a filter leaves no board, the answer says so, and a `hub` that no hub is called comes with the names of the hubs there are. A board with notes from its owner shows `has_notes`, not the notes themselves. |
+| `list_targets` | no | The boards the agent may see, each with `your_level`, its consoles and its control state. Each console shows whether it is connected, its offsets and byte counts, its own `your_level` and its holder. The board's control summary is `free`, `human`, `agent`, or `partial` when different users hold parts of it. Of a console the agent may not view, only the name, state and level are shown. A console's `state` is `connecting` while its port is being opened, `open`, `reconnecting` after the port was lost, `failed` when it has not opened within 10 seconds (benchhub keeps trying; `last_error` says why), `paused` while a flashing tool has the port, or `closed` while the board is disconnected. `brief: true` gives one line per board instead of JSON, for example `router-01: connected, operate; consoles uart (serial, free, auto_login), shell (ssh, held by you) — test router`. `match` keeps the boards whose name or description contains a text, `hub` the boards of one linked hub, `local` this hub's own, and `connected` those whose ports are open; a hub whose boards are left out is not asked. When a filter leaves no board, the answer says so, and a `hub` that no hub is called comes with the names of the hubs there are. A board with notes from its owner shows `has_notes`, not the notes themselves. A board whose firmware crashed since benchhub started shows `last_crash`, and in the brief line how long ago that was (see [Crashes](#crashes)). |
 | `status` | no | The same for one board, followed by the owner's notes on it. |
 | `acquire_control` | — | Take the consoles in `consoles` (for example `["shell"]`), or the whole board when `consoles` is left out. The agent gets all of it or nothing. The reply ends with the owner's notes on the board, if there are any (see [Notes on a board](#notes-on-a-board)). Fails with `[held]` when a person or another agent holds any of it (the error names the console and the holder), and with `[forbidden]` when the agent may not operate it, for example when it may only view the board, or has `operate` on some consoles only and asked for the whole board. An agent never takes control from anyone. What an agent holds on a board is released after `agent_idle_release` (10 minutes by default) without a write. |
 | `release_control` | — | Give back the consoles in `consoles`, or everything the agent holds on the board when `consoles` is left out. Releasing one console of a whole-board hold also gives up the board's own operations; the other consoles stay held. |
@@ -68,8 +68,9 @@ Control is held per console. A tool that writes to a console needs that console.
 | `serial_flash` (Serial flash group) | the whole board | Program a chip through its serial console with the console's flashing tool (esptool for ESP32), then reset it. `files` lists up to 16 files, each with `file_id` (or `content_base64` and `file_name`) and its flash offset `address`; `erase_all` wipes the flash first, or with no files only erases. The console is closed while the tool runs. The result says where the new firmware's output starts. See [esp32.md](esp32.md). |
 | `esptool` (Serial flash group) | the whole board | Run esptool or espefuse (`program`) on a console that has esptool as its flashing tool, with the agent's own `args`: eFuses, encrypted writes, reading the flash or the chip's security state. benchhub puts `--port` first, and the device's `--chip` and (for esptool) `--baud` when `args` give none. Arguments name files by their name alone: `files` puts uploads (`file_id`, or `content_base64` with `file_name`; `name` renames one) in the run's own folder, and the files the program writes there come back with a `file_id`, small ones inline. `--port`, paths, drives, Windows device names, `@file` and espefuse's `execute_scripts` are refused. `reset: true` resets the chip once the console is open again, after `--after no_reset`. Runs to completion like `serial_flash`. See [esp32.md](esp32.md#running-esptool-and-espefuse-yourself). |
 | `get_log` | no | The session log of a day: output, keys sent and by whom, control changes. The reply holds at most `max_bytes` (16384 by default), newest kept, and says how many earlier entries it left out: one output entry can hold minutes of output. `skip_output` leaves the output out, to see only keys, control changes and port events. It also searches several boards over days: see [Searching the log](#searching-the-log). |
+| `watch` | no | Wait for up to 12 hours until an output line matches `pattern` or a board crashes: see [Waiting for hours](#waiting-for-hours). |
 
-Waits default to 10 s and are capped at 120 s per call. A read returns at most 256 KiB, 16 KiB by default.
+Waits default to 10 s and are capped at 120 s per call; only `watch` goes on for longer. A read returns at most 256 KiB, 16 KiB by default.
 
 While a call waits, benchhub sends a progress notification every 15 s. Without them a waiting call sends nothing until it ends, and Claude Code gives up on an HTTP request that sends nothing for about a minute ("The operation timed out."). The client's own limit per call still applies; in Claude Code that is `MCP_TOOL_TIMEOUT`, or `timeout` in the server's MCP settings.
 
@@ -117,6 +118,43 @@ gateway:shell  rx  718  first 14:03:14.034  last 16:03:04.790
 - Whatever interrupted a board's output in that time is always listed, and so is a board without any output, so that "nothing found" is not mistaken for "nothing happened".
 - A line has the time of its end, to the millisecond, as the bench's PC received it.
 - The newest lines are kept when there are more than `limit` (200) or `max_bytes` allow; `count` always covers them all.
+
+### Waiting for hours
+
+A long test needs somebody who waits. An agent that sleeps, or reads the console every two minutes, spends its context on waiting, and still misses a crash in between. `watch` waits inside benchhub:
+
+```
+watch  target: "node"  with: ["gateway"]  pattern: "join.*false"  minutes: 480
+
+node:uart0 crashed, after 2h13m5s
+node, gateway, 2026-01-02 14:03:10 to 2026-01-02 16:16:15 (hub time, UTC+08:00)
+1 crash:
+  16:16:13.402 node:uart0 Guru Meditation Error: Core  0 panic'ed (LoadProhibited). Exception was unhandled.
+no matching lines
+output around the crash:
+16:16:12.911 node:uart0 I (7983123) app: tx 1439
+16:16:13.402 node:uart0 Guru Meditation Error: Core  0 panic'ed (LoadProhibited). Exception was unhandled.
+…
+```
+
+| Argument | Meaning |
+|---|---|
+| `target`, `console`, `with` | The boards, as for [`get_log`](#searching-the-log). All must be connected and on the same hub. |
+| `pattern` | A regular expression for an output line to wait for. Without it, only crashes count. |
+| `minutes` | How long at most: 60 by default, 720 at most. |
+| `keep_going` | Do not stop at the first match or crash. The reply comes when the time is up and counts them, like `count` in `get_log`. |
+
+- It only reads: it needs no control and stands in nobody's way. People see on the board's timeline that an agent is watching, and for how long.
+- It counts what is printed after the call. Start the watch first, or look with `get_log` for what came before.
+- It goes on when a port closes and opens again or somebody saves the board's settings, and the reply lists such interruptions. It ends early when the board is removed or renamed, or the agent may not watch it any longer.
+- An agent may have 8 at a time; one watch can cover several boards.
+- In an interactive session, Claude Code moves a tool call that takes longer than two minutes to the background, so the agent works on and is told when the watch ends; with `claude -p` it waits for the answer. Another client may give up on the call instead. Nothing is lost then, nor when benchhub restarts: `get_log` with `since` has everything the watch would have told.
+
+### Crashes
+
+benchhub recognises when a board's firmware crashes, by what ESP-IDF (`Guru Meditation Error`, `abort() was called`, `assert failed`, a stack overflow, a corrupt heap, a brownout), Zephyr (`ZEPHYR FATAL ERROR`, `ASSERTION FAIL`) and the Linux kernel (`Kernel panic`, `Oops`, `Unable to handle kernel`, a soft lockup) print. Everything a crash prints within 3 seconds is one crash. It looks at serial and RTT consoles, not at SSH ones, where such a line is more often an old log that somebody reads; reading one on a serial console counts as a crash too.
+
+A crash goes into the board's timeline and session log. The page marks the board with a red **!** until its console was opened. Agents see it in `list_targets` and `status`, and `get_log` lists it with every search. For firmware that crashes with other words, give them to `watch` or `get_log` as the `pattern`.
 
 ### Debug probe tools
 
@@ -207,7 +245,7 @@ When the bench's hub is linked to other hubs ([mesh.md](mesh.md)), the agent use
 | `continuation_prompt` | The shell shows `>`: it holds an unfinished line (an unclosed quote, or a line it cut at about 500 characters) and would take new input as the rest of it. | Send `\x03`, or pass `interrupt: true`; shorten or fix the command. On a device whose own prompt is `>`, set the console's prompt to match it, or pass `prompt`. |
 | `not_connected` | The board is connected but this console's port is closed (unplugged, or in use by another program). A flash or erase started while the board is being disconnected is refused with this code too. | Check the console's `state` and `last_error` in `list_targets`; `connecting` and `reconnecting` resolve within seconds. |
 | `not_taking_input` | The device took nothing written to it for a few seconds, and the write was given up. Typically a USB serial port that the firmware only prints to and never reads, such as ESP-IDF's secondary console on an ESP32's USB-Serial-JTAG port. HTTP 504. | Type on the console the firmware reads (often the UART), or change the firmware to read this port. |
-| `unsupported` | The port lacks the feature: for example a break on an SSH console, or a file copied over a serial console (files go over SSH consoles only), or a board whose SSH server does not run commands. Also for a hub that is too old for what was asked ("lab-b cannot search its log yet; update it"). | — |
+| `unsupported` | The port lacks the feature: for example a break on an SSH console, or a file copied over a serial console (files go over SSH consoles only), or a board whose SSH server does not run commands. Also for a hub that is too old for what was asked ("lab-b has no watch yet; update it"). | — |
 | `not_found` | Unknown board or console, a board hidden from you (access `none`), or an unknown upload id. | Check `list_targets`; upload the file again. |
 | `removed` | The device was removed or reconfigured while the call ran. | Check `list_targets` and start again. |
 | `bad_request` | The call itself is wrong: a missing or malformed argument, or a Bluetooth tool given another hub's board. | Fix the call. |

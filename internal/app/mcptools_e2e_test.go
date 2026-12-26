@@ -64,8 +64,8 @@ func TestAgentIsOfferedOnlyToolsTheBenchCanUse(t *testing.T) {
 			t.Errorf("the instructions mention %s tools that are not offered", gone)
 		}
 	}
-	if len(names) != 16 {
-		t.Errorf("%d tools offered, want 16: %v", len(names), names)
+	if len(names) != 17 {
+		t.Errorf("%d tools offered, want 17: %v", len(names), names)
 	}
 	cs := b.mcp(agentSecret)
 	if _, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "power_status"}); err == nil {

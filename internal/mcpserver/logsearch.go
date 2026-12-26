@@ -21,7 +21,7 @@ func (t *tools) searchLog(ctx context.Context, a target.Actor, tg *target.Target
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	sources, err := t.logSources(a, tg, in.Console, in.With)
+	sources, _, err := t.logSources(a, tg, in.Console, in.With)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
@@ -33,15 +33,15 @@ func (t *tools) searchLog(ctx context.Context, a target.Actor, tg *target.Target
 }
 
 // logSources are the logs of tg and of the boards in with, as a names and
-// may read them.
-func (t *tools) logSources(a target.Actor, tg *target.Target, console string, with []string) ([]audit.Source, error) {
+// may read them, and the boards.
+func (t *tools) logSources(a target.Actor, tg *target.Target, console string, with []string) ([]audit.Source, []*target.Target, error) {
 	bare := make([]string, len(with))
 	for i, name := range with {
 		// forward has refused boards of other hubs when target names one;
 		// without a target it had nothing to compare with.
 		hub, board, ok := api.SplitName(name, t.self())
 		if !ok || hub != "" {
-			return nil, api.OtherHub(name, t.qualify(tg.Name))
+			return nil, nil, api.OtherHub(name, t.qualify(tg.Name))
 		}
 		bare[i] = board
 	}
@@ -70,21 +70,33 @@ func withArg(args map[string]json.RawMessage, hub, self, first string) error {
 	return err
 }
 
-// reportText prints a report in at most maxBytes of lines, newest kept:
-// the counts, or the lines when count is false. timeline says that the
-// lines hold every event already.
+// reportText prints a search's report in at most maxBytes of lines, newest
+// kept: the counts, or the lines when count is false. timeline says that
+// the lines are everything there was, events too.
 func reportText(r api.LogReport, sources []audit.Source, count, timeline bool, maxBytes int) string {
-	stamp := "15:04:05.000"
-	if y, m, d := r.From.Local().Date(); !time.Date(y, m, d+1, 0, 0, 0, 0, time.Local).After(r.To) {
-		stamp = "01-02 " + stamp
+	var b strings.Builder
+	b.WriteString(reportHead(r, sources, count || !timeline))
+	one, many := "matching line", "matching lines"
+	if timeline {
+		one, many = "entry", "entries"
 	}
-	at := func(t time.Time) string { return t.Local().Format(stamp) }
-	place := func(board, console string) string {
-		if console != "" {
-			return board + ":" + console
-		}
-		return board
+	if r.Total == 0 {
+		return b.String() + "no " + many
 	}
+	b.WriteString(counted(r.Total, one, many))
+	if count {
+		return b.String() + ":\n" + countText(r)
+	}
+	lines, n := linesText(r, maxBytes)
+	if n < r.Total {
+		fmt.Fprintf(&b, ", the newest %d follow; narrow the pattern or the time, pass count, or raise limit or max_bytes for the rest", n)
+	}
+	return b.String() + ":\n" + lines
+}
+
+// reportHead is what a report is about, the boards that were silent and,
+// with events, crashes and what interrupted the output.
+func reportHead(r api.LogReport, sources []audit.Source, events bool) string {
 	var b strings.Builder
 	for _, w := range r.Warnings {
 		fmt.Fprintf(&b, "warning: %s\n", w)
@@ -99,34 +111,61 @@ func reportText(r api.LogReport, sources []audit.Source, count, timeline bool, m
 		}
 	}
 	fmt.Fprintf(&b, "%s, %s to %s (hub time, UTC%s)\n", strings.Join(names, ", "),
-		r.From.Local().Format("2006-01-02 15:04:05"), r.To.Local().Format("2006-01-02 15:04:05"), r.To.Local().Format("-07:00"))
+		r.From.Local().Format(time.DateTime), r.To.Local().Format(time.DateTime), r.To.Local().Format("-07:00"))
 	for _, s := range r.Silent {
 		fmt.Fprintf(&b, "no output at all from %s in this time\n", s)
 	}
-	if len(r.Events) > 0 && (count || !timeline) {
-		b.WriteString("ports, connections, power and flashing:")
-		if n := r.EventTotal - len(r.Events); n > 0 {
+	if !events {
+		return b.String()
+	}
+	at := stampOf(r)
+	list := func(title string, total int, lines []audit.Line, text func(audit.Line) string) {
+		if total == 0 {
+			return
+		}
+		b.WriteString(title)
+		if n := total - len(lines); n > 0 {
 			fmt.Fprintf(&b, " (%d earlier ones left out)", n)
 		}
 		b.WriteByte('\n')
-		for _, e := range r.Events {
-			fmt.Fprintf(&b, "  %s %s %s\n", at(e.Time), place(e.Board, e.Console), eventText(e))
+		for _, l := range lines {
+			fmt.Fprintf(&b, "  %s %s %s\n", at(l.Time), place(l.Board, l.Console), text(l))
 		}
 	}
-	what := "matching lines"
-	if timeline {
-		what = "entries"
+	list(counted(r.CrashTotal, "crash", "crashes")+":", r.CrashTotal, r.Crashes, func(l audit.Line) string { return l.Text })
+	list("ports, connections, power and flashing:", r.EventTotal, r.Events, eventText)
+	return b.String()
+}
+
+// counted is "1 crash", "2 crashes".
+func counted(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
 	}
-	if r.Total == 0 {
-		return b.String() + "no " + what
+	return fmt.Sprintf("%d %s", n, many)
+}
+
+// place is a console as the with argument names it.
+func place(board, console string) string {
+	if console == "" {
+		return board
 	}
-	fmt.Fprintf(&b, "%d %s", r.Total, what)
-	if count {
-		b.WriteString(":\n")
-		b.WriteString(countText(r, place, at))
-		return b.String()
+	return board + ":" + console
+}
+
+// stampOf formats times of r: with the day when it spans several.
+func stampOf(r api.LogReport) func(time.Time) string {
+	stamp := "15:04:05.000"
+	if y, m, d := r.From.Local().Date(); !time.Date(y, m, d+1, 0, 0, 0, 0, time.Local).After(r.To) {
+		stamp = "01-02 " + stamp
 	}
-	width := 0
+	return func(t time.Time) string { return t.Local().Format(stamp) }
+}
+
+// linesText prints the newest lines of r in at most maxBytes, at least one,
+// and says how many.
+func linesText(r api.LogReport, maxBytes int) (string, int) {
+	at, width := stampOf(r), 0
 	for _, l := range r.Lines {
 		width = max(width, len(place(l.Board, l.Console)))
 	}
@@ -150,12 +189,7 @@ func reportText(r api.LogReport, sources []audit.Source, count, timeline bool, m
 		lines = append(lines, line)
 	}
 	slices.Reverse(lines)
-	if n := r.Total - len(lines); n > 0 {
-		fmt.Fprintf(&b, ", the newest %d follow; narrow the pattern or the time, pass count, or raise limit or max_bytes for the rest", len(lines))
-	}
-	b.WriteString(":\n")
-	b.WriteString(strings.Join(lines, ""))
-	return b.String()
+	return strings.Join(lines, ""), len(lines)
 }
 
 // eventText is an event with its kind, unless it starts with it ("port
@@ -172,8 +206,8 @@ func eventText(l audit.Line) string {
 }
 
 // countText is a report's groups as a table.
-func countText(r api.LogReport, place func(board, console string) string, at func(time.Time) string) string {
-	wide, value, digits := 0, 0, 0
+func countText(r api.LogReport) string {
+	at, wide, value, digits := stampOf(r), 0, 0, 0
 	for _, g := range r.Groups {
 		wide = max(wide, len(place(g.Board, g.Console)))
 		value = max(value, len(g.Value))

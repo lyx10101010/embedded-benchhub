@@ -90,9 +90,13 @@ type LogBoards struct {
 }
 
 // Sources are the logs of t, or of one console of it, and of the boards in
-// with, each "board" or "board:console", as the caller may read them.
-func (b LogBoards) Sources(t *target.Target, console string, with []string) ([]audit.Source, error) {
-	var out []audit.Source
+// with, each "board" or "board:console", as the caller may read them, and
+// with each its board.
+func (b LogBoards) Sources(t *target.Target, console string, with []string) ([]audit.Source, []*target.Target, error) {
+	var (
+		out    []audit.Source
+		boards []*target.Target
+	)
 	add := func(t *target.Target, console string) error {
 		if console != "" {
 			if _, err := t.Console(console); err != nil {
@@ -124,30 +128,30 @@ func (b LogBoards) Sources(t *target.Target, console string, with []string) ([]a
 		if l == nil {
 			return fmt.Errorf("%s has no session log", name)
 		}
-		s := audit.Source{Board: name, Log: l, Allow: mayReadEntry(t, b.Caller)}
+		s := audit.Source{Board: name, Log: l, Allow: MayReadEntry(t, b.Caller)}
 		if console != "" {
 			s.Consoles = []string{console}
 		}
-		out = append(out, s)
+		out, boards = append(out, s), append(boards, t)
 		return nil
 	}
 	if err := add(t, console); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, w := range with {
 		board, console, _ := strings.Cut(w, ":")
 		if board == "" {
-			return nil, fmt.Errorf("with: %q is not a board or board:console", w)
+			return nil, nil, fmt.Errorf("with: %q is not a board or board:console", w)
 		}
 		t, err := b.Lookup(board)
 		if err == nil {
 			err = add(t, console)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("with: %w", err)
+			return nil, nil, fmt.Errorf("with: %w", err)
 		}
 	}
-	return out, nil
+	return out, boards, nil
 }
 
 // LogReport is a search's answer.
@@ -178,8 +182,8 @@ func LogWarnings(sources []audit.Source) []string {
 	return out
 }
 
-// mayReadEntry tells which entries of t's session log a may read.
-func mayReadEntry(t *target.Target, a target.Actor) func(audit.Entry) bool {
+// MayReadEntry tells which entries of t's session log a may read.
+func MayReadEntry(t *target.Target, a target.Actor) func(audit.Entry) bool {
 	return func(e audit.Entry) bool {
 		return t.MayRead(a, e.Console) == nil &&
 			t.MaySee(a, target.Event{Kind: e.Kind, Console: e.Console, Resources: e.Resources})
@@ -212,7 +216,7 @@ func (s *Server) searchLog(w http.ResponseWriter, r *http.Request, t *target.Tar
 			return
 		}
 	}
-	sources, err := LogBoards{Caller: actor(r), LogFor: s.LogFor,
+	sources, _, err := LogBoards{Caller: actor(r), LogFor: s.LogFor,
 		Name: func(board string) string { return qualify(r.Context(), board) },
 		Lookup: func(name string) (*target.Target, error) {
 			if _, board, ok := strings.Cut(name, "/"); ok {

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/lyx10101010/embedded-benchhub/internal/stream"
+	"github.com/lyx10101010/embedded-benchhub/internal/target"
 )
 
 // Limits of a search.
@@ -95,6 +96,10 @@ type Report struct {
 	// MaxGroups others.
 	Groups    []Group `json:"groups"`
 	Ungrouped int     `json:"ungrouped,omitempty"`
+	// Crashes are the newest crashes of the boards, CrashTotal how many
+	// there were.
+	Crashes    []Line `json:"crashes"`
+	CrashTotal int    `json:"crash_total"`
 	// Events are the newest of what interrupts a board's output: ports,
 	// connecting, power and flashing. They tell a silent board from one
 	// that nobody listened to. EventTotal counts them all.
@@ -220,9 +225,11 @@ type collector struct {
 	report  Report
 	groups  map[groupKey]*Group
 	partial map[partKey]*part
-	// live matches a line before it ends, for output that stops at a
+	// all counts every entry, for want of a pattern.
+	all bool
+	// early matches a line before it ends, for output that stops at a
 	// prompt; it is still counted once.
-	live bool
+	early bool
 }
 
 type groupKey struct {
@@ -250,8 +257,8 @@ func newCollector(q Search, sources []Source) *collector {
 	if q.MaxGroups <= 0 {
 		q.MaxGroups = defaultGroups
 	}
-	return &collector{q: q, sources: sources, heard: make([]bool, len(sources)), groups: map[groupKey]*Group{}, partial: map[partKey]*part{},
-		report: Report{From: q.Since, Lines: []Line{}, Groups: []Group{}, Events: []Line{}}}
+	return &collector{q: q, sources: sources, heard: make([]bool, len(sources)), groups: map[groupKey]*Group{}, partial: map[partKey]*part{}, all: q.Pattern == nil,
+		report: Report{From: q.Since, Lines: []Line{}, Groups: []Group{}, Crashes: []Line{}, Events: []Line{}}}
 }
 
 // add takes the next entry of the source with index i, and says whether a
@@ -266,17 +273,21 @@ func (c *collector) add(i int, e Entry) (matched bool) {
 	}
 	if e.Kind == "rx" {
 		c.heard[i] = c.heard[i] || c.within(e.Time)
-		return !c.q.SkipOutput && c.output(i, e)
+		return (c.all || c.q.Pattern != nil) && !c.q.SkipOutput && c.output(i, e)
 	}
 	if !c.within(e.Time) {
 		return false
 	}
 	l := Line{Time: e.Time, Board: s.Board, Console: e.Console, Kind: e.Kind, Actor: e.Actor, Text: e.Data}
-	if slices.Contains(interrupts, e.Kind) {
+	switch {
+	case e.Kind == target.KindCrash:
+		c.report.CrashTotal++
+		c.report.Crashes = keepLast(append(c.report.Crashes, l), maxEvents)
+	case slices.Contains(interrupts, e.Kind):
 		c.report.EventTotal++
 		c.report.Events = keepLast(append(c.report.Events, l), maxEvents)
 	}
-	return (c.q.Pattern == nil || c.q.SkipOutput) && c.line(i, l)
+	return (c.all || c.q.SkipOutput) && c.line(i, l)
 }
 
 // output joins what the log wrote in parts and looks at each line. A line
@@ -307,7 +318,7 @@ func (c *collector) output(i int, e Entry) (matched bool) {
 			break
 		}
 	}
-	if c.live && p.text != "" && !p.counted && look(p.text) {
+	if c.early && p.text != "" && !p.counted && look(p.text) {
 		p.counted, matched = true, true
 	}
 	return matched
@@ -374,6 +385,7 @@ func (c *collector) finish(now time.Time) Report {
 	r.Lines = slices.Clone(r.Lines)
 	slices.SortStableFunc(r.Lines, byTime)
 	r.Lines = lastOf(r.Lines, c.q.Limit)
+	r.Crashes = slices.Clone(lastOf(r.Crashes, maxEvents))
 	r.Events = slices.Clone(lastOf(r.Events, maxEvents))
 	r.Silent = nil
 	for i, s := range c.sources {

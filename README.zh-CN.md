@@ -32,6 +32,7 @@ benchhub 跑在插着串口线的那台电脑上，由它独占串口。之后�
 
 - 你在浏览器终端里看、也能敲，本机或局域网里哪台电脑都行；
 - agent 通过 MCP 工具读输出、等关键字、执行命令；
+- ESP-IDF、Zephyr 或 Linux 崩溃时会认出来：网页给板子标红，正在盯着它的 agent 马上得到通知；
 - 控制权按控制台分别持有，所以 agent 可以在板子的 Linux shell 里干活，你同时在串口控制台上盯着 U-Boot。只有电源、烧录和调试探针需要整块板子。你随时可以收回一个控制台，agent 正在等的调用立即停止。
 
 如果 agent 本来就跑在插串口的那台机器上，你也从不需要在旁边看，那就用不着 benchhub，用本地的串口 MCP 就够了。
@@ -104,6 +105,7 @@ benchhub 里的一切都要先登录，工作台电脑上的网页也不例外�
 | `console_send_file` | 通过串口把文件发给 bootloader：Kermit（U-Boot 的 `loadb`）或 YMODEM（`loady`）。 |
 | `console_put_file`、`console_get_file` | 通过 Linux 板子的 SSH 控制台复制文件过去或取回来，走 shell 旁边的通道。复制完整并核对过以后才替换文件，所以正在运行的程序也能替换。 |
 | `acquire_control`、`release_control`、`list_targets`、`status`、`get_log` | 控制权和查看状态。`acquire_control` 带 `consoles: ["shell"]` 只拿那个控制台，不带 `consoles` 就拿整块板子；`connect`、`disconnect`、电源、调试探针、`serial_flash` 和 `esptool` 需要整块板子。`list_targets` 显示每个控制台由谁持有；`brief: true` 每块板子一行，`match`、`hub`、`local`、`connected` 可以缩小范围。`get_log` 还能[搜索](docs/zh-CN/mcp-tools.md#搜索日志)：把几块板子好几天的日志按时间合并，或者只统计各有多少条。`acquire_control` 还会返回主人写的[操作说明](docs/zh-CN/mcp-tools.md#板子的操作说明)，比如哪些操作不能对这块板子做。 |
+| `watch` | 在 benchhub 里等上几个小时，直到出现某行输出或者板子[崩溃](docs/zh-CN/mcp-tools.md#崩溃)，可以同时盯几块板子，agent 这期间可以干别的。 |
 | `connect`、`disconnect` | 打开或关闭板子的端口（默认断开，除非主人设了启动时连接）；`take_over` 把共用的端口从另一块板子切过来。 |
 | `probe_flash`、`probe_erase` | 烧录 `.hex`、`.elf`、`.bin` 或 `.srec`，烧完复位运行；整片擦除。默认关闭，在 **设置 → AI 工具**（Settings → AI tools）里打开。 |
 | `serial_flash` | 通过串口控制台用 esptool 烧录芯片（ESP32），烧完复位。默认关闭，在 **设置 → AI 工具** 里打开。 |

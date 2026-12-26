@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -50,6 +51,7 @@ type Log struct {
 	err error
 	// torn says a failed write may have left part of a line in the file.
 	torn bool
+	subs []*subscriber
 	// following are the event logs already written to this log: a device
 	// rebuilt after a settings change keeps both, and must not add a
 	// second writer.
@@ -139,6 +141,9 @@ func (l *Log) write(e Entry) {
 	if l.closed {
 		return
 	}
+	for _, s := range l.subs {
+		s.f(e)
+	}
 	day := e.Time.Format("2006-01-02")
 	if day != l.day || l.f == nil {
 		l.rotateLocked(day)
@@ -157,6 +162,26 @@ func (l *Log) write(e Entry) {
 		l.f, l.w, l.torn = nil, nil, true
 	}
 	l.err = folder.Wrap(l.dir, err)
+}
+
+// subscriber is a function that Subscribe was given; a pointer to it tells
+// two apart.
+type subscriber struct{ f func(Entry) }
+
+// Subscribe calls f with every entry from now on, in the order of the log
+// and also while the log cannot be written. f is called with the log
+// locked: it must be quick, and use neither the log nor a target. The
+// function returned ends it.
+func (l *Log) Subscribe(f func(Entry)) (cancel func()) {
+	s := &subscriber{f}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.subs = append(l.subs, s)
+	return func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.subs = slices.DeleteFunc(l.subs, func(x *subscriber) bool { return x == s })
+	}
 }
 
 // Err says why the log cannot be written: the last entry, and maybe some

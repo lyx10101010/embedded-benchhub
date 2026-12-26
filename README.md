@@ -32,6 +32,7 @@ benchhub runs on the PC with the serial adapter and is the only program that ope
 
 - you watch and type in a browser terminal, from that PC or anywhere on the LAN;
 - your agent reads, waits for patterns and runs commands through MCP tools;
+- a crash of ESP-IDF, Zephyr or Linux is noticed: the page marks the board, and an agent that watches it is told at once;
 - control is held per console, so the agent can work in the board's Linux shell while you watch U-Boot on the serial console. Only power, flashing and the probe need the whole board. You can take a console back at any time, and the agent's pending call stops at once.
 
 If the agent already runs on the machine with the serial port and you never need to watch, you don't need benchhub: use a local serial MCP server.
@@ -104,6 +105,7 @@ Each pane's header shows who holds its console (**Free**, **You**, or the holder
 | `console_send_file` | Send a file to a bootloader over the serial line: Kermit (U-Boot `loadb`) or YMODEM (`loady`). |
 | `console_put_file`, `console_get_file` | Copy a file to or from a Linux board over its SSH console, beside the shell. A file is replaced only once the copy is complete and checked, so a running program can be replaced too. |
 | `acquire_control`, `release_control`, `list_targets`, `status`, `get_log` | Control and inspection. `acquire_control` with `consoles: ["shell"]` takes only that console; without `consoles` it takes the whole board, which `connect`, `disconnect`, power, probe, `serial_flash` and `esptool` need. `list_targets` shows who holds each console; `brief: true` gives one line per board, and `match`, `hub`, `local` and `connected` narrow the list. `get_log` also [searches](docs/mcp-tools.md#searching-the-log): lines of several boards over days merged by time, or how many of each. `acquire_control` also returns the owner's [notes on the board](docs/mcp-tools.md#notes-on-a-board), such as what must not be done to it. |
+| `watch` | Wait for hours inside benchhub until a line appears or a board [crashes](docs/mcp-tools.md#crashes), on several boards at once, while the agent does something else. |
 | `connect`, `disconnect` | Open or close a board's ports (it starts disconnected unless its owner set it to connect at start); `take_over` switches a shared port from another board. |
 | `probe_flash`, `probe_erase` | Program a `.hex`, `.elf`, `.bin` or `.srec`, then reset and run it; erase the chip. Off until you turn them on in **Settings → AI tools**. |
 | `serial_flash` | Program a chip over its serial console with esptool (ESP32), then reset it. Off until you turn it on in **Settings → AI tools**. |

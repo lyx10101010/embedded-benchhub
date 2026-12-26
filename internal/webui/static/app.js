@@ -47,6 +47,7 @@
     linkDown: null, // {name, hub, board}: the shown board, whose hub's link went down
     owner: false, // the hub's owner is signed in, not an agent
     targets: [],
+    crashes: new Map(), // board name → {time of its last crash known here, told: when a toast said so}
     current: null,
     panes: [], // the console panes shown, made by makePane
     eventSeq: 0, // the newest board event (seq) the Activity timeline shows
@@ -1233,6 +1234,7 @@
       retry = null;
     }
     if (reloadIfUpdated()) return;
+    noteCrashes();
     renderDeviceList();
     if (state.page === "devices" && !state.editor) renderDeviceRows();
     if (state.page === "add" && !state.editor) renderAddPorts();
@@ -1289,6 +1291,60 @@
     return state.targets.find((tg) => tg.name === state.current);
   }
 
+  // ---- crashes --------------------------------------------------------------
+  //
+  // A board's status says when its firmware crashed last. The device list
+  // marks the board until this browser has shown its console since.
+
+  const CRASHES_KEY = "benchhub.crashes.seen";
+
+  // seenCrashes are the crashes this browser has shown: board name to the
+  // time of the crash.
+  function seenCrashes() {
+    try {
+      const v = JSON.parse(recall(CRASHES_KEY) || "{}");
+      return v && typeof v === "object" ? v : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  // noteCrashes takes the crash of the board whose console is on screen as
+  // seen, and tells of one that happened to another board while the page
+  // was open: at most once a minute for a board that keeps crashing.
+  function noteCrashes() {
+    const seen = seenCrashes();
+    let changed = false;
+    for (const tg of state.targets) {
+      const time = tg.last_crash ? tg.last_crash.time : "";
+      const before = state.crashes.get(tg.name);
+      state.crashes.set(tg.name, { time, told: before ? before.told : 0 });
+      if (!time || seen[tg.name] === time) continue;
+      if (state.page === "console" && tg.name === state.current && !document.hidden) {
+        seen[tg.name] = time;
+        changed = true;
+      } else if (before && before.time !== time && Date.now() - before.told > 60000) {
+        state.crashes.get(tg.name).told = Date.now();
+        toast(t("{name} crashed: {text}", { name: tg.name, text: tg.last_crash.text }), "error");
+      }
+    }
+    if (changed) remember(CRASHES_KEY, JSON.stringify(seen));
+  }
+
+  // crashMark is a red mark for the first of boards with a crash nobody has
+  // seen here, or null.
+  function crashMark(boards) {
+    const seen = seenCrashes();
+    const tg = boards.find((b) => b.last_crash && seen[b.name] !== b.last_crash.time);
+    if (!tg) return null;
+    const c = tg.last_crash;
+    const mark = el("span", "crash-mark", "!");
+    mark.title = t("{name} crashed at {time} on {console}: {text}", { name: tg.name, time: new Date(c.time).toLocaleString(), console: c.console, text: c.text });
+    mark.setAttribute("role", "img");
+    mark.setAttribute("aria-label", mark.title);
+    return mark;
+  }
+
   function renderDeviceList() {
     // Without devices the list stays empty: the console page says so. A
     // bench that reaches no other hub lists its devices without heads;
@@ -1328,6 +1384,8 @@
     const chev = svgIcon("M4 6l4 4 4-4");
     chev.classList.add("fold");
     b.append(chev, ...head.childNodes);
+    const crashed = folded && crashMark(g.boards);
+    if (crashed) b.append(crashed);
     if (folded && g.boards.length) b.append(el("span", "count", String(g.boards.length)));
     b.title = [head.title, folded ? t("Show this hub's devices") : t("Hide this hub's devices")].filter(Boolean).join("\n");
     b.onclick = () => {
@@ -1447,7 +1505,10 @@
     const real = tg.consoles.filter((x) => x.driver !== "rtt" && mayWatch(x));
     const more = real.length > 1 ? ` +${real.length - 1}` : "";
     const sub = [real[0] && connectionText(real[0], false) + more, p && probeName(p) + " " + p.device].filter(Boolean).join(" · ");
-    b.append(deviceDot(tg).dot, el("span", "name", tg.name), controlBadge(tg.control, tg.hub || ""), el("span", "sub", sub));
+    const name = el("span", "name", tg.name);
+    const crashed = crashMark([tg]);
+    if (crashed) name.prepend(crashed);
+    b.append(deviceDot(tg).dot, name, controlBadge(tg.control, tg.hub || ""), el("span", "sub", sub));
     b.onclick = () => {
       select(tg.name);
       $("app").classList.remove("nav-open");
@@ -1588,6 +1649,7 @@
       state.linkDown = null;
     }
     state.current = name;
+    noteCrashes();
     renderDeviceList();
     $("no-devices").hidden = true;
     $("stage").hidden = false;
@@ -3849,7 +3911,7 @@
     flash: tKey("Flash through the debug probe: program and erase"),
     power: tKey("Power switch (USB relay)"),
     ble: tKey("Bluetooth LE: scan and connect to any nearby device, read, write, notifications"),
-    log: tKey("Session log"),
+    log: tKey("Session log: read and search it, watch boards for a crash or a line of output"),
   };
   const BASE_TOOLS = 11;
   const DEFAULT_OFF_WHY = {
@@ -6049,6 +6111,7 @@
   function eventItem(e, long, hub = "") {
     const li = document.createElement("li");
     if (e.actor) li.classList.add(e.actor.kind);
+    if (e.kind === "crash") li.classList.add("crash");
     const name = e.actor ? (e.actor.kind === "agent" ? t("AI {name}", { name: actorName(e.actor, hub) }) : shortName(e.actor, hub)) : t("system");
     const meta = el("div", "meta-line");
     const time = new Date(e.time);

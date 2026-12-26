@@ -117,7 +117,7 @@ const (
 	// GroupBLE is Bluetooth LE: the bench's adapter as the central, for
 	// any device in range.
 	GroupBLE = "ble"
-	// GroupLog reads the session log.
+	// GroupLog reads the session log, and watches what is added to it.
 	GroupLog = "log"
 )
 
@@ -141,7 +141,7 @@ var GroupTools = map[string][]string{
 	GroupPower:       {"power_status", "power_cycle", "power_off", "power_on"},
 	GroupBLE: {"ble_scan", "ble_connect", "ble_disconnect", "ble_connections", "ble_read", "ble_write",
 		"ble_subscribe", "ble_notifications"},
-	GroupLog: {"get_log"},
+	GroupLog: {"get_log", "watch"},
 }
 
 // Options configure the MCP server.
@@ -174,10 +174,14 @@ type Options struct {
 	// owner's side of the mesh, where the mesh dispatcher has put the
 	// caller of another hub there.
 	FromContext bool
+
+	// watches counts the running watches, for every server of a Handler.
+	watches *watchCount
 }
 
 // Handler returns an authenticated streamable-HTTP MCP handler.
 func Handler(opts Options) http.Handler {
+	opts.watches = new(watchCount)
 	// One server per set of groups; a bench has few.
 	var (
 		mu      sync.Mutex
@@ -206,17 +210,17 @@ func Handler(opts Options) http.Handler {
 		// from a browser: the public port never mounts this handler.
 		DisableLocalhostProtection: opts.FromContext,
 	})
-	info := func(p auth.Principal) *mcpauth.TokenInfo {
+	info := func(p auth.Principal, r *http.Request) *mcpauth.TokenInfo {
 		// The user ID ties an MCP session to its caller: by ID, so a
 		// renamed agent keeps its session.
-		return &mcpauth.TokenInfo{UserID: string(p.Kind) + ":" + p.ID + "@" + p.OriginID, Scopes: []string{string(p.Kind)}, Extra: map[string]any{principalKey: p}}
+		return &mcpauth.TokenInfo{UserID: string(p.Kind) + ":" + p.ID + "@" + p.OriginID, Scopes: []string{string(p.Kind)}, Extra: map[string]any{principalKey: p, requestKey: r.Context()}}
 	}
-	verify := func(_ context.Context, token string, _ *http.Request) (*mcpauth.TokenInfo, error) {
+	verify := func(_ context.Context, token string, r *http.Request) (*mcpauth.TokenInfo, error) {
 		p, ok := opts.Auth.Lookup(token)
 		if !ok {
 			return nil, mcpauth.ErrInvalidToken
 		}
-		return info(p), nil
+		return info(p, r), nil
 	}
 	if opts.FromContext {
 		// The caller is the one the mesh dispatcher put in the context;
@@ -228,7 +232,7 @@ func Handler(opts Options) http.Handler {
 			if !ok || p.OriginID == "" {
 				return nil, mcpauth.ErrInvalidToken
 			}
-			return info(p), nil
+			return info(p, r), nil
 		}
 	}
 	checked := mcpauth.RequireBearerToken(verify, &mcpauth.RequireBearerTokenOptions{AllowMissingExpiration: true})(h)
@@ -261,9 +265,16 @@ func normalGroups(names []string) []string {
 // NewServer builds the MCP server with the basic tools and those of the
 // given groups, and instructions that mention only what is offered.
 func NewServer(opts Options, groups ...string) *mcp.Server {
+	if opts.watches == nil {
+		opts.watches = new(watchCount)
+	}
 	groups = normalGroups(groups)
 	on := func(g string) bool { return slices.Contains(groups, g) }
 	instructions := Instructions
+	if on(GroupLog) {
+		// Near the start: clients cut long instructions short.
+		instructions = strings.Replace(instructions, "\n\nHow to work:", logInstructions+"\n\nHow to work:", 1)
+	}
 	if on(GroupProbe) {
 		instructions += probeInstructions
 		if on(GroupFlash) {
@@ -295,7 +306,7 @@ func NewServer(opts Options, groups ...string) *mcp.Server {
 	t := &tools{opts: opts}
 	// keepWaiting is outermost, so the agent hears progress while a call
 	// waits for another hub.
-	s.AddReceivingMiddleware(keepWaiting, t.forward)
+	s.AddReceivingMiddleware(keepWaiting, endWithRequest, t.forward)
 	t.register(s)
 	if on(GroupLine) {
 		t.registerLine(s)
@@ -329,8 +340,12 @@ func NewServer(opts Options, groups ...string) *mcp.Server {
 
 type tools struct{ opts Options }
 
-// principalKey is where the verifier puts the caller in TokenInfo.Extra.
-const principalKey = "principal"
+// principalKey is where the verifier puts the caller in TokenInfo.Extra,
+// and requestKey the context of the HTTP request.
+const (
+	principalKey = "principal"
+	requestKey   = "request"
+)
 
 // principalFrom recovers the caller from the verified bearer token.
 func principalFrom(req *mcp.CallToolRequest) (auth.Principal, error) {
@@ -431,10 +446,19 @@ func (t *tools) registerLine(s *mcp.Server) {
 		Description: "Change the console baud rate (requires control)."}, t.config)
 }
 
-// registerLog adds the session log tool.
+// logInstructions tell of the tools for long tests.
+const logInstructions = `
+
+To wait longer than two minutes, for a test, a crash or a rare message, call
+watch; do not sleep and do not poll a console. It needs no control. What has
+happened already, get_log finds and counts, on several boards and over days.`
+
+// registerLog adds the session log tools.
 func (t *tools) registerLog(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "get_log", Annotations: ro(),
 		Description: "Read the session log: received output, keys sent (and by whom) and control changes, for today or a given day. It also searches: pattern, since, until and with find lines of one or several boards over days, in the order of time, and count tells how many of each instead, which suits a long test."}, t.getLog)
+	mcp.AddTool(s, &mcp.Tool{Name: "watch", Annotations: ro(),
+		Description: "Wait up to 12 hours until an output line matches pattern or a board crashes, and get the line or the output around the crash. With keep_going, watch until the time is up and get how often each happened. Needs no control. Crashes of ESP-IDF, Zephyr and Linux are recognised on serial and RTT consoles. If the call breaks off, get_log with since has what it saw."}, t.watch)
 }
 
 type empty struct{}
@@ -582,6 +606,9 @@ func briefBoard(b api.Board, a target.Actor) string {
 	if p := b.Power; p != nil {
 		sb.WriteString("; power " + p.State)
 	}
+	if c := b.LastCrash; c != nil && time.Since(c.Time) < 24*time.Hour {
+		fmt.Fprintf(&sb, "; %s crashed %s ago", c.Console, age(time.Since(c.Time)))
+	}
 	if b.HasNotes {
 		sb.WriteString("; has notes")
 	}
@@ -592,6 +619,18 @@ func briefBoard(b api.Board, a target.Actor) string {
 		sb.WriteString(" — " + string(d))
 	}
 	return sb.String()
+}
+
+// age is d in its largest unit: 42s, 12m, 5h. Another hub's clock may be
+// ahead of this one's.
+func age(d time.Duration) string {
+	switch d = max(0, d); {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	}
+	return fmt.Sprintf("%dh", int(d.Hours()))
 }
 
 type statusIn struct {

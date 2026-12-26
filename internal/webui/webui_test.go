@@ -2358,3 +2358,37 @@ func TestUnwritableFolderBar(t *testing.T) {
 		}
 	}
 }
+
+// A crash marks its board until the board's console was on screen, and the
+// board's output is shown as text wherever it is.
+func TestCrashedBoardsAreMarked(t *testing.T) {
+	js, css := string(mustRead(t, "static/app.js")), string(mustRead(t, "static/app.css"))
+	note := funcBody(t, js, "noteCrashes")
+	if !strings.Contains(note, `state.page === "console" && tg.name === state.current && !document.hidden`) {
+		t.Errorf("a crash counts as seen without its console on screen:\n%s", note)
+	}
+	// before is only there for a board that was listed already: a page that
+	// was just opened, or a hub that came back, tells of no old crash.
+	if !strings.Contains(note, "before && before.time !== time") {
+		t.Errorf("old crashes are announced as new ones:\n%s", note)
+	}
+	for _, f := range []string{"refreshTargets", "select"} {
+		body := funcBody(t, js, f)
+		if n, r := strings.Index(body, "noteCrashes();"), strings.LastIndex(body, "renderDeviceList();"); n < 0 || r < n {
+			t.Errorf("%s does not note crashes before it draws the list", f)
+		}
+	}
+	for _, f := range []string{"deviceButton", "sideGroupHead"} {
+		if !strings.Contains(funcBody(t, js, f), "crashMark(") {
+			t.Errorf("%s shows no mark", f)
+		}
+	}
+	if strings.Contains(funcBody(t, js, "crashMark"), "innerHTML") {
+		t.Error("crashMark puts a board's output into the page as HTML")
+	}
+	for _, sel := range []string{".crash-mark {", ".timeline li.crash {"} {
+		if !strings.Contains(css, sel) {
+			t.Errorf("app.css has no %s", sel)
+		}
+	}
+}

@@ -254,3 +254,87 @@ func TestParseTime(t *testing.T) {
 		}
 	}
 }
+
+func crashAt(tm time.Time, console, text string) Entry {
+	return Entry{Time: tm, Kind: "crash", Console: console, Data: text}
+}
+
+// Crashes are told whatever the pattern is.
+func TestSearchTellsCrashes(t *testing.T) {
+	var entries []Entry
+	for i := range 30 {
+		entries = append(entries, crashAt(at(0, "10:00:00.000").Add(time.Duration(i)*time.Minute), "uart", fmt.Sprintf("panic %d", i)))
+	}
+	l := logWith(t, "board", entries...)
+	r := search(t, Search{Since: at(0, "09:00:00.000"), Until: at(0, "11:00:00.000"), Pattern: regexp.MustCompile("none")}, Source{Board: "board", Log: l})
+	if r.CrashTotal != 30 || len(r.Crashes) != maxEvents || r.Crashes[maxEvents-1].Text != "panic 29" || r.EventTotal != 0 || r.Total != 0 {
+		t.Fatalf("%d crashes, %d listed, %d events, %d lines", r.CrashTotal, len(r.Crashes), r.EventTotal, r.Total)
+	}
+}
+
+// next takes what arrives on w until something matched or a board crashed.
+func next(t *testing.T, w *Watch) (bool, *Line) {
+	t.Helper()
+	deadline := time.After(2 * time.Second)
+	for {
+		if matched, crash := w.Take(); matched || crash != nil {
+			return matched, crash
+		}
+		select {
+		case <-w.More():
+		case <-deadline:
+			t.Fatal("nothing arrived")
+		}
+	}
+}
+
+func TestWatch(t *testing.T) {
+	root := t.TempDir()
+	node, gw := Open(root, "node"), Open(root, "gateway")
+	defer node.Close()
+	defer gw.Close()
+	node.RX("uart")([]byte("join ok before\n"))
+	w := Search{Pattern: regexp.MustCompile(`join (\w+)`)}.Watch(true, Source{Board: "node", Log: node}, Source{Board: "gateway", Log: gw, Consoles: []string{"shell"}})
+	node.RX("uart")([]byte("noise\n"))
+	gw.RX("uart")([]byte("join other console\n"))
+	gw.RX("shell")([]byte("join failed\n"))
+	if matched, crash := next(t, w); !matched || crash != nil {
+		t.Fatalf("matched %v, crash %v", matched, crash)
+	}
+	// A line that does not end, such as a prompt, counts once.
+	node.RX("uart")([]byte("join prompt> "))
+	next(t, w)
+	node.RX("uart")([]byte("\n"))
+	node.write(crashAt(time.Now(), "uart", "panic"))
+	if matched, crash := next(t, w); matched || crash == nil || crash.Board != "node" || crash.Text != "panic" {
+		t.Fatalf("matched %v, crash %v", matched, crash)
+	}
+	r := w.Close()
+	if r.Total != 2 || len(r.Groups) != 2 || r.CrashTotal != 1 || r.Silent != nil {
+		t.Fatalf("report: %+v", r)
+	}
+	node.RX("uart")([]byte("join late\n"))
+	if n := len(node.subs) + len(gw.subs); n != 0 {
+		t.Fatalf("%d subscriptions left", n)
+	}
+}
+
+// A watch goes on while nothing can be written, and without a pattern it
+// is for crashes only.
+func TestWatchWithoutPatternOrDisk(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "board"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l := Open(root, "board")
+	defer l.Close()
+	w := Search{}.Watch(false, Source{Board: "board", Log: l})
+	l.RX("uart")([]byte("output\n"))
+	l.write(crashAt(time.Now(), "uart", "panic"))
+	if matched, crash := next(t, w); matched || crash == nil {
+		t.Fatalf("matched %v, crash %v", matched, crash)
+	}
+	if r := w.Close(); r.Total != 0 || r.CrashTotal != 1 || len(r.Silent) != 0 || l.Err() == nil {
+		t.Fatalf("report %+v, log error %v", r, l.Err())
+	}
+}

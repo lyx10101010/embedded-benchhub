@@ -305,6 +305,9 @@ type Status struct {
 	Consoles  []ConsoleInfo `json:"consoles"`
 	Probe     *ProbeStatus  `json:"probe,omitempty"`
 	Power     *PowerStatus  `json:"power,omitempty"`
+	// LastCrash is the board's latest crash since benchhub started, on a
+	// console the caller may watch; StatusFor fills it in.
+	LastCrash *Crash `json:"last_crash,omitempty"`
 	// YourLevel is the caller's highest level on the board or one of its
 	// consoles; StatusFor fills it in.
 	YourLevel string `json:"your_level,omitempty"`
@@ -324,6 +327,7 @@ func (t *Target) StatusFor(a Actor) Status {
 	st.Control = t.ControlFor(a)
 	st.YourLevel = t.maxLevel(a).String()
 	st.OperateBoard = t.mayOperateAll(a) == nil
+	st.LastCrash = t.events.LastCrash(func(console string) bool { return t.MayRead(a, console) == nil })
 	if t.MayRead(a, "") != nil {
 		st.Probe, st.Power = nil, nil
 	}

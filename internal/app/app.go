@@ -28,6 +28,7 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/auth"
 	"github.com/lyx10101010/embedded-benchhub/internal/bluetooth"
 	"github.com/lyx10101010/embedded-benchhub/internal/config"
+	"github.com/lyx10101010/embedded-benchhub/internal/crash"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/esptool"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/relay"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/serial"
@@ -386,12 +387,26 @@ func (a *App) newConsole(targetName string, cc config.Console, lg *audit.Log, ev
 		lastErr      string
 	)
 	logger := a.logger
+	onRX := lg.RX(cc.Name)
+	if cc.Driver != config.DriverSSH {
+		// Not in an SSH session: what is printed there is more often an old
+		// log that somebody reads than a crash.
+		crashes := crash.New(func(line string) {
+			events.Add(target.Event{Kind: target.KindCrash, Console: name, Detail: line})
+			logger.Warn("the firmware crashed", "device", targetName, "console", name, "output", line)
+		})
+		toLog := onRX
+		onRX = func(p []byte) {
+			toLog(p)
+			_, _ = crashes.Write(p)
+		}
+	}
 	c := stream.NewConsole(stream.ConsoleOptions{
 		Name:       cc.Name,
 		Open:       open,
 		BufferSize: cc.BufferSize,
 		Ring:       ring,
-		OnRX:       lg.RX(cc.Name),
+		OnRX:       onRX,
 		// OnState runs on the console's own goroutine, so the captured
 		// variables need no locking.
 		OnState: func(st stream.ConsoleStatus) {

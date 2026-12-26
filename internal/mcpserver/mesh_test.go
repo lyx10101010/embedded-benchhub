@@ -894,4 +894,7 @@ func TestForwardedLogSearchToOlderHub(t *testing.T) {
 	if out, isErr := callTool(t, srv.URL, claudeToken, "get_log", map[string]any{"target": "lab-old/dk", "limit": 5}); isErr || out != "today" {
 		t.Fatalf("a plain read on an older hub: %v %q", isErr, out)
 	}
+	if out, isErr := callTool(t, srv.URL, claudeToken, "watch", map[string]any{"target": "lab-old/dk"}); !isErr || !strings.HasPrefix(out, "[unsupported] lab-old has no watch yet; update it") {
+		t.Fatalf("a watch on an older hub: %v %q", isErr, out)
+	}
 }

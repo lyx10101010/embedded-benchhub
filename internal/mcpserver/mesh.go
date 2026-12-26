@@ -202,29 +202,28 @@ func (t *tools) forward(next mcp.MethodHandler) mcp.MethodHandler {
 			return errorResult("no_such_core", hub+" does not support cores; update it"), nil
 		case tool == "get_log" && refusedArg(res, args, "since", "until", "pattern", "count", "with"):
 			return errorResult("unsupported", hub+" cannot search its log yet; update it, or read a day at a time with day and limit"), nil
+		case tool == "watch" && errorHas(res, `unknown tool "watch"`):
+			return errorResult("unsupported", hub+" has no watch yet; update it, or look at the board's output now and then"), nil
 		}
 		return res, nil
 	}
 }
 
+// errorHas tells whether res is an error with s in its text.
+func errorHas(res *mcp.CallToolResult, s string) bool {
+	return res != nil && res.IsError && slices.ContainsFunc(res.Content, func(c mcp.Content) bool {
+		tc, ok := c.(*mcp.TextContent)
+		return ok && strings.Contains(tc.Text, s)
+	})
+}
+
 // refusedArg tells whether a hub refused a call for one of names, which
 // args has, as one from before that argument does.
 func refusedArg(res *mcp.CallToolResult, args map[string]json.RawMessage, names ...string) bool {
-	if res == nil || !res.IsError {
-		return false
-	}
-	for _, c := range res.Content {
-		tc, ok := c.(*mcp.TextContent)
-		if !ok || !strings.Contains(tc.Text, "additional properties") {
-			continue
-		}
-		for _, name := range names {
-			if _, given := args[name]; given && strings.Contains(tc.Text, `"`+name+`"`) {
-				return true
-			}
-		}
-	}
-	return false
+	return errorHas(res, "additional properties") && slices.ContainsFunc(names, func(name string) bool {
+		_, given := args[name]
+		return given && errorHas(res, `"`+name+`"`)
+	})
 }
 
 // targetArg finds the target argument in a call's raw arguments: the

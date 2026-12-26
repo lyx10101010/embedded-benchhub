@@ -795,7 +795,7 @@ func ReadLog(l *audit.Log, t *target.Target, a target.Actor, q audit.Query) ([]a
 			return nil, err
 		}
 	}
-	also, may := q.Allow, mayReadEntry(t, a)
+	also, may := q.Allow, MayReadEntry(t, a)
 	q.Allow = func(e audit.Entry) bool { return (also == nil || also(e)) && may(e) }
 	return l.Read(q)
 }
