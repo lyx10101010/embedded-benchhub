@@ -32,6 +32,7 @@ type Server struct {
 	ln       net.Listener
 	config   *ssh.ServerConfig
 	execDir  string
+	delay    time.Duration
 	breaks   atomic.Int32
 	sessions atomic.Int32
 	execs    atomic.Int32
@@ -75,6 +76,9 @@ type Options struct {
 	// directory. Without it the board refuses them. Only tests set it: it
 	// is a real shell on the machine running them.
 	ExecDir string
+	// LoginDelay is how long the shell takes to print its banner and its
+	// first prompt after the session has begun.
+	LoginDelay time.Duration
 }
 
 // StartWith listens on a random localhost port for logins as o says.
@@ -118,7 +122,7 @@ func StartWith(o Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{Addr: ln.Addr().String(), Fingerprint: ssh.FingerprintSHA256(hostKey.PublicKey()), ln: ln, config: cfg, execDir: o.ExecDir}
+	s := &Server{Addr: ln.Addr().String(), Fingerprint: ssh.FingerprintSHA256(hostKey.PublicKey()), ln: ln, config: cfg, execDir: o.ExecDir, delay: o.LoginDelay}
 	go s.accept()
 	return s, nil
 }
@@ -221,6 +225,7 @@ func (s *Server) session(ch ssh.Channel, requests <-chan *ssh.Request) {
 				started = true
 				s.sessions.Add(1)
 				go func() {
+					time.Sleep(s.delay)
 					tty.shell()
 					_ = ch.Close()
 				}()

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -144,6 +145,8 @@ type Console struct {
 	rx, tx    int64
 	writeLock sync.Mutex
 
+	// login is the start of the port's own shell session, if it has one.
+	login login
 	// screen is what the output so far made of the terminal showing it.
 	screen screen
 	// sizeLock keeps changes of the size in order. cols and rows are the
@@ -157,6 +160,46 @@ type Console struct {
 	running bool
 	trying  time.Time
 	lost    bool
+}
+
+// login is where and when a port's own shell session began: the offset of
+// its first output, and how much had been sent by then. began is zero for a
+// port without such a session.
+type login struct {
+	at, tx int64
+	began  time.Time
+}
+
+// loginWait is how long after a session began its shell may take to show
+// the first prompt. A shell with a prompt that the pattern does not match is
+// typed at after that.
+var loginWait = 10 * time.Second
+
+// AwaitLogin waits until the shell of a session that has just begun, as one
+// does with every SSH connection, shows its first prompt. The port is open
+// before that, and a command typed then would take the banner for its output
+// and the first prompt for its end. known is the prompt seen last, as in
+// ExecState. It returns at once for a port without a session of its own, and
+// when something was typed into the session already. When ctx ends first,
+// nothing was sent, and the text is what the session printed so far.
+func (c *Console) AwaitLogin(ctx context.Context, prompt *regexp.Regexp, known string) (string, error) {
+	c.mu.Lock()
+	l, typed := c.login, c.tx != c.login.tx
+	c.mu.Unlock()
+	left := loginWait - time.Since(l.began)
+	if l.began.IsZero() || typed || left <= 0 {
+		return "", nil
+	}
+	wctx, cancel := context.WithTimeout(ctx, left)
+	defer cancel()
+	m, err := expectMatch(wctx, c.ring, l.at, promptMatcher(prompt, known))
+	if err == nil || ctx.Err() == nil {
+		return "", nil
+	}
+	if err = ctxErr(ctx); errors.Is(err, ErrTimeout) {
+		err = fmt.Errorf("%w: the shell has only just been opened and shows no prompt yet, so nothing was sent. Try again", err)
+	}
+	return m.Before, err
 }
 
 // pause is one Suspend: Run closes parked when it has let go of the port,
@@ -396,8 +439,12 @@ func (c *Console) pump(ctx context.Context, port Port) error {
 }
 
 func (c *Console) setState(port Port, err error) {
+	_, end := c.ring.Bounds()
 	c.mu.Lock()
-	c.port = port
+	c.port, c.login = port, login{}
+	if _, ok := port.(Resizer); ok {
+		c.login = login{at: end, tx: c.tx, began: time.Now()}
+	}
 	switch {
 	case err != nil:
 		c.lastErr = err.Error()

@@ -209,6 +209,8 @@ Bootloaders often give one or two seconds to interrupt autoboot. A round trip th
 
 `console_exec` takes the current end offset, sends the command and the console's newline, and waits for the end of the echoed line. It then waits for the prompt regexp and returns the clean text in between. Each console has a default prompt in the configuration, and callers can override it per call.
 
+An SSH console is connected before its shell has printed the banner and the first prompt. A command sent then would take the banner for its output, so the first command of a session waits for the prompt (`Console.AwaitLogin`), at most until 10 seconds after the session began: a prompt that the pattern does not match must not hold it up for ever. When its own time is up first, it fails and nothing was sent.
+
 ## Timeline and session log
 
 Every control change, agent write, break, exec, `expect_send` and port state change is an event in the target's in-memory timeline. The browser shows it, so a human can see exactly what an agent did.

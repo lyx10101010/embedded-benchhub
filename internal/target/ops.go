@@ -236,11 +236,14 @@ func (t *Target) Exec(ctx context.Context, a Actor, console, cmd string, prompt 
 	defer done()
 	wctx, cancel := context.WithTimeout(sctx, timeout)
 	defer cancel()
-	t.events.Add(Event{Kind: "exec", Console: spec.Console.Name(), Actor: &a, Detail: truncate(cmd, 200)})
 	// Work on a copy: the wait must not hold the lock.
 	t.mu.Lock()
 	st := spec.exec
 	t.mu.Unlock()
+	if printed, err := spec.Console.AwaitLogin(wctx, prompt, st.Prompt); err != nil {
+		return stream.ExecResult{Output: printed}, err
+	}
+	t.events.Add(Event{Kind: "exec", Console: spec.Console.Name(), Actor: &a, Detail: truncate(cmd, 200)})
 	res, err := stream.ExecWith(wctx, spec.Console.Ring(), cmd, spec.Newline, prompt, &st, interrupt, t.writer(spec, a))
 	t.mu.Lock()
 	spec.exec = st
