@@ -110,7 +110,7 @@ func Opener(cfg Config) (stream.Opener, error) {
 			}
 			return nil
 		case pinned != fp:
-			return fmt.Errorf("%w: expected %s, server sent %s; if the board was reinstalled, clear the saved host key", ErrHostKeyMismatch, pinned, fp)
+			return fmt.Errorf("%w: expected %s, server sent %s; another device may have this address now; clear the saved host key only if the board was reinstalled", ErrHostKeyMismatch, pinned, fp)
 		}
 		return nil
 	}

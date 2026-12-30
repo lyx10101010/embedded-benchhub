@@ -342,7 +342,7 @@ func TestForwardRefusesBLE(t *testing.T) {
 func TestForwardToolOff(t *testing.T) {
 	srv, remote := meshEdge(t, nil)
 	for _, tc := range []struct{ tool, want string }{
-		{"probe_halt", "[tool_off] lab-c does not offer the probe tools to agents"},
+		{"probe_halt", "[tool_off] lab-c does not offer the probe tools to agents: they are turned off there, or its benchhub is too old and needs an update"},
 		{"power_cycle", "[tool_off] the power tools are turned off for agents on this hub"},
 	} {
 		out, isErr := callTool(t, srv.URL, claudeToken, tc.tool, map[string]any{"target": "lab-c/board"})

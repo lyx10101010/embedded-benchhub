@@ -36,9 +36,11 @@ type Server struct {
 	breaks   atomic.Int32
 	sessions atomic.Int32
 	execs    atomic.Int32
-	mu       sync.Mutex
-	conns    []net.Conn
-	closed   bool
+	// passwords counts the passwords clients sent, right or wrong.
+	passwords atomic.Int32
+	mu        sync.Mutex
+	conns     []net.Conn
+	closed    bool
 }
 
 // Start listens on a random localhost port and accepts user/password.
@@ -96,8 +98,10 @@ func StartWith(o Options) (*Server, error) {
 	cfg := &ssh.ServerConfig{
 		Config: ssh.Config{KeyExchanges: o.KeyExchanges, Ciphers: o.Ciphers, MACs: o.MACs},
 	}
+	s := &Server{config: cfg, execDir: o.ExecDir, delay: o.LoginDelay}
 	if !o.NoPassword {
 		cfg.PasswordCallback = func(c ssh.ConnMetadata, pw []byte) (*ssh.Permissions, error) {
+			s.passwords.Add(1)
 			if c.User() == o.User && string(pw) == o.Password {
 				return nil, nil
 			}
@@ -122,13 +126,16 @@ func StartWith(o Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{Addr: ln.Addr().String(), Fingerprint: ssh.FingerprintSHA256(hostKey.PublicKey()), ln: ln, config: cfg, execDir: o.ExecDir, delay: o.LoginDelay}
+	s.Addr, s.Fingerprint, s.ln = ln.Addr().String(), ssh.FingerprintSHA256(hostKey.PublicKey()), ln
 	go s.accept()
 	return s, nil
 }
 
 // Breaks reports how many break requests arrived.
 func (s *Server) Breaks() int { return int(s.breaks.Load()) }
+
+// Passwords reports how many passwords clients sent, right or wrong.
+func (s *Server) Passwords() int { return int(s.passwords.Load()) }
 
 // Sessions reports how many shells were started.
 func (s *Server) Sessions() int { return int(s.sessions.Load()) }

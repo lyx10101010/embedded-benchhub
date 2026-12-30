@@ -102,6 +102,7 @@ Each pane's header shows who holds its console (**Free**, **You**, or the holder
 | `console_expect_send` | Wait for a pattern and reply **from inside the server** the moment it appears. This catches a 2-second "Hit any key to stop autoboot". |
 | `console_write` | Send raw keys: `\r`, `\x03` (Ctrl-C), … |
 | `console_break`, `console_set_lines`, `console_config` | Line break, DTR/RTS, baud rate. |
+| `console_address` | Change a console's SSH address or serial port and forget its SSH host key, when a board [comes back elsewhere](docs/mcp-tools.md#a-board-that-comes-back-elsewhere) after a reboot or an upgrade. |
 | `console_send_file` | Send a file to a bootloader over the serial line: Kermit (U-Boot `loadb`) or YMODEM (`loady`). |
 | `console_put_file`, `console_get_file` | Copy a file to or from a Linux board over its SSH console, beside the shell. A file is replaced only once the copy is complete and checked, so a running program can be replaced too. |
 | `acquire_control`, `release_control`, `list_targets`, `status`, `get_log` | Control and inspection. `acquire_control` with `consoles: ["shell"]` takes only that console; without `consoles` it takes the whole board, which `connect`, `disconnect`, power, probe, `serial_flash` and `esptool` need. `list_targets` shows who holds each console; `brief: true` gives one line per board, and `match`, `hub`, `local` and `connected` narrow the list. `get_log` also [searches](docs/mcp-tools.md#searching-the-log): lines of several boards over days merged by time, or how many of each. `acquire_control` also returns the owner's [notes on the board](docs/mcp-tools.md#notes-on-a-board), such as what must not be done to it. |
@@ -116,7 +117,7 @@ Each pane's header shows who holds its console (**Free**, **You**, or the holder
 | `power_cycle`, `power_off`, `power_on`, `power_status` | Switch the board's power through a USB relay. `power_cycle` can also catch the bootloader's autoboot line. |
 | `ble_scan`, `ble_connect`, `ble_disconnect`, `ble_connections`, `ble_read`, `ble_write`, `ble_subscribe`, `ble_notifications` | Use the bench PC's Bluetooth adapter as a phone would, with any device in range: see whether it advertises, connect, read and write characteristics, receive notifications. |
 
-Full reference: [docs/mcp-tools.md](docs/mcp-tools.md). Every tool also has a REST endpoint.
+Full reference: [docs/mcp-tools.md](docs/mcp-tools.md). Nearly every tool also has a REST endpoint.
 
 An agent is offered only the tools it can use: those for a debug probe or a power switch appear when a device has one. **Settings → AI tools** turns groups off, because every tool takes room in the agent's context. Flashing, erasing and Bluetooth are off for agents until you turn them on there.
 

@@ -353,7 +353,7 @@ const I18N_SERVER = {"zh-CN": {
     "set read timeout on %s: %w": "设置 {1} 的读超时：{2}",
     "set write timeout on %s: %w": "设置 {1} 的写超时：{2}",
     "the USB serial adapter %s is not plugged in": "USB 串口适配器 {1} 未插入",
-    "%w: expected %s, server sent %s; if the board was reinstalled, clear the saved host key": "{1}：应为 {2}，服务器发来的是 {3}；如果设备重装过系统，请清除已保存的主机密钥",
+    "%w: expected %s, server sent %s; another device may have this address now; clear the saved host key only if the board was reinstalled": "{1}：应为 {2}，服务器发来的是 {3}；这个地址现在可能是另一台设备；只有设备重装过系统，才清除已保存的主机密钥",
     "host key mismatch": "主机密钥不匹配",
     "ssh %s@%s: %w": "ssh {1}@{2}：{3}",
     "ssh key file %s: %w": "SSH 密钥文件 {1}：{2}",

@@ -102,6 +102,7 @@ benchhub 里的一切都要先登录，工作台电脑上的网页也不例外�
 | `console_expect_send` | 等到匹配就**在服务端**立即回复，赶得上只有 2 秒的 "Hit any key to stop autoboot"。 |
 | `console_write` | 发原始按键：`\r`、`\x03`（Ctrl-C）…… |
 | `console_break`、`console_set_lines`、`console_config` | Break、DTR/RTS、波特率。 |
+| `console_address` | 板子重启或升级后[换了地址](docs/zh-CN/mcp-tools.md#板子换了地址)时，更改控制台的 SSH 地址或串口，删除已保存的 SSH 主机密钥。 |
 | `console_send_file` | 通过串口把文件发给 bootloader：Kermit（U-Boot 的 `loadb`）或 YMODEM（`loady`）。 |
 | `console_put_file`、`console_get_file` | 通过 Linux 板子的 SSH 控制台复制文件过去或取回来，走 shell 旁边的通道。复制完整并核对过以后才替换文件，所以正在运行的程序也能替换。 |
 | `acquire_control`、`release_control`、`list_targets`、`status`、`get_log` | 控制权和查看状态。`acquire_control` 带 `consoles: ["shell"]` 只拿那个控制台，不带 `consoles` 就拿整块板子；`connect`、`disconnect`、电源、调试探针、`serial_flash` 和 `esptool` 需要整块板子。`list_targets` 显示每个控制台由谁持有；`brief: true` 每块板子一行，`match`、`hub`、`local`、`connected` 可以缩小范围。`get_log` 还能[搜索](docs/zh-CN/mcp-tools.md#搜索日志)：把几块板子好几天的日志按时间合并，或者只统计各有多少条。`acquire_control` 还会返回主人写的[操作说明](docs/zh-CN/mcp-tools.md#板子的操作说明)，比如哪些操作不能对这块板子做。 |
@@ -116,7 +117,7 @@ benchhub 里的一切都要先登录，工作台电脑上的网页也不例外�
 | `power_cycle`、`power_off`、`power_on`、`power_status` | 通过 USB 继电器开关板子的电源。`power_cycle` 还能顺带抓住 bootloader 的倒计时。 |
 | `ble_scan`、`ble_connect`、`ble_disconnect`、`ble_connections`、`ble_read`、`ble_write`、`ble_subscribe`、`ble_notifications` | 像用手机那样使用工作台电脑的蓝牙适配器，可以连范围内的任何设备：看它有没有在广播，连接，读写特征值，接收通知。 |
 
-完整说明见 [docs/zh-CN/mcp-tools.md](docs/zh-CN/mcp-tools.md)。每个工具都有对应的 REST 接口。
+完整说明见 [docs/zh-CN/mcp-tools.md](docs/zh-CN/mcp-tools.md)。几乎每个工具都有对应的 REST 接口。
 
 agent 只会看到它用得上的工具：有设备带调试探针或电源开关时，对应的工具才出现。**设置 → AI 工具** 里可以按组关掉工具，因为每个工具都要占 agent 的上下文。烧录、擦除和蓝牙默认不给 agent，要在那里打开。
 

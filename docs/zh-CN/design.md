@@ -70,7 +70,7 @@ target 的控制台是一个列表：板子的串口控制台和一个 SSH shell
 
 MCP 服务器是无状态的，`mcpserver.Handler` 为每个请求挑选服务器：每种工具组组合一个，第一次用到时构建。`internal/app` 根据配置算出这个组合（一个工具组需要有对应的硬件，在某个设备上，或者蓝牙在系统上；并且要开启：不在 `mcp_tools_off` 里，默认关闭的组则要在 `mcp_tools_on` 里），所以添加设备或修改设置不需要重启。说明文字由同样的工具组拼出来。没有提供的工具不会注册，所以也调用不了。
 
-大多数工具组只是为了节省上下文，所以关掉一个组不影响 REST API。烧录相关的组（`flash`：`probe_flash`、`probe_erase`；`serial_flash`：`serial_flash`、`esptool`）则是一道保护：除非列在 `mcp_tools_on` 里，它们都是关闭的；关闭期间，`internal/api` 在对应路由上以 `tool_off` 拒绝 agent 的令牌。否则 agent 可以拿着令牌绕过缺失的工具。`esptool` 没有可以绕过去的 REST 路由。
+大多数工具组只是为了节省上下文，所以关掉一个组不影响 REST API。烧录相关的组（`flash`：`probe_flash`、`probe_erase`；`serial_flash`：`serial_flash`、`esptool`）则是一道保护：除非列在 `mcp_tools_on` 里，它们都是关闭的；关闭期间，`internal/api` 在对应路由上以 `tool_off` 拒绝 agent 的令牌。否则 agent 可以拿着令牌绕过缺失的工具。`esptool` 没有可以绕过去的 REST 路由；`address`（`console_address`）也没有，它同样是一道保护，但默认开启：换了地址的板子，主人不在也得能重新连上。
 
 `esptool` 用 agent 自己的参数运行 esptool 或 espefuse（`target.SerialTool`，运行器在 `internal/app/flash.go`，规则在 `internal/drivers/esptool/run.go`）。它像 `serial_flash` 一样借出串口，并且碰不到 bench PC：`--port` 由 benchhub 给出，agent 给的一律拒绝，因为别的串口可能是别人持有的板子；每次运行都有一个新的、自己的目录，参数里只用名字指那里的文件，所以路径、盘符、Windows 设备名、`@file` 参数、程序可能从当前目录加载或执行的文件（`.py`、`.dll` 等）都会被拒绝，会运行 Python 的 espefuse `execute_scripts` 也一样。启动 Python 时还带上 `PYTHONSAFEPATH`，让它导入模块时不看这个目录。
 
@@ -199,6 +199,8 @@ target 的每个资源（一个控制台，或 `board`）要么空闲，要么�
 - agent 必须持有整块板才能连接或断开。人在这块板上没有别人持有任何东西时就可以连接或断开，不需要拿控制权，这样就能替 agent 连上板子。只要别人持有它的任何资源，谁都不能连接或断开。调用方需要 `operate`；`view` 永远不够。
 - 几个设备可以用同一个串口或 J-Link（给不同板子的配置）。连接一个设备时，如果它的端口正被另一个已连接设备使用，就以 `in_use` 失败，并给出那个设备的名字。带 `take_over` 时，会先断开那些设备，除非有别人持有它们的控制权。没有序列号的 J-Link 视为任何一个 J-Link。
 - 带 `usb_serial` 的串口控制台，每次打开端口时按 USB 适配器的序列号查找，因为端口名跟着适配器的插入顺序走。这时 `port` 是适配器上次用的名字：适配器换了位置时会重新保存，几个端口序列号相同时（便宜的适配器共用一个序列号；多端口适配器所有端口共用一个）用它来选端口。适配器没插上就报错；benchhub 不会改去打开 `port`，那可能是另一块板子。序列号不同的两个控制台永远不算同一个端口。
+- 板子换了 IP 地址、SSH 主机密钥或串口后，是单独移动那一个控制台（`console_address`），而不是重新保存整个设备：`App.UpdateTarget` 会重建设备，收走所有人的控制权，连刚刚用来查新地址的串口控制台也不例外。`target.SetAddress` 只要求那个控制台的控制权，`App.setAddress` 检查并保存更改，`stream.Console.Reopen` 换掉打开方式，环形缓冲区保留。不再应答的地址会让一次尝试卡上 10 秒，所以 `Reopen` 直接放弃正在进行的尝试；它要是后来又成功了，就把那个端口关掉。被换掉的打开方式得到的密钥或端口名不会保存（`pinHostKey`、`movePort`）。
+- 换 SSH 地址时，已保存的主机密钥不变。密钥在登录之前核对，所以密码和密钥签名都不会发给不是这块板子的设备。删除密钥是单独的参数，在动态里也单独记一行。
 - 编辑一个已连接的设备，会用新设置重新连接它（除非新端口被占用）；编辑一个断开的设备，它仍保持断开。
 
 ## 抓住短暂的窗口

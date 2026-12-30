@@ -407,6 +407,17 @@ func (t *Target) SetConsolePort(console, port string) {
 	}
 }
 
+// ConsolePort returns the port a console's status shows, or "".
+func (t *Target) ConsolePort(console string) string {
+	spec, ok := t.consoles[console]
+	if !ok {
+		return ""
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return spec.Port
+}
+
 // Registry holds all targets served by one process. Targets can be added,
 // replaced and removed while it is in use.
 type Registry struct {

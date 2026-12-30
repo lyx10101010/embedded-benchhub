@@ -187,3 +187,34 @@ func TestAMissingPortSaysWhereTheAdapterIs(t *testing.T) {
 		t.Fatalf("missing port never seen: %v", err)
 	}
 }
+
+// Windows lists an adapter whose driver it could not start, but such a port
+// has no name that opens: it is marked, and the message for it does not
+// send anyone looking for another socket.
+func TestAPortWithoutARunningDriver(t *testing.T) {
+	ports := []PortInfo{{Name: "COM28", IsUSB: true}, {Name: "COM9"}, {Name: "/dev/ttyUSB10"}, {Name: "COM33", IsUSB: true}, {Name: "/dev/ttyUSB9"}, {Name: "COM10"}}
+	arrange(ports, []string{"com9", "COM10", "COM33", "/dev/ttyUSB9", "/dev/ttyUSB10"})
+	var got []string
+	for _, p := range ports {
+		name := p.Name
+		if p.Failed {
+			name += " failed"
+		}
+		got = append(got, name)
+	}
+	if want := "/dev/ttyUSB9, /dev/ttyUSB10, COM9, COM10, COM28 failed, COM33"; strings.Join(got, ", ") != want {
+		t.Errorf("ports: %s\nwant   %s", strings.Join(got, ", "), want)
+	}
+	if out := WhereNow("COM28", nil, ports); !strings.Contains(out, "Windows has not started its driver") || strings.Contains(out, "Unplugged") {
+		t.Errorf("a port without a driver: %s", out)
+	}
+	if out := WhereNow("COM5", nil, ports); !strings.Contains(out, "USB serial ports now: COM28 (not working), COM33") {
+		t.Errorf("another port is missing: %s", out)
+	}
+
+	// When the running ports are not known, none is called failed.
+	ports = []PortInfo{{Name: "COM28"}}
+	if arrange(ports, nil); ports[0].Failed {
+		t.Error("failed without knowing")
+	}
+}

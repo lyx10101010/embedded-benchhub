@@ -21,12 +21,13 @@ Every tool takes `target` and `console`. Both can be left out when this hub has 
 
 ## Which tools an agent is offered
 
-Every tool an agent is offered takes room in its context, used or not. All 45 tools take about 8000 tokens, and the instructions about 2800 more. So benchhub offers only what the bench can use:
+Every tool an agent is offered takes room in its context, used or not. All 46 tools take about 8300 tokens, and the instructions about 3000 more. So benchhub offers only what the bench can use:
 
 | Group | Tools | Offered when |
 |---|---|---|
 | Basic | `list_targets`, `status`, `acquire_control`, `release_control`, `connect`, `disconnect`, `console_read`, `console_write`, `console_expect`, `console_expect_send`, `console_exec` | always |
 | Serial line | `console_break`, `console_set_lines`, `console_config` | a device has a serial console |
+| New address | `console_address` | a device has a serial or an SSH console |
 | File transfer | `console_send_file` | a device has a serial console |
 | Files | `console_put_file`, `console_get_file` | a device has an SSH console |
 | Serial flash | `serial_flash`, `esptool` | a serial console has a flashing tool, and the owner turned the group on |
@@ -36,11 +37,11 @@ Every tool an agent is offered takes room in its context, used or not. All 45 to
 | Bluetooth LE | the eight `ble_*` tools | benchhub has Bluetooth support on this system (Windows, Linux), and the owner turned the group on |
 | Log | `get_log`, `watch` | always |
 
-The bench's owner can turn off every group except the basic one under **Settings → AI tools**, to save an agent's context or to keep agents away from, say, the power switch. A group that is off is neither listed nor callable, and the instructions leave it out. A bench with only serial consoles, with the serial line and log groups off, offers 12 tools in about 3700 tokens. A change shows the next time the agent lists the tools, which most clients do when they connect.
+The bench's owner can turn off every group except the basic one under **Settings → AI tools**, to save an agent's context or to keep agents away from, say, the power switch. A group that is off is neither listed nor callable, and the instructions leave it out. A bench with only serial consoles, with the serial line and log groups off, offers 13 tools in about 4200 tokens. A change shows the next time the agent lists the tools, which most clients do when they connect.
 
 Flash, Serial flash and Bluetooth LE are off until the owner turns them on: what the flash tools write to a chip is not undone by a reset, and Bluetooth reaches every device in range, not only the bench's boards. While one of these is off, the REST API refuses an agent's token for it as well, with `tool_off`, since hiding the tools alone would leave a way around them. The REST API and the web UI are otherwise not affected, and people can always flash from the web UI or with their own token.
 
-In `benchhub.yaml` the settings are lists of group names, for example `mcp_tools_off: [probe, log]` and `mcp_tools_on: [flash, serial_flash]`. The names are `line`, `transfer`, `files`, `serial_flash`, `probe`, `flash`, `power`, `ble` and `log`.
+In `benchhub.yaml` the settings are lists of group names, for example `mcp_tools_off: [probe, log]` and `mcp_tools_on: [flash, serial_flash]`. The names are `line`, `address`, `transfer`, `files`, `serial_flash`, `probe`, `flash`, `power`, `ble` and `log`.
 
 ## Tools
 
@@ -62,6 +63,7 @@ Control is held per console. A tool that writes to a console needs that console.
 | `console_break` | its console | Send a line break of `ms` milliseconds (default 250, at most 5000). |
 | `console_set_lines` | its console | Set DTR and/or RTS. |
 | `console_config` | its console | Change the baud rate. |
+| `console_address` | its console, to change something | Show or change where a console is reached: `address` (SSH), `forget_host_key` (SSH) or `port` (serial). See [A board that comes back elsewhere](#a-board-that-comes-back-elsewhere). |
 | `console_send_file` | its console | Send a file to a bootloader over the serial line. `protocol` is `kermit` (U-Boot `loadb`) or `ymodem` (U-Boot `loady`); `command` is typed first to start the receiver. The file is `file_id` from an upload to `POST /api/v1/targets/<target>/files?name=…`, or `content_base64` with `file_name`. The call lasts as long as the transfer. See [file-transfer.md](file-transfer.md). |
 | `console_put_file` | its console | Copy a file to `path` on a Linux board over an SSH console (`console` defaults to the board's first SSH console), beside the shell: nothing is typed. The file is `content` (text), `content_base64`, or `file_id` from an upload. It replaces a file only when the copy is complete and its size (and md5, with `md5sum` on the board) is checked, so a running program can be replaced; a replaced file keeps its mode unless `mode` (`755`) is given. See [file-transfer.md](file-transfer.md#files-on-a-linux-board). |
 | `console_get_file` | its console | Read the file at `path` of a Linux board over an SSH console: text as text, anything else as base64, with its size and md5. At most `max_bytes` (64 KiB by default, 1 MiB at most); larger files over REST. |
@@ -156,6 +158,43 @@ benchhub recognises when a board's firmware crashes, by what ESP-IDF (`Guru Medi
 
 A crash goes into the board's timeline and session log. The page marks the board with a red **!** until its console was opened. Agents see it in `list_targets` and `status`, and `get_log` lists it with every search. For firmware that crashes with other words, give them to `watch` or `get_log` as the `pattern`.
 
+### A board that comes back elsewhere
+
+After a reboot, an upgrade or a reinstall a board can have another IP address, another SSH host key or another COM number, and its console does not open any more. `console_address` lets the agent put that right without a person at the bench. `status` points it out when a console does not open.
+
+Without a change it shows how the console is reached. For a serial console it also lists the bench PC's serial ports and who uses them (a board the agent may not see is `another board`):
+
+```
+board-01/uart0: COM26 (not there now)
+serial ports of the PC:
+  COM47  USB-SERIAL CH340 (1A86:7523)  free
+  COM19  USB-SERIAL CH340 (1A86:7523)  in use by board-02
+```
+
+A port marked `not working` is plugged in, but Windows has not started its driver, so it does not open.
+
+A change is saved, and the call waits up to 15 seconds for the first connection. The reply has the old value, so that a wrong change can be taken back:
+
+```
+board-01/shell: root@192.0.2.71:22 (was root@192.0.2.27:22), host key unchanged
+connected; new output starts at since=71891
+```
+
+| Argument | What it does |
+|---|---|
+| `address` | The new address of an SSH console, `host` or `host:port`. Without a port the old one is kept. |
+| `forget_host_key` | Drop the saved host key. The next connection saves the one it finds. |
+| `port` | The new serial port, one that the PC has now. A console that follows its adapter by USB serial number follows the new adapter from then on. |
+
+- **Only that console changes.** The agent needs control of it alone. The board's other consoles stay open and with whoever holds them, so the agent can read the new IP address on the serial console (`ip addr`) and then move the SSH console. The output so far stays, and its offsets go on.
+- **A new address keeps the host key.** benchhub logs in there only when it finds the same key, so the password does not go to another device that got the board's old or new address. A host key mismatch therefore means one of two things: the address belongs to another device now, or the board was reinstalled. Only the second is a reason for `forget_host_key`. When in doubt, compare the key with the one the board shows on its serial console.
+- The user, the password and the key file can neither be changed nor seen.
+- A port that another connected board uses gives `in_use`; it is never taken over. Nothing changes while a flash or a file transfer has the console (`flash_running`, `transfer_running`).
+- A disconnected board can be given its new address too; `connect` then opens the console there.
+- The timeline and the session log say who changed what, with the old value and the fingerprint that was forgotten.
+
+**What this allows.** An agent that changes the address and forgets the host key makes benchhub log in at an address of the agent's choice, with the saved password or the bench PC's own SSH keys. The group is on unless the owner turns it off under **Settings → AI tools**, and there is no REST route around it: only the owner can change these settings over REST. Agents of other hubs need `operate` on the board, and the group on at both hubs.
+
 ### Debug probe tools
 
 For boards with a debug probe, a J-Link or one driven through OpenOCD (`list_targets` shows `probe`). They take `target`, and `core` for a J-Link that reaches several cores of one chip (`list_targets` shows `cores`, for example `main` and `net`); leave `core` out for the main core. The cores take turns on the J-Link: a tool on another core takes it from the main core until that core has been idle for 15 seconds, or longer while it is halted ([debugging.md](debugging.md#chips-with-several-cores)). Taking the J-Link needs control, so a read of a core that does not have it needs control too. Addresses and values are strings such as `"0x20000000"`.
@@ -226,7 +265,7 @@ When the bench's hub is linked to other hubs ([mesh.md](mesh.md)), the agent use
 - Use the name exactly as `list_targets` shows it, for example `target: "lab-b/imx"`. A tool that takes a board's `target` is passed on to the hub that owns the board, and the answer comes back as that hub gave it: its text, its `[code]` errors, its partial output. Names in the answer carry the hub, so a name copied from it reaches the same board again.
 - That hub decides what the agent may do. It knows the agent by the ID of the agent's hub, and gives it the level its owner set for that hub on the board's **Sharing** tab, or else the level for **All other hubs**, which is `none` (not found) unless the owner changed it. Agents never get more than `operate` anywhere. There the agent shows as `name@hub`, for example `claude@lab-a`.
 - Waits, `console_expect_send` and `power_cycle` with `expect` run on the owning hub, so a short autoboot window is still caught two hops away. Progress notifications keep coming while the call waits.
-- The switches of both hubs apply. A group that is off on the agent's hub, or that the owning hub does not offer to agents, fails with `[tool_off]` naming the hub (`the flash tools are turned off for agents on this hub`, `lab-b does not offer the flash tools to agents`). The agent's hub offers the groups of its own hardware and those the reachable hubs offer, as far as its own owner leaves them on: a bench without a probe offers the probe tools when a linked hub has one.
+- The switches of both hubs apply. A group that is off on the agent's hub, or that the owning hub does not offer to agents, fails with `[tool_off]` naming the hub (`the flash tools are turned off for agents on this hub`, `lab-b does not offer the flash tools to agents: they are turned off there, or its benchhub is too old and needs an update`). The agent's hub offers the groups of its own hardware and those the reachable hubs offer, as far as its own owner leaves them on: a bench without a probe offers the probe tools when a linked hub has one.
 - Bluetooth is always the adapter of the hub the agent is connected to: a `ble_*` tool with another hub's board fails with `[bad_request]`. GDB and the admin API are not passed on either.
 - If the link breaks, the call fails with `[mesh_unreachable]`. Wait and retry; do not look for the board elsewhere. Control the agent holds there is kept for a while after the owning hub loses the link (2 minutes by default), so the agent can carry on when it comes back.
 
@@ -240,10 +279,10 @@ When the bench's hub is linked to other hubs ([mesh.md](mesh.md)), the agent use
 | `forbidden` | Your access does not allow the operation: for example you may only view the board. HTTP 403. | Do not retry. Ask the owner of the board's hub for access. |
 | `timeout` | The pattern or prompt did not appear in time. The message includes the last 40 lines of output seen so far (a successful `console_expect` likewise shows the last 40 lines before the match); `console_read` shows the rest. | Read it, then adjust the pattern or the timeout. After an `exec` timeout the command may still be running: send `\x03` and expect the prompt from the offset `console_write` returned. |
 | `disconnected` | The board is disconnected: its ports are closed. | `acquire_control`, then `connect`. |
-| `in_use` | Another connected board uses the same serial port or probe. The message names it. | Ask the human; `connect` with `take_over` switches. |
+| `in_use` | Another connected board uses the same serial port or probe. The message names it. | Ask the human; `connect` with `take_over` switches. For `console_address`: pick another port. |
 | `console_busy` | An earlier `console_exec` timed out and the console is not back at its prompt: the command may still be running. Nothing was written. The message includes the recent output. | Wait and call again, or stop the command: send `\x03`, or pass `interrupt: true`. |
 | `continuation_prompt` | The shell shows `>`: it holds an unfinished line (an unclosed quote, or a line it cut at about 500 characters) and would take new input as the rest of it. | Send `\x03`, or pass `interrupt: true`; shorten or fix the command. On a device whose own prompt is `>`, set the console's prompt to match it, or pass `prompt`. |
-| `not_connected` | The board is connected but this console's port is closed (unplugged, or in use by another program). A flash or erase started while the board is being disconnected is refused with this code too. | Check the console's `state` and `last_error` in `list_targets`; `connecting` and `reconnecting` resolve within seconds. |
+| `not_connected` | The board is connected but this console's port is closed (unplugged, or in use by another program). A flash or erase started while the board is being disconnected is refused with this code too. | Check the console's `state` and `last_error` in `list_targets`; `connecting` and `reconnecting` resolve within seconds. If the board has another address or port now, see [A board that comes back elsewhere](#a-board-that-comes-back-elsewhere). |
 | `not_taking_input` | The device took nothing written to it for a few seconds, and the write was given up. Typically a USB serial port that the firmware only prints to and never reads, such as ESP-IDF's secondary console on an ESP32's USB-Serial-JTAG port. HTTP 504. | Type on the console the firmware reads (often the UART), or change the firmware to read this port. |
 | `unsupported` | The port lacks the feature: for example a break on an SSH console, or a file copied over a serial console (files go over SSH consoles only), or a board whose SSH server does not run commands. Also for a hub that is too old for what was asked ("lab-b has no watch yet; update it"). | — |
 | `not_found` | Unknown board or console, a board hidden from you (access `none`), or an unknown upload id. | Check `list_targets`; upload the file again. |
@@ -251,7 +290,7 @@ When the bench's hub is linked to other hubs ([mesh.md](mesh.md)), the agent use
 | `bad_request` | The call itself is wrong: a missing or malformed argument, or a Bluetooth tool given another hub's board. | Fix the call. |
 | `no_probe` | The board has no debug probe. | — |
 | `no_such_core` | The board's probe has no core of that name; the message lists its cores. Also for a board of a hub too old to know cores ("hub lab-b does not support cores; update it"): the call never reaches that board's main core. HTTP 404. | Check `cores` in `list_targets`; leave `core` out for the main core. |
-| `tool_off` | Over REST: the owner has not turned on flashing or Bluetooth LE for agents (over MCP such tools are not offered at all). For a board of another hub, over MCP too: the group is off on this hub, or the board's hub does not offer it to agents; the message names the hub. | Ask that hub's owner to turn it on under **Settings → AI tools**. |
+| `tool_off` | Over REST: the owner has not turned on flashing or Bluetooth LE for agents (over MCP such tools are not offered at all). For a board of another hub, over MCP too: the group is off on this hub, or the board's hub does not offer it to agents; the message names the hub. | Ask that hub's owner to turn it on under **Settings → AI tools**, or to update a hub that is too old to have the tool. |
 | `no_flasher` | `serial_flash`, `esptool`: the console has no flashing tool. | Use a console that `list_targets` shows with `flasher`, or ask the human to set one up. |
 | `tool_missing` | `serial_flash`, `esptool`: the flashing tool (esptool, or espefuse) cannot run on the board's hub, for example because it is not installed. The port and the chip were left alone. HTTP 503. | Ask the human to install it on that hub or set its path in the device's settings, then call again. |
 | `tool_failed` | `esptool`: the program ran and failed. The result has all it printed and the files it wrote; the port is back. HTTP 502. | Read its output before running it again. |
@@ -305,7 +344,7 @@ release_control
 
 ## REST equivalents
 
-Every tool has a REST endpoint under `/api/v1/targets/{target}`. For a board of another hub, `{target}` is `hub%2Fboard` with the slash escaped, and the request is passed on to that hub like a tool call. `GET /api/v1/mesh/hubs` lists the other hubs with their `path` and `state` (`ok`, `no_answer`, `conflict`).
+Every tool except `console_address`, `esptool` and `watch` has a REST endpoint under `/api/v1/targets/{target}`. For a board of another hub, `{target}` is `hub%2Fboard` with the slash escaped, and the request is passed on to that hub like a tool call. `GET /api/v1/mesh/hubs` lists the other hubs with their `path` and `state` (`ok`, `no_answer`, `conflict`).
 
 | Method and path | Body |
 |---|---|

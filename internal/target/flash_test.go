@@ -52,6 +52,8 @@ type fakeFlasher struct {
 	hadPort bool
 	missing error
 	readies atomic.Int64
+	// port is the port and the adapter it was told last (MovePort).
+	port string
 }
 
 func (f *fakeFlasher) Tool() string { return "faketool" }

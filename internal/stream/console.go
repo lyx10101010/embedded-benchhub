@@ -140,6 +140,7 @@ type Console struct {
 	ring *Ring
 
 	mu        sync.Mutex
+	src       *source
 	port      Port
 	lastErr   string
 	rx, tx    int64
@@ -210,6 +211,101 @@ type pause struct {
 	resume chan struct{}
 }
 
+// source is one way to open the port, until Reopen puts another in its place
+// and closes replaced. first gets the outcome of its first attempt, once.
+type source struct {
+	open     Opener
+	replaced chan struct{}
+	first    chan Opened
+	once     sync.Once
+}
+
+func newSource(open Opener) *source {
+	return &source{open: open, replaced: make(chan struct{}), first: make(chan Opened, 1)}
+}
+
+func (s *source) isReplaced() bool {
+	select {
+	case <-s.replaced:
+		return true
+	default:
+		return false
+	}
+}
+
+// try opens the port. ok is false when the source was replaced meanwhile: an
+// attempt to reach a device that is no longer there can take long, so it is
+// left behind, and the port it may still get is closed.
+func (s *source) try() (port Port, ok bool, err error) {
+	type result struct {
+		port Port
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		port, err := s.open()
+		done <- result{port, err}
+	}()
+	select {
+	case r := <-done:
+		return r.port, true, r.err
+	case <-s.replaced:
+		go func() {
+			if r := <-done; r.err == nil {
+				_ = r.port.Close()
+			}
+		}()
+		return nil, false, nil
+	}
+}
+
+// report tells how the first attempt went. Later calls change nothing.
+func (s *source) report(o Opened) {
+	s.once.Do(func() { s.first <- o })
+}
+
+// ErrReopened is the outcome of an attempt that Reopen gave up.
+var ErrReopened = errors.New("the console was moved again before this attempt ended")
+
+// Opened is the outcome of an attempt to open the port.
+type Opened struct {
+	// Err says why it failed; nil means the port is open.
+	Err error
+	// At is the offset at which the port's output starts.
+	At int64
+}
+
+// Reopen replaces how the console opens its port, for a device that is
+// reached another way now: the port that is open is closed and the new one
+// opened at once. An attempt under way with the old opener is given up. The
+// history and its offsets stay. The channel gets the outcome of the first
+// attempt with the new opener: ErrReopened when Reopen is called again
+// before it ended, and nothing while the console does not run.
+func (c *Console) Reopen(open Opener) <-chan Opened {
+	src := newSource(open)
+	c.mu.Lock()
+	old, port := c.src, c.port
+	c.src, c.port = src, nil
+	if c.pause == nil {
+		c.lastErr = ""
+	}
+	c.trying, c.lost = time.Now(), false
+	c.mu.Unlock()
+	close(old.replaced)
+	old.report(Opened{Err: ErrReopened})
+	if port != nil {
+		_ = port.Close() // wakes Run's read
+	}
+	return src.first
+}
+
+// source returns the current way to open the port.
+func (c *Console) source() *source {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.src
+}
+
 // NewConsole creates a console. Call Run to start talking to the device.
 func NewConsole(opts ConsoleOptions) *Console {
 	if opts.RetryInterval <= 0 {
@@ -222,7 +318,7 @@ func NewConsole(opts ConsoleOptions) *Console {
 	if ring == nil {
 		ring = NewRing(opts.BufferSize)
 	}
-	return &Console{opts: opts, ring: ring}
+	return &Console{opts: opts, ring: ring, src: newSource(opts.Open)}
 }
 
 // Name returns the console name.
@@ -318,7 +414,7 @@ func (c *Console) park(ctx context.Context) bool {
 	if p == nil {
 		return ctx.Err() == nil
 	}
-	c.setState(nil, errors.New(p.reason))
+	c.setState(nil, nil, errors.New(p.reason))
 	select {
 	case <-p.parked:
 	default:
@@ -368,21 +464,33 @@ func (c *Console) Run(ctx context.Context) {
 		if !c.park(ctx) {
 			return
 		}
-		port, err := c.opts.Open()
+		src := c.source()
+		port, ok, err := src.try()
+		if !ok {
+			continue
+		}
 		if err == nil && c.paused() {
 			// Suspended while opening: give the port back at once.
 			_ = port.Close()
 			continue
 		}
 		if err != nil {
-			c.setState(nil, err)
-			if !sleep(ctx, c.opts.RetryInterval) {
+			if !c.setState(src, nil, err) {
+				continue
+			}
+			src.report(Opened{Err: err})
+			if !sleep(ctx, src.replaced, c.opts.RetryInterval) {
 				return
 			}
 			continue
 		}
-		c.setState(port, nil)
+		_, at := c.ring.Bounds()
+		if !c.setState(src, port, nil) {
+			_ = port.Close()
+			continue
+		}
 		c.sizeNewPort(port)
+		src.report(Opened{At: at})
 		err = c.pump(ctx, port)
 		_ = port.Close()
 		if _, ok := port.(Resizer); ok {
@@ -391,7 +499,7 @@ func (c *Console) Run(ctx context.Context) {
 			c.ring.Write(c.screen.end())
 		}
 		if ctx.Err() != nil {
-			c.setState(nil, nil)
+			c.setState(nil, nil, nil)
 			return
 		}
 		if c.paused() {
@@ -399,9 +507,14 @@ func (c *Console) Run(ctx context.Context) {
 			// is opened again.
 			continue
 		}
+		if src.isReplaced() {
+			// Closed by Reopen: likewise.
+			c.setState(nil, nil, nil)
+			continue
+		}
 		c.startTrying(true)
-		c.setState(nil, err)
-		if !sleep(ctx, c.opts.RetryInterval) {
+		c.setState(src, nil, err)
+		if !sleep(ctx, src.replaced, c.opts.RetryInterval) {
 			return
 		}
 	}
@@ -438,9 +551,16 @@ func (c *Console) pump(ctx context.Context, port Port) error {
 	}
 }
 
-func (c *Console) setState(port Port, err error) {
+// setState records the open port, or why there is none. With src, what
+// became of that source: nothing is recorded, and false returned, when
+// Reopen has replaced it meanwhile.
+func (c *Console) setState(src *source, port Port, err error) bool {
 	_, end := c.ring.Bounds()
 	c.mu.Lock()
+	if src != nil && src != c.src {
+		c.mu.Unlock()
+		return false
+	}
 	c.port, c.login = port, login{}
 	if _, ok := port.(Resizer); ok {
 		c.login = login{at: end, tx: c.tx, began: time.Now()}
@@ -455,6 +575,7 @@ func (c *Console) setState(port Port, err error) {
 	if c.opts.OnState != nil {
 		c.opts.OnState(c.Status())
 	}
+	return true
 }
 
 func (c *Console) currentPort() (Port, error) {
@@ -678,13 +799,15 @@ func (c *Console) SetBaud(baud int) error {
 	return bs.SetBaud(baud)
 }
 
-// sleep waits for d or until ctx is done. It reports whether ctx is still
-// alive.
-func sleep(ctx context.Context, d time.Duration) bool {
+// sleep waits for d, or until wake is closed or ctx is done. It reports
+// whether ctx is still alive.
+func sleep(ctx context.Context, wake <-chan struct{}, d time.Duration) bool {
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
 	case <-t.C:
+		return true
+	case <-wake:
 		return true
 	case <-ctx.Done():
 		return false

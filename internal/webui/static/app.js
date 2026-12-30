@@ -2550,6 +2550,7 @@
     if (p.is_usb && p.vid) bits.push(`${p.vid}:${p.pid}`);
     if (p.is_usb && p.serial_number) bits.push(t("S/N {serial}", { serial: p.serial_number }));
     if (!bits.length) bits.push(p.is_usb ? t("USB serial") : t("serial port"));
+    if (p.failed) bits.push(t("not working, driver error"));
     return bits.join(" · ");
   }
 
@@ -3965,6 +3966,7 @@
 
   const TOOL_GROUPS = {
     line: tKey("Serial line: break, DTR/RTS, baud rate"),
+    address: tKey("New address: change a console's SSH address or serial port, forget its SSH host key"),
     transfer: tKey("Send files to a bootloader over the console"),
     files: tKey("Copy files to and from Linux boards over SSH"),
     serial_flash: tKey("Flash over the serial port, and run esptool and espefuse with any arguments"),
@@ -3979,6 +3981,11 @@
     flash: tKey("Off unless you turn it on: what these tools write to a chip is not undone by a reset."),
     serial_flash: tKey("Off unless you turn it on: what these tools write to a chip is not undone by a reset, and burnt eFuses never come back."),
     ble: tKey("Off unless you turn it on: agents can reach every device in range, not only your boards."),
+  };
+  // RISK says what a group that is on by default lets agents do beyond the
+  // boards as the owner set them up.
+  const RISK = {
+    address: tKey("An agent that changes the address and forgets the host key makes benchhub log in there with the saved password or this PC's SSH keys. Turn it off if you do not want that."),
   };
 
   // renderToolGroups shows one box per group of MCP tools. A group for
@@ -3998,6 +4005,7 @@
       row.append(cb, el("span", "", TOOL_GROUPS[g.name] ? t(TOOL_GROUPS[g.name]) : g.name));
       row.append(el("small", "", g.tools.join(", ")));
       if (g.default_off) row.append(el("small", "why", t(DEFAULT_OFF_WHY[g.name] || DEFAULT_OFF_WHY.flash)));
+      if (RISK[g.name]) row.append(el("small", "why", t(RISK[g.name])));
       if (!g.available) row.append(el("small", "why", t("Not offered now: {why}.", { why: g.why })));
       box.appendChild(row);
     }

@@ -62,8 +62,8 @@ type Config struct {
 	// start; relative paths are resolved against the configuration file.
 	SSHHostKey string `yaml:"ssh_host_key,omitempty"`
 	// MCPToolsOff names the groups of MCP tools, among those offered by
-	// default, that agents are not offered: line, transfer, probe,
-	// power, log. Groups for hardware the bench does not have are left
+	// default, that agents are not offered: line, address, transfer, files,
+	// probe, power, log. Groups for hardware the bench does not have are left
 	// out anyway.
 	MCPToolsOff []string `yaml:"mcp_tools_off,omitempty"`
 	// MCPToolsOn names the groups that are off unless listed here

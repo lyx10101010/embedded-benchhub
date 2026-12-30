@@ -28,6 +28,7 @@ func toolGroups(cfg *config.Config) []api.ToolGroup {
 		why  string
 	}{
 		mcpserver.GroupLine:        {serial, "no device has a serial console"},
+		mcpserver.GroupAddress:     {serial || ssh, "no device has a serial or SSH console"},
 		mcpserver.GroupTransfer:    {serial, "no device has a serial console"},
 		mcpserver.GroupFiles:       {ssh, "no device has an SSH console"},
 		mcpserver.GroupProbe:       {probe, "no device has a debug probe"},

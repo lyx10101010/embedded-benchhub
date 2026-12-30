@@ -98,6 +98,9 @@ Control keys in console_write use C escapes: "\r" Enter, "\x03" Ctrl-C,
 const (
 	// GroupLine is serial line control: break, DTR/RTS, baud rate.
 	GroupLine = "line"
+	// GroupAddress changes where a console is reached: its SSH address and
+	// saved host key, or its serial port.
+	GroupAddress = "address"
 	// GroupTransfer sends files to a bootloader over a serial console.
 	GroupTransfer = "transfer"
 	// GroupFiles copies files to and from a Linux board over an SSH
@@ -122,7 +125,7 @@ const (
 )
 
 // Groups lists the tool groups in the order they are shown.
-var Groups = []string{GroupLine, GroupTransfer, GroupFiles, GroupSerialFlash, GroupProbe, GroupFlash, GroupPower, GroupBLE, GroupLog}
+var Groups = []string{GroupLine, GroupAddress, GroupTransfer, GroupFiles, GroupSerialFlash, GroupProbe, GroupFlash, GroupPower, GroupBLE, GroupLog}
 
 // DefaultOff lists the groups an agent gets only after the bench's owner
 // turned them on: what flashing does to a board is not undone by a reset,
@@ -132,6 +135,7 @@ var DefaultOff = []string{GroupFlash, GroupSerialFlash, GroupBLE}
 // GroupTools names the tools of each group, for the settings page.
 var GroupTools = map[string][]string{
 	GroupLine:     {"console_break", "console_set_lines", "console_config"},
+	GroupAddress:  {"console_address"},
 	GroupTransfer: {"console_send_file"},
 	GroupFiles:    {"console_put_file", "console_get_file"},
 	GroupProbe: {"probe_status", "probe_reset", "probe_halt", "probe_go", "probe_read_memory",
@@ -271,9 +275,15 @@ func NewServer(opts Options, groups ...string) *mcp.Server {
 	groups = normalGroups(groups)
 	on := func(g string) bool { return slices.Contains(groups, g) }
 	instructions := Instructions
+	// Near the start: clients cut long instructions short.
+	if on(GroupAddress) {
+		instructions = strings.Replace(instructions, "\n\nHow to work:", addressPointer+"\n\nHow to work:", 1)
+	}
 	if on(GroupLog) {
-		// Near the start: clients cut long instructions short.
 		instructions = strings.Replace(instructions, "\n\nHow to work:", logInstructions+"\n\nHow to work:", 1)
+	}
+	if on(GroupAddress) {
+		instructions += addressInstructions
 	}
 	if on(GroupProbe) {
 		instructions += probeInstructions
@@ -303,13 +313,16 @@ func NewServer(opts Options, groups ...string) *mcp.Server {
 	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "benchhub", Version: opts.Version},
 		&mcp.ServerOptions{Instructions: instructions})
-	t := &tools{opts: opts}
+	t := &tools{opts: opts, moves: on(GroupAddress)}
 	// keepWaiting is outermost, so the agent hears progress while a call
 	// waits for another hub.
 	s.AddReceivingMiddleware(keepWaiting, endWithRequest, t.forward)
 	t.register(s)
 	if on(GroupLine) {
 		t.registerLine(s)
+	}
+	if on(GroupAddress) {
+		t.registerAddress(s)
 	}
 	if on(GroupTransfer) {
 		t.registerTransfer(s)
@@ -338,7 +351,11 @@ func NewServer(opts Options, groups ...string) *mcp.Server {
 	return s
 }
 
-type tools struct{ opts Options }
+type tools struct {
+	opts Options
+	// moves says console_address is offered.
+	moves bool
+}
 
 // principalKey is where the verifier puts the caller in TokenInfo.Extra,
 // and requestKey the context of the HTTP request.
@@ -647,7 +664,8 @@ func (t *tools) status(_ context.Context, req *mcp.CallToolRequest, in statusIn)
 	if err != nil {
 		return nil, nil, toolErr(err, "")
 	}
-	return text(asJSON(t.statusFor(a, tg)) + notesText(tg)), nil, nil
+	st := t.statusFor(a, tg)
+	return text(asJSON(st) + notesText(tg) + t.movedHint(st)), nil, nil
 }
 
 // notesText is what the board's owner wrote for whoever works on it, to
@@ -700,15 +718,7 @@ func (t *tools) connect(ctx context.Context, req *mcp.CallToolRequest, in connec
 		return nil, nil, toolErr(err, "")
 	}
 	if err := tg.Connect(ctx, a, in.TakeOver); err != nil {
-		// Over the mesh the device in the way is named hub/device, as
-		// a user of another hub addresses it.
-		var inUse *target.InUseError
-		if errors.As(err, &inUse) && inUse.Device != "" {
-			q := *inUse
-			q.Device = t.qualify(q.Device)
-			err = &q
-		}
-		return nil, nil, toolErr(err, "")
+		return nil, nil, toolErr(t.qualifyInUse(err), "")
 	}
 	return text("connected; ports are opening\n" + asJSON(t.statusFor(a, tg))), nil, nil
 }

@@ -86,6 +86,18 @@ func (t *tools) qualify(name string) string {
 	return name
 }
 
+// qualifyInUse names the device that has a port hub/device over the mesh,
+// as a user of another hub addresses it.
+func (t *tools) qualifyInUse(err error) error {
+	var inUse *target.InUseError
+	if errors.As(err, &inUse) && inUse.Device != "" {
+		q := *inUse
+		q.Device = t.qualify(q.Device)
+		return &q
+	}
+	return err
+}
+
 // statusFor is tg's status as a sees it, with the name qualified and,
 // for a user of another hub, without the GDB port.
 func (t *tools) statusFor(a target.Actor, tg *target.Target) target.Status {
@@ -179,7 +191,7 @@ func (t *tools) forward(next mcp.MethodHandler) mcp.MethodHandler {
 			// Transport below.
 			for _, h := range t.opts.Remote.Hubs() {
 				if h.Name == hub && !h.Conflict && !slices.Contains(h.Groups, group) {
-					return errorResult("tool_off", fmt.Sprintf("%s does not offer the %s tools to agents", hub, group)), nil
+					return errorResult("tool_off", fmt.Sprintf("%s does not offer the %s tools to agents: they are turned off there, or its benchhub is too old and needs an update", hub, group)), nil
 				}
 			}
 		}

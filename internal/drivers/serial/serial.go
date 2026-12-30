@@ -3,11 +3,13 @@
 package serial
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -165,23 +167,29 @@ func Resolve(ports []PortInfo, port, usbSerial string) (string, error) {
 func WhereNow(name string, kind *PortInfo, ports []PortInfo) string {
 	var same, usb []string
 	for _, p := range ports {
+		if SameName(p.Name, name) && p.Failed {
+			return ". The adapter is plugged in, but Windows has not started its driver: plug it in again, or look at it in the Device Manager"
+		}
 		if !p.IsUSB || SameName(p.Name, name) {
 			continue
 		}
-		label := p.Name
-		if product := productName(p); product != "" {
+		label, short := p.Name, p.Name
+		if product := ProductName(p); product != "" {
 			label += " (" + product + ")"
+		}
+		if p.Failed {
+			label, short = label+" (not working)", short+" (not working)"
 		}
 		usb = append(usb, label)
 		if kind != nil && strings.EqualFold(p.VID, kind.VID) && strings.EqualFold(p.PID, kind.PID) {
-			same = append(same, p.Name)
+			same = append(same, short)
 		}
 	}
 	const why = ". Unplugged, or in another USB socket?"
 	switch {
 	case len(same) > 0:
 		what := kind.VID + ":" + kind.PID
-		if product := productName(*kind); product != "" {
+		if product := ProductName(*kind); product != "" {
 			what = product + ", " + what
 		}
 		return fmt.Sprintf("%s The same kind of adapter (%s) is at %s now: if one is this board's, choose it in the device's settings",
@@ -198,9 +206,9 @@ func NotThere(err error) bool {
 	return (errors.As(err, &pe) && pe.Code() == bug.PortNotFound) || errors.Is(err, fs.ErrNotExist)
 }
 
-// productName is a port's product without the port name Windows adds,
+// ProductName is a port's product without the port name Windows adds,
 // "(COM19)", which may be an older name than the port's.
-func productName(p PortInfo) string {
+func ProductName(p PortInfo) string {
 	s := strings.TrimSpace(p.Product)
 	if i := strings.LastIndex(s, " ("); i > 0 && strings.HasSuffix(s, ")") {
 		if in := s[i+2 : len(s)-1]; SameName(in, p.Name) || comName.MatchString(in) {
@@ -318,6 +326,9 @@ type PortInfo struct {
 	PID          string `json:"pid,omitempty"`
 	SerialNumber string `json:"serial_number,omitempty"`
 	Product      string `json:"product,omitempty"`
+	// Failed says Windows lists the adapter but its driver does not run, so
+	// the port does not open.
+	Failed bool `json:"failed,omitempty"`
 }
 
 // List returns the serial ports present on this machine.
@@ -337,5 +348,26 @@ func List() ([]PortInfo, error) {
 			Product:      d.Product,
 		})
 	}
+	var running []string
+	if goos == "windows" {
+		// The details come from the list of devices, which has those with a
+		// driver error too; this is the list of the ports that run.
+		if names, err := bug.GetPortsList(); err == nil {
+			running = append([]string{}, names...)
+		}
+	}
+	arrange(out, running)
 	return out, nil
+}
+
+// arrange sorts ports by name and number and marks those that are not among
+// the running ones; nil says those are not known.
+func arrange(ports []PortInfo, running []string) {
+	for i, p := range ports {
+		ports[i].Failed = running != nil && !slices.ContainsFunc(running, func(name string) bool { return SameName(name, p.Name) })
+	}
+	slices.SortStableFunc(ports, func(x, y PortInfo) int {
+		a, b := strings.TrimRight(x.Name, "0123456789"), strings.TrimRight(y.Name, "0123456789")
+		return cmp.Or(strings.Compare(a, b), cmp.Compare(len(x.Name), len(y.Name)), strings.Compare(x.Name, y.Name))
+	})
 }

@@ -928,7 +928,7 @@ func TestMeshForwardedMCP(t *testing.T) {
 	a := mb.hub("lab-a")
 	cs := a.mcp(agentSecret)
 	out, isErr := call(t, cs, "power_cycle", map[string]any{"target": "lab-c/board-01"})
-	if !isErr || out != "[tool_off] lab-c does not offer the power tools to agents" {
+	if !isErr || out != "[tool_off] lab-c does not offer the power tools to agents: they are turned off there, or its benchhub is too old and needs an update" {
 		t.Fatalf("power_cycle on lab-c: %v %q", isErr, out)
 	}
 	out, isErr = call(t, cs, "ble_scan", map[string]any{"target": "lab-c/board-01"})

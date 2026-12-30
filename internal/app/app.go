@@ -32,7 +32,6 @@ import (
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/esptool"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/relay"
 	"github.com/lyx10101010/embedded-benchhub/internal/drivers/serial"
-	"github.com/lyx10101010/embedded-benchhub/internal/drivers/sshconsole"
 	"github.com/lyx10101010/embedded-benchhub/internal/mcpserver"
 	"github.com/lyx10101010/embedded-benchhub/internal/mesh"
 	"github.com/lyx10101010/embedded-benchhub/internal/stream"
@@ -62,14 +61,17 @@ type App struct {
 	probes   map[string]*probe
 	// switches are the power relays in use, by relayKey.
 	switches map[string]*relay.Switch
-	runners  map[string]*runner
-	uploads  *uploads.Store
-	health   folderHealth
-	ctx      context.Context // set by Start
-	net      ports
-	upd      *selfUpdate
-	ble      *bluetooth.Hub
-	bleLog   *audit.Log
+	// editMu makes changes of one device's settings wait for each other
+	// until the device runs with them. It is taken before mu.
+	editMu  sync.Mutex
+	runners map[string]*runner
+	uploads *uploads.Store
+	health  folderHealth
+	ctx     context.Context // set by Start
+	net     ports
+	upd     *selfUpdate
+	ble     *bluetooth.Hub
+	bleLog  *audit.Log
 
 	// setupCode is the code that sets the owner's first password while
 	// setup is needed, else "" (setup.go). announce is where a new one is
@@ -336,35 +338,22 @@ func (a *App) newConsole(targetName string, cc config.Console, lg *audit.Log, ev
 		return target.ConsoleSpec{}, fmt.Errorf("device %s console %s: %w", targetName, cc.Name, err)
 	}
 	var (
-		open      stream.Opener
-		err       error
-		where     = cc.Port
-		baud      = cc.Baud
-		logTarget = cc.Port
+		open  stream.Opener
+		err   error
+		where string
+		baud  = cc.Baud
 	)
 	switch {
 	case probe != nil:
 		open = probe.dev.RTTOpener()
 		where = probe.rttWhere
-		baud, logTarget = 0, where
-	case cc.Driver == config.DriverSSH:
-		consoleName := cc.Name
-		open, err = sshconsole.Opener(sshconsole.Config{
-			Address: cc.Address, User: cc.User, Password: cc.Password, KeyFile: cc.KeyFile, HostKey: cc.HostKey,
-			OnHostKey: func(fp string) { a.pinHostKey(targetName, consoleName, fp) },
-		})
-		where, baud, logTarget = cc.User+"@"+cc.Address, 0, cc.User+"@"+cc.Address
+		baud = 0
 	default:
-		consoleName := cc.Name
-		open, err = serial.Opener(serial.Config{
-			Port: cc.Port, Baud: cc.Baud, DataBits: cc.DataBits, Parity: cc.Parity, StopBits: cc.StopBits,
-			USBSerial: cc.USBSerial, ListPorts: listPorts, LinesLow: linesLow(cc),
-			OnPort: func(port string) { a.movePort(targetName, consoleName, port) },
-		})
-		if cc.Port == "" {
-			where, logTarget = "USB "+cc.USBSerial, "USB "+cc.USBSerial
-		}
-		if baud == 0 {
+		open, where, err = a.opener(targetName, cc)
+		switch {
+		case cc.Driver == config.DriverSSH:
+			baud = 0
+		case baud == 0:
 			baud = 115200
 		}
 	}
@@ -385,7 +374,18 @@ func (a *App) newConsole(targetName string, cc config.Console, lg *audit.Log, ev
 	var (
 		wasConnected bool
 		lastErr      string
+		// opened is where the open port is: when the console has just been
+		// moved, place is already the new one.
+		opened string
 	)
+	place := func() string {
+		if t, err := a.Registry.Get(targetName); err == nil {
+			if p := t.ConsolePort(name); p != "" {
+				return p
+			}
+		}
+		return where
+	}
 	logger := a.logger
 	onRX := lg.RX(cc.Name)
 	if cc.Driver != config.DriverSSH {
@@ -413,14 +413,15 @@ func (a *App) newConsole(targetName string, cc config.Console, lg *audit.Log, ev
 			switch {
 			case st.Connected && !wasConnected:
 				events.Add(target.Event{Kind: "port", Console: name, Detail: "port opened"})
-				logger.Info("port opened", "device", targetName, "port", logTarget)
+				opened = place()
+				logger.Info("port opened", "device", targetName, "port", opened)
 			case !st.Connected && wasConnected && st.LastError == "":
-				logger.Info("port closed", "device", targetName, "port", logTarget)
+				logger.Info("port closed", "device", targetName, "port", opened)
 			case !st.Connected && wasConnected:
 				events.Add(target.Event{Kind: "port", Console: name, Detail: "port closed: " + st.LastError})
-				logger.Warn("port closed", "device", targetName, "port", logTarget, "error", st.LastError)
+				logger.Warn("port closed", "device", targetName, "port", opened, "error", st.LastError)
 			case !st.Connected && st.LastError != "" && st.LastError != lastErr:
-				logger.Warn("port unavailable, retrying", "device", targetName, "port", logTarget, "error", st.LastError)
+				logger.Warn("port unavailable, retrying", "device", targetName, "port", place(), "error", st.LastError)
 			}
 			wasConnected, lastErr = st.Connected, st.LastError
 		},
@@ -773,8 +774,9 @@ func (a *App) consoleOrigins(name string, tc *config.Target) (map[string]string,
 }
 
 // pinHostKey saves the SSH host key learned on the first connection of a
-// console, so later connections require the same key.
-func (a *App) pinHostKey(targetName, consoleName, fingerprint string) {
+// console to address, so later connections require the same key. A console
+// that was given another address meanwhile keeps none of the old one.
+func (a *App) pinHostKey(targetName, consoleName, address, fingerprint string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	next := a.cfg.Clone()
@@ -785,7 +787,7 @@ func (a *App) pinHostKey(targetName, consoleName, fingerprint string) {
 		}
 		for j := range next.Targets[i].Consoles {
 			c := &next.Targets[i].Consoles[j]
-			if c.Name == consoleName && c.Driver == config.DriverSSH && c.HostKey == "" {
+			if c.Name == consoleName && c.Driver == config.DriverSSH && c.Address == address && c.HostKey == "" {
 				c.HostKey = fingerprint
 				changed = true
 			}
@@ -802,9 +804,11 @@ func (a *App) pinHostKey(targetName, consoleName, fingerprint string) {
 	a.logger.Info("pinned SSH host key", "device", targetName, "fingerprint", fingerprint)
 }
 
-// movePort records the port name under which a console's USB adapter was
-// found, when it is not the name it had last.
-func (a *App) movePort(targetName, consoleName, port string) {
+// movePort records the port name under which a console's USB adapter,
+// usbSerial, was found, when it is not last, the name it had before. A
+// console that was moved to another port meanwhile stays there: adapters
+// may share a serial number.
+func (a *App) movePort(targetName, consoleName, usbSerial, last, port string) {
 	a.mu.Lock()
 	next := a.cfg.Clone()
 	var was, usb string
@@ -815,7 +819,8 @@ func (a *App) movePort(targetName, consoleName, port string) {
 		}
 		for j := range next.Targets[i].Consoles {
 			c := &next.Targets[i].Consoles[j]
-			if c.Name == consoleName && c.Driver == config.DriverSerial && c.USBSerial != "" && !serial.SameName(c.Port, port) {
+			if c.Name == consoleName && c.Driver == config.DriverSerial && c.USBSerial != "" && c.USBSerial == usbSerial &&
+				(c.Port == last || serial.SameName(c.Port, last)) && !serial.SameName(c.Port, port) {
 				was, usb, c.Port, changed = c.Port, c.USBSerial, port, true
 			}
 		}
@@ -905,6 +910,8 @@ func (a *App) dropBuilt(name string) {
 // UpdateTarget reconfigures a device, possibly renaming it. Its timeline
 // carries over; whoever held control loses it.
 func (a *App) UpdateTarget(name string, tc config.Target) (config.Target, error) {
+	a.editMu.Lock()
+	defer a.editMu.Unlock()
 	// A device that does not exist is not found, before anything about
 	// the body is checked.
 	old, err := a.Registry.Get(name)
@@ -1049,6 +1056,8 @@ func sameButSettings(a, b config.Target) bool {
 
 // RemoveTarget stops and deletes a device. Its session logs stay on disk.
 func (a *App) RemoveTarget(name string) error {
+	a.editMu.Lock()
+	defer a.editMu.Unlock()
 	t, err := a.Registry.Get(name)
 	if err != nil || name == "" {
 		return fmt.Errorf("%w: unknown device %q", target.ErrUnknown, name)

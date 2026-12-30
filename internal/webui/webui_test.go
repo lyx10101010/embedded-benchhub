@@ -1755,6 +1755,7 @@ var tVariables = map[string]bool{
 	"why":                 true, // showAgentToken: tKey literals
 	"l.label":             true, // LAYOUTS: tKey literals
 	"TOOL_GROUPS[g.name]": true,
+	"RISK[g.name]":        true,
 	"DEFAULT_OFF_WHY[g.name] || DEFAULT_OFF_WHY.flash": true,
 	"flash.dataset.title":                              true, // as b.dataset.title
 	"state.probeBusy":                                  true, // tKey literals

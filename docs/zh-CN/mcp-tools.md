@@ -21,12 +21,13 @@ hub 的主人在每块板子的 **共享**（Sharing）标签页上决定本 hub
 
 ## agent 能拿到哪些工具
 
-agent 拿到的每个工具都占它的上下文，用不用都一样。45 个工具全开大约 8000 个 token，说明文字另占约 2800。所以 benchhub 只提供工作台用得上的工具：
+agent 拿到的每个工具都占它的上下文，用不用都一样。46 个工具全开大约 8300 个 token，说明文字另占约 3000。所以 benchhub 只提供工作台用得上的工具：
 
 | 分组 | 工具 | 何时提供 |
 |---|---|---|
 | 基础 | `list_targets`、`status`、`acquire_control`、`release_control`、`connect`、`disconnect`、`console_read`、`console_write`、`console_expect`、`console_expect_send`、`console_exec` | 总是 |
 | 串口线路 | `console_break`、`console_set_lines`、`console_config` | 有设备带串口控制台 |
+| 新地址 | `console_address` | 有设备带串口或 SSH 控制台 |
 | 文件传输 | `console_send_file` | 有设备带串口控制台 |
 | 文件 | `console_put_file`、`console_get_file` | 有设备带 SSH 控制台 |
 | 串口烧录 | `serial_flash`、`esptool` | 有串口控制台配置了烧录工具，并且主人打开了这一组 |
@@ -36,11 +37,11 @@ agent 拿到的每个工具都占它的上下文，用不用都一样。45 个�
 | 低功耗蓝牙 | 8 个 `ble_*` 工具 | benchhub 在这个系统上支持蓝牙（Windows、Linux），并且主人打开了这一组 |
 | 日志 | `get_log`、`watch` | 总是 |
 
-除了基础组，工作台的主人可以在 **设置 → AI 工具**（Settings → AI tools）里关掉任何一组，用来给 agent 省上下文，或者不让 agent 碰电源开关之类的东西。关掉的组既不会列出，也调用不了，说明文字里也不再提。一个只有串口控制台的工作台，关掉串口线路和日志两组后，只剩 12 个工具，大约 3700 个 token。改动在 agent 下次列工具时生效，大多数客户端在连接时列一次。
+除了基础组，工作台的主人可以在 **设置 → AI 工具**（Settings → AI tools）里关掉任何一组，用来给 agent 省上下文，或者不让 agent 碰电源开关之类的东西。关掉的组既不会列出，也调用不了，说明文字里也不再提。一个只有串口控制台的工作台，关掉串口线路和日志两组后，只剩 13 个工具，大约 4200 个 token。改动在 agent 下次列工具时生效，大多数客户端在连接时列一次。
 
 烧录、串口烧录和低功耗蓝牙三组默认关闭，要主人手动打开：烧录工具写进芯片的东西复位也撤销不了，蓝牙能碰到范围内的所有设备，不只是工作台上的板子。这几组关着的时候，REST API 也会拒绝 agent 令牌的相应请求，返回 `tool_off`，否则只藏起工具还留着一条绕过去的路。除此之外，这些开关不影响 REST API 和网页；人随时可以在网页上或用自己的令牌烧录。
 
-在 `benchhub.yaml` 里，这两个设置是分组名的列表，例如 `mcp_tools_off: [probe, log]` 和 `mcp_tools_on: [flash, serial_flash]`。分组名有 `line`、`transfer`、`files`、`serial_flash`、`probe`、`flash`、`power`、`ble` 和 `log`。
+在 `benchhub.yaml` 里，这两个设置是分组名的列表，例如 `mcp_tools_off: [probe, log]` 和 `mcp_tools_on: [flash, serial_flash]`。分组名有 `line`、`address`、`transfer`、`files`、`serial_flash`、`probe`、`flash`、`power`、`ble` 和 `log`。
 
 ## 工具
 
@@ -62,6 +63,7 @@ agent 拿到的每个工具都占它的上下文，用不用都一样。45 个�
 | `console_break` | 该控制台 | 发送 `ms` 毫秒的 break 信号（默认 250，最多 5000）。 |
 | `console_set_lines` | 该控制台 | 设置 DTR 和/或 RTS。 |
 | `console_config` | 该控制台 | 修改波特率。 |
+| `console_address` | 该控制台（要更改时） | 查看或更改控制台的位置：`address`（SSH）、`forget_host_key`（SSH）或 `port`（串口）。见[板子换了地址](#板子换了地址)。 |
 | `console_send_file` | 该控制台 | 通过串口把文件发给 bootloader。`protocol` 是 `kermit`（U-Boot `loadb`）或 `ymodem`（U-Boot `loady`）；先输入 `command` 启动接收端。文件用上传到 `POST /api/v1/targets/<target>/files?name=…` 得到的 `file_id`，或者用 `content_base64` 加 `file_name`。传输多久，调用就持续多久。见 [file-transfer.md](file-transfer.md)。 |
 | `console_put_file` | 该控制台 | 通过 SSH 控制台把文件复制到 Linux 板子的 `path`（`console` 默认是板子的第一个 SSH 控制台），走 shell 旁边的通道，不往 shell 里敲任何东西。文件用 `content`（文本）、`content_base64`，或上传得到的 `file_id`。复制完整、核对过大小（板子有 `md5sum` 时还有 md5）以后才替换文件，所以正在运行的程序也能替换；被替换的文件保留原来的权限，除非给了 `mode`（`755`）。见 [file-transfer.md](file-transfer.md#linux-板子上的文件)。 |
 | `console_get_file` | 该控制台 | 通过 SSH 控制台读 Linux 板子上 `path` 处的文件：文本按文本返回，其他按 base64 返回，附带大小和 md5。最多 `max_bytes`（默认 64 KiB，最多 1 MiB）；更大的文件走 REST。 |
@@ -156,6 +158,43 @@ output around the crash:
 
 崩溃会写进板子的动态和会话日志。网页会给这块板子标一个红色的 **!**，打开它的控制台后消失。agent 在 `list_targets` 和 `status` 里能看到，`get_log` 每次搜索也会列出来。如果固件崩溃时打印的是别的文字，把它写成 `watch` 或 `get_log` 的 `pattern`。
 
+### 板子换了地址
+
+板子重启、升级或重装后，IP 地址、SSH 主机密钥或 COM 号都可能变，控制台就打不开了。有了 `console_address`，agent 可以自己改好，不用有人到工作台前处理。控制台打不开时，`status` 会提示用它。
+
+不带更改项调用时，只显示控制台现在的位置。串口控制台还会列出工作台电脑现有的串口，以及谁在用（agent 看不到的板子显示为 `another board`）：
+
+```
+board-01/uart0: COM26 (not there now)
+serial ports of the PC:
+  COM47  USB-SERIAL CH340 (1A86:7523)  free
+  COM19  USB-SERIAL CH340 (1A86:7523)  in use by board-02
+```
+
+标着 `not working` 的串口插着，但 Windows 没能启动它的驱动，打不开。
+
+更改会保存下来，调用会等第一次连接的结果，最多 15 秒。返回里带着旧值，改错了可以改回去：
+
+```
+board-01/shell: root@192.0.2.71:22 (was root@192.0.2.27:22), host key unchanged
+connected; new output starts at since=71891
+```
+
+| 参数 | 作用 |
+|---|---|
+| `address` | SSH 控制台的新地址，写 `host` 或 `host:port`。不写端口就沿用原来的端口。 |
+| `forget_host_key` | 删除已保存的主机密钥，下次连接时保存遇到的那个。 |
+| `port` | 新的串口，必须是电脑上现有的。原来按 USB 序列号跟踪适配器的控制台，之后跟踪新的适配器。 |
+
+- **只改这一个控制台。** agent 只需要它的控制权。板子的其他控制台不断开，也还在原来的人手里，所以 agent 可以先在串口控制台上查到新 IP（`ip addr`），再改 SSH 控制台。之前的输出保留，偏移接着往下走。
+- **换地址时主机密钥保留。** 新地址上必须是同一个密钥，benchhub 才会登录，所以密码不会发给拿到了板子新旧地址的别的设备。因此主机密钥不匹配有两种可能：这个地址现在是另一台设备，或者板子重装过。只有后一种才该用 `forget_host_key`。拿不准时，在板子的串口控制台上看它自己的密钥，对一下。
+- 用户名、密码和密钥文件既不能改，也看不到。
+- 别的已连接板子正在用的串口返回 `in_use`，不会抢过来。正在烧录或传文件时什么都不改（`flash_running`、`transfer_running`）。
+- 板子没连接时也能改，之后 `connect` 会在新位置打开控制台。
+- 动态和会话日志会记下谁改了什么，包括旧值和被删除的指纹。
+
+**这意味着什么。** agent 如果同时更改地址并删除主机密钥，benchhub 就会用保存的密码或工作台电脑自己的 SSH 密钥，登录 agent 指定的地址。这一组默认开启，主人可以在 **设置 → AI 工具** 里关掉；没有可以绕过开关的 REST 接口，通过 REST 只有主人能改这些设置。其他 hub 的 agent 要对这块板子有 `operate` 级别，并且两边的 hub 都开着这一组。
+
 ### 调试探针工具
 
 用于带调试探针的板子，J-Link 或通过 OpenOCD 驱动的探针都可以（`list_targets` 里显示 `probe`）。这些工具接受 `target`；J-Link 能连到一块芯片的多个内核时（`list_targets` 显示 `cores`，例如 `main` 和 `net`），还接受 `core`，主核不用传 `core`。各内核轮流使用 J-Link：对其他内核调用工具，会从主核借走 J-Link，直到这个内核空闲 15 秒，内核处于暂停状态时会更久（见 [debugging.md](debugging.md#多核芯片)）。拿走 J-Link 需要控制权，所以读一个没占着 J-Link 的内核也需要控制权。地址和数值是字符串，例如 `"0x20000000"`。
@@ -226,7 +265,7 @@ curl -H "Authorization: Bearer <agent token>" --data-binary @build/zephyr/zephyr
 - 名字照 `list_targets` 显示的原样用，例如 `target: "lab-b/imx"`。接受 `target` 的工具会被转交给板子所在的 hub，回复按那个 hub 给出的原样返回：它的文字、它的 `[code]` 错误、它的部分输出。回复里的名字带着 hub，所以从回复里复制的名字仍然指向同一块板。
 - 由那个 hub 决定 agent 能做什么。它按 agent 所在 hub 的 ID 认人：用它的主人在这块板的 **共享** 标签页上给那个 hub 设的级别，没有的话用 **其他所有 hub**（All other hubs）的级别，主人没改过就是 `none`（找不到）。agent 在任何地方都最多只有 `operate`。在那里 agent 显示为 `name@hub`，例如 `claude@lab-a`。
 - 等待、`console_expect_send` 以及带 `expect` 的 `power_cycle` 都在板子所在的 hub 上执行，所以隔着两跳也能抓住很短的自动启动窗口。调用等待期间，进度通知照常发送。
-- 两个 hub 的开关都有效。agent 所在 hub 关掉的组，或者板子所在 hub 不对 agent 提供的组，以 `[tool_off]` 失败，并说明是哪个 hub（`the flash tools are turned off for agents on this hub`、`lab-b does not offer the flash tools to agents`）。agent 所在的 hub 提供本机硬件对应的组，再加上可达 hub 提供的组，前提是它自己的主人没有关掉：一个没有探针的工作台，只要相邻 hub 有探针，也会提供探针工具。
+- 两个 hub 的开关都有效。agent 所在 hub 关掉的组，或者板子所在 hub 不对 agent 提供的组，以 `[tool_off]` 失败，并说明是哪个 hub（`the flash tools are turned off for agents on this hub`、`lab-b does not offer the flash tools to agents: they are turned off there, or its benchhub is too old and needs an update`）。agent 所在的 hub 提供本机硬件对应的组，再加上可达 hub 提供的组，前提是它自己的主人没有关掉：一个没有探针的工作台，只要相邻 hub 有探针，也会提供探针工具。
 - 蓝牙总是 agent 所连 hub 的适配器：对另一个 hub 的板子调用 `ble_*` 工具，以 `[bad_request]` 失败。GDB 和管理 API 也不会转交。
 - 连接断了，调用以 `[mesh_unreachable]` 失败。等一会儿再试，不要去别处找这块板。板子所在的 hub 失去连接后，agent 在那里持有的控制权还会保留一段时间（默认 2 分钟），连接恢复后可以接着干。
 
@@ -240,10 +279,10 @@ curl -H "Authorization: Bearer <agent token>" --data-binary @build/zephyr/zephyr
 | `forbidden` | 你的权限不允许这个操作：例如你只能查看这块板。HTTP 403。 | 不要重试。找板子所在 hub 的主人要权限。 |
 | `timeout` | 模式或提示符没有按时出现。消息里带着目前看到的最后 40 行输出（`console_expect` 匹配成功时，同样只给匹配前的最后 40 行）；其余的用 `console_read` 看。 | 读一下，调整模式或超时。`exec` 超时后命令可能还在运行：发 `\x03`，再从 `console_write` 返回的偏移开始等提示符。 |
 | `disconnected` | 板子已断开，端口是关着的。 | 先 `acquire_control`，再 `connect`。 |
-| `in_use` | 另一块已连接的板子在用同一个串口或探针。消息里有它的名字。 | 问人；`connect` 带 `take_over` 可以切换过来。 |
+| `in_use` | 另一块已连接的板子在用同一个串口或探针。消息里有它的名字。 | 问人；`connect` 带 `take_over` 可以切换过来。`console_address` 返回时：换一个串口。 |
 | `console_busy` | 之前的 `console_exec` 超时了，控制台还没回到提示符，命令可能还在运行。这次什么都没写。消息里带着最近的输出。 | 等一会儿再调用，或者停掉命令：发 `\x03`，或者传 `interrupt: true`。 |
 | `continuation_prompt` | shell 显示 `>`：它有一行没输完（引号没闭合，或者一行超过约 500 个字符被截断），会把新的输入当作这一行的剩余部分。 | 发 `\x03`，或者传 `interrupt: true`；缩短或改正命令。如果设备自己的提示符就是 `>`，把控制台的提示符设成与之匹配，或者传 `prompt`。 |
-| `not_connected` | 板子已连接，但这个控制台的端口是关着的（被拔掉，或者被别的程序占用）。板子正在断开时开始的烧录或擦除，也会以这个代码被拒绝。 | 在 `list_targets` 里看控制台的 `state` 和 `last_error`；`connecting` 和 `reconnecting` 几秒内就会有结果。 |
+| `not_connected` | 板子已连接，但这个控制台的端口是关着的（被拔掉，或者被别的程序占用）。板子正在断开时开始的烧录或擦除，也会以这个代码被拒绝。 | 在 `list_targets` 里看控制台的 `state` 和 `last_error`；`connecting` 和 `reconnecting` 几秒内就会有结果。如果板子换了地址或串口，见[板子换了地址](#板子换了地址)。 |
 | `not_taking_input` | 设备几秒内什么都没收，写入被放弃。典型情况是固件只往这个 USB 串口输出、从不读取，例如 ESP-IDF 在 ESP32 的 USB-Serial-JTAG 口上的副控制台。HTTP 504。 | 在固件读取的那个控制台上输入（通常是 UART），或者改固件让它读这个口。 |
 | `unsupported` | 端口不支持这个功能：例如在 SSH 控制台上发 break，在串口控制台上复制文件（文件只能通过 SSH 控制台传），或者板子的 SSH 服务不执行命令。对方 hub 版本太旧、还没有这个功能时也返回它（"lab-b has no watch yet; update it"）。 | — |
 | `not_found` | 板子或控制台不存在，板子对你不可见（权限 `none`），或者上传 id 不存在。 | 查看 `list_targets`；重新上传文件。 |
@@ -251,7 +290,7 @@ curl -H "Authorization: Bearer <agent token>" --data-binary @build/zephyr/zephyr
 | `bad_request` | 调用本身有误：缺少参数或参数格式不对，或者对另一个 hub 的板子调用了蓝牙工具。 | 改正调用。 |
 | `no_probe` | 板子没有调试探针。 | — |
 | `no_such_core` | 板子的探针没有这个名字的内核；消息里列出了它有哪些内核。对方 hub 版本太旧、不认识内核时也返回这个代码（"hub lab-b does not support cores; update it"），调用不会落到那块板的主核上。HTTP 404。 | 查看 `list_targets` 里的 `cores`；主核不用传 `core`。 |
-| `tool_off` | REST：主人没有对 agent 打开烧录或低功耗蓝牙（通过 MCP 时这些工具根本不会提供）。对另一个 hub 的板子，MCP 也会返回这个代码：这个组在本 hub 上关着，或者板子所在的 hub 不对 agent 提供它；消息里写明是哪个 hub。 | 请那个 hub 的主人在 **设置 → AI 工具** 里打开。 |
+| `tool_off` | REST：主人没有对 agent 打开烧录或低功耗蓝牙（通过 MCP 时这些工具根本不会提供）。对另一个 hub 的板子，MCP 也会返回这个代码：这个组在本 hub 上关着，或者板子所在的 hub 不对 agent 提供它；消息里写明是哪个 hub。 | 请那个 hub 的主人在 **设置 → AI 工具** 里打开；如果那个 hub 版本太旧、没有这个工具，请主人升级。 |
 | `no_flasher` | `serial_flash`、`esptool`：这个控制台没有配置烧录工具。 | 用 `list_targets` 里带 `flasher` 的控制台，或者请人配置一个。 |
 | `tool_missing` | `serial_flash`、`esptool`：板子所在的 hub 上运行不了烧录工具（esptool 或 espefuse），比如没有安装。串口和芯片都没有动。HTTP 503。 | 请人在那个 hub 上安装它，或在设备设置里填它的路径，然后再调用。 |
 | `tool_failed` | `esptool`：程序运行了，但失败了。结果里有它的全部输出和写出的文件；串口已经还回来。HTTP 502。 | 先看它的输出，再决定是否重新运行。 |
@@ -305,7 +344,7 @@ release_control
 
 ## 对应的 REST 接口
 
-每个工具在 `/api/v1/targets/{target}` 下都有一个 REST 接口。对另一个 hub 的板子，`{target}` 写成 `hub%2Fboard`（斜杠要转义），请求会像工具调用一样转交给那个 hub。`GET /api/v1/mesh/hubs` 列出其他 hub 及其 `path` 和 `state`（`ok`、`no_answer`、`conflict`）。
+除了 `console_address`、`esptool` 和 `watch`，每个工具在 `/api/v1/targets/{target}` 下都有一个 REST 接口。对另一个 hub 的板子，`{target}` 写成 `hub%2Fboard`（斜杠要转义），请求会像工具调用一样转交给那个 hub。`GET /api/v1/mesh/hubs` 列出其他 hub 及其 `path` 和 `state`（`ok`、`no_answer`、`conflict`）。
 
 | 方法和路径 | 请求体 |
 |---|---|
