@@ -285,6 +285,7 @@ func (h *Hub) Connect(ctx context.Context, a target.Actor, address string) ([]Se
 	if err != nil {
 		return nil, err
 	}
+	h.noticeEnd(addr)
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
@@ -364,13 +365,41 @@ func (h *Hub) dial(ctx context.Context, addr string) (ble.Conn, error) {
 	return nil, fmt.Errorf("%v; %s was not heard in a %s scan of %d advertising devices: is it advertising and in range?", err, addr, findScan, len(found))
 }
 
+// deviceEnded is why a connection ended that nobody here closed.
+const deviceEnded = "the device ended the connection"
+
 // watch notices the device ending the connection.
 func (h *Hub) watch(l *link, c ble.Conn) {
 	<-c.Done()
+	h.lost(l, c)
+}
+
+// noticeEnd ends the connection to addr when the device has ended it and
+// watch has not run yet. A caller who learned of the end may connect again
+// at once, and must not get the connection that is gone.
+func (h *Hub) noticeEnd(addr string) {
+	h.mu.Lock()
+	l := h.links[addr]
+	if l == nil || l.conn == nil {
+		h.mu.Unlock()
+		return
+	}
+	c := l.conn
+	h.mu.Unlock()
+	select {
+	case <-c.Done():
+		h.lost(l, c)
+	default:
+	}
+}
+
+// lost records that the device ended connection c of l. The first to
+// notice does it; for the others there is nothing left to do.
+func (h *Hub) lost(l *link, c ble.Conn) {
 	h.mu.Lock()
 	ours := l.conn == c
 	if ours {
-		h.endLocked(l, "the device ended the connection")
+		h.endLocked(l, deviceEnded)
 	}
 	h.mu.Unlock()
 	if ours {
@@ -539,6 +568,9 @@ func (h *Hub) touchLocked(l *link, a target.Actor) {
 // open returns the open connection to address, counting the call as use
 // when a owns it. mine requires a to own it.
 func (h *Hub) open(a target.Actor, address string, mine bool) (*link, ble.Conn, error) {
+	if addr, err := ble.Address(address); err == nil {
+		h.noticeEnd(addr)
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	l, err := h.linkLocked(address)
@@ -588,7 +620,8 @@ func (h *Hub) failed(ctx, op context.Context, l *link, c ble.Conn, err error) er
 	defer t.Stop()
 	select {
 	case <-c.Done():
-		return &NotConnectedError{Address: l.address, Why: "the device ended the connection"}
+		h.lost(l, c)
+		return &NotConnectedError{Address: l.address, Why: deviceEnded}
 	case <-t.C:
 	case <-ctx.Done():
 	}

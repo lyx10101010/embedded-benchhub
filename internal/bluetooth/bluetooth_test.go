@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -488,5 +489,112 @@ func TestConnectionBeingMadeForAGoneUserCloses(t *testing.T) {
 				t.Fatalf("another user's connect: %v, connected %v", err, sensor.Connected())
 			}
 		})
+	}
+}
+
+// lateRadio is a radio whose connections tell the hub's watcher, the first
+// to ask, only on release that they ended: the hub is busy, and the watcher
+// has not run yet.
+type lateRadio struct {
+	ble.Adapter
+	release chan struct{}
+	conns   []*lateConn
+}
+
+func (r *lateRadio) Connect(ctx context.Context, address string) (ble.Conn, error) {
+	c, err := r.Adapter.Connect(ctx, address)
+	if err != nil {
+		return nil, err
+	}
+	lc := &lateConn{Conn: c, release: r.release}
+	r.conns = append(r.conns, lc)
+	return lc, nil
+}
+
+type lateConn struct {
+	ble.Conn
+	release chan struct{}
+	asked   atomic.Int32
+	closed  atomic.Int32
+}
+
+func (c *lateConn) Done() <-chan struct{} {
+	if c.asked.Add(1) == 1 {
+		return c.release
+	}
+	return c.Conn.Done()
+}
+
+func (c *lateConn) Close() error {
+	c.closed.Add(1)
+	return c.Conn.Close()
+}
+
+// A caller may use the device again right after its connection ended,
+// before the hub's watcher has run. It must get a new connection, not the
+// services of the one that is gone.
+func TestConnectingAgainRightAfterTheDeviceEndedTheConnection(t *testing.T) {
+	sensor := fakedev.NewPeripheral("SimSensor", sensorAddr)
+	radio := &lateRadio{Adapter: fakedev.NewRadio(sensor), release: make(chan struct{})}
+	h := New(radio)
+	t.Cleanup(h.Close)
+	ctx := context.Background()
+	connect := func() *lateConn {
+		t.Helper()
+		if _, err := h.Connect(ctx, agent, sensorAddr); err != nil {
+			t.Fatal(err)
+		}
+		if !sensor.Connected() {
+			t.Fatal("Connect returned the connection that had ended")
+		}
+		c := radio.conns[len(radio.conns)-1]
+		for deadline := time.Now().Add(2 * time.Second); c.asked.Load() == 0; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("nobody watches the connection")
+			}
+		}
+		return c
+	}
+
+	first := connect()
+	sensor.Drop()
+	second := connect()
+	if first == second || first.closed.Load() != 1 {
+		t.Errorf("the old connection was closed %d times", first.closed.Load())
+	}
+
+	// The same after an operation that found the device gone.
+	sensor.Drop()
+	_, err := h.Read(ctx, agent, sensorAddr, "", fakedev.BLEBatteryLevel)
+	var nc *NotConnectedError
+	if !errors.As(err, &nc) || !strings.Contains(err.Error(), "the device ended the connection") {
+		t.Errorf("read after the end: %v", err)
+	}
+	if n := len(h.Connections()); n != 0 {
+		t.Errorf("%d connections after the end", n)
+	}
+	connect()
+
+	// Then the watchers run. Each end is logged once and each connection
+	// closed once, whoever noticed.
+	close(radio.release)
+	for deadline := time.Now().Add(2 * time.Second); len(h.Connections()) > 0 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	for i, c := range radio.conns {
+		if n := c.closed.Load(); n != 1 {
+			t.Errorf("connection %d was closed %d times", i+1, n)
+		}
+	}
+	ends := 0
+	events, _ := h.Events().Since(0)
+	for _, e := range events {
+		if strings.Contains(e.Detail, "ended the connection") {
+			ends++
+		}
+	}
+	if ends != 3 {
+		t.Errorf("the end of 3 connections was logged %d times: %v", ends, events)
 	}
 }
