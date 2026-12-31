@@ -43,7 +43,7 @@ type Config struct {
 	// accepted without a pin, so the caller can save it.
 	OnHostKey func(fingerprint string)
 	// Term, Cols and Rows describe the pseudo terminal (defaults xterm,
-	// 160x48).
+	// stream.DefaultCols and stream.DefaultRows).
 	Term       string
 	Cols, Rows int
 	// DialTimeout bounds connecting and logging in (default 10s).
@@ -73,10 +73,10 @@ func (c *Config) Normalize() error {
 		c.Term = "xterm"
 	}
 	if c.Cols <= 0 {
-		c.Cols = 160
+		c.Cols = stream.DefaultCols
 	}
 	if c.Rows <= 0 {
-		c.Rows = 48
+		c.Rows = stream.DefaultRows
 	}
 	if c.DialTimeout <= 0 {
 		c.DialTimeout = 10 * time.Second

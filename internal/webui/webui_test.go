@@ -2396,14 +2396,18 @@ func TestCrashedBoardsAreMarked(t *testing.T) {
 }
 
 // TestTerminalSizeAndSymbols checks that a pane tells the hub how large it
-// is, at the right moments, and that it can show the symbols of a shell
+// is, at the right moments, that it takes on the size the hub tells while a
+// program has the whole screen, and that it can show the symbols of a shell
 // prompt.
 func TestTerminalSizeAndSymbols(t *testing.T) {
 	js, css := string(mustRead(t, "static/app.js")), string(mustRead(t, "static/app.css"))
 	pane := funcBody(t, js, "makePane")
 	for _, want := range []string{
-		`if (p.live && !p.replaying && !document.hidden) p.send({ type: "size", cols: term.cols, rows: term.rows });`,
-		"term.onResize(",
+		`if (p.own && p.live && !p.replaying && !document.hidden) p.send({ type: "size", cols: p.own.cols, rows: p.own.rows });`,
+		"sizing = setTimeout(p.tellSize, 100);",
+		`if (asked && !p.replaying && holdsConsole(p.console)) p.send({ type: "input", data });`,
+		"const theirs = p.size?.full && !p.asked && !sameSize(p.size, own) ? p.size : null;",
+		"term.write(\"\", () => {\n            if (p.ws !== ws) return;\n            p.size = m.cols ?",
 		"p.replaying = false;\n            p.tellSize();",
 		"fontFamily: termFont,",
 	} {

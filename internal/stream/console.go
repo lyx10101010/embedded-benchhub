@@ -151,7 +151,8 @@ type Console struct {
 	// screen is what the output so far made of the terminal showing it.
 	screen screen
 	// sizeLock keeps changes of the size in order. cols and rows are the
-	// size asked for last, 0 before the first time.
+	// size asked for last, 0 before the first port with a terminal; they
+	// change under both sizeLock and mu.
 	sizeLock   sync.Mutex
 	cols, rows int
 	// pause is set while the port is lent to another program.
@@ -529,9 +530,10 @@ func (c *Console) pump(ctx context.Context, port Port) error {
 		n, err := port.Read(buf)
 		if n > 0 {
 			chunk := append([]byte(nil), buf[:n]...)
+			// The screen first: whoever has the output can tell what it did.
 			_, at := c.ring.Bounds()
-			c.ring.Write(chunk)
 			c.screen.feed(chunk, at)
+			c.ring.Write(chunk)
 			c.mu.Lock()
 			c.rx += int64(n)
 			c.mu.Unlock()
@@ -683,6 +685,10 @@ func (c *Console) Break(d time.Duration) error {
 	return b.Break(d)
 }
 
+// DefaultCols and DefaultRows are the size that a terminal opens with until
+// somebody says how large it is shown.
+const DefaultCols, DefaultRows = 160, 48
+
 // redrawPause is how long a program has to see that its terminal shrank
 // before the terminal grows back (see Resize).
 const redrawPause = 80 * time.Millisecond
@@ -708,13 +714,57 @@ func (c *Console) Widen(cols int) error {
 	return c.resizeLocked(cols, c.rows, false)
 }
 
+// Redraw has a program on the whole screen draw it afresh, in the size it
+// has, for somebody who joined.
+func (c *Console) Redraw() {
+	c.sizeLock.Lock()
+	defer c.sizeLock.Unlock()
+	if c.cols > 0 {
+		_ = c.resizeLocked(c.cols, c.rows, true)
+	}
+}
+
+// Terminal is the terminal of a port that has one of its own, as an SSH
+// session has.
+type Terminal struct {
+	Cols, Rows int
+	// Full says that a program has the whole screen, as tmux and vi do. It
+	// draws for exactly Cols by Rows: shown in another size, its lines wrap
+	// or land in the wrong place.
+	Full bool
+}
+
+// Terminal returns the terminal as it is now; it is zero while no port with
+// one is open. After reading output, it is no older than what made that
+// output.
+func (c *Console) Terminal() Terminal {
+	c.mu.Lock()
+	_, ok := c.port.(Resizer)
+	t := Terminal{Cols: c.cols, Rows: c.rows}
+	c.mu.Unlock()
+	if !ok || t.Cols == 0 {
+		return Terminal{}
+	}
+	t.Full = c.screen.full()
+	return t
+}
+
+// setSize notes the size; the caller holds sizeLock.
+func (c *Console) setSize(cols, rows int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cols, c.rows = cols, rows
+}
+
 func (c *Console) resizeLocked(cols, rows int, redraw bool) error {
 	same := cols == c.cols && rows == c.rows
 	redraw = redraw && same && rows > 1 && c.screen.full()
 	if same && !redraw {
 		return nil
 	}
-	c.cols, c.rows = cols, rows
+	// Before the program hears of it, so that nobody has what it draws for
+	// the new size and still believes in the old one.
+	c.setSize(cols, rows)
 	port, err := c.currentPort()
 	if err != nil {
 		return nil // the next port gets it
@@ -737,7 +787,13 @@ func (c *Console) resizeLocked(cols, rows int, redraw bool) error {
 func (c *Console) sizeNewPort(port Port) {
 	c.sizeLock.Lock()
 	defer c.sizeLock.Unlock()
-	if r, ok := port.(Resizer); ok && c.cols > 0 {
+	r, ok := port.(Resizer)
+	if !ok {
+		return
+	}
+	if c.cols == 0 {
+		c.setSize(DefaultCols, DefaultRows)
+	} else {
 		// A port that fails here fails to read as well, which is handled.
 		_ = r.Resize(c.cols, c.rows)
 	}

@@ -184,3 +184,88 @@ func TestResizeWithoutATerminal(t *testing.T) {
 		t.Errorf("output %q", out)
 	}
 }
+
+// Whoever shows the console must know how large its terminal is before it
+// shows what a program drew for that size.
+func TestTerminal(t *testing.T) {
+	r, dev := io.Pipe()
+	port := &termPort{PipeReader: r}
+	c := NewConsole(ConsoleOptions{Name: "shell", Open: func() (Port, error) { return port, nil }})
+	if got := c.Terminal(); got != (Terminal{}) {
+		t.Errorf("before the port is open: %+v", got)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { c.Run(ctx); close(done) }()
+	for !c.Status().Connected {
+		time.Sleep(time.Millisecond)
+	}
+	if got := c.Terminal(); got != (Terminal{Cols: DefaultCols, Rows: DefaultRows}) {
+		t.Errorf("nobody said how large it is: %+v", got)
+	}
+	port.got()
+	c.Redraw()
+	if got := port.got(); len(got) != 0 {
+		t.Errorf("nothing has the whole screen, but the size changed: %v", got)
+	}
+
+	// By the time the output is there, so is what it did to the terminal.
+	for i := range 200 {
+		changed := c.Ring().Changed()
+		seq, full := "\x1b[?1049h", true
+		if i%2 == 1 {
+			seq, full = "\x1b[?1049l", false
+		}
+		go func() { _, _ = io.WriteString(dev, seq) }()
+		<-changed
+		if got := c.Terminal().Full; got != full {
+			t.Fatalf("output %d: full %v", i, got)
+		}
+	}
+	_, _ = io.WriteString(dev, "\x1b[?1049h")
+	for !c.Terminal().Full {
+		time.Sleep(time.Millisecond)
+	}
+	if err := c.Resize(100, 30, false); err != nil {
+		t.Fatal(err)
+	}
+	port.got()
+	c.Redraw()
+	if got := port.got(); len(got) != 2 || got[0] != [2]int{100, 29} || got[1] != [2]int{100, 30} {
+		t.Errorf("drawn afresh with the sizes %v", got)
+	}
+	if got := c.Terminal(); got != (Terminal{Cols: 100, Rows: 30, Full: true}) {
+		t.Errorf("a program on the whole screen: %+v", got)
+	}
+	cancel()
+	<-done
+	if got := c.Terminal(); got != (Terminal{}) {
+		t.Errorf("the port is closed: %+v", got)
+	}
+}
+
+// A serial line has no terminal, whatever is told about it.
+func TestNoTerminal(t *testing.T) {
+	r, dev := io.Pipe()
+	c := NewConsole(ConsoleOptions{Name: "uart", Open: func() (Port, error) {
+		return struct {
+			io.Reader
+			io.WriteCloser
+		}{r, dev}, nil
+	}})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go c.Run(ctx)
+	for !c.Status().Connected {
+		time.Sleep(time.Millisecond)
+	}
+	_ = c.Resize(100, 30, true)
+	c.Redraw()
+	go func() { _, _ = io.WriteString(dev, "\x1b[?1049h") }()
+	for !c.screen.full() {
+		time.Sleep(time.Millisecond)
+	}
+	if got := c.Terminal(); got != (Terminal{}) {
+		t.Errorf("a serial line: %+v", got)
+	}
+}

@@ -5197,10 +5197,7 @@
   $("t-font-size").onchange = (e) => {
     termSettings.fontSize = Number(e.target.value);
     saveTermSettings();
-    for (const p of state.panes) {
-      p.term.options.fontSize = termSettings.fontSize;
-      p.fitNow();
-    }
+    for (const p of state.panes) p.fitNow();
   };
   $("t-search").onclick = () => {
     showTermMenu(false);
@@ -5431,12 +5428,17 @@
     return bar;
   }
 
+  // The smallest font that shows a larger terminal than fits; one that is
+  // larger still is scrolled.
+  const SMALLEST_FONT = 6;
+  const sameSize = (a, b) => !!a && !!b && a.cols === b.cols && a.rows === b.rows;
+
   // paneNote shows a short note in pane p's bottom right corner.
-  function paneNote(p, text) {
+  function paneNote(p, text, ms = 1200) {
     clearTimeout(p.noteTimer);
     p.note.textContent = text;
     p.note.hidden = false;
-    p.noteTimer = setTimeout(() => (p.note.hidden = true), 1200);
+    p.noteTimer = setTimeout(() => (p.note.hidden = true), ms);
   }
 
   // Copying on select: the selection is final once xterm.js has seen the
@@ -5476,6 +5478,10 @@
       retry: 0,
       gen: 0,
       replaying: true,
+      own: null, // the size of a terminal that fills the pane
+      size: null, // the size the console's terminal has, as the hub says
+      asked: false, // the hub was told a new size of one that counted
+      borrowed: false, // the pane shows the terminal in a size not its own
       lastError: "", // the stream's last refusal, shown if it then closes
       pickKey: "",
     };
@@ -5515,7 +5521,11 @@
     term.onData((data) => {
       if (!p.ws || p.ws.readyState !== WebSocket.OPEN) return;
       if (REPORT.test(data)) {
-        if (!p.replaying && holdsConsole(p.console)) p.send({ type: "input", data });
+        // A program asks one terminal. Of several windows of the person at
+        // work, only the one whose size counts answers: the program takes
+        // further answers for keys, and they end up in the shell.
+        const asked = !p.size || sameSize(p.size, p.own) || /^\x1b\[[IO]$/.test(data); // the focus is each window's own
+        if (asked && !p.replaying && holdsConsole(p.console)) p.send({ type: "input", data });
         return;
       }
       // Typing stops a slow paste; the key itself still goes.
@@ -5583,13 +5593,45 @@
     };
 
     // Each pane fits its terminal to its own size, which changes with the
-    // window, the layout, the banner and the side panels.
+    // window, the layout, the banner and the side panels. A program on the
+    // whole screen, such as tmux, draws for the size that the console's one
+    // terminal has, though, and that is another one while somebody else
+    // works on it: then the pane shows that size, in a smaller font when it
+    // does not fit. Shown narrower, every status line of tmux would wrap and
+    // scroll the screen. Lines of a shell wrap well in the pane's own size.
     p.fitNow = () => {
       // A hidden pane has no size; fitting it would squeeze the terminal.
       if (!p.body.clientWidth || !p.body.clientHeight) return;
-      try {
-        p.fit.fit();
-      } catch (_) {}
+      const font = (px) => {
+        if (term.options.fontSize !== px) term.options.fontSize = px;
+        const d = p.fit.proposeDimensions();
+        return d && d.cols && d.rows ? d : null;
+      };
+      const own = font(termSettings.fontSize);
+      if (!own) return;
+      if (!sameSize(own, p.own)) {
+        // While this pane's size is the one that counts, its new size will.
+        if (p.size && sameSize(p.size, p.own)) p.asked = true;
+        p.own = own;
+        clearTimeout(sizing);
+        sizing = setTimeout(p.tellSize, 100);
+      }
+      const theirs = p.size?.full && !p.asked && !sameSize(p.size, own) ? p.size : null;
+      if (theirs) {
+        const scale = Math.min(1, own.cols / theirs.cols, own.rows / theirs.rows);
+        // The width of a letter does not shrink evenly with the font.
+        for (let px = Math.floor(termSettings.fontSize * scale * 2) / 2; ; px -= 0.5) {
+          const fits = font(Math.max(px, SMALLEST_FONT));
+          if (px <= SMALLEST_FONT || (fits && fits.cols >= theirs.cols && fits.rows >= theirs.rows)) break;
+        }
+      }
+      const { cols, rows } = theirs || own;
+      if (term.cols !== cols || term.rows !== rows) term.resize(cols, rows);
+      if (!!theirs !== p.borrowed) {
+        p.borrowed = !!theirs;
+        p.box.classList.toggle("borrowed", p.borrowed);
+        if (p.borrowed) paneNote(p, t("Shown in the size of the window at work: {cols} × {rows}", { cols, rows }), 4000);
+      }
     };
     const resized = new ResizeObserver(() => requestAnimationFrame(p.fitNow));
     resized.observe(p.body);
@@ -5597,13 +5639,9 @@
     // tmux, vi or top fill it. The hub decides whose size counts, and a
     // page nobody looks at does not ask.
     p.tellSize = () => {
-      if (p.live && !p.replaying && !document.hidden) p.send({ type: "size", cols: term.cols, rows: term.rows });
+      if (p.own && p.live && !p.replaying && !document.hidden) p.send({ type: "size", cols: p.own.cols, rows: p.own.rows });
     };
     let sizing = 0;
-    term.onResize(() => {
-      clearTimeout(sizing);
-      sizing = setTimeout(p.tellSize, 100);
-    });
 
     // connect opens the stream of the pane's console. Every call supersedes
     // earlier ones: a generation number makes sure only the latest socket
@@ -5647,6 +5685,9 @@
       ws.binaryType = "arraybuffer";
       p.ws = ws;
       p.replaying = true;
+      p.size = null;
+      p.asked = false;
+      p.fitNow();
       term.reset();
       ws.onopen = () => (p.retry = 0);
       ws.onmessage = (ev) => {
@@ -5731,6 +5772,18 @@
             p.tellSize();
           });
           break;
+        case "size": {
+          // In step with the output: what came before was made for the size
+          // so far, what follows for this one.
+          const ws = p.ws;
+          term.write("", () => {
+            if (p.ws !== ws) return;
+            p.size = m.cols ? { cols: m.cols, rows: m.rows, full: !!m.full } : null;
+            p.asked = false;
+            p.fitNow();
+          });
+          break;
+        }
         case "status":
           p.setPort(m.status);
           break;

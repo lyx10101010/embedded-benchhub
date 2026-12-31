@@ -43,9 +43,12 @@ type wsMessage struct {
 	// Scope is what "take" and "release" act on: "console" (the default)
 	// is this stream's console, "board" is the whole board.
 	Scope string `json:"scope,omitempty"`
-	// Cols and Rows are the size of the browser's terminal, in "size".
-	Cols int `json:"cols,omitempty"`
-	Rows int `json:"rows,omitempty"`
+	// Cols and Rows are, in "size", the size of the browser's terminal from
+	// the client and that of the console's terminal from the server. Full
+	// says a program has that whole screen (see stream.Terminal).
+	Cols int  `json:"cols,omitempty"`
+	Rows int  `json:"rows,omitempty"`
+	Full bool `json:"full,omitempty"`
 }
 
 // websocket streams one console to a browser and accepts its keystrokes.
@@ -58,7 +61,10 @@ type wsMessage struct {
 // client sends {"type":"input","data":...}, {"type":"take"},
 // {"type":"release"}, {"type":"break","ms":...} and, after "live" and
 // whenever its terminal changes, {"type":"size","cols":...,"rows":...}
-// (see target.Resize for whose size counts). "take" and "release"
+// (see target.Resize for whose size counts). The server sends "size" too:
+// the size that the console's terminal has, whenever it changes, before the
+// output made for it, and as the answer to the client's; one without "cols"
+// means a console without a terminal, as a serial line. "take" and "release"
 // take an optional "scope": "console" (the default) or "board". Every
 // "control" is the whole board's, as the user may see it.
 func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
@@ -147,7 +153,8 @@ func (s *Server) serveConsole(w http.ResponseWriter, r *http.Request, p auth.Pri
 	// gone ends the stream of an agent that was removed meanwhile, or of
 	// a token or password that was replaced; the page shows why.
 	gone := func() { s.endUserGone(p, send, conn) }
-	go s.wsReader(ctx, cancel, conn, t, console.Name(), p, send, gone)
+	sized := make(chan struct{}, 1)
+	go s.wsReader(ctx, cancel, conn, t, console.Name(), p, send, gone, sized)
 
 	ring := console.Ring()
 	_, end := ring.Bounds()
@@ -171,6 +178,21 @@ func (s *Server) serveConsole(w http.ResponseWriter, r *http.Request, p auth.Pri
 	defer ticker.Stop()
 	// viewer is who the timeline is filtered for, as the user is now.
 	viewer := actor
+	// The page is told how large the terminal is before it gets output made
+	// for that size, so tellSize comes after reading output and before
+	// sending it.
+	var told stream.Terminal
+	tellSize := func(always bool) error {
+		now := console.Terminal()
+		if now == told && !always {
+			return nil
+		}
+		told = now
+		return send(wsMessage{Type: "size", Cols: now.Cols, Rows: now.Rows, Full: now.Full})
+	}
+	if tellSize(false) != nil {
+		return
+	}
 	for {
 		ringCh := ring.Changed()
 		evs, evCh := t.Events().Since(lastSeq)
@@ -192,6 +214,9 @@ func (s *Server) serveConsole(w http.ResponseWriter, r *http.Request, p auth.Pri
 		for {
 			data, next, lost := ring.ReadFrom(pos, 32<<10)
 			if lost > 0 && send(wsMessage{Type: "lost", Lost: lost}) != nil {
+				return
+			}
+			if tellSize(false) != nil {
 				return
 			}
 			if len(data) == 0 {
@@ -238,6 +263,10 @@ func (s *Server) serveConsole(w http.ResponseWriter, r *http.Request, p auth.Pri
 				return
 			}
 			viewer = now.Actor
+		case <-sized:
+			if tellSize(true) != nil {
+				return
+			}
 		case <-ringCh:
 		case <-evCh:
 		case <-ticker.C:
@@ -284,10 +313,10 @@ func (s *Server) endUserGone(p auth.Principal, send func(wsMessage) error, conn 
 // wsReader acts on the browser's messages as p is configured at that
 // moment, not as when the stream opened: rights lost meanwhile are gone,
 // and the stream of a removed agent or an ended login ends.
-func (s *Server) wsReader(ctx context.Context, cancel context.CancelFunc, conn *websocket.Conn, t *target.Target, console string, p auth.Principal, send func(wsMessage) error, gone func()) {
+func (s *Server) wsReader(ctx context.Context, cancel context.CancelFunc, conn *websocket.Conn, t *target.Target, console string, p auth.Principal, send func(wsMessage) error, gone func(), sized chan<- struct{}) {
 	defer cancel()
 	// cols and rows are the size of this page's terminal. joined says that
-	// it counted once, so that a program on the whole screen was drawn.
+	// a program on the whole screen was drawn afresh for it.
 	var cols, rows int
 	joined := false
 	resize := func(a target.Actor) {
@@ -296,7 +325,8 @@ func (s *Server) wsReader(ctx context.Context, cancel context.CancelFunc, conn *
 		}
 		// Not worth an error in the page: the console has no size, or
 		// somebody else's counts.
-		if t.Resize(a, console, cols, rows, !joined) == nil {
+		var held *target.HeldError
+		if err := t.Resize(a, console, cols, rows, !joined); err == nil || errors.As(err, &held) {
 			joined = true
 		}
 	}
@@ -321,7 +351,8 @@ func (s *Server) wsReader(ctx context.Context, cancel context.CancelFunc, conn *
 		var opErr error
 		switch m.Type {
 		case "input":
-			if IsTerminalReport(m.Data) {
+			report := IsTerminalReport(m.Data)
+			if report {
 				// A terminal answering a query is not a person typing: never
 				// take control for it, and drop it unless we hold control.
 				if !t.Holds(actor, console) {
@@ -329,7 +360,7 @@ func (s *Server) wsReader(ctx context.Context, cancel context.CancelFunc, conn *
 				}
 			}
 			opErr = t.Write(ctx, actor, console, []byte(m.Data), target.WriteOptions{AutoAcquire: true, Quiet: true})
-			if opErr == nil {
+			if opErr == nil && !report {
 				// Whoever types sees the console in their own size, also
 				// after another page changed it.
 				resize(actor)
@@ -337,6 +368,10 @@ func (s *Server) wsReader(ctx context.Context, cancel context.CancelFunc, conn *
 		case "size":
 			cols, rows = m.Cols, m.Rows
 			resize(actor)
+			select {
+			case sized <- struct{}{}:
+			default: // an answer is on its way, and will have this size
+			}
 		case "take":
 			_, opErr = t.Acquire(actor, scopeConsoles(m.Scope, console))
 		case "release":

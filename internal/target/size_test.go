@@ -17,12 +17,14 @@ type sizedPort struct {
 	loopPort
 	sizeMu sync.Mutex
 	last   [2]int
+	calls  int
 }
 
 func (p *sizedPort) Resize(cols, rows int) error {
 	p.sizeMu.Lock()
 	defer p.sizeMu.Unlock()
 	p.last = [2]int{cols, rows}
+	p.calls++
 	return nil
 }
 
@@ -32,10 +34,16 @@ func (p *sizedPort) size() [2]int {
 	return p.last
 }
 
+func (p *sizedPort) count() int {
+	p.sizeMu.Lock()
+	defer p.sizeMu.Unlock()
+	return p.calls
+}
+
 // One terminal has one size: whoever works on the console decides, and an
 // agent, which has no window, leaves it to the people who watch.
 func TestWhoseWindowCounts(t *testing.T) {
-	pr, _ := io.Pipe()
+	pr, out := io.Pipe()
 	port := &sizedPort{loopPort: loopPort{r: pr}}
 	c := stream.NewConsole(stream.ConsoleOptions{Name: "shell", Open: func() (stream.Port, error) { return port, nil }})
 	ctx, cancel := context.WithCancel(t.Context())
@@ -78,6 +86,26 @@ func TestWhoseWindowCounts(t *testing.T) {
 		t.Errorf("a size of somebody else than the holder: %v", err)
 	}
 	want(90, 30)
+
+	// Somebody who joins gets the program on the screen drawn afresh, in
+	// the holder's size. Who may only watch causes nothing on the board.
+	_, _ = io.WriteString(out, "\x1b[?1049h")
+	for !c.Terminal().Full {
+		time.Sleep(time.Millisecond)
+	}
+	for _, j := range []struct {
+		who   Actor
+		calls int
+	}{{ctlBoss, 2}, {ctlDave, 0}} {
+		before := port.count()
+		if err := tg.Resize(j.who, "shell", 200, 60, true); err == nil {
+			t.Errorf("%s joins and has a say in the size", j.who.Name)
+		}
+		if got := port.count() - before; got != j.calls {
+			t.Errorf("%s joins: %d changes of the size, want %d", j.who.Name, got, j.calls)
+		}
+		want(90, 30)
+	}
 	tg.Release(ctlAlice, nil)
 
 	if _, err := tg.Acquire(ctlX, nil); err != nil {

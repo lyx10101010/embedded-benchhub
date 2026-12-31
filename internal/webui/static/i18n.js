@@ -473,6 +473,7 @@ const I18N = {"zh-CN": {
   "Flashing…": "正在烧录…",
   "S/N {serial}": "序列号 {serial}",
   "not working, driver error": "不能用，驱动出错",
+  "Shown in the size of the window at work: {cols} × {rows}": "按正在操作的窗口大小显示：{cols} × {rows}",
   "Flashes with {flasher}": "用 {flasher} 烧录",
   "Debugging": "调试中",
   "{who} has a debugger attached.": "{who} 已接入调试器。",

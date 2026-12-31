@@ -341,7 +341,7 @@ func (s *Server) session(ctx context.Context, ch ssh.Channel, requests <-chan *s
 type window struct {
 	mu         sync.Mutex
 	cols, rows int
-	// joined says that the size counted once (see resize).
+	// joined says that the screen was drawn afresh for it (see resize).
 	joined bool
 	// changed gets a value when the size changes.
 	changed chan struct{}
@@ -363,7 +363,11 @@ func (w *window) set(cols, rows uint32) {
 func (w *window) resize(t *target.Target, console string, a target.Actor) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.cols > 0 && t.Resize(a, console, w.cols, w.rows, !w.joined) == nil {
+	if w.cols == 0 {
+		return
+	}
+	var held *target.HeldError
+	if err := t.Resize(a, console, w.cols, w.rows, !w.joined); err == nil || errors.As(err, &held) {
 		w.joined = true
 	}
 }
@@ -561,13 +565,14 @@ func (s *Server) send(ctx context.Context, ch ssh.Channel, win *window, wmu *syn
 	if len(data) == 0 {
 		return
 	}
-	if api.IsTerminalReport(string(data)) {
+	report := api.IsTerminalReport(string(data))
+	if report {
 		if !t.Holds(actor, console) {
 			return
 		}
 	}
 	err := t.Write(ctx, actor, console, data, target.WriteOptions{AutoAcquire: true, Quiet: true})
-	if err == nil {
+	if err == nil && !report {
 		// Whoever types sees the console in their own size.
 		win.resize(t, console, actor)
 	}

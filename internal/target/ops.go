@@ -104,8 +104,9 @@ const (
 // in (see stream.Console.Resize). One terminal has one size, so whoever
 // works on the console decides: while another person holds it, a does not.
 // An agent that holds it has no window, so a's counts, but keeps
-// agentCols. ErrUnsupported means a console without a size, such as a
-// serial line.
+// agentCols. With redraw, for somebody who joins, a program on the whole
+// screen draws it afresh, also when a's window does not count.
+// ErrUnsupported means a console without a size, such as a serial line.
 func (t *Target) Resize(a Actor, console string, cols, rows int, redraw bool) error {
 	spec, err := t.liveSpec(console)
 	if err != nil {
@@ -123,6 +124,9 @@ func (t *Target) Resize(a Actor, console string, cols, rows int, redraw bool) er
 	t.mu.Unlock()
 	if h != nil && !h.actor.Same(a) {
 		if h.actor.Kind != KindAgent {
+			if redraw {
+				spec.Console.Redraw()
+			}
 			return &HeldError{Resource: name, Holder: h.actor, Since: h.since}
 		}
 		cols = max(cols, agentCols)
